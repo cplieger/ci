@@ -1,15 +1,23 @@
 # Daily 03:00 UTC: dispatches `security.yml` on every public, non-fork consumer
 # repo that has one, and also on `main` for a repo whose default branch is `dev`,
-# where security-scan.yaml scans the published `:latest`. max-parallel paces only
-# the dispatch calls: the dispatched runs start together and share the account's
-# concurrent-job slots. They cannot run in this matrix instead, because each SARIF
-# upload targets the repository its run belongs to.
+# where security-scan.yaml scans the published `:latest`. One job makes every call
+# (scripts/dispatch_scans.py), which confirms and retries a dispatch that failed on
+# GitHub's side: a bare `gh workflow run` has no retry, so one transient 5xx costs
+# a repo its scan for the day (ci #1259). The dispatched runs share the account's
+# concurrent-job slots; they cannot run here, because each SARIF upload targets the
+# repository its own run belongs to.
 name: Daily security scan
 
 on:
   schedule:
     - cron: "0 3 * * *"   # daily 03:00 UTC
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Space/comma-separated repo names to limit the run. Empty dispatches every public repository that has security.yml."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -19,11 +27,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fanout:
+  dispatch:
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.fanout.outputs.matrix }}
+    # The writes are paced a second apart, so the bound is one minute per 60
+    # repositories plus the retries of a GitHub-side failure.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,87 +43,17 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Discover public repos with security.yml
-        id: fanout
+      - name: Dispatch security.yml on every public repository that has one
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          ONLY: ${{ inputs.only }}
         run: |
           set -euo pipefail
-          # Public only (visibility rule, not a repo-name list): private repos
-          # draw the account's included minutes and run their own scans.
-          # Forks are excluded (same rule as scripts/audit.py): a fork carries
-          # UPSTREAM's code, so scanning it reports findings only upstream can fix.
-          # REST rather than `gh repo list`: GraphQL quota is shared with every
-          # other token of the account owner and can be exhausted by unrelated load.
-          listing=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public")
-                | {name, default_branch, visibility, fork, archived} | @json
-          ')
-          repos=$(jq -r '"\(.name) \(.default_branch)"' <<< "$listing")
-          two_branch=" $(python3 scripts/release_channels.py two-branch <<< "$listing" | tr '\n' ' ') "
-          ROWS=()
-          # fd 3, so a gh that reads stdin cannot swallow the rest of the list.
-          while read -r r _ <&3; do
-            [ -n "$r" ] || continue
-            if gh workflow view security.yml -R "cplieger/${r}" >/dev/null 2>&1; then
-              ROWS+=("$(jq -nc --arg r "$r" '{repo: $r}')")
-              if [[ "$two_branch" == *" $r "* ]]; then
-                ROWS+=("$(jq -nc --arg r "$r" '{repo: $r, ref: "main"}')")
-              fi
-            fi
-          done 3<<< "$repos"
-          matrix=$(printf '%s\n' "${ROWS[@]}" | jq -s -c .)
-          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
-          echo "Total repos: $(echo "$matrix" | jq 'length')"
-
-  dispatch:
-    needs: fanout
-    if: ${{ needs.fanout.outputs.matrix != '[]' }}
-    strategy:
-      fail-fast: false
-      max-parallel: 4   # security scan is brief; cap low to free slots for ad-hoc work
-      matrix:
-        include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
-    steps:
-      - name: Checkout ci (for gha-log.sh)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository }}
-          ref: ${{ github.sha }}
-          path: _ci
-          persist-credentials: false
-          sparse-checkout: scripts/gha-log.sh
-          sparse-checkout-cone-mode: false
-
-      - name: Trigger security.yml on cplieger/${{ matrix.repo }}
-        if: ${{ !matrix.ref }}
-        env:
-          REPO: ${{ matrix.repo }}
-        run: |
-          set -euo pipefail
-          . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
-          # gh resolves a missing --ref over GraphQL, whose quota every token of
-          # the account owner shares; REST names the default branch instead.
-          ref=$(gh api "repos/cplieger/${REPO}" --jq .default_branch)
-          [ -n "$ref" ] || { gha_annotate error 'cplieger/%s reports no default branch' "${REPO}"; exit 1; }
-          gh workflow run security.yml -R "cplieger/${REPO}" --ref "$ref"
-
-      - name: Trigger security.yml on cplieger/${{ matrix.repo }} at ${{ matrix.ref }}
-        if: ${{ matrix.ref }}
-        env:
-          REPO: ${{ matrix.repo }}
-          REF: ${{ matrix.ref }}
-        run: gh workflow run security.yml -R "cplieger/${REPO}" --ref "$REF"
+          python3 scripts/dispatch_scans.py --only "$ONLY"
 
   # `needs:` must list every other job in this workflow.
   notify:
-    needs: [fanout, dispatch]
+    needs: [dispatch]
     if: always()
     permissions:
       actions: read
@@ -125,3 +63,4 @@ jobs:
     with:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      scope: ${{ inputs.only }}

@@ -1,0 +1,324 @@
+"""dispatch_scans.py: discovery, and a dispatch that is confirmed rather than repeated.
+
+Every line the script writes goes through workflow_commands, so a failure's text cannot
+open a command of its own; the tests read stdout and stderr as one stream."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+import unittest.mock
+
+import dispatch_scans as ds
+import ghrest
+
+NOW = 1_800_000_000
+
+
+def reply(status: int, body=b'', headers: dict | None = None) -> subprocess.CompletedProcess:
+    """What `gh api -i` prints for one response."""
+    if not isinstance(body, bytes):
+        body = json.dumps(body).encode()
+    head = f'HTTP/2.0 {status} Reason\n'
+    head += ''.join(f'{k}: {v}\r\n' for k, v in (headers or {}).items())
+    rc = 0 if 200 <= status < 300 else 1
+    return subprocess.CompletedProcess(['gh'], rc, (head + '\r\n').encode() + body, b'')
+
+
+class Script:
+    """A `run` answering each call with the next reply, recording what it was asked."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args, stdin=None, timeout=None):
+        self.calls.append([*args, *([stdin.decode()] if stdin else [])])
+        return self.replies.pop(0)
+
+    def paths(self, method: str = 'GET') -> list[str]:
+        """The path of every call of `method`, in order."""
+        out = []
+        for call in self.calls:
+            sent = call[call.index('-X') + 1] if '-X' in call else 'GET'
+            if sent == method:
+                out.append(next(a for a in call[2:] if not a.startswith('-') and a != method))
+        return out
+
+
+def api(*replies, **kw) -> tuple[ghrest.Client, Script, list]:
+    sleeps: list = []
+    run = Script(*replies)
+    return ghrest.Client(run=run, sleep=sleeps.append, now=lambda: NOW, **kw), run, sleeps
+
+
+def repo(name: str, default_branch: str = 'dev', **over) -> dict:
+    return {
+        'name': name,
+        'default_branch': default_branch,
+        'visibility': 'public',
+        'fork': False,
+        'archived': False,
+        **over,
+    }
+
+
+REPOS = [
+    repo('docker-age', 'main'),
+    repo('subflux'),
+    repo('private-repo', visibility='private'),
+    repo('loki', fork=True),
+    repo('old', archived=True),
+]
+
+
+class Discovery(unittest.TestCase):
+    def test_only_public_non_fork_live_repositories_are_listed(self):
+        client, run, _ = api(reply(200, REPOS))
+        self.assertEqual([r['name'] for r in ds.owned_repos(client)], ['docker-age', 'subflux'])
+        self.assertEqual(run.paths()[0], 'user/repos?affiliation=owner&per_page=100&page=1')
+
+    def test_a_repo_without_security_yml_is_skipped_and_a_two_branch_one_adds_main(self):
+        client, run, _ = api(reply(200, {'id': 1}), reply(404, {'message': 'Not Found'}))
+        rows, refused = ds.plan(client, [repo('subflux'), repo('tool-catalog', 'main')], workers=1)
+        self.assertEqual(rows, [ds.Target('subflux', 'dev'), ds.Target('subflux', 'main')])
+        self.assertEqual(refused, [])
+        self.assertEqual(
+            run.paths(),
+            [
+                'repos/cplieger/subflux/actions/workflows/security.yml',
+                'repos/cplieger/tool-catalog/actions/workflows/security.yml',
+            ],
+        )
+
+    def test_a_main_default_repo_gets_one_row_on_its_default_branch(self):
+        client, _, _ = api(reply(200, {'id': 1}))
+        self.assertEqual(
+            ds.plan(client, [repo('docker-age', 'main')], workers=1),
+            ([ds.Target('docker-age', 'main')], []),
+        )
+
+    def test_the_row_order_follows_the_listing(self):
+        client, _, _ = api(reply(200, {'id': 1}), reply(200, {'id': 2}))
+        rows, refused = ds.plan(client, [repo('docker-age', 'main'), repo('subflux')], workers=2)
+        self.assertEqual(
+            rows,
+            [
+                ds.Target('docker-age', 'main'),
+                ds.Target('subflux', 'dev'),
+                ds.Target('subflux', 'main'),
+            ],
+        )
+        self.assertEqual(refused, [])
+
+    def test_a_probe_github_refuses_fails_its_row_and_leaves_the_others(self):
+        # ci.md: one repository's failure skips that repository, never the fan-out,
+        # and a repository that may have a security.yml is not dropped quietly.
+        client, _, _ = api(*[reply(500)] * 4, reply(200, {'id': 1}))
+        rows, refused = ds.plan(client, [repo('ui'), repo('docker-age', 'main')], workers=1)
+        self.assertEqual(rows, [ds.Target('docker-age', 'main')])
+        self.assertEqual(
+            [(r.target, r.state) for r in refused], [(ds.Target('ui', 'dev'), 'failed')]
+        )
+        self.assertIn('probe was refused', refused[0].note)
+
+
+def runs(*ages: float) -> dict:
+    """A run list whose entries were created `ages` seconds before NOW."""
+    from datetime import UTC, datetime
+
+    return {
+        'workflow_runs': [
+            {'created_at': datetime.fromtimestamp(NOW - a, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}
+            for a in ages
+        ]
+    }
+
+
+TARGET = ds.Target('ui', 'main')
+DISPATCH = 'repos/cplieger/ui/actions/workflows/security.yml/dispatches'
+
+
+class Dispatch(unittest.TestCase):
+    def dispatch(self, *replies, **kw):
+        client, run, _ = api(*replies)
+        sleeps: list = []
+        row = ds.dispatch(client, TARGET, sleep=sleeps.append, now=lambda: NOW, **kw)
+        return row, run, sleeps
+
+    def test_a_dispatch_sends_the_ref_and_reports_nothing_else(self):
+        row, run, sleeps = self.dispatch(reply(204))
+        self.assertEqual(row, ds.Row(TARGET, 'dispatched', ''))
+        self.assertEqual(run.paths('POST'), [DISPATCH])
+        self.assertIn('{"ref": "main"}', run.calls[0])
+        self.assertEqual(sleeps, [])
+
+    def test_a_server_failure_whose_run_exists_is_not_sent_again(self):
+        row, run, sleeps = self.dispatch(reply(502), reply(200, runs(5)))
+        self.assertEqual(row.state, 'dispatched')
+        self.assertIn('HTTP 502', row.note)
+        self.assertIn('the run was created', row.note)
+        self.assertEqual(len(run.paths('POST')), 1)
+        self.assertEqual(sleeps, [ds.SETTLE])
+
+    def test_a_server_failure_with_no_run_is_sent_again(self):
+        row, run, _ = self.dispatch(reply(500), reply(200, runs()), reply(204))
+        self.assertEqual(row, ds.Row(TARGET, 'dispatched', 'on attempt 2'))
+        self.assertEqual(run.paths('POST'), [DISPATCH, DISPATCH])
+
+    def test_a_run_older_than_the_window_is_not_this_attempt_s(self):
+        row, run, _ = self.dispatch(reply(500), reply(200, runs(ds.SLACK + 60)), reply(204))
+        self.assertEqual(row.state, 'dispatched')
+        self.assertEqual(len(run.paths('POST')), 2)
+
+    def test_the_confirmation_reads_that_branch_s_dispatch_runs(self):
+        _, run, _ = self.dispatch(reply(500), reply(200, runs(1)))
+        self.assertEqual(
+            run.paths()[0],
+            'repos/cplieger/ui/actions/workflows/security.yml/runs'
+            '?event=workflow_dispatch&branch=main&per_page=20',
+        )
+
+    def test_a_refusal_that_is_a_fact_about_the_repository_ends_the_row(self):
+        row, run, sleeps = self.dispatch(reply(404, {'message': 'Not Found'}))
+        self.assertTrue(row.failed)
+        self.assertIn('HTTP 404', row.note)
+        self.assertEqual(len(run.calls), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_a_row_that_never_lands_fails_after_every_attempt(self):
+        row, run, sleeps = self.dispatch(
+            reply(500),
+            reply(200, runs()),
+            reply(502),
+            reply(200, runs()),
+            reply(500),
+            reply(200, runs()),
+            reply(503),
+            attempts=4,
+        )
+        self.assertTrue(row.failed)
+        self.assertIn('HTTP 503', row.note)
+        self.assertEqual(len(run.paths('POST')), 4)
+        self.assertEqual(sleeps, [ds.SETTLE, ds.SETTLE * 2, ds.SETTLE * 4])
+
+    def test_a_confirmation_that_cannot_be_read_fails_the_row_without_a_blind_retry(self):
+        client, run, _ = api(reply(500), *[reply(500)] * 4)
+        row = ds.dispatch(client, TARGET, sleep=lambda _: None, now=lambda: NOW)
+        self.assertTrue(row.failed)
+        self.assertIn('the run list refused the check', row.note)
+        self.assertEqual(len(run.paths('POST')), 1)
+
+
+class All(unittest.TestCase):
+    def test_one_row_s_refusal_leaves_the_others_dispatched_and_the_writes_paced(self):
+        client, run, _ = api(reply(204), reply(404, {'message': 'Not Found'}), reply(204))
+        sleeps: list = []
+        rows = [ds.Target('a', 'main'), ds.Target('b', 'main'), ds.Target('c', 'main')]
+        out = ds.dispatch_all(client, rows, sleep=sleeps.append)
+        self.assertEqual([r.state for r in out], ['dispatched', 'failed', 'dispatched'])
+        self.assertEqual(len(run.paths('POST')), 3)
+        self.assertEqual(sleeps, [ds.WRITE_GAP, ds.WRITE_GAP])
+
+
+class Report(unittest.TestCase):
+    def test_the_table_names_every_row_and_a_failure_is_annotated(self):
+        rows = [
+            ds.Row(ds.Target('ui', 'main'), 'dispatched', ''),
+            ds.Row(ds.Target('go', 'dev'), 'failed', 'HTTP 500'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = pathlib.Path(tmp) / 'summary.md'
+            summary.write_text('')
+            out = io.StringIO()
+            with (
+                unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}),
+                unittest.mock.patch('sys.stdout', out),
+                unittest.mock.patch('sys.stderr', out),
+            ):
+                ds.report(rows)
+            written = summary.read_text()
+        self.assertIn('| ui | main | dispatched |  |', written)
+        self.assertIn('| go | dev | failed | HTTP 500 |', written)
+        self.assertIn('::error::go at dev: HTTP 500', out.getvalue())
+        self.assertIn('rows: 2, undispatched: 1', out.getvalue())
+
+
+class Main(unittest.TestCase):
+    def main(self, *replies, argv=()):
+        client, run, _ = api(*replies)
+        out = io.StringIO()
+        with (
+            unittest.mock.patch.object(ds, 'client', return_value=client),
+            unittest.mock.patch.object(ds.time, 'sleep', lambda _: None),
+            unittest.mock.patch('sys.stdout', out),
+            unittest.mock.patch('sys.stderr', out),
+        ):
+            rc = ds.main(list(argv))
+        return rc, out.getvalue(), run
+
+    def test_a_run_dispatches_every_discovered_row(self):
+        rc, out, run = self.main(
+            reply(200, REPOS),
+            reply(200, {'id': 1}),
+            reply(200, {'id': 2}),
+            reply(204),
+            reply(204),
+            reply(204),
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(
+            run.paths('POST'),
+            [
+                'repos/cplieger/docker-age/actions/workflows/security.yml/dispatches',
+                'repos/cplieger/subflux/actions/workflows/security.yml/dispatches',
+                'repos/cplieger/subflux/actions/workflows/security.yml/dispatches',
+            ],
+        )
+        self.assertIn('rows: 3, undispatched: 0', out)
+
+    def test_a_row_that_never_landed_fails_the_run(self):
+        rc, out, _ = self.main(
+            reply(200, [repo('docker-age', 'main')]),
+            reply(200, {'id': 1}),
+            reply(404, {'message': 'Not Found'}),
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn('::error::docker-age at main', out)
+
+    def test_only_limits_the_run_and_an_unknown_name_is_refused(self):
+        rc, out, run = self.main(
+            reply(200, REPOS), reply(200, {'id': 1}), reply(204), argv=('--only', 'docker-age')
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(
+            run.paths('POST'),
+            ['repos/cplieger/docker-age/actions/workflows/security.yml/dispatches'],
+        )
+        rc, out, run = self.main(reply(200, REPOS), argv=('--only', 'loki,nope'))
+        self.assertEqual(rc, 1)
+        self.assertIn('loki, nope', out)
+        self.assertEqual(run.paths('POST'), [])
+
+    def test_no_row_at_all_is_a_defect_not_a_quiet_day(self):
+        rc, out, run = self.main(reply(200, REPOS), reply(404, {}), reply(404, {}))
+        self.assertEqual(rc, 1)
+        self.assertIn('::error::no repository of cplieger', out)
+        self.assertEqual(run.paths('POST'), [])
+
+    def test_a_dry_run_dispatches_nothing(self):
+        rc, out, run = self.main(
+            reply(200, [repo('subflux')]), reply(200, {'id': 1}), argv=('--dry-run',)
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(run.paths('POST'), [])
+        self.assertIn('would dispatch', out)
+
+
+if __name__ == '__main__':
+    unittest.main()
