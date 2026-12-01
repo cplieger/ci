@@ -5,7 +5,10 @@
 # GOMEM_SOLO_MB (GOMEMLIMIT at WORKERS_MAX / one worker), PROBE_TIMEOUT (seconds per
 # probe phase), optional JOB_TIMEOUT_MINUTES (the run job's cap; unset keeps per-package),
 # a shard's GREMLINS_MODE and GREMLINS_WORKERS (set together, replacing the probe and the
-# mode choice), and OUT (result JSON; OUT.times and RUN_DEADLINE: unleash_mutants) or
+# mode choice), TREE_ROOT and MODULE_REL (the tree the probe and plan copies take and the
+# module's path inside it; the container passes the repository root and the module's
+# relative path, so a module whose `replace` leaves its own directory still builds in a
+# copy), and OUT (result JSON; OUT.times and RUN_DEADLINE: unleash_mutants) or
 # PLAN_DIR and PLAN_DEADLINE (size the module).
 set -euo pipefail
 
@@ -21,6 +24,19 @@ set -euo pipefail
 git config --global --add safe.directory '*'
 
 : "${GREMLINS_VERSION:?}" "${GREMLINS_PATCHES:?}" "${WORKERS_MAX:?}"
+TREE_ROOT="${TREE_ROOT:-.}"
+MODULE_REL="${MODULE_REL:-.}"
+
+# A working copy takes TREE_ROOT without its .git: nothing in a probe or sizing run
+# reads history (gremlins-shard.py reads each file's blob from the target checkout,
+# never from a copy), a module-only copy never held one, and carrying cplieger/go's
+# 43 MB of it would put 5.2 GB of copying inside PLAN_DEADLINE instead of 1.2 GB.
+# tar, because cp has no exclusion; run as root it restores each file's runner uid,
+# as cp -a did. Its one argument is the destination directory, which must exist.
+copy_tree() {
+  tar -cf - --exclude=./.git -C "${TREE_ROOT}" . | tar -xf - -C "$1"
+}
+
 : "${GOMEM_MAX_MB:?}" "${GOMEM_SOLO_MB:?}" "${PROBE_TIMEOUT:?}" "${PLAN_DIR:-${OUT:?}}"
 : "${PLAN_DIR:+${PLAN_DEADLINE:?}}" "${GREMLINS_WORKERS:+${GREMLINS_MODE:?}}" "${GREMLINS_MODE:+${GREMLINS_WORKERS:?}}"
 
@@ -230,14 +246,18 @@ choose_workers() {
   # for free. What the copies deliberately keep sharing is /tmp, because that is
   # the actual hazard.
   #
-  # The solo baseline runs in a copy too: a module that only builds in place (a
-  # relative `replace`, say) then fails the solo phase and skips the probe,
-  # instead of failing the concurrent phase and looking like interference.
-  probe_a=/tmp/probe-tree-a
-  probe_b=/tmp/probe-tree-b
-  mkdir -p "${probe_a}" "${probe_b}"
-  cp -a . "${probe_a}/"
-  cp -a . "${probe_b}/"
+  # Each copy takes TREE_ROOT, not the module directory, and the run happens at
+  # MODULE_REL inside it: a `replace` leaving the module's own directory (a
+  # generator built against its live parent) resolves in the copy exactly as it
+  # does in place.
+  tree_a=/tmp/probe-tree-a
+  tree_b=/tmp/probe-tree-b
+  probe_a="${tree_a}/${MODULE_REL}"
+  probe_b="${tree_b}/${MODULE_REL}"
+  rm -rf "${tree_a}" "${tree_b}"
+  mkdir -p "${tree_a}" "${tree_b}"
+  copy_tree "${tree_a}"
+  copy_tree "${tree_b}"
 
   suite_start=$(date +%s)
   if (cd "${probe_a}" && timeout "${PROBE_TIMEOUT}" go test -count=1 ./...) >/tmp/probe-solo.log 2>&1; then
@@ -294,7 +314,7 @@ choose_workers() {
       tail --lines=5 /tmp/gremlins-dry.log
     fi
   fi
-  rm -rf "${probe_a}" "${probe_b}"
+  rm -rf "${tree_a}" "${tree_b}"
 }
 
 # In plan mode the three probe phases share the time left before PLAN_DEADLINE.
@@ -329,8 +349,9 @@ if [ -n "${PLAN_DIR:-}" ]; then
     }
     plan_tree=/tmp/plan-tree
     rm -rf "${plan_tree}"
-    cp -a . "${plan_tree}"
-    (cd "${plan_tree}" && time_package_mutants "${PLAN_DEADLINE}") >"${PLAN_DIR}/mutant-ms.tsv"
+    mkdir -p "${plan_tree}"
+    copy_tree "${plan_tree}"
+    (cd "${plan_tree}/${MODULE_REL}" && time_package_mutants "${PLAN_DEADLINE}") >"${PLAN_DIR}/mutant-ms.tsv"
   elif [ -s /tmp/gremlins-dry.json ]; then
     # The --coverpkg dry run lists the mutants an integration run executes, which its cost history is keyed by.
     cp /tmp/gremlins-dry.json "${PLAN_DIR}/dry-run.json"
