@@ -33,7 +33,7 @@ permissions:
 # sets skip-setup-trivy and runs the binary the Install Trivy step put on PATH.
 env:
   # renovate: datasource=github-releases depName=aquasecurity/trivy
-  TRIVY_VERSION: v0.76.2
+  TRIVY_VERSION: v0.77.0
   # cosign and its cosign-linux-amd64 digest, which Renovate moves together:
   # cosign-installer runs envsubst, which a pool runner lacks.
   # renovate: datasource=custom.cosign depName=sigstore/cosign
