@@ -28,7 +28,7 @@ permissions:
 env:
   # scripts/gremlins-container.sh builds this release in the plan and run jobs.
   # renovate: datasource=github-releases depName=go-gremlins/gremlins
-  GREMLINS_VERSION: v0.6.0
+  GREMLINS_VERSION: v0.7.0
   # Per probe phase; a slower suite stays unverified rather than throttled.
   PROBE_TIMEOUT: "600"
 
