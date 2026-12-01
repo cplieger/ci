@@ -32,6 +32,42 @@ die() {
 note() { gha_annotate notice '%s' "$*" >&2; }
 out() { printf '%s\n' "$@" >>"${GITHUB_OUTPUT:?}"; }
 
+# One run of path-significance.sh answers a range for every lane at once, and one
+# run of purity.py held-lanes a commit for every lane, while the lane loops below
+# ask each one lane at a time: L lanes over R promotions ran them L times for each
+# of R distinct answers, and cplieger/go's 26 lanes stopped fitting detect's five
+# minutes. Both answers describe immutable git objects, so both are memoized for
+# the job. On disk, because every caller reads them inside $(…), where a die must
+# end only the substitution and a parent-shell cache would never see a write.
+MEMO_SEP=$'\x1f'
+memo() { # <key> <command...> -> the command's stdout, computed once per key and job
+  local dir file tmp
+  dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-state-memo"
+  file="${dir}/$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
+  if [ ! -f "$file" ]; then
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
+    # Written aside and moved, so a reader never sees a partial answer.
+    if ! "${@:2}" >"$tmp" || ! mv -f "$tmp" "$file"; then
+      rm -f "$tmp"
+      return 1
+    fi
+  fi
+  cat "$file"
+}
+# A key carries every input its answer depends on, so two steps of one job share a
+# hit and never a wrong one; nothing keyed on a mutable ref is memoized at all,
+# a tag list above all, which a later job's own tagging moves. An environment input
+# MODE=paths grows belongs in this key: CHANNEL stays out only because that mode
+# blanks it and leaves RANGE_START empty, which puts its one read out of reach.
+sig_paths() { # <from> <to> -> path-significance.sh MODE=paths over <from>..<to>, once per job; fails when it does
+  local f t
+  f=$(git rev-parse --verify "$1") || return 1
+  t=$(git rev-parse --verify "$2") || return 1
+  memo "sig${MEMO_SEP}${f}${MEMO_SEP}${t}${MEMO_SEP}${REPO_TYPE:-}${MEMO_SEP}${SUBPACKAGES_JSON:-}${MEMO_SEP}${GO_LANES_JSON:-}${MEMO_SEP}${REQUEST_CHANNEL:-}" \
+    env MODE=paths FROM="$f" TO="$t" bash "$TOOLS/path-significance.sh"
+}
+
 # Each predicate below answers 0 or 1 and dies when git or jq cannot tell, so
 # an error never reads as "no". Inside $(…) a die ends only the substitution,
 # so a caller there checks the status.
@@ -149,7 +185,7 @@ nearest_dev_tag() { # <commit> <key> [proven] -> the highest dev tag of the lane
 # lane ships (path-significance.sh MODE=paths; TS subpackages share the root).
 affects() { # <R> <key>; dies when path-significance.sh fails or answers no lane list
   local res mods
-  res=$(MODE=paths FROM="$1^1" TO="$1" bash "$TOOLS/path-significance.sh") \
+  res=$(sig_paths "$1^1" "$1") \
     || die "path significance of ${1}^1..${1} failed"
   if [ "$2" = . ]; then
     if grep -qx 'root_changed=true' <<<"$res"; then
@@ -165,8 +201,11 @@ affects() { # <R> <key>; dies when path-significance.sh fails or answers no lane
 # manifests' first-party dependencies at a dev version (purity.py, the rule
 # promote.py applies): no stable run publishes it there. The root is never held;
 # promote.py refuses such a root.
-held_lanes_at() { # <commit> -> JSON object {lane: [violation, ...]} of the lanes held there; fails when purity.py does
-  GO_LANES_JSON="${GO_LANES_JSON:-[]}" python3 "$TOOLS/purity.py" held-lanes "$1"
+held_lanes_at() { # <commit> -> JSON object {lane: [violation, ...]} of the lanes held there, once per job; fails when purity.py does
+  local c
+  c=$(git rev-parse --verify "$1") || return 1
+  memo "held${MEMO_SEP}${c}${MEMO_SEP}${GO_LANES_JSON:-[]}" \
+    env GO_LANES_JSON="${GO_LANES_JSON:-[]}" python3 "$TOOLS/purity.py" held-lanes "$c"
 }
 is_held() { # <commit> <key> -> 0 when the commit holds the lane back, 1 when not; dies when it cannot tell
   local held got
@@ -294,7 +333,7 @@ cmd_publish() {
       recs=$(root_promotions "$state") || die "cannot list the root's promotions past its stable tag up to ${r}"
       while IFS= read -r c; do
         [ -n "$c" ] || continue
-        res=$(MODE=paths FROM="$c^1" TO="$c" bash "$TOOLS/path-significance.sh") \
+        res=$(sig_paths "$c^1" "$c") \
           || die "path significance of ${c}^1..${c} failed"
         if grep -qx 'root_changed=true' <<<"$res"; then
           rc=true
@@ -349,7 +388,7 @@ cmd_ahead() {
         return 0
       fi
     done <<<"$devs"
-    res=$(MODE=paths FROM="$c" TO=HEAD bash "$TOOLS/path-significance.sh") \
+    res=$(sig_paths "$c" HEAD) \
       || die "path significance of ${h}..HEAD failed"
     if [ "$1" = . ]; then
       grep -qx 'root_changed=true' <<<"$res" && return 0

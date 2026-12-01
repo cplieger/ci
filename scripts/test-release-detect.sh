@@ -813,9 +813,22 @@ fi
 exec "$(command -v git)" "\$@"
 SH
 chmod 755 "$GIT_FAIL/git"
+# A selector that matches fewer calls than N injects no failure at all, so the
+# command under test succeeds and the case records a pass for behaviour it never
+# exercised. Each wrapper checks its own count, so no case has to pin it.
+selected() { # <stub label> <counter file> <argv glob> <N>
+  local got
+  got=$(cat "$2" 2>/dev/null || echo 0)
+  [ "$got" -ge "$4" ] && return 0
+  echo "stub: ${1} ${3} matched ${got} call(s), needed ${4}: this case injected no failure" >&2
+  return 91
+}
 failing_git() { # <argv glob> <N> <command...>
+  local rc=0
   rm -f "$GIT_FAIL/n"
-  FAIL_GIT="$1" FAIL_GIT_N="$2" PATH="$GIT_FAIL:$PATH" "${@:3}"
+  FAIL_GIT="$1" FAIL_GIT_N="$2" PATH="$GIT_FAIL:$PATH" "${@:3}" || rc=$?
+  selected git "$GIT_FAIL/n" "$1" "$2" || return $?
+  return "$rc"
 }
 git_calls() { cat "$GIT_FAIL/n" 2>/dev/null || echo 0; }
 # The same for jq: call FAIL_JQ_N among those whose argv matches FAIL_JQ fails.
@@ -832,9 +845,13 @@ exec "$(command -v jq)" "\$@"
 SH
 chmod 755 "$JQ_FAIL/jq"
 failing_jq() { # <argv glob> <N> <command...>
+  local rc=0
   rm -f "$JQ_FAIL/n"
-  FAIL_JQ="$1" FAIL_JQ_N="$2" PATH="$JQ_FAIL:$PATH" "${@:3}"
+  FAIL_JQ="$1" FAIL_JQ_N="$2" PATH="$JQ_FAIL:$PATH" "${@:3}" || rc=$?
+  selected jq "$JQ_FAIL/n" "$1" "$2" || return $?
+  return "$rc"
 }
+jq_calls() { cat "$JQ_FAIL/n" 2>/dev/null || echo 0; }
 
 chk "P0 R1 has the reconciliation shape" "$(. "$ROOT/scripts/reconciliation.sh" && cd "$O" && is_reconciliation "$R1" && echo yes)" "yes"
 s=$(pending_at "$O" stable)
@@ -1002,7 +1019,11 @@ chk "P7 an image root with no promotion pending takes pending's main-built line,
   'Built from `main` for dependency and system-package updates|Built from `main` for dependency and system-package updates'
 chk "P8 a nested-only R is the lane's pending promotion" "$(lane yamlenv commit "$s")|$(lane yamlenv in_range "$s")" "$R2|true"
 chk "P8 with the lane's dev build in its kind line" "$(lane yamlenv kind_note "$s")" 'Promoted from `yamlenv/v1.0.1-dev.1`'
-got=$( (cd "$O" && failing_jq '*--arg ? yamlenv *' 4 env CHANNEL=stable GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 \
+# in_list's own read of the lane list, selected by its argv rather than by a
+# position among every jq call carrying the lane name: path-significance.sh
+# names the lane too, so counting those moves this target whenever the lane
+# loop stops running it once per lane. The two matches are R1's and R2's.
+got=$( (cd "$O" && failing_jq '*--arg v yamlenv --argjson a *' 2 env CHANNEL=stable GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 \
   && echo ran || echo refused)
 chk "P20 a lane list jq cannot read for the lane's promotion stops the run, not read as unaffected" "$got" "refused"
 chk_has "P20 naming what it could not read" "$(cat "$WORK/pending.log")" "cannot read go_modules_to_release of ${R2}^1..${R2} '[\"yamlenv\"]' as a JSON array"
@@ -1171,8 +1192,10 @@ commit_in "$K" "feat: root api" main.go=v2 >/dev/null
 chk "A7 a shipped root change past the stable builds" "$(ahead_at go true '[]' '["yamlenv"]')" 'true|[]|[]'
 commit_in "$K" "feat(yamlenv): anchors" yamlenv/y.go=v3 >/dev/null
 chk "A8 a shipped lane change past its stable builds" "$(ahead_at go true '[]' '["yamlenv"]')" 'true|[]|["yamlenv"]'
+# in_list's own read, as at P20: the lane name alone also matches the jq call
+# path-significance.sh makes per lane, so a count over those moves this target.
 chk "A17 a lane list jq cannot read stops the run, not dropping the lane's build" \
-  "$(failing_jq '*--arg ? yamlenv *' 3 ahead_at go true '[]' '["yamlenv"]')" "EXIT=1"
+  "$(failing_jq '*--arg v yamlenv --argjson a *' 1 ahead_at go true '[]' '["yamlenv"]')" "EXIT=1"
 chk_has "A17 naming what it could not read" "$(cat "$WORK/ahead.log")" "cannot read go_modules_to_release of yamlenv/v1.0.1..HEAD"
 git -C "$K" tag -d yamlenv/v1.0.0 yamlenv/v1.0.1 >/dev/null
 git -C "$K" tag -d v1.0.0 v1.0.1 >/dev/null
