@@ -309,7 +309,8 @@ class TwoBranch(unittest.TestCase):
         'scripts/promote.py': 'rc.is_two_branch(',
         'scripts/rebuild-stale.sh': 'release_channels.py" two-branch',
         'scripts/inventory-corpus.sh': 'release_channels.py" two-branch',
-        '.github/workflows/daily-security.yaml': 'release_channels.py two-branch',
+        '.github/workflows/daily-security.yaml': 'python3 scripts/dispatch_scans.py',
+        'scripts/dispatch_scans.py': 'release_channels.is_two_branch(',
     }
 
     @staticmethod

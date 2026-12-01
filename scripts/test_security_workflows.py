@@ -1,8 +1,7 @@
-"""security-scan.yaml and daily-security.yaml: a repository whose default branch is
-main runs HEAD's steps and calls (testdata/security-scan/head.json, generated from
-HEAD before the published mode existed), and a two-branch repository's main scans
-its published image. Since then the profile step moved into its own job, which
-picks trivy's runner, and cosign installs from its pinned digest."""
+"""security-scan.yaml: a repository whose default branch is main runs HEAD's steps and
+calls (testdata/security-scan/head.json, generated from HEAD before the published mode
+existed), and a two-branch repository's main scans its published image.
+daily-security.yaml: the workflow dispatches through scripts/dispatch_scans.py."""
 
 from __future__ import annotations
 
@@ -424,199 +423,32 @@ class SecurityScanPublishedMode(unittest.TestCase):
             self.assertIn('govulncheck', {s for f in doc['findings'] for s in f['sources']})
 
 
-GH_STUB = """#!/bin/sh
-echo "$*" >> "$STUB_LOG"
-case "$1 $2" in
-  "api --paginate") exec jq -r "$5" "$STUB_REPOS" ;;
-  "api repos/"*)
-    [ -z "${STUB_READ_FAILS:-}" ] || { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
-    exec jq -r --arg n "${2#repos/cplieger/}" '.[] | select(.name == $n) | .default_branch // ""' "$STUB_REPOS" ;;
-  "workflow view")
-    [ -z "${STUB_DRAIN:-}" ] || cat >/dev/null
-    case " $STUB_SECURITY " in *" ${5#cplieger/} "*) exit 0 ;; esac; exit 1 ;;
-  "workflow run") exit 0 ;;
-esac
-exit 9
-"""
-REPOS = [
-    {
-        'name': 'docker-age',
-        'default_branch': 'main',
-        'archived': False,
-        'fork': False,
-        'visibility': 'public',
-    },
-    {
-        'name': 'subflux',
-        'default_branch': 'dev',
-        'archived': False,
-        'fork': False,
-        'visibility': 'public',
-    },
-    {
-        'name': 'tool-catalog',
-        'default_branch': 'dev',
-        'archived': False,
-        'fork': False,
-        'visibility': 'public',
-    },
-    {
-        'name': 'quiet',
-        'default_branch': 'main',
-        'archived': False,
-        'fork': False,
-        'visibility': 'public',
-    },
-    {
-        'name': 'private-repo',
-        'default_branch': 'dev',
-        'archived': False,
-        'fork': False,
-        'visibility': 'private',
-    },
-    {
-        'name': 'loki',
-        'default_branch': 'dev',
-        'archived': False,
-        'fork': True,
-        'visibility': 'public',
-    },
-    {
-        'name': 'old',
-        'default_branch': 'dev',
-        'archived': True,
-        'fork': False,
-        'visibility': 'public',
-    },
-]
-
-
 class DailySecurity(unittest.TestCase):
+    """The fanout's own behaviour is scripts/test_dispatch_scans.py; here, that the
+    workflow runs it and makes no API call of its own."""
+
     def setUp(self):
         self.wf = workflow('daily-security.yaml')
-        self.head = HEAD['daily-security.yaml']
-        self.tmp = tempfile.TemporaryDirectory()
-        self.base = pathlib.Path(self.tmp.name)
-        (self.base / 'gh').write_text(GH_STUB)
-        (self.base / 'gh').chmod(0o755)
 
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def fanout(
-        self, body: str, repos: list[dict], security: str, drain: bool = False
-    ) -> tuple[list, list[str]]:
-        (self.base / 'repos.json').write_text(json.dumps(repos))
-        log, out = self.base / 'calls', self.base / 'out'
-        for f in (log, out):
-            f.write_text('')
-        env = {
-            'PATH': f'{self.base}:{os.environ["PATH"]}',
-            'STUB_LOG': str(log),
-            'STUB_REPOS': str(self.base / 'repos.json'),
-            'STUB_SECURITY': security,
-            'STUB_DRAIN': '1' if drain else '',
-            'GITHUB_OUTPUT': str(out),
-        }
-        proc = bash(body, env, ROOT)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        matrix = json.loads(workflow_replay.read_kv_file(out)['matrix'])
-        return matrix, log.read_text().splitlines()
-
-    def new_fanout(self) -> str:
-        steps = self.wf['jobs']['fanout']['steps']
+    def test_one_job_dispatches_through_the_script_with_the_schedule_s_token(self):
+        self.assertEqual(sorted(self.wf['jobs']), ['dispatch', 'notify'])
+        steps = self.wf['jobs']['dispatch']['steps']
         self.assertEqual(steps[0]['with'], {'persist-credentials': False})
-        return next(s['run'] for s in steps if 'run' in s)
+        (step,) = [s for s in steps if 'run' in s]
+        self.assertIn('python3 scripts/dispatch_scans.py --only "$ONLY"', step['run'])
+        self.assertEqual(step['env']['GH_TOKEN'], '${{ secrets.CI_SCHEDULE }}')
+        self.assertEqual(step['env']['ONLY'], '${{ inputs.only }}')
 
-    def test_main_default_rows_and_calls_are_head_s_and_dev_default_repos_add_main(self):
-        security = 'docker-age subflux tool-catalog private-repo loki old'
-        new, new_calls = self.fanout(self.new_fanout(), REPOS, security)
-        old, old_calls = self.fanout(self.head['fanout-run'], REPOS, security)
-        self.assertEqual(
-            old, [{'repo': 'docker-age'}, {'repo': 'subflux'}, {'repo': 'tool-catalog'}]
-        )
-        self.assertEqual([r for r in new if 'ref' not in r], old)
-        self.assertEqual([r for r in new if 'ref' in r], [{'repo': 'subflux', 'ref': 'main'}])
-        self.assertEqual(new.index({'repo': 'subflux', 'ref': 'main'}), 2)
+    def test_no_step_dispatches_a_workflow_itself(self):
+        # A bare `gh workflow run` has no retry, and a job per row makes the dispatch
+        # a runner and a checkout: both cost a repository its scan (ci #1259).
+        for name, job in self.wf['jobs'].items():
+            self.assertNotIn('strategy', job, name)
+            for step in job.get('steps') or []:
+                self.assertNotIn('gh workflow run', step.get('run') or '', step.get('name'))
 
-        def views(calls):
-            return [c for c in calls if c.startswith('workflow ')]
-
-        self.assertEqual(views(new_calls), views(old_calls))
-        self.assertEqual(len(views(old_calls)), 4)
-
-    def test_a_gh_that_reads_stdin_does_not_swallow_the_rest_of_the_list(self):
-        security = 'docker-age subflux tool-catalog private-repo loki old'
-        drained, _ = self.fanout(self.new_fanout(), REPOS, security, drain=True)
-        plain, _ = self.fanout(self.new_fanout(), REPOS, security)
-        self.assertEqual(drained, plain)
-        self.assertEqual(len(plain), 4)
-
-    def test_no_repo_with_security_yml_is_an_empty_matrix(self):
-        new, _ = self.fanout(self.new_fanout(), REPOS, '')
-        self.assertEqual(new, [])
-        # HEAD emitted one row with an empty name here and dispatched to `cplieger/`.
-        old, _ = self.fanout(self.head['fanout-run'], REPOS, '')
-        self.assertEqual(old, [{'repo': ''}])
-
-    def dispatch(self, step: dict, row: dict, rc: int = 0, **extra: str) -> str:
-        sc = scope(matrix=row)
-        env = {k: sc.render(v) for k, v in (step.get('env') or {}).items()}
-        log = self.base / 'calls'
-        log.write_text('')
-        (self.base / 'repos.json').write_text(json.dumps(REPOS))
-        # The job's ci checkout, as the step finds it.
-        workspace = self.base / 'workspace'
-        if not workspace.exists():
-            workspace.mkdir()
-            (workspace / '_ci').symlink_to(ROOT)
-        env.update(
-            GITHUB_WORKSPACE=str(workspace),
-            PATH=f'{self.base}:{os.environ["PATH"]}',
-            STUB_LOG=str(log),
-            STUB_REPOS=str(self.base / 'repos.json'),
-            **extra,
-        )
-        proc = bash(sc.render(step['run']), env, ROOT)
-        self.assertEqual(proc.returncode, rc, proc.stderr)
-        return log.read_text()
-
-    def dispatch_steps(self) -> list[dict]:
-        return [s for s in self.wf['jobs']['dispatch']['steps'] if 'run' in s]
-
-    def test_each_row_runs_exactly_one_dispatch_and_a_default_row_runs_head_s_call(self):
-        steps = self.dispatch_steps()
-        (old,) = self.head['dispatch-steps']
-        self.assertEqual(steps[0]['name'], old['name'])
-        for row, want in (
-            ({'repo': 'docker-age'}, [steps[0]['name']]),
-            ({'repo': 'subflux', 'ref': 'main'}, [steps[1]['name']]),
-        ):
-            with self.subTest(row=row):
-                sc = scope(matrix=row)
-                self.assertEqual([s['name'] for s in steps if sc.condition(s.get('if'))], want)
-        row = {'repo': 'docker-age'}
-        head = self.dispatch(old, row)
-        self.assertEqual(head, 'workflow run security.yml -R cplieger/docker-age\n')
-        # HEAD's dispatch, with the default branch read over REST and passed as --ref.
-        self.assertEqual(
-            self.dispatch(steps[0], row).splitlines(),
-            ['api repos/cplieger/docker-age --jq .default_branch', f'{head.strip()} --ref main'],
-        )
-
-    def test_a_default_branch_that_cannot_be_read_dispatches_nothing(self):
-        step = self.dispatch_steps()[0]
-        calls = self.dispatch(step, {'repo': 'docker-age'}, rc=1, STUB_READ_FAILS='1')
-        self.assertNotIn('workflow run', calls)
-        calls = self.dispatch(step, {'repo': 'not-listed'}, rc=1)
-        self.assertNotIn('workflow run', calls)
-
-    def test_the_main_dispatch_passes_the_ref(self):
-        step = self.dispatch_steps()[1]
-        self.assertEqual(
-            self.dispatch(step, {'repo': 'subflux', 'ref': 'main'}),
-            'workflow run security.yml -R cplieger/subflux --ref main\n',
-        )
+    def test_a_scoped_run_cannot_close_the_tracker(self):
+        self.assertEqual(self.wf['jobs']['notify']['with']['scope'], '${{ inputs.only }}')
 
 
 if __name__ == '__main__':
