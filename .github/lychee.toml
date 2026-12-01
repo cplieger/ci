@@ -54,13 +54,13 @@ exclude = [
   # including the registry API, is still checked.
   '^https://www\.npmjs\.com/package/',
 
-  # Connection failures and timeouts under the fanout, not rot: the URL returns
-  # 200 on a manual retry. It failed in only 5 of the 52 reporting repos while
-  # the same badge-viewer URL sits in nearly every repo's README, so a real
-  # outage would have failed all of them. The target is keyed by our own repo
-  # name and cannot rot on its own while the badge beside it still renders.
-  # Deliberately narrower than `--accept-timeouts`, which would forgive a
-  # timeout from every host and hide a genuinely dead one.
+  # 200 with an error badge for any bad target (checked 2026-12-01: a license
+  # badge and an endpoint badge on a nonexistent cplieger repo both answer 200,
+  # "repo not found" and "resource not found"), so a check can never see a
+  # broken shields badge. The only failures it reports are timeouts under the
+  # fanout, which answer 200 on a manual retry: the 26 Nov run opened
+  # broken-links issues in 7 repos for nothing else.
+  '^https://img\.shields\.io/',
 
   # 403 to any datacenter IP (checked 2026-10-09 with a browser user agent),
   # Cloudflare bot protection rather than rot: the AniDB home page loads in a
