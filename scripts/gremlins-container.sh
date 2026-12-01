@@ -96,6 +96,8 @@ docker run --rm \
   -v "${PWD}/scripts/gremlins-pkgtimeout.patch":/gremlins-pkgtimeout.patch:ro \
   "${node_mount[@]}" \
   -w "/work/${m}" \
+  -e TREE_ROOT=/work \
+  -e MODULE_REL="${m}" \
   -e GREMLINS_VERSION="${GREMLINS_VERSION}" \
   -e GREMLINS_PATCHES="/gremlins-pkgname.patch /gremlins-pkgtimeout.patch" \
   -e WORKERS_MAX="${workers}" \

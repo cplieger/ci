@@ -4307,7 +4307,7 @@ def stub_tools(d: Path, tools: dict[str, str]) -> str:
 
 
 def test_runner_shard_takes_the_plans_workers(tmp: Path) -> None:
-    src = shell_function('choose_workers')
+    src = shell_function('copy_tree') + shell_function('choose_workers')
     check('runner workers: choose_workers extracted from gremlins-run.sh', ok=bool(src))
     if not src:
         return
@@ -4330,6 +4330,8 @@ def test_runner_shard_takes_the_plans_workers(tmp: Path) -> None:
         'GOMEM_MAX_MB': '3000',
         'GOMEM_SOLO_MB': '12000',
         'PROBE_TIMEOUT': '60',
+        'TREE_ROOT': '.',
+        'MODULE_REL': '.',
     }
 
     def run(extra: dict[str, str]) -> subprocess.CompletedProcess:
@@ -4380,8 +4382,80 @@ def test_runner_shard_takes_the_plans_workers(tmp: Path) -> None:
     )
 
 
+def test_runner_probes_a_module_that_only_builds_in_place(tmp: Path) -> None:
+    """A module whose `replace` leaves its own directory (a generator built against its
+    live parent) is probed and timed in a copy of TREE_ROOT, at MODULE_REL inside it, so
+    the replace resolves there as it does in place."""
+    src = shell_function('copy_tree') + shell_function('choose_workers')
+    check('runner in-place module: choose_workers extracted', ok=bool(src))
+    if not src:
+        return
+    rel = 'chart/internal/gen'
+    root = tmp / 'tree'
+    (root / rel).mkdir(parents=True)
+    (root / 'go.mod').write_text('module example.com/chart\n')
+    (root / 'chart').mkdir(exist_ok=True)
+    (root / 'chart' / 'go.mod').write_text('module example.com/chart\n')
+    (root / rel / 'go.mod').write_text(
+        'module example.com/chart/internal/gen\n\nreplace example.com/chart => ../..\n'
+    )
+    seen = tmp / 'cwd.log'
+    # The stub answers every call, so the probe reaches its concurrent phase; what the
+    # case reads is where each call ran and what the copy holds beside the module.
+    path = stub_tools(
+        tmp / 'bin',
+        {
+            # `../..` is what the module's replace names, so the stub records whether
+            # the run can see it from where it runs.
+            'go': f'printf "%s %s\\n" "$(pwd)" "$([ -f ../../go.mod ] && echo parent || echo none)" >>"{seen}"\nexit 0',
+            'gremlins': f'printf "%s %s\\n" "$(pwd)" "$([ -f ../../go.mod ] && echo parent || echo none)" >>"{seen}"\nexit 1',
+        },
+    )
+    proc = subprocess.run(
+        [
+            'bash',
+            '--norc',
+            '--noprofile',
+            '-c',
+            (
+                f'set -euo pipefail\n{GHA_LOG}{src}\nchoose_workers\n'
+                'printf "workers=%s\\n" "${workers}"'
+            ),
+        ],
+        cwd=root / rel,
+        env={
+            'PATH': path,
+            'HOME': str(tmp),
+            'WORKERS_MAX': '4',
+            'GOMEM_MAX_MB': '3000',
+            'GOMEM_SOLO_MB': '12000',
+            'PROBE_TIMEOUT': '60',
+            'TREE_ROOT': str(root),
+            'MODULE_REL': rel,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    ran = seen.read_text().splitlines() if seen.exists() else []
+    copies = {line.split(' ')[0] for line in ran if line.startswith('/tmp/probe-tree-')}
+    check(
+        'runner in-place module: the probe runs at the module path inside each copy',
+        ok=proc.returncode == 0
+        and copies == {f'/tmp/probe-tree-a/{rel}', f'/tmp/probe-tree-b/{rel}'},
+        detail=f'rc={proc.returncode} ran={ran} err={proc.stderr[-200:]}',
+    )
+    # What makes the run resolve: the parent the replace names is there to be read.
+    check(
+        'runner in-place module: the replace target resolves inside the copy',
+        ok=bool(copies)
+        and all(line.endswith(' parent') for line in ran if line.startswith('/tmp/probe-tree-')),
+        detail=f'ran={ran}',
+    )
+
+
 def test_runner_plan_probe_ends_by_the_deadline(tmp: Path) -> None:
-    srcs = [shell_function(fn) for fn in ('plan_time_left', 'choose_workers')]
+    srcs = [shell_function(fn) for fn in ('copy_tree', 'plan_time_left', 'choose_workers')]
     text = RUNNER.read_text()
     check(
         'runner plan deadline: plan_time_left runs right before choose_workers',
@@ -4400,6 +4474,8 @@ def test_runner_plan_probe_ends_by_the_deadline(tmp: Path) -> None:
         'GOMEM_MAX_MB': '3000',
         'GOMEM_SOLO_MB': '12000',
         'PROBE_TIMEOUT': '600',
+        'TREE_ROOT': '.',
+        'MODULE_REL': '.',
     }
 
     def run(extra: dict[str, str]) -> subprocess.CompletedProcess:
@@ -6182,6 +6258,7 @@ def main() -> int:
         test_aggregate_merges_shards_per_attempt,
         test_runner_takes_the_mode_the_plan_set,
         test_runner_shard_takes_the_plans_workers,
+        test_runner_probes_a_module_that_only_builds_in_place,
         test_runner_plan_probe_ends_by_the_deadline,
         test_container_passes_the_plans_workers,
         test_runner_times_each_package_mutant,
