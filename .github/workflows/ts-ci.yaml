@@ -75,7 +75,7 @@ jobs:
       # runner other than GitHub's hosted image may carry no Node, so install
       # the one validate tests on.
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # No cache, and automatic caching off: this job installs no packages,
           # and setup-node would otherwise cache npm whenever package.json
@@ -326,7 +326,7 @@ jobs:
         run: mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Keep in step with release.yaml's Setup Node.js (same major), so CI
           # tests on the Node that publishes.
@@ -843,7 +843,7 @@ jobs:
         run: mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ needs.package.outputs.node }}
           cache: npm

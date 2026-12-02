@@ -161,7 +161,7 @@ jobs:
       # drive node or npm; each module locks its own npm tools.
       - name: Setup Node.js for tagged tests
         if: ${{ hashFiles(format('{0}/.go-test-tags', inputs.working-directory)) != '' }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # The tests install their own packages, so setup-node caches nothing.
           package-manager-cache: false
