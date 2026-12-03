@@ -34,7 +34,7 @@ REGRESSION_THRESHOLD_PCT = 5.0  # mean drops > 5% below rolling-mean → flag
 HISTORY_SENTINEL = 'gremlins-data'
 CENTRAL_CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'gremlins.yaml'
 
-# Every gremlins v0.6.0 mutator type and whether it runs when the config leaves
+# Every gremlins v0.7.0 mutator type and whether it runs when the config leaves
 # it out (internal/configuration/mutantenabled.go).
 GREMLINS_MUTATORS = {
     'arithmetic-base': True,

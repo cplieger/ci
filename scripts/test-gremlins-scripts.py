@@ -1085,7 +1085,7 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
-# The keys gremlins v0.6.0 reads (internal/configuration/configuration.go and
+# The keys gremlins v0.7.0 reads (internal/configuration/configuration.go and
 # MutantTypeEnabledKey). Its published JSON Schema cannot gate this: it sets no
 # additionalProperties, and it omits exclude-files, workers and invert-logical.
 GREMLINS_LAYOUT = {
@@ -1099,9 +1099,13 @@ GREMLINS_LAYOUT = {
         'workers': None,
         'test-cpu': None,
         'timeout-coefficient': None,
+        'timeout-min': None,
         'integration': None,
         'exclude-files': None,
         'diff': None,
+        'coverage-profile': None,
+        'coverage-elapsed': None,
+        'output-diff-statuses': None,
         'threshold': {'efficacy': None, 'mutant-coverage': None},
     },
     'mutants': {name: {'enabled': None} for name in gremlins_aggregate.GREMLINS_MUTATORS},
@@ -1126,7 +1130,7 @@ def test_central_config_keys_are_read(tmp: Path) -> None:
     pinned = re.search(r'^\s*GREMLINS_VERSION: (\S+)$', REPO_WORKFLOW.read_text(), re.MULTILINE)
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=bool(pinned) and pinned.group(1) == 'v0.6.0',
+        ok=bool(pinned) and pinned.group(1) == 'v0.7.0',
         detail=f'workflow pins {pinned and pinned.group(1)}: re-check GREMLINS_LAYOUT and '
         'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
     )
@@ -1891,7 +1895,6 @@ def test_runner_mode_selection(tmp: Path) -> None:
         **dict.fromkeys(
             (
                 'GREMLINS_VERSION',
-                'GREMLINS_PATCHES',
                 'WORKERS_MAX',
                 'GOMEM_MAX_MB',
                 'GOMEM_SOLO_MB',
@@ -1966,42 +1969,52 @@ def test_runner_mode_selection(tmp: Path) -> None:
     )
 
 
-def test_workflow_applies_every_patch(tmp: Path) -> None:
-    """A patch in scripts/ that gremlins-container.sh does not mount and list is never applied."""
-    step = CONTAINER.read_text() if CONTAINER.exists() else ''
-    check('patches: scripts/gremlins-container.sh exists', ok=bool(step))
-    on_disk = sorted(p.name for p in HERE.glob('gremlins-*.patch'))
-    mounts = dict(re.findall(r'-v "\$\{PWD\}/scripts/(gremlins-[^"]+\.patch)":(/[^:"]+):ro', step))
-    listed = re.search(r'-e GREMLINS_PATCHES="([^"]*)"', step)
-    paths = listed.group(1).split() if listed else []
+def test_runner_floors_a_per_package_mutant_timeout(tmp: Path) -> None:
+    """Only per-package mode passes gremlins' --timeout-min floor.
+
+    gremlins times a per-package mutant from the coverage pass alone, which excludes
+    the mutant's own compile and link, so a module with a fast suite needs the floor
+    (https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L105).
+    """
+    text = RUNNER.read_text()
+    block = re.search(r'^mode_flags=.*?^fi$', text, re.MULTILINE | re.DOTALL)
+    floor = re.search(r'^MUTANT_TIMEOUT_MIN=(\S+)$', text, re.MULTILINE)
     check(
-        'patches: every scripts/gremlins-*.patch is mounted',
-        ok=bool(on_disk) and sorted(mounts) == on_disk,
-        detail=f'{sorted(mounts)} != {on_disk}',
+        'timeout floor: the mode-flag block and MUTANT_TIMEOUT_MIN extracted from gremlins-run.sh',
+        ok=bool(block) and bool(floor),
+        detail=f'block={bool(block)} floor={floor and floor.group(1)}',
+    )
+    if not (block and floor):
+        return
+    check(
+        'timeout floor: the floor carries a unit, which gremlins requires of a duration',
+        ok=re.fullmatch(r'\d+(ns|us|ms|s|m|h)', floor.group(1)) is not None,
+        detail=floor.group(1),
+    )
+    flags = {}
+    for mode in ('per-package', 'integration'):
+        proc = subprocess.run(
+            [
+                'bash',
+                '--norc',
+                '--noprofile',
+                '-c',
+                f'set -euo pipefail\nmode={mode}\n{floor.group(0)}\n{block.group(0)}\nprintf "%s\\n" "${{mode_flags[@]}}"',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        flags[mode] = (proc.stdout.split(), proc.returncode, proc.stderr[-200:])
+    check(
+        'timeout floor: per-package passes the floor',
+        ok=flags['per-package'][0] == ['--timeout-min', floor.group(1)],
+        detail=str(flags['per-package']),
     )
     check(
-        'patches: GREMLINS_PATCHES lists every mounted patch once',
-        ok=sorted(paths) == sorted(mounts.values()) and len(set(paths)) == len(paths),
-        detail=f'{paths} vs {sorted(mounts.values())}',
-    )
-    runner = RUNNER.read_text()
-    check(
-        'patches: gremlins-run.sh says when to delete each patch',
-        ok=all(name in runner for name in on_disk),
-        detail=str([n for n in on_disk if n not in runner]),
-    )
-    # gremlins' own tests cover the parse and the executor, not cmd/unleash.go;
-    # without this line the patch builds, passes and changes no timeout.
-    pkgtimeout = (HERE / 'gremlins-pkgtimeout.patch').read_text()
-    check(
-        'patches: gremlins-pkgtimeout.patch wires the per-package times into the executor',
-        ok=bool(
-            re.search(
-                r'^\+.*engine\.WithPackageElapsed\(cProfile\.PackageElapsed\)',
-                pkgtimeout,
-                re.MULTILINE,
-            )
-        ),
+        'timeout floor: integration passes none, its mutants being timed from the whole suite',
+        ok=flags['integration'][0] == ['--integration', '--coverpkg', './...'],
+        detail=str(flags['integration']),
     )
 
 
@@ -4218,7 +4231,6 @@ def test_runner_takes_the_mode_the_plan_set(tmp: Path) -> None:
         **dict.fromkeys(
             (
                 'GREMLINS_VERSION',
-                'GREMLINS_PATCHES',
                 'WORKERS_MAX',
                 'GOMEM_MAX_MB',
                 'GOMEM_SOLO_MB',
@@ -6232,7 +6244,7 @@ def main() -> int:
         test_timeout_coefficient_scales_with_workers,
         test_integration_decision,
         test_runner_mode_selection,
-        test_workflow_applies_every_patch,
+        test_runner_floors_a_per_package_mutant_timeout,
         test_merge_records_the_mode,
         test_aggregate_marks_a_mode_switch,
         test_aggregate_starts_a_baseline_when_the_mutators_change,

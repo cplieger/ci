@@ -92,14 +92,11 @@ docker run --rm \
   -v "${PWD}/target":/work \
   -v "${PWD}/scripts/gremlins-run.sh":/gremlins-run.sh:ro \
   -v "${PWD}/scripts/gha-log.sh":/gha-log.sh:ro \
-  -v "${PWD}/scripts/gremlins-pkgname.patch":/gremlins-pkgname.patch:ro \
-  -v "${PWD}/scripts/gremlins-pkgtimeout.patch":/gremlins-pkgtimeout.patch:ro \
   "${node_mount[@]}" \
   -w "/work/${m}" \
   -e TREE_ROOT=/work \
   -e MODULE_REL="${m}" \
   -e GREMLINS_VERSION="${GREMLINS_VERSION}" \
-  -e GREMLINS_PATCHES="/gremlins-pkgname.patch /gremlins-pkgtimeout.patch" \
   -e WORKERS_MAX="${workers}" \
   -e GOMEM_MAX_MB="${gomem_mb}" \
   -e GOMEM_SOLO_MB="${gomem_solo_mb}" \
