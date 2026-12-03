@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One module's gremlins run inside the memory-capped container that
 # .github/workflows/mutation-gremlins-repo.yaml starts, from the module root. Env:
-# GREMLINS_VERSION, GREMLINS_PATCHES (applied in order), WORKERS_MAX, GOMEM_MAX_MB /
+# GREMLINS_VERSION, WORKERS_MAX, GOMEM_MAX_MB /
 # GOMEM_SOLO_MB (GOMEMLIMIT at WORKERS_MAX / one worker), PROBE_TIMEOUT (seconds per
 # probe phase), optional JOB_TIMEOUT_MINUTES (the run job's cap; unset keeps per-package),
 # a shard's GREMLINS_MODE and GREMLINS_WORKERS (set together, replacing the probe and the
@@ -23,7 +23,7 @@ set -euo pipefail
 # dies with --rm.
 git config --global --add safe.directory '*'
 
-: "${GREMLINS_VERSION:?}" "${GREMLINS_PATCHES:?}" "${WORKERS_MAX:?}"
+: "${GREMLINS_VERSION:?}" "${WORKERS_MAX:?}"
 TREE_ROOT="${TREE_ROOT:-.}"
 MODULE_REL="${MODULE_REL:-.}"
 
@@ -40,17 +40,23 @@ copy_tree() {
 : "${GOMEM_MAX_MB:?}" "${GOMEM_SOLO_MB:?}" "${PROBE_TIMEOUT:?}" "${PLAN_DIR:-${OUT:?}}"
 : "${PLAN_DIR:+${PLAN_DEADLINE:?}}" "${GREMLINS_WORKERS:+${GREMLINS_MODE:?}}" "${GREMLINS_MODE:+${GREMLINS_WORKERS:?}}"
 
-# gremlins budgets each mutant at its coverage-pass test time x this coefficient:
-# its own package's in per-package mode (with a floor), the whole pass's under
-# --integration or when the package has no recorded time
-# (gremlins-pkgtimeout.patch owns both; default 3:
-# https://github.com/go-gremlins/gremlins/blob/v0.6.0/internal/engine/executor.go#L101).
-# A mutant gets about 1/workers of the CPUs its package's tests had in the
-# coverage pass, so a CPU-bound survivor would time out at the stock 3 and drop
-# out of efficacy.
+# gremlins budgets each mutant at the coverage pass's test time x this
+# coefficient, with --timeout-min as the floor (default 3:
+# https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L103).
+# A mutant gets about 1/workers of the CPUs the coverage pass had, so a
+# CPU-bound survivor would time out at the stock 3 and drop out of efficacy.
 timeout_coefficient() {
   printf '%s\n' "$((3 * $1))"
 }
+
+# Floor under one mutant's timeout (gremlins --timeout-min), per-package mode
+# only: the coverage pass times tests alone, while a mutant also compiles and
+# links, so a module with a one-second suite would report a false KILL.
+# Integration mode times each mutant from the whole suite, which covers that,
+# and keeps gremlins' default of no floor, which raises a timeout only when the
+# product is under it
+# (https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L105).
+MUTANT_TIMEOUT_MIN=60s
 
 # integration_wanted SUITE_SECS MUTANTS WORKERS CAP_MINUTES prints the estimate
 # (suite x mutants / workers) against a quarter of the cap and succeeds when it
@@ -149,23 +155,7 @@ clone_gremlins() {
     https://github.com/go-gremlins/gremlins "${gremlins_src}"
 }
 
-# Each patch fixes a v0.6.0 bug. Delete a patch once a pinned gremlins release
-# contains its fix, and this build once no patch is left:
-# - gremlins-pkgname.patch: a `package main` mutant is tested against the module
-#   root's tests (https://github.com/go-gremlins/gremlins/issues/268, fix
-#   https://github.com/go-gremlins/gremlins/pull/306).
-# - gremlins-pkgtimeout.patch: every mutant's timeout is the whole module's
-#   coverage time, so a hang in a fast package costs the slowest suite's time
-#   (https://github.com/go-gremlins/gremlins/issues/261).
 retry clone_gremlins
-read -r -a patches <<<"${GREMLINS_PATCHES}"
-for patch in "${patches[@]}"; do
-  if ! git -C "${gremlins_src}" apply --check "${patch}"; then
-    gha_annotate error 'scripts/%s no longer applies to gremlins %s. If that release fixes the upstream issue listed for this patch in scripts/gremlins-run.sh, delete the patch (and this build step if it was the last one). Otherwise rebase the patch onto the release.' "${patch##*/}" "${GREMLINS_VERSION}"
-    exit 1
-  fi
-  git -C "${gremlins_src}" apply "${patch}"
-done
 (
   cd "${gremlins_src}"
   retry timeout 300 go mod download
@@ -361,8 +351,9 @@ if [ -n "${PLAN_DIR:-}" ]; then
   exit 0
 fi
 
-mode_flags=()
+mode_flags=(--timeout-min "${MUTANT_TIMEOUT_MIN}")
 if [ "${mode}" = integration ]; then
+  # MUTANT_TIMEOUT_MIN owns why an integration run passes no floor.
   mode_flags=(--integration --coverpkg ./...)
 fi
 
