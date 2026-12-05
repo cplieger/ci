@@ -406,6 +406,88 @@ fc() { # <repo> <path> <message>
 # checkout carries, which a dev run needs.
 publish_main() { git -C "$1" update-ref refs/remotes/origin/main refs/heads/main; }
 
+compute_refused() { # <repo> <channel> <lane> <go-lanes> -> the refusal log; fails when it computes
+  local repo="$1" outfile rc=0
+  outfile="$(mktemp "$WORK/compute-out.XXXXXX")"
+  (
+    cd "$repo" && GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$CLIFF" GITHUB_OUTPUT="$outfile" \
+      CHANNEL="$2" PENDING_VERSION="" PENDING_IN_RANGE=false PENDING_COMMIT="" \
+      LANE="${3:-}" GO_LANES_JSON="${4:-[]}" bash "$ACTION" >"$WORK/compute.log" 2>&1
+  ) || rc=$?
+  [ "$rc" -ne 0 ] || fail "compute.sh numbered a version in $repo where it must refuse: $(cat "$WORK/compute.log")"
+  cat "$WORK/compute.log"
+}
+
+# ── State ZM: the major the module path declares decides the version's major ─
+# A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so
+# a version numbered outside it is a tag `go get` refuses on sight. Reproduced from cplieger/go's
+# own failing run: httpserver declares /v2 with httpserver/v1.5.0 as its only stable tag, and a
+# major-level range numbered httpserver/v1.5.1.
+ZM=$(mkfixture chan-zm)
+mkdir -p "$ZM/httpserver"
+printf 'module github.com/cplieger/go/httpserver/v2\n\ngo 1.25\n' >"$ZM/httpserver/go.mod"
+mkdir -p "$ZM/envx"
+printf 'module github.com/cplieger/go/envx/v2\n\ngo 1.25\n' >"$ZM/envx/go.mod"
+fc "$ZM" httpserver/a.go "feat: initial"
+git -C "$ZM" tag httpserver/v1.5.0
+git -C "$ZM" tag envx/v1.2.0
+fc "$ZM" httpserver/b.go "feat!: drop the old constructor"
+fc "$ZM" envx/b.go "feat!: rename the loader"
+publish_main "$ZM"
+compute "$ZM" stable httpserver '["httpserver","envx"]'
+assert_eq "$OUT_LEVEL" "major" "ZM1: the range's change level is major"
+assert_eq "$OUT_BASE" "httpserver/v2.0.0" \
+  "ZM2: the first stable inside the declared /v2 is v2.0.0, not a patch of the v1 tag"
+assert_eq "$OUT_RELEASE" "true" "ZM3: and it is a release, since it is not the latest tag"
+compute "$ZM" stable envx '["httpserver","envx"]'
+assert_eq "$OUT_BASE" "envx/v2.0.0" "ZM4: the second lane of the same run is numbered the same way"
+compute "$ZM" dev httpserver '["httpserver","envx"]'
+assert_eq "$OUT_DEV" "httpserver/v2.0.0-dev.1" "ZM5: the dev build is numbered inside the declared major too"
+
+# ── State ZN: a change level that would leave the declared major is refused ──
+ZN=$(mkfixture chan-zn)
+mkdir -p "$ZN/httpserver"
+printf 'module github.com/cplieger/go/httpserver\n\ngo 1.25\n' >"$ZN/httpserver/go.mod"
+fc "$ZN" httpserver/a.go "feat: initial"
+git -C "$ZN" tag httpserver/v1.5.0
+fc "$ZN" httpserver/b.go "feat!: drop the old constructor"
+publish_main "$ZN"
+ZNLOG=$(compute_refused "$ZN" stable httpserver '["httpserver"]')
+assert_eq "$(grep -c 'while the module path declares no major suffix' <<<"$ZNLOG")" "1" \
+  "ZN1: a major-level range on a path with no suffix is refused rather than numbered"
+assert_eq "$(grep -c 'asks for httpserver/v2.0.0' <<<"$ZNLOG")" "1" "ZN2: naming the version it asks for"
+assert_eq "$(grep -c 'Add the /v2 suffix to the module path' <<<"$ZNLOG")" "1" \
+  "ZN3: and the one change that lets it publish"
+
+# ── State ZO: inside the declared major, the change level still decides ──────
+ZO=$(mkfixture chan-zo)
+mkdir -p "$ZO/httpserver"
+printf 'module github.com/cplieger/go/httpserver/v2\n\ngo 1.25\n' >"$ZO/httpserver/go.mod"
+fc "$ZO" httpserver/a.go "feat: initial"
+git -C "$ZO" tag httpserver/v2.1.0
+fc "$ZO" httpserver/b.go "feat: another capability"
+publish_main "$ZO"
+compute "$ZO" stable httpserver '["httpserver"]'
+assert_eq "$OUT_BASE" "httpserver/v2.1.1" \
+  "ZO1: inside the declared major the channel's own arithmetic stands, a patch above the stable tag"
+fc "$ZO" httpserver/c.go "feat!: drop another constructor"
+publish_main "$ZO"
+ZOLOG=$(compute_refused "$ZO" stable httpserver '["httpserver"]')
+assert_eq "$(grep -c 'while the module path declares /v2' <<<"$ZOLOG")" "1" \
+  "ZO2: a major change inside /v2 is refused rather than numbered v3"
+assert_eq "$(grep -c 'raise the module path to /v3 first' <<<"$ZOLOG")" "1" \
+  "ZO3: naming the module-path change that would let it publish"
+
+# ── State ZP: a root with no go.mod is numbered as before ───────────────────
+ZP=$(mkfixture chan-zp)
+fc "$ZP" src/a.ts "feat: initial"
+git -C "$ZP" tag v1.5.0
+fc "$ZP" src/b.ts "feat: another capability"
+publish_main "$ZP"
+REPO_TYPE=ts compute "$ZP" stable
+assert_eq "$OUT_BASE" "v1.5.1" \
+  "ZP1: a lane that declares no module keeps the channel's own arithmetic untouched"
+
 # ── State M: a -dev.N tag is invisible to the stable base ───────────────────
 M=$(mkfixture chan-m)
 fc "$M" src/main.go "feat: initial"
@@ -862,7 +944,10 @@ EB=$(tb_fixture emb-bump)
 git -C "$EB" checkout -q dev
 mkdir -p "$EB/cli" "$EB/lane"
 printf 'package cli\n\nimport _ "embed"\n\n//go:embed manual.md\nvar Manual string\n' >"$EB/cli/manual.go"
-printf 'module example.com/eb/lane\n\ngo 1.26\n' >"$EB/lane/go.mod"
+# The lane declares /v2 with only lane/v1.0.0 tagged, the state a module in the middle of its
+# major change is in: a breaking range then publishes inside v2, which is the major its import
+# path already names.
+printf 'module example.com/eb/lane/v2\n\ngo 1.26\n' >"$EB/lane/go.mod"
 printf 'package lane\n\nimport _ "embed"\n\n//go:embed README.md\nvar R string\n' >"$EB/lane/lane.go"
 git -C "$EB" add -A
 fc "$EB" cli/manual.md "fix: add the embedded manual"
@@ -935,7 +1020,9 @@ refused "S17f: a tree go-modules.sh cannot read fails the lane's numbering" \
 CO=$(mkfixture carve-out)
 mkdir -p "$CO/chartdata/internal/gen"
 printf 'module example.com/co\n\ngo 1.26\n' >"$CO/go.mod"
-printf 'module example.com/co/chartdata\n\ngo 1.26\n' >"$CO/chartdata/go.mod"
+# The lane declares /v2 ahead of its first v2 tag, as a module carving out a nested one does: the
+# breaking range then publishes inside the major its import path already names.
+printf 'module example.com/co/chartdata/v2\n\ngo 1.26\n' >"$CO/chartdata/go.mod"
 printf 'package gen\n' >"$CO/chartdata/internal/gen/gen.go"
 git -C "$CO" add -A
 fc "$CO" chartdata/c.go "feat(chartdata): initial"
@@ -987,7 +1074,7 @@ assert_eq "$OUT_LEVEL" "minor" "S17m: past a fold-back, a commit under the folde
 # ── S18: the root leaves out every nested module it does not ship ──────────
 NR=$(mkfixture nested-root)
 mkdir -p "$NR/internal/gen"
-printf 'module example.com/nr\n\ngo 1.26\n' >"$NR/go.mod"
+printf 'module example.com/nr/v2\n\ngo 1.26\n' >"$NR/go.mod"
 printf 'module example.com/nr/internal/gen\n\ngo 1.26\n' >"$NR/internal/gen/go.mod"
 git -C "$NR" add -A
 fc "$NR" main.go "feat: initial"
@@ -1003,7 +1090,7 @@ assert_eq "$OUT_LEVEL" "major" "S18b: a docker root builds its image from the tr
 # commit carving a lane out of it is the root's too.
 LC=$(mkfixture lane-carve-out)
 mkdir -p "$LC/pkg/split"
-printf 'module example.com/lc\n\ngo 1.26\n' >"$LC/go.mod"
+printf 'module example.com/lc/v2\n\ngo 1.26\n' >"$LC/go.mod"
 printf 'package split\n' >"$LC/pkg/split/s.go"
 git -C "$LC" add -A
 fc "$LC" main.go "feat: initial"
