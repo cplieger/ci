@@ -15,9 +15,10 @@ import json
 import re
 import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
+import measurement
 import mutation_cost
 import trackerlib
 import workflow_commands
@@ -99,6 +100,14 @@ def mutators_label(enabled: frozenset[str]) -> str:
     if enabled == DEFAULT_MUTATORS:
         return 'default'
     return '+'.join(sorted(enabled)) or 'none'
+
+
+def readable(raw: str) -> object:
+    """RAW as the JSON document it should be, or RAW itself for the record to refuse."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
 
 
 def mutant_key(m: dict) -> tuple:
@@ -193,6 +202,44 @@ def load_run(path: Path):
     return parse_run(data)
 
 
+def module_policies(data: dict) -> list[str]:
+    """Each `<dir>=<policy>` of a merged result's module rows, or the attempt's own identifier
+    alone for a result that names no module."""
+    rows = data.get('modules')
+    if (
+        isinstance(rows, list)
+        and rows
+        and all(
+            isinstance(r, dict)
+            and isinstance(r.get('dir'), str)
+            and isinstance(r.get('timeout_policy'), str)
+            for r in rows
+        )
+    ):
+        return [f'{r["dir"]}={r["timeout_policy"]}' for r in rows]
+    return [data.get('timeout_policy') or 'suite-product']
+
+
+def policy_of_attempts(summaries: list[dict]) -> str:
+    """The week's one-word timeout-policy identifier.
+
+    The attempts' own when they share one, else a histogram of the COMPLETE
+    per-attempt mappings, each counted: counting every module's policy on its own
+    makes the attempt sets [AA, BB, AA] and [AB, BA, AA] one token, though their
+    attempt means are built from different runs. An attempt that maps no module at
+    all cannot join the histogram, and measurement.mint refuses that week too.
+    """
+    if len({s['timeout_policy'] for s in summaries}) == 1:
+        return summaries[0]['timeout_policy']
+    mappings = [tuple(sorted(dict.fromkeys(s['module_policies']))) for s in summaries]
+    if not all(m and all('=' in pair for pair in m) for m in mappings):
+        return gremlins_merge.mixture(['unmapped'])
+    counts = Counter(mappings)
+    return gremlins_merge.mixture(
+        [','.join(m) if n == 1 else f'{",".join(m)}x{n}' for m, n in counts.items()]
+    )
+
+
 def parse_run(data: object):
     """load_run's parse of an already-read document."""
     if not isinstance(data, dict) or 'files' not in data:
@@ -219,6 +266,11 @@ def parse_run(data: object):
         'total': int(data.get('mutants_total') or 0),
         # gremlins-merge.py's attempt mode; absent reads as per-package.
         'mode': data.get('mode') or 'per-package',
+        # The budget a mutant ran under (gremlins-merge.py). Absent is a run
+        # from before the word existed, whose mutants were bounded by the whole
+        # suite's own product.
+        'timeout_policy': data.get('timeout_policy') or 'suite-product',
+        'module_policies': module_policies(data),
     }
     return muts, summary
 
@@ -260,6 +312,10 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
             'live_count': 0,
             'n_runs': 0,
             'mode': 'per-package',
+            'timeout_policy': 'suite-product',
+            'timed_out': 0,
+            'killed_and_lived': 0,
+            'lived_unjudged': 0,
         }
 
     # Per-run figures come straight from gremlins' own top-level fields, so the
@@ -308,9 +364,32 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         if lived_count >= 1:
             entry['detail']['_lived_count'] = lived_count
             entry['detail']['_runs_seen'] = len(statuses)
+            # A verdict is confirmed only where every required attempt judged it;
+            # what the others observed is the rest of the evidence.
+            entry['detail']['_judged'] = sum(1 for s in statuses if s in ('KILLED', 'LIVED'))
+            entry['detail']['_observed'] = dict(sorted(Counter(statuses).items()))
             live_buckets[lived_count].append(entry['detail'])
 
+    # Each identity's observed status SET, not just how often it lived: the
+    # disagreement warning asserts a KILLED verdict, which only a KILLED among
+    # them shows. One that lived once and was never judged again disagrees with
+    # nothing.
+    killed_and_lived = 0
+    lived_unjudged = 0
+    for entry in by_key.values():
+        seen = set(entry['statuses'])
+        if 'LIVED' not in seen:
+            continue
+        if 'KILLED' in seen:
+            killed_and_lived += 1
+        elif seen - {'LIVED'} or len(entry['statuses']) < n_runs:
+            lived_unjudged += 1
+
     total_live = sum(len(v) for v in live_buckets.values())
+    # A mutant that timed out in any attempt is one the week could not judge:
+    # gremlins leaves it out of both the numerator and the denominator, so the
+    # score is silent about it and the count is what says it was measured.
+    timed_out = sum(1 for e in by_key.values() if 'TIMED_OUT' in e['statuses'])
     modes = {s['mode'] for s in summaries}
 
     return {
@@ -323,6 +402,10 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         'live_count': total_live,
         'n_runs': n_runs,
         'mode': modes.pop() if len(modes) == 1 else 'mixed',
+        'timeout_policy': policy_of_attempts(summaries),
+        'timed_out': timed_out,
+        'killed_and_lived': killed_and_lived,
+        'lived_unjudged': lived_unjudged,
     }
 
 
@@ -331,13 +414,23 @@ HEADER_TPL = """# Gremlins mutation testing tracker
 Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: {week_ending}
 
-**This week**: {eff_mean}% efficacy (±{eff_stddev}% across {attempts} runs), {cov_mean}% mutant coverage. {live_count} confirmed live mutant{plural}.
+**This week**: {eff_mean}% efficacy (±{eff_stddev}% across {attempts} runs), {cov_mean}% mutant coverage. {live_count} live mutant{plural}.
 {trend_line}{caution_lines}
 ## Rolling 12-week history
 """
 
-HISTORY_HEADER = """| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators |
-|---|---|---|---|---|---|---|---|"""
+UNMEASURED_TPL = """# Gremlins mutation testing tracker
+
+Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
+Last update: {week_ending}
+
+**This week is not a measurement of the whole repository**, so it publishes no score and the history below is unchanged:
+{reason_lines}
+## Rolling 12-week history
+"""
+
+HISTORY_HEADER = """| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out |
+|---|---|---|---|---|---|---|---|---|---|"""
 
 LIVE_BLOCK_TPL = """## Current live mutants{header_suffix}
 <!-- live-mutants -->
@@ -366,19 +459,33 @@ LEGEND = """## How to read
   gremlins' `default` five, or the enabled types joined by `+`. Rows from
   before this column ran `default`. A row marked as switched starts a new
   baseline, so its score shift is expected.
+- **Timeout policy**: the time budget each mutant ran under. `min<seconds>` or
+  `suite` is the floor under it, `coef<n>` the multiple of its pass's measured
+  test time. Rows from before this column ran `suite-product`. A row marked as
+  switched starts a new baseline, so its score shift is expected.
+- **Timed out**: mutants that ran out of time in at least one attempt. gremlins
+  counts them in neither side of the efficacy fraction, so the score says
+  nothing about them and a rise here is a budget problem, not a suite one.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
 mutant LIVED in** (N = attempts that week, normally 3):
 
-- **Rare flake (1/N)**: a mutant your tests usually KILL but occasionally let
-  through. **Most actionable** — almost always means a flaky test that's not
-  reliable. Open the section to see the file:line; expect to fix the test, not
-  the production code.
+- **Rare flake (1/N)**: a mutant your tests KILLED in every other run and let
+  through in one. **Most actionable** — almost always means a flaky test that's
+  not reliable. Open the section to see the file:line; expect to fix the test,
+  not the production code.
 - **Weakly flaky (k/N for 1<k<N)**: tests catch this mutant inconsistently.
   Less ideal than rare-flake but still worth investigating.
 - **Solid gap (N/N)**: every run lets this mutant through. Either there's no
   test exercising the path, or the test asserts the wrong thing. Action: add a
   test or strengthen an existing assertion.
+- **Unconfirmed**: it lived in some runs and the others never judged it — they
+  timed out, reported NOT COVERED, or never reported it at all. The bullet
+  carries what each run did observe. Nothing here says the suite catches it, so
+  the first thing to fix is the budget or the run, not the test.
+
+The three frequency buckets count only identities every run judged, so "usually
+catches it" is never said over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
 >5% below the rolling 12-week mean of the weeks run in the same mode with the
@@ -428,66 +535,83 @@ def render_mutant_section(name: str, mutants: list[dict], cap: int) -> tuple[str
     return LIVE_DETAILS_TPL.format(summary=name, count=len(mutants), body=body), overflow
 
 
+def live_label(n: int, n_runs: int, *, judged: bool) -> tuple[str, str]:
+    """One live-mutant section's summary line and its `open` attribute.
+
+    "Confirmed" belongs to an identity every required attempt judged. With one
+    attempt silent about it — a timeout, NOT COVERED, or no report at all — a
+    frequency over fewer verdicts than attempts is not one, so the section says
+    that instead of calling the suite reliable.
+    """
+    if not judged:
+        return (
+            f'Unconfirmed — LIVED in {n} of {n_runs} runs and judged in fewer than all of them',
+            ' open',
+        )
+    if n == n_runs:
+        return f'Solid gap — LIVED in all {n_runs} runs (known coverage hole)', ''
+    if n == 1:
+        return f'Rare flake — LIVED in 1 of {n_runs} runs, KILLED in the others', ' open'
+    return f'Weakly flaky — LIVED in {n} of {n_runs} runs, KILLED in the others', ''
+
+
+def observed_suffix(m: dict) -> str:
+    """What a mutant's attempts reported, for a verdict fewer than all of them judged."""
+    got = m.get('_observed') or {}
+    return (' — ' + ', '.join(f'{status} {n}' for status, n in got.items())) if got else ''
+
+
 def render_bucketed_live_mutants(
     buckets: dict[int, list[dict]], n_runs: int, cap: int
 ) -> tuple[str, int]:
-    """Render frequency-bucketed live mutants, rare-first.
+    """Render live mutants by what their attempts observed, rare-first.
 
-    Bucket order:
-      1/N            "Rare flake — LIVED in 1 of N runs (test usually catches it)" — open
-      2/N..(N-1)/N   "Weakly flaky — LIVED in K of N runs" — collapsed
-      N/N            "Solid gap — LIVED in all N runs (known coverage hole)" — collapsed
-
-    Within each bucket, group by file. Rare bucket takes priority for cap budget
-    since it's the most actionable signal.
+    Each lived-count bucket splits in two: the identities every attempt judged,
+    whose frequency is a measurement, and the ones it did not, which carry their
+    own observed status counts instead. Within each section, group by file. The
+    rare bucket takes priority for the cap budget since it is the most actionable
+    signal.
     """
     overflow_total = 0
     remaining_cap = cap
     parts = []
 
     for n in range(1, n_runs + 1):
-        mutants = buckets.get(n) or []
-        if not mutants:
-            continue
-
-        if n == n_runs:
-            label = f'Solid gap — LIVED in all {n_runs} runs (known coverage hole)'
-            open_attr = ''
-        elif n == 1:
-            label = f'Rare flake — LIVED in 1 of {n_runs} runs (test usually catches it)'
-            open_attr = ' open'
-        else:
-            label = f'Weakly flaky — LIVED in {n} of {n_runs} runs'
-            open_attr = ''
-
-        by_file: dict[str, list[dict]] = defaultdict(list)
-        for m in mutants:
-            by_file[file_of(m)].append(m)
-        for f in by_file:
-            by_file[f].sort(
-                key=lambda m: (
-                    (m.get('position') or m.get('relative_position') or {}).get('row') or 0
-                )
-            )
-
-        body_parts = []
-        for file in sorted(by_file):
-            if remaining_cap <= 0:
-                overflow_total += len(by_file[file])
+        for judged in (True, False):
+            mutants = [m for m in buckets.get(n) or [] if (m.get('_judged') == n_runs) is judged]
+            if not mutants:
                 continue
-            body_parts.append(f'### `{file}`')
-            for m in by_file[file]:
-                if remaining_cap <= 0:
-                    overflow_total += 1
-                    continue
-                body_parts.append(f'- {mutant_label(m)}')
-                remaining_cap -= 1
-            body_parts.append('')
+            label, open_attr = live_label(n, n_runs, judged=judged)
 
-        body_md = '\n'.join(body_parts).rstrip()
-        parts.append(
-            f'<details{open_attr}>\n<summary>{label} — {len(mutants)}</summary>\n\n{body_md}\n\n</details>\n'
-        )
+            by_file: dict[str, list[dict]] = defaultdict(list)
+            for m in mutants:
+                by_file[file_of(m)].append(m)
+            for f in by_file:
+                by_file[f].sort(
+                    key=lambda m: (
+                        (m.get('position') or m.get('relative_position') or {}).get('row') or 0
+                    )
+                )
+
+            body_parts = []
+            for file in sorted(by_file):
+                if remaining_cap <= 0:
+                    overflow_total += len(by_file[file])
+                    continue
+                body_parts.append(f'### `{file}`')
+                for m in by_file[file]:
+                    if remaining_cap <= 0:
+                        overflow_total += 1
+                        continue
+                    body_parts.append(f'- {mutant_label(m)}{"" if judged else observed_suffix(m)}')
+                    remaining_cap -= 1
+                body_parts.append('')
+
+            body_md = '\n'.join(body_parts).rstrip()
+            parts.append(
+                f'<details{open_attr}>\n<summary>{label} — {len(mutants)}</summary>\n\n'
+                f'{body_md}\n\n</details>\n'
+            )
 
     return '\n'.join(parts), overflow_total
 
@@ -516,8 +640,13 @@ def row_mutators(cells: list[str]) -> str:
     return row_cell(cells, 7, 'default')
 
 
+def row_policy(cells: list[str]) -> str:
+    """A history row's timeout policy; a row without the cell ran under the suite's product."""
+    return row_cell(cells, 8, 'suite-product')
+
+
 def switch_cell(now: str, before: str | None, expected: str) -> str:
-    """A Mode or Mutators cell, marking the week its value changed."""
+    """A Mode, Mutators or Timeout policy cell, marking the week its value changed."""
     return now if before is None else f'{now} (switched from {before}; {expected})'
 
 
@@ -528,6 +657,7 @@ def measurement_cautions(
     switched_from: str | None,
     mutators: str,
     mutators_from: str | None,
+    policy_from: str | None,
 ) -> list[str]:
     """Lines warning that this week's number measures the harness, not the suite.
 
@@ -535,8 +665,8 @@ def measurement_cautions(
     measurement failures: attempts disagreeing about which mutants survive, and a
     flawless week right after one with live mutants. prev_live_count is None when
     last week's count is unreadable, which silences the second shape;
-    switched_from and mutators_from, last week's mode and mutator set when they
-    differ, replace it with a note.
+    switched_from, mutators_from and policy_from, last week's mode, mutator set
+    and timeout policy when they differ, replace it with a note.
     """
     lines = []
     if switched_from:
@@ -551,8 +681,15 @@ def measurement_cautions(
             'mutant types, so efficacy and mutant counts shift this week. The trend and the '
             '`mutation-regression` label compare only weeks run with the same mutators.'
         )
+    if policy_from:
+        lines.append(
+            f'> 🔀 **Timeout policy switched from {policy_from} to {agg["timeout_policy"]}.** Each '
+            'mutant ran under another time budget, so mutants that timed out before may be judged '
+            'this week and the other way round. The trend and the `mutation-regression` label '
+            'compare only weeks run under the same policy.'
+        )
     n = agg['n_runs']
-    unstable = sum(len(v) for k, v in (agg['live_buckets'] or {}).items() if 0 < k < n)
+    unstable = agg['killed_and_lived']
     if n > 1 and unstable:
         lines.append(
             f'> ⚠️ **Verdicts disagree across attempts.** {unstable} mutant'
@@ -564,6 +701,15 @@ def measurement_cautions(
             'reproduces). Equivalent mutants cannot all be killed, so a 100% attempt next to a '
             'survivor in another attempt is a measurement failure, not a perfect score.'
         )
+    unjudged = agg['lived_unjudged']
+    if n > 1 and unjudged:
+        lines.append(
+            f'> ⚠️ **{unjudged} mutant{"" if unjudged == 1 else "s"} lived in some '
+            f'attempts and {"was" if unjudged == 1 else "were"} judged in none of the '
+            'others.** No attempt killed them: the rest timed out, came back NOT COVERED or '
+            'never appeared, so the efficacy mean rests on fewer verdicts than the attempt '
+            'count suggests. A mutant no attempt judged is unmeasured, not survived.'
+        )
     if (
         agg['efficacy_mean'] >= 99.95
         and agg['live_count'] == 0
@@ -571,6 +717,7 @@ def measurement_cautions(
         and prev_live_count > 0
         and not switched_from
         and not mutators_from
+        and not policy_from
     ):
         lines.append(
             f'> ⚠️ **A jump to 100% efficacy.** Last week reported {prev_live_count} live '
@@ -582,9 +729,20 @@ def measurement_cautions(
 
 
 def build_body(
-    repo: str, week: str, agg: dict, run_url: str, existing: str, mutators: str
+    repo: str,
+    week: str,
+    agg: dict,
+    run_url: str,
+    existing: str,
+    mutators: str,
+    reasons: list[str] | None = None,
 ) -> tuple[str, bool]:
-    """Returns (new_body, regression_flag); mutators is this run's mutators_label."""
+    """Returns (new_body, regression_flag); mutators is this run's mutators_label.
+
+    REASONS, from Unmeasured.reasons, are why this week is no measurement of the
+    whole repository: with any of them the body names them and carries no score,
+    the history keeps last week's rows and no regression is claimed.
+    """
     eff_mean = agg['efficacy_mean']
     eff_stddev = agg['efficacy_stddev']
     cov_mean = agg['mutant_coverage_mean']
@@ -598,25 +756,40 @@ def build_body(
     switched_from = prev_mode if prev_mode != mode else None
     prev_mutators = row_mutators(history_rows[0]) if history_rows else mutators
     mutators_from = prev_mutators if prev_mutators != mutators else None
-    history_block = trackerlib.update_history_block(
-        existing,
-        HISTORY_SENTINEL,
-        HISTORY_HEADER,
-        new_row,
-        run_id,
-        after_delta=(
-            switch_cell(mode, switched_from, 'score jump expected'),
-            switch_cell(mutators, mutators_from, 'score shift expected'),
-        ),
-    )
+    policy = agg['timeout_policy']
+    prev_policy = row_policy(history_rows[0]) if history_rows else policy
+    policy_from = prev_policy if prev_policy != policy else None
+    if reasons:
+        # No row: a week whose modules did not all report has no score to roll
+        # into the history, and last week's rows are the record that stands.
+        inner = trackerlib.sentinel_inner(existing, HISTORY_SENTINEL)
+        history_block = trackerlib.sentinel_block(
+            HISTORY_SENTINEL, inner.strip('\n') if inner else HISTORY_HEADER
+        )
+    else:
+        history_block = trackerlib.update_history_block(
+            existing,
+            HISTORY_SENTINEL,
+            HISTORY_HEADER,
+            new_row,
+            run_id,
+            after_delta=(
+                switch_cell(mode, switched_from, 'score jump expected'),
+                switch_cell(mutators, mutators_from, 'score shift expected'),
+                switch_cell(policy, policy_from, 'score shift expected'),
+                str(agg['timed_out']),
+            ),
+        )
 
-    # Only rows with this mode and mutator set feed the trend and regression
-    # mean: either change runs other mutants, so a switch would read as a regression.
+    # Only rows with this mode, mutator set and timeout policy feed the trend
+    # and regression mean: each change runs other mutants or bounds them
+    # differently, so a switch would read as a regression.
     history_means = [
         value
         for cells in history_rows
         if row_mode(cells) == mode
         and row_mutators(cells) == mutators
+        and row_policy(cells) == policy
         and (value := trackerlib.percent_cell(cells, 1)) is not None
     ]
 
@@ -645,6 +818,7 @@ def build_body(
         switched_from=switched_from,
         mutators=mutators,
         mutators_from=mutators_from,
+        policy_from=policy_from,
     )
     caution_lines = ('\n' + '\n'.join(cautions) + '\n') if cautions else '\n'
 
@@ -658,26 +832,51 @@ def build_body(
     )
 
     if not live_block_inner:
-        live_block = '## Current live mutants\n<!-- live-mutants -->\nNone — every mutant killed by the test suite this week. 🎉\n<!-- /live-mutants -->'
-    else:
+        # A week with no survivor still owes the mutants no attempt judged: a
+        # TIMED OUT mutant sits in neither side of gremlins' fraction, and a week
+        # the header refused never ran part of the repository, so "every mutant
+        # killed" would claim a verdict the week never got.
+        inner = 'None — every mutant killed by the test suite this week. 🎉'
+        if reasons:
+            inner = (
+                'None lived in the part of the repository this week did measure. The header above '
+                'names what it did not measure, so nothing here says the suite catches those '
+                'mutants.'
+            )
+        elif agg['timed_out']:
+            inner = (
+                f'None lived, and {agg["timed_out"]} mutant(s) timed out in at least one '
+                'attempt, so the suite was never shown to catch those.'
+            )
         live_block = (
-            f'## Current live mutants ({live_count}, this week)\n'
+            f'## Current live mutants\n<!-- live-mutants -->\n{inner}\n<!-- /live-mutants -->'
+        )
+    else:
+        measured = 'from the part this week measured' if reasons else 'this week'
+        live_block = (
+            f'## Current live mutants ({live_count}, {measured})\n'
             f'<!-- live-mutants -->\n'
             f'{live_block_inner}{overflow_block}\n'
             f'<!-- /live-mutants -->'
         )
 
-    header = HEADER_TPL.format(
-        week_ending=week,
-        eff_mean=eff_mean,
-        eff_stddev=eff_stddev,
-        attempts=agg['attempts'],
-        cov_mean=cov_mean,
-        live_count=live_count,
-        plural='' if live_count == 1 else 's',
-        trend_line=trend_line,
-        caution_lines=caution_lines,
-    )
+    if reasons:
+        header = UNMEASURED_TPL.format(
+            week_ending=week,
+            reason_lines=''.join(f'- {r}\n' for r in reasons),
+        )
+    else:
+        header = HEADER_TPL.format(
+            week_ending=week,
+            eff_mean=eff_mean,
+            eff_stddev=eff_stddev,
+            attempts=agg['attempts'],
+            cov_mean=cov_mean,
+            live_count=live_count,
+            plural='' if live_count == 1 else 's',
+            trend_line=trend_line,
+            caution_lines=caution_lines,
+        )
 
     body = (
         header
@@ -691,7 +890,9 @@ def build_body(
         + '\n'
     )
 
-    regression = trackerlib.regression(eff_mean, history_means, REGRESSION_THRESHOLD_PCT)
+    regression = not reasons and trackerlib.regression(
+        eff_mean, history_means, REGRESSION_THRESHOLD_PCT
+    )
 
     return body, regression
 
@@ -763,9 +964,39 @@ def main() -> int:
         '--attempts-marker-file',
         type=Path,
         default=None,
-        help='Write the count of parseable attempts here. The '
-        'workflow reads it to skip publishing for a repo whose '
-        'every attempt failed (0) instead of emitting a 0%% badge.',
+        help='Write the count of attempts that arrived whole against the planned '
+        'grid here. The workflow reads it to leave the tracker issue untouched '
+        'for a week none of them reached.',
+    )
+    p.add_argument(
+        '--expected-modules',
+        required=True,
+        metavar='DIRS',
+        help='the module directories the plan job expects a result for, space '
+        'separated: its prepare step writes them on the host before any module runs, '
+        'and no score is published while one of them is missing from an attempt',
+    )
+    p.add_argument(
+        '--refused',
+        required=True,
+        metavar='JSON',
+        help='the JSON list of {dir, reason} objects the plan job refused, as its prepare '
+        "step writes them. A refusal is named in the body, with that module's own reason, "
+        'instead of scored',
+    )
+    p.add_argument(
+        '--sha',
+        required=True,
+        metavar='COMMIT',
+        help='the commit the plan job prepared, written on the host before any measured code '
+        "ran: every artifact's own meta.sha is checked against it",
+    )
+    p.add_argument(
+        '--grid',
+        required=True,
+        metavar='JSON',
+        help="the shard job's matrix, the grid of attempts and shards this week planned: a "
+        'planned leg whose artifact never arrived leaves the week unmeasured',
     )
     p.add_argument(
         '--config',
@@ -795,17 +1026,9 @@ def main() -> int:
     # cannot be attributed to a repo, so it is skipped rather than guessed at.
     attempt_files: list[Path | dict] = []
     sharded: dict[str, list[tuple[dict, Path]]] = {}
-    for out_path in sorted(args.artifacts_dir.rglob('gremlins-out.json')):
-        try:
-            meta = json.loads((out_path.parent / 'meta.json').read_text())
-        except OSError, json.JSONDecodeError:
-            workflow_commands.say(
-                t'[{args.repo}] no readable meta.json beside {str(out_path)}, so it is skipped',
-                file=sys.stderr,
-            )
-            continue
-        if meta.get('repo') != args.repo:
-            continue
+    week = measurement.on_disk(args.artifacts_dir, args.repo)
+    for art in week['artifacts']:
+        meta, out_path = art['meta'], art['where'].parent / measurement.RESULT_NAME
         if 'shards' in meta:
             sharded.setdefault(str(meta.get('attempt')), []).append((meta, out_path))
         else:
@@ -827,13 +1050,51 @@ def main() -> int:
         file=sys.stderr,
     )
 
-    if args.attempts_marker_file:
-        args.attempts_marker_file.write_text(str(agg['attempts']))
+    # One record for the four publishers below, minted from the plan and shard
+    # jobs' outputs and the host's own writes beside each artifact: nothing a
+    # measured run wrote decides whether this week publishes.
+    record = None
+    arrived = 0
+    try:
+        record = measurement.mint(
+            repo=args.repo,
+            sha=args.sha,
+            expected=[d.rstrip('/') or '.' for d in args.expected_modules.split()],
+            refused=readable(args.refused),
+            grid=readable(args.grid),
+            artifacts=week['artifacts'],
+            observed=week['observed'],
+            ledgers=week['ledgers'],
+        )
+        reasons: list[str] = []
+        arrived = record.attempts
+    except measurement.Unmeasured as exc:
+        reasons = list(exc.reasons)
+        arrived = exc.attempts
 
-    # Emit the README badge endpoint JSON (one line) if requested. Skipped when
-    # there were no parseable attempts, so a failed run never overwrites a good
-    # badge with "0%".
-    if args.badge_file and agg['attempts'] > 0:
+    # The record decides whether this week may publish; every figure below comes
+    # from aggregate()'s own fold of the same artifacts, which drops an attempt
+    # merge_shards refuses (a file measured twice, a shard whose counters
+    # disagree with its files) and one whose document holds no `files` key. The
+    # record reads none of those, so a mean over fewer attempts than it
+    # reconciled would stand on a set nothing checked.
+    if record is not None and agg['attempts'] != record.attempts:
+        reasons.append(
+            f"{agg['attempts']} of this week's {record.attempts} reconciled attempt(s) folded "
+            'into a score, so no figure here stands on the attempts the record measured.'
+        )
+        record = None
+    for reason in reasons:
+        workflow_commands.say(t'[{args.repo}] no score: {reason}', file=sys.stderr)
+
+    # The attempts that arrived whole against the planned grid: at 0 nothing of
+    # this week reached the tracker, so the aggregate step leaves the issue be.
+    if args.attempts_marker_file:
+        args.attempts_marker_file.write_text(str(arrived))
+
+    # The README badge endpoint JSON (one line), written only on a record: with
+    # none the file stays absent and the badge step leaves the badge untouched.
+    if args.badge_file and record is not None:
         eff = agg['efficacy_mean']
         badge = {
             'schemaVersion': 1,
@@ -851,7 +1112,9 @@ def main() -> int:
     if args.existing_body_file and args.existing_body_file.exists():
         existing = args.existing_body_file.read_text()
 
-    body, regression = build_body(args.repo, args.week, agg, args.run_url, existing, mutators)
+    body, regression = build_body(
+        args.repo, args.week, agg, args.run_url, existing, mutators, reasons
+    )
     print(body)
 
     if args.regression_marker_file:

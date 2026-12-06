@@ -65,3 +65,10 @@ gha_say() {
   line=$(printf -- "- ${format}" "${args[@]}")
   printf '%s\n' "${line//'##['/'#%23['}"
 }
+
+# gha_say_lines replays each line of stdin through gha_say, a last line with no
+# newline included: the diagnostic a killed command was cut off in ends mid-line.
+gha_say_lines() {
+  local l
+  while IFS= read -r l || [ -n "${l}" ]; do gha_say '%s' "${l}"; done
+}

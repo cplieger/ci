@@ -3,16 +3,16 @@
 Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: 2026-09-14 22:30
 
-**This week**: 90.2% efficacy (±0.9% across 3 runs), 88.9% mutant coverage. 15 confirmed live mutants.
+**This week**: 90.2% efficacy (±0.9% across 3 runs), 88.9% mutant coverage. 15 live mutants.
 
 > 🔀 **Mutators switched from default to all.** gremlins ran other mutant types, so efficacy and mutant counts shift this week. The trend and the `mutation-regression` label compare only weeks run with the same mutators.
 > ⚠️ **Verdicts disagree across attempts.** 3 mutants came back LIVED in some of the 3 runs and KILLED in others, so one verdict per disagreement is false and the mean is partly noise. Either a flaky test, or cross-worker interference in the runner — gremlins workers share one `/tmp`, so a test bound to a fixed absolute path can delete a marker another worker is polling for (the weekly runner probes for that and drops to `--workers 1` when it reproduces). Equivalent mutants cannot all be killed, so a 100% attempt next to a survivor in another attempt is a measurement failure, not a perfect score.
 
 ## Rolling 12-week history
 <!-- gremlins-data -->
-| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators |
-|---|---|---|---|---|---|---|---|
-| 2026-09-14 22:30 | 90.2% | ±0.9% | 88.9% | 15 | +1.2% | per-package | all (switched from default; score shift expected) | <!-- run:34900000001 -->
+| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-09-14 22:30 | 90.2% | ±0.9% | 88.9% | 15 | +1.2% | per-package | all (switched from default; score shift expected) | suite-product | 5 | <!-- run:34900000001 -->
 | 2026-09-07 08:51 | 89.0% | ±0.0% | 88.9% | 15 | -0.4% | <!-- run:34067440955 -->
 | 2026-08-31 07:56 | 89.4% | ±0.0% | 90.4% | 12 | -0.1% | <!-- run:33344173658 -->
 | 2026-08-24 05:00 | 89.5% | ±0.0% | 90.5% | 12 | +10.8% | <!-- run:32670569584 -->
@@ -27,7 +27,7 @@ Last update: 2026-09-14 22:30
 ## Current live mutants (15, this week)
 <!-- live-mutants -->
 <details open>
-<summary>Rare flake — LIVED in 1 of 3 runs (test usually catches it) — 2</summary>
+<summary>Rare flake — LIVED in 1 of 3 runs, KILLED in the others — 2</summary>
 
 ### `interval.go`
 - L85 — CONDITIONALS_BOUNDARY
@@ -36,7 +36,7 @@ Last update: 2026-09-14 22:30
 </details>
 
 <details>
-<summary>Weakly flaky — LIVED in 2 of 3 runs — 1</summary>
+<summary>Weakly flaky — LIVED in 2 of 3 runs, KILLED in the others — 1</summary>
 
 ### `exclusive.go`
 - L463 — CONDITIONALS_BOUNDARY
@@ -88,19 +88,33 @@ Last update: 2026-09-14 22:30
   gremlins' `default` five, or the enabled types joined by `+`. Rows from
   before this column ran `default`. A row marked as switched starts a new
   baseline, so its score shift is expected.
+- **Timeout policy**: the time budget each mutant ran under. `min<seconds>` or
+  `suite` is the floor under it, `coef<n>` the multiple of its pass's measured
+  test time. Rows from before this column ran `suite-product`. A row marked as
+  switched starts a new baseline, so its score shift is expected.
+- **Timed out**: mutants that ran out of time in at least one attempt. gremlins
+  counts them in neither side of the efficacy fraction, so the score says
+  nothing about them and a rise here is a budget problem, not a suite one.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
 mutant LIVED in** (N = attempts that week, normally 3):
 
-- **Rare flake (1/N)**: a mutant your tests usually KILL but occasionally let
-  through. **Most actionable** — almost always means a flaky test that's not
-  reliable. Open the section to see the file:line; expect to fix the test, not
-  the production code.
+- **Rare flake (1/N)**: a mutant your tests KILLED in every other run and let
+  through in one. **Most actionable** — almost always means a flaky test that's
+  not reliable. Open the section to see the file:line; expect to fix the test,
+  not the production code.
 - **Weakly flaky (k/N for 1<k<N)**: tests catch this mutant inconsistently.
   Less ideal than rare-flake but still worth investigating.
 - **Solid gap (N/N)**: every run lets this mutant through. Either there's no
   test exercising the path, or the test asserts the wrong thing. Action: add a
   test or strengthen an existing assertion.
+- **Unconfirmed**: it lived in some runs and the others never judged it — they
+  timed out, reported NOT COVERED, or never reported it at all. The bullet
+  carries what each run did observe. Nothing here says the suite catches it, so
+  the first thing to fix is the budget or the run, not the test.
+
+The three frequency buckets count only identities every run judged, so "usually
+catches it" is never said over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
 >5% below the rolling 12-week mean of the weeks run in the same mode with the

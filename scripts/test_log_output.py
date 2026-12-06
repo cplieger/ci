@@ -286,12 +286,18 @@ class Scripts(unittest.TestCase):
                 self.write(d / 'history.json', {'repo': 'r', 'modules': {h: {'files': {}, h: 1}}})
                 self.run_script(
                     h, 'gremlins-shard.py', 'matrix', '--repo', 'r', '--plan', str(d / 'sizing.json'),
-                    '--attempts', '1', '--history', str(d / 'history.json'),
+                    '--sha', 'a' * 40, '--attempts', '1', '--history', str(d / 'history.json'),
                     '--out-plan', str(d / 'plan.json'), log_stdout=False,
                 )  # fmt: skip
             self.run_script(
                 h, 'gremlins-shard.py', 'matrix', '--repo', h, '--plan', str(self.tmp / 'none'),
-                '--attempts', '1', log_stdout=False,
+                '--sha', 'a' * 40, '--attempts', '1', log_stdout=False,
+            )  # fmt: skip
+            # The prepared commit is fed hostile too: a value that is no commit is
+            # refused, and the refusal names it.
+            self.run_script(
+                h, 'gremlins-shard.py', 'matrix', '--repo', 'r', '--plan', str(self.tmp / 'none'),
+                '--sha', h, '--attempts', '1', log_stdout=False,
             )  # fmt: skip
 
         self.each(case)

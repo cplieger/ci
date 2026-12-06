@@ -8,13 +8,26 @@
 # retry <command...>: a network call safe to repeat (a registry login, a
 # cosign signature or attestation, which is additive, or an oras copy, which
 # is idempotent by content); none of them retries its own transport. Five
-# attempts, waiting 5 s doubling to 40 s. The command's arguments are echoed,
-# so a secret travels on stdin or in the environment, never as an argument.
+# attempts, waiting 5 s doubling to 40 s. Arguments are echoed, so a secret
+# travels on stdin or in the environment. RETRY_WHILE runs before each wait and
+# ends retry once it fails (gremlins-container.sh host_can_retry). On failure it
+# returns 1, RETRY_RC the last attempt's status, RETRY_STOP exhausted|no-time-left.
+# shellcheck disable=SC2034 # RETRY_RC and RETRY_STOP are the caller's to read
 retry() {
   local attempt=1 max=5 delay=5
+  RETRY_RC=0
+  RETRY_STOP=
   until "$@"; do
+    RETRY_RC=$?
     if [ "$attempt" -ge "$max" ]; then
+      RETRY_STOP=exhausted
       gha_annotate error '%s failed after %s attempts: %s' "$1" "${max}" "$*"
+      return 1
+    fi
+    if [ -n "${RETRY_WHILE:-}" ] && ! "${RETRY_WHILE}"; then
+      RETRY_STOP=no-time-left
+      gha_annotate error '%s failed on attempt %s/%s and there is no time left to retry it: %s' \
+        "$1" "${attempt}" "${max}" "$*"
       return 1
     fi
     gha_annotate warning '%s attempt %s/%s failed, so it is retried in %ss' "$1" "${attempt}" "${max}" "${delay}"
