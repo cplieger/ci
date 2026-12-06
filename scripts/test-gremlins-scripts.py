@@ -11610,17 +11610,27 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
         '  if bound_expired "${rc}"; then printf "deadline %s\\n" "${rc}"; '
         'else printf "own %s\\n" "${rc}"; fi\n}\n'
         "classify 'kill -9 $$'\n"
+        't0=$(date +%s)\n'
         'classify \'trap "" TERM; i=0; while [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done\'\n'
+        'printf "escalation %s\\n" "$(($(date +%s) - t0))"\n'
     )
+    # The shell times the escalation itself, and its output goes to files: timeout's
+    # KILL reaches the loop's own children on some hosts and not others, and reading
+    # through a pipe measures how long a surviving one holds it open, not the bound.
+    out_path, err_path = tmp / 'escalation.out', tmp / 'escalation.err'
     started = time.monotonic()
-    esc = subprocess.run(['bash', '-c', escalation], capture_output=True, text=True, check=False)
+    with out_path.open('w') as out, err_path.open('w') as err:
+        esc = subprocess.run(['bash', '-c', escalation], stdout=out, stderr=err, check=False)
     took = time.monotonic() - started
+    rows = out_path.read_text().splitlines()
+    tail = rows[2].removeprefix('escalation ') if len(rows) == 3 else ''
+    seconds = int(tail) if tail.isdigit() else -1
     check(
         "host bound: the 137 of timeout's own -k KILL, landing inside the grace a deadline-derived "
         'bound left unused, is the deadline, and an outside KILL before that grace is the '
         "operation's own (a 2 s grace, the real escalation)",
-        ok=esc.stdout == 'own 137\ndeadline 137\n' and 5 <= took < 15,
-        detail=f'{esc.stdout!r} {esc.stderr[-200:]!r} {took:.1f}s',
+        ok=rows[:2] == ['own 137', 'deadline 137'] and 2 <= seconds <= 10 and took < 60,
+        detail=f'rc={esc.returncode} {rows} {err_path.read_text()[-200:]!r} {took:.1f}s',
     )
     shutil.rmtree(work / 'gremlins-bin', ignore_errors=True)
     proc, _ = run({'BUILD_KILLED_ATTEMPTS': '5', 'BUILD_PARTIAL': '1', 'READBACK_SLEEP': '0'})
