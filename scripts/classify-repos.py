@@ -250,25 +250,40 @@ def tree_paths(repo, ref='HEAD'):
     return [entry.get('path', '') for entry in data.get('tree') or [] if isinstance(entry, dict)]
 
 
+def tag_pages(repo):
+    """`repo`'s tag listing page by page, as tag-name lists for
+    release_channels.collect_tags; release_channels.TagListingTruncatedError
+    when the walk hits its page cap, which keeps the tag model free of the HTTP
+    client, and ghrest.ApiError when a page could not be read or does not hold
+    named tag objects. Every row of every page read is checked, not only the
+    ones before the first stable tag."""
+    try:
+        for url, resp in ghrest.walk_pages(
+            lambda u: REST.request('GET', u),
+            f'repos/{OWNER}/{repo}/tags',
+            release_channels.TAG_PAGE_SIZE,
+            release_channels.TAG_PAGE_CAP,
+        ):
+            data = REST.json_of('GET', url, resp)
+            if not isinstance(data, list) or not all(
+                isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'] for e in data
+            ):
+                raise ghrest.ApiError(
+                    resp.status, f'GET {url}: the page is not a list of named tags'
+                )
+            yield [e['name'] for e in data]
+    except ghrest.PageCapError as err:
+        raise release_channels.TagListingTruncatedError(str(err)) from None
+
+
 def latest_tag(repo):
     """Name of the repo's newest STABLE tag (vX.Y.Z): '' when there is none,
     None when the read FAILED, a page that is not a list of objects with a
     string `name` included. A dev or lane tag is not a root version, so the
     listing pages past them; TagListingTruncatedError when it cannot."""
-
-    def fetch(page):
-        data = api_json(
-            f'repos/{OWNER}/{repo}/tags?per_page={release_channels.TAG_PAGE_SIZE}&page={page}'
-        )
-        if data is None:
-            return None
-        shaped = isinstance(data, list) and all(
-            isinstance(e, dict) and isinstance(e.get('name'), str) and e['name'] for e in data
-        )
-        return [e['name'] for e in data] if shaped else None
-
-    names = release_channels.collect_tags(fetch, want_stable=1)
-    if names is None:
+    try:
+        names = release_channels.collect_tags(tag_pages(repo), want_stable=1)
+    except ghrest.ApiError:
         return None
     return release_channels.newest_stable_tag(names)
 

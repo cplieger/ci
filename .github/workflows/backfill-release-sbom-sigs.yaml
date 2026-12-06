@@ -58,15 +58,22 @@ jobs:
       contents: read
       id-token: write # keyless cosign signing
     steps:
-      - name: Checkout ci (for gha-log.sh)
+      - name: Checkout ci (for gha-log.sh and ghrest.py)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
           path: _ci
           persist-credentials: false
-          sparse-checkout: scripts/gha-log.sh
+          sparse-checkout: |
+            scripts/gha-log.sh
+            scripts/ghrest.py
           sparse-checkout-cone-mode: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -126,17 +133,23 @@ jobs:
           # Over REST, newest first: the App installation's GraphQL quota is shared
           # with Renovate, which runs as the same App. A listing carries each
           # release's assets, so one read per page.
-          per_page=$(( INPUT_LIMIT < 100 ? INPUT_LIMIT : 100 ))
-          paginate=()
-          [ "${INPUT_LIMIT}" -le 100 ] || paginate=(--paginate)
           work="$(mktemp -d)"
           signed=0
           skipped=0
           for repo in ${REPOS//,/ }; do
             gha_annotate group 'cplieger/%s' "${repo}"
-            listing="$(gh api "${paginate[@]}" "repos/cplieger/${repo}/releases?per_page=${per_page}" \
-              --jq '.[] | {tag: .tag_name, immutable: (.immutable == true), assets: [.assets[] | {id, name}]} | @json' 2>/dev/null \
-              | head -n "${INPUT_LIMIT}" || true)"
+            # Read page by page until the limit is met or the listing ends: GitHub
+            # picks the page size it answers with, so a short page is not the end,
+            # and a page past the limit is never requested. The cap leaves room
+            # for the limit at full pages and nine short ones besides.
+            if ! python3 "$GITHUB_WORKSPACE/_ci/scripts/ghrest.py" walk \
+              "repos/cplieger/${repo}/releases" --limit "${INPUT_LIMIT}" \
+              --cap "$((INPUT_LIMIT / 100 + 10))" >"${work}/releases" \
+              || ! listing="$(jq -c '{tag: .tag_name, immutable: (.immutable == true), assets: [.assets[] | {id, name}]}' "${work}/releases")"; then
+              echo "::endgroup::"
+              gha_annotate error 'cplieger/%s: could not list the releases' "${repo}"
+              exit 1
+            fi
             if [ -z "${listing}" ]; then
               echo "no releases found"
               echo "::endgroup::"

@@ -329,12 +329,12 @@
   [
    "api",
    "-i",
-   "installation/repositories?per_page=100&page=1"
+   "https://api.github.com/installation/repositories?per_page=100&page=1"
   ],
   [
    "api",
    "-i",
-   "repos/cplieger/a/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
+   "https://api.github.com/repos/cplieger/a/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
   ],
   [
    "api",
@@ -364,7 +364,7 @@
   [
    "api",
    "-i",
-   "repos/cplieger/b/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
+   "https://api.github.com/repos/cplieger/b/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
   ],
   [
    "api",
@@ -396,12 +396,12 @@
   [
    "api",
    "-i",
-   "repos/cplieger/c/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
+   "https://api.github.com/repos/cplieger/c/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
   ],
   [
    "api",
    "-i",
-   "repos/cplieger/d/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
+   "https://api.github.com/repos/cplieger/d/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
   ]
  ]
 }

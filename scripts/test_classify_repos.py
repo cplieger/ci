@@ -4,6 +4,7 @@ intake and the promotion read, driven by a stub `gh` over fixture repos."""
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -16,6 +17,7 @@ import tempfile
 import unittest
 import unittest.mock
 
+import release_channels
 import yaml
 from inventory import glob_pattern
 
@@ -25,25 +27,44 @@ TESTDATA = SCRIPTS / 'testdata' / 'classify-repos'
 
 # Answers `gh api -i` with the fixture: the REST repo listing, tree and tag
 # reads (a missing key is a 404, `tags_fail` a 403, `tags_raw` a body answered
-# verbatim, a `slow` tree half a second late), and logs each argv.
+# verbatim, `tags_page_size` a page shorter than the 100 asked for, a `slow`
+# tree half a second late), and logs each argv. A listing serves `page=1` and
+# then only the opaque `after` cursor its Link header advertised, so a reader
+# that builds a page URL itself gets the stub's refusal and no rows.
 GH_STUB = r"""#!/usr/bin/env python3
-import json, os, re, sys, time
+import hashlib, json, os, re, sys, time
 fx = json.load(open(os.environ['GH_FIXTURE']))
 args = sys.argv[1:]
 with open(os.environ['GH_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\n')
-def answer(status, doc):
-    sys.stdout.write(f'HTTP/2.0 {status} Reason\nContent-Type: application/json\r\n\r\n')
+def cursor(listing, offset):
+    return hashlib.sha256(f'{listing}:{offset}'.encode()).hexdigest()[:20]
+def window(listing, rows, size, at, url):
+    if at == 'page=1':
+        start = 0
+    else:
+        start = next(
+            (o for o in range(size, len(rows), size) if at == f'after={cursor(listing, o)}'),
+            None,
+        )
+        if start is None:
+            sys.exit(f'gh stub: unadvertised cursor {args}')
+    end = start + size
+    return rows[start:end], f'{url}&after={cursor(listing, end)}' if len(rows) > end else None
+def answer(status, doc, link=None):
+    sys.stdout.write(f'HTTP/2.0 {status} Reason\nContent-Type: application/json\r\n')
+    if link:
+        sys.stdout.write(f'Link: <{link}>; rel="next"\r\n')
+    sys.stdout.write('\r\n')
     sys.stdout.write(json.dumps(doc))
     sys.exit(0 if status < 300 else 1)
 if args[:2] != ['api', '-i'] or len(args) != 3:
     sys.exit(f'gh stub: unexpected call {args}')
 path = args[2]
-m = re.fullmatch(r'installation/repositories\?per_page=(\d+)&page=(\d+)', path)
+m = re.fullmatch(r'(https://api\.github\.com/installation/repositories\?per_page=(\d+))&(page=1|after=[0-9a-f]{20})', path)
 if m:
-    size, page = int(m[1]), int(m[2])
-    rows = fx['repos'][(page - 1) * size : page * size]
-    answer(200, {'total_count': len(fx['repos']), 'repositories': rows})
+    rows, nxt = window(f'repos/{m[2]}', fx['repos'], int(m[2]), m[3], m[1])
+    answer(200, {'total_count': len(fx['repos']), 'repositories': rows}, nxt)
 m = re.fullmatch(r'repos/cplieger/([^/]+)/git/trees/([^?]+)\?recursive=[01]', path)
 if m:
     if f'{m[1]}@{m[2]}' in fx.get('slow', []):
@@ -52,17 +73,23 @@ if m:
     if paths is None:
         answer(404, {'message': 'Not Found'})
     answer(200, {'tree': [{'path': p} for p in paths]})
-m = re.fullmatch(r'repos/cplieger/([^/]+)/tags\?per_page=100&page=(\d+)', path)
+m = re.fullmatch(r'(https://api\.github\.com/repos/cplieger/([^/]+)/tags\?per_page=100)&(page=1|after=[0-9a-f]{20})', path)
 if m:
-    if m[1] in fx.get('tags_fail', []):
+    if m[2] in fx.get('tags_fail', []):
         answer(403, {'message': 'Resource not accessible'})
-    if m[1] in fx.get('tags_raw', {}):
-        answer(200, fx['tags_raw'][m[1]])
-    names = fx['tags'].get(m[1], [])
-    page = int(m[2])
-    answer(200, [{'name': n} for n in names[(page - 1) * 100 : page * 100]])
+    if m[2] in fx.get('tags_raw', {}):
+        answer(200, fx['tags_raw'][m[2]])
+    names = fx['tags'].get(m[2], [])
+    size = fx.get('tags_page_size', {}).get(m[2], 100)
+    rows, nxt = window(f'tags/{m[2]}', names, size, m[3], m[1])
+    answer(200, [{'name': n} for n in rows], nxt)
 sys.exit(f'gh stub: unexpected call {args}')
 """
+
+
+def stub_cursor(listing, offset):
+    """The `after` cursor GH_STUB advertises for `listing`'s row `offset`."""
+    return hashlib.sha256(f'{listing}:{offset}'.encode()).hexdigest()[:20]
 
 
 def repo(name, branch='main', *, archived=False, fork=False, visibility='public'):
@@ -243,7 +270,11 @@ class MainDefault(unittest.TestCase):
         golden = [
             json.loads(line) for line in (TESTDATA / 'main-default.calls').read_text().splitlines()
         ]
-        listing = ['api', '-i', 'installation/repositories?per_page=100&page=1']
+        listing = [
+            'api',
+            '-i',
+            'https://api.github.com/installation/repositories?per_page=100&page=1',
+        ]
         want = [listing if c[:2] == ['repo', 'list'] else ['api', '-i', *c[1:]] for c in golden]
         self.assertEqual(calls[0], listing)
         self.assertEqual(calls_by_repo(calls[1:]), calls_by_repo(want[1:]))
@@ -277,11 +308,49 @@ class MainDefault(unittest.TestCase):
 
     def test_a_truncated_two_branch_tags_listing_aborts(self):
         fx = two_branch_fixture()
-        fx['tags']['edgeapp'] = [f'v1.0.0-dev.{n}' for n in range(1, 2001)]
+        cap = release_channels.TAG_PAGE_CAP * release_channels.TAG_PAGE_SIZE
+        fx['tags']['edgeapp'] = [f'v1.0.0-dev.{n}' for n in range(1, cap + 2)]
         rc, out, err, _calls = run_classify(SCRIPTS / 'classify-repos.py', fx)
         self.assertEqual(rc, 1)
         self.assertEqual(out, '')
         self.assertIn('classify-repos: tags listing of edgeapp truncated', err)
+
+    def test_the_cap_worth_of_full_pages_ending_the_listing_is_read_whole(self):
+        """The listing ends on the Link header, so the last page the cap allows
+        is an end and not a truncation. With no stable tag to satisfy the
+        request early, the old reader raised on that page and aborted."""
+        fx = two_branch_fixture()
+        cap = release_channels.TAG_PAGE_CAP * release_channels.TAG_PAGE_SIZE
+        fx['tags']['edgeapp'] = [f'v1.0.0-dev.{n}' for n in range(1, cap + 1)]
+        rc, out, err, calls = run_classify(SCRIPTS / 'classify-repos.py', fx)
+        self.assertEqual(rc, 0, err)
+        self.assertIn('edgeapp', out)
+        tag_reads = [c[-1] for c in calls if '/edgeapp/tags?' in c[-1]]
+        self.assertEqual(len(tag_reads), release_channels.TAG_PAGE_CAP)
+        self.assertIn('stable', out)
+
+    def test_a_short_tag_page_advertising_a_next_page_is_followed(self):
+        # GitHub may answer one tag for a page of 100; the newest stable tag,
+        # which sets the cliff tier, sits on the page its Link header advertises.
+        fx = two_branch_fixture()
+        fx['tags']['edgeapp'] = ['v1.0.0-dev.1', 'v0.9.0']
+        fx['tags_page_size'] = {'edgeapp': 1}
+        rc, out, err, calls = run_classify(SCRIPTS / 'classify-repos.py', fx)
+        self.assertEqual(rc, 0, err)
+        tags = 'https://api.github.com/repos/cplieger/edgeapp/tags?per_page=100'
+        self.assertEqual(
+            [c for c in calls if '/edgeapp/tags?' in c[-1]],
+            [
+                ['api', '-i', f'{tags}&page=1'],
+                ['api', '-i', f'{tags}&after={stub_cursor("tags/edgeapp", 1)}'],
+            ],
+        )
+        tiers = {
+            comment.split(' (base')[0]
+            for (comment, base), names in groups_by_base(out).items()
+            if comment.startswith('Cliff config') and base == 'dev' and 'edgeapp' in names
+        }
+        self.assertEqual(tiers, {'Cliff config (alpha — v0.x)'})
 
 
 class EslintBaseDest(unittest.TestCase):
@@ -468,7 +537,34 @@ class Discovery(unittest.TestCase):
         self.assertEqual(len(names), 130)
         self.assertNotIn('old', names)
         self.assertNotIn('upstream', names)
-        self.assertEqual([c[-1].rsplit('=', 1)[-1] for c in calls], ['1', '2'])
+        listing = 'https://api.github.com/installation/repositories?per_page=100'
+        self.assertEqual(
+            calls,
+            [
+                ['api', '-i', f'{listing}&page=1'],
+                ['api', '-i', f'{listing}&after={stub_cursor("repos/100", 100)}'],
+            ],
+        )
+
+    def test_the_stub_serves_no_page_url_it_did_not_advertise(self):
+        fx = copy.deepcopy(MAIN_FIXTURE)
+        fx['repos'] += [repo(f'zz{n:03d}') for n in range(120)]
+        gh = StubGh(fx)
+        listing = 'https://api.github.com/installation/repositories?per_page=100'
+        try:
+            for guess in (f'{listing}&page=2', f'{listing}&after={stub_cursor("repos/100", 99)}'):
+                with self.subTest(guess=guess):
+                    proc = subprocess.run(
+                        ['gh', 'api', '-i', guess],
+                        capture_output=True,
+                        text=True,
+                        env=gh.env(),
+                        check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(proc.stdout, '')
+        finally:
+            gh.close()
 
     def test_a_failed_listing_aborts_with_the_error(self):
         classify = load_classify()

@@ -31,15 +31,22 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Checkout ci (for gha-log.sh)
+      - name: Checkout ci (for gha-log.sh and ghrest.py)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
           path: _ci
           persist-credentials: false
-          sparse-checkout: scripts/gha-log.sh
+          sparse-checkout: |
+            scripts/gha-log.sh
+            scripts/ghrest.py
           sparse-checkout-cone-mode: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Redeliver push webhook (GitHub-native, via Hookshot)
         env:
@@ -60,22 +67,35 @@ jobs:
           fi
 
           # Locate the active push webhook that targets the orchestrator's
-          # procedure listener. There is exactly one today, but match by URL so a future
-          # extra webhook can't be picked by accident.
-          hook_id=$(gh api "repos/${REPO}/hooks" --jq \
-            '[.[] | select(.active and (.events | index("push")) and (.config.url | test("/listener/github/procedure/")))][0].id // empty')
+          # procedure listener, matched by URL over the whole hook listing, so a
+          # future extra webhook is refused rather than picked by accident.
+          walk="$GITHUB_WORKSPACE/_ci/scripts/ghrest.py"
+          if ! hooks=$(python3 "$walk" walk "repos/${REPO}/hooks"); then
+            gha_annotate error 'Could not list the webhooks of %s.' "${REPO}"
+            exit 1
+          fi
+          hook_id=$(jq -r 'select(.active and (.events | index("push")) and (.config.url | test("/listener/github/procedure/"))) | .id' <<<"${hooks}")
           if [ -z "${hook_id}" ]; then
             gha_annotate error 'No active push webhook found on %s.' "${REPO}"
             exit 1
           fi
+          if [[ ${hook_id} == *$'\n'* ]]; then
+            gha_annotate error 'More than one active push webhook targets the procedure listener on %s.' "${REPO}"
+            exit 1
+          fi
           echo "hook_id=${hook_id}"
 
-          # Redeliver the most recent main-branch push delivery. Skip tag-push
-          # deliveries (move-major-tag emits refs/tags/*), which the listener's
-          # /main branch guard would reject.
+          # Redeliver the most recent main-branch push among the 30 newest
+          # deliveries, however GitHub pages them. Skip tag-push deliveries
+          # (move-major-tag emits refs/tags/*), which the listener's /main
+          # branch guard would reject.
+          if ! deliveries=$(python3 "$walk" walk "repos/${REPO}/hooks/${hook_id}/deliveries" \
+              --per-page 30 --limit 30); then
+            gha_annotate error 'Could not list the deliveries of webhook %s.' "${hook_id}"
+            exit 1
+          fi
           delivery_id=""
-          for id in $(gh api "repos/${REPO}/hooks/${hook_id}/deliveries?per_page=30" \
-              --jq '.[] | select(.event=="push") | .id'); do
+          for id in $(jq -r 'select(.event == "push") | .id' <<<"${deliveries}"); do
             ref=$(gh api "repos/${REPO}/hooks/${hook_id}/deliveries/${id}" \
               --jq '.request.payload.ref // empty')
             if [ "${ref}" = "refs/heads/main" ]; then

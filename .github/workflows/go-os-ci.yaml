@@ -51,6 +51,7 @@ jobs:
   validate:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    # go-ci.yaml's validate job explains the value.
     env:
       GOWORK: ${{ inputs.workspace-dirs != '' && 'auto' || 'off' }}
     defaults:
