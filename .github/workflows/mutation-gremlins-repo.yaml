@@ -26,9 +26,14 @@ permissions:
   contents: read
 
 env:
-  # scripts/gremlins-container.sh builds this release in the plan and run jobs.
+  # scripts/gremlins-container.sh builds this release once per job and mounts it
+  # into every module's container.
   # renovate: datasource=github-releases depName=go-gremlins/gremlins
   GREMLINS_VERSION: v0.7.0
+  # The Go image that build runs in: the release above declares a newer Go than a
+  # module under measurement may, so it cannot be built in the module's own image.
+  # renovate: datasource=docker depName=golang
+  GREMLINS_BUILD_GO_VERSION: "1.27.4"
   # Per probe phase; a slower suite stays unverified rather than throttled.
   PROBE_TIMEOUT: "600"
 
@@ -67,7 +72,7 @@ jobs:
           MODULE: ${{ inputs.module }}
         run: |
           set -euo pipefail
-          key=$(python3 scripts/mutation_cost.py key --repo "$REPO" --dir "$MODULE")
+          key=$(python3 scripts/mutation_cost.py key --repo "$REPO" "--dir=${MODULE}")
           echo "key=${key}" >>"$GITHUB_OUTPUT"
 
   # Sizes each module from the repo's own measurements: the probe and mode
@@ -80,15 +85,33 @@ jobs:
     permissions:
       contents: read
     # The call's entries for its result record: scripts/gremlins-prepare.sh
-    # writes them before the target's code runs.
+    # writes them before the target's code runs. The commit is exported here and
+    # not through the sizing artifact, so every attempt is pinned to it whether
+    # this job's sizing reached the plan or not.
     outputs:
+      sha: ${{ steps.prepare.outputs.sha }}
       modules: ${{ steps.prepare.outputs.modules }}
       untested: ${{ steps.prepare.outputs.untested }}
       refused: ${{ steps.prepare.outputs.refused }}
     steps:
+      # The deadline is stamped before anything else runs, so checkout, setup,
+      # the clone and the gremlins build spend the job's 20-minute reserve and
+      # not the measurement; GITHUB_ENV lives outside the workspace checkout cleans.
+      - name: Stamp the plan deadline
+        env:
+          PLAN_TIMEOUT_MINUTES: ${{ needs.setup.outputs.plan_timeout_minutes }}
+        run: |
+          set -euo pipefail
+          printf 'PLAN_DEADLINE=%s\n' "$(($(date +%s) + (PLAN_TIMEOUT_MINUTES - 20) * 60))" >>"$GITHUB_ENV"
+
       # Checkout FIRST: actions/checkout cleans the workspace, so it must not
       # run after the target clone below.
       - name: Checkout ci (for configs/ and scripts/)
+        # Each step before the preparation is bounded inside the 20-minute
+        # reserve the deadline stamp set aside, so a stalled one cannot spend
+        # the measurement's own time: nothing bounds these until
+        # gremlins-prepare.sh reads the deadline.
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -98,52 +121,98 @@ jobs:
           persist-credentials: false
 
       - name: Setup Python
+        timeout-minutes: 5
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
+
+      # scripts/gremlins-scope.py resolves the central config's build and coverage
+      # selection with a YAML parser; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.4
+          pip install -q "PyYAML==${VERSION}"
 
       - name: Clone the target repo and scope its modules
         id: prepare
         env:
           REPO: ${{ inputs.repository }}
           GREMLINS_MODULE: ${{ inputs.module }}
+          # The deadline this job owns: scripts/gremlins-prepare.sh bounds every
+          # git call of the clone and the preparation by it, so a stalled clone
+          # or smudge cannot spend the sizing runs' time or the upload reserve.
+          PREPARE_DEADLINE: ${{ env.PLAN_DEADLINE }}
         run: bash scripts/gremlins-prepare.sh "${REPO}"
 
       - name: Size each module's mutation work
         env:
           REPO: ${{ inputs.repository }}
           SHA: ${{ steps.prepare.outputs.sha }}
+          PLANNED_SHA: ${{ steps.prepare.outputs.sha }}
           MODULES: ${{ steps.prepare.outputs.modules }}
+          # The selection scripts/gremlins-scope.py resolved from the central
+          # config, so every sizing run builds what the mutation run will.
+          GREMLINS_TAGS: ${{ steps.prepare.outputs.tags }}
+          GREMLINS_COVERPKG: ${{ steps.prepare.outputs.coverpkg }}
           JOB_TIMEOUT_MINUTES: ${{ needs.setup.outputs.run_timeout_minutes }}
-          PLAN_TIMEOUT_MINUTES: ${{ needs.setup.outputs.plan_timeout_minutes }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
-          # No module starts after this, and a module's concurrency probe, dry
-          # run and timing runs end by it. The job's cap keeps 20 min for the
-          # steps before this one, the last module's gremlins build, the package
-          # in flight (go test's default 10-min -timeout) and the upload.
-          PLAN_DEADLINE=$(($(date +%s) + (PLAN_TIMEOUT_MINUTES - 20) * 60))
-          export PLAN_DEADLINE
+          # No module starts after PLAN_DEADLINE, and a module's concurrency
+          # probe, dry run and timing runs end by it. The job's first step
+          # stamped it 20 min inside the cap, for the steps before this one, the
+          # gremlins build, the package in flight (go test's default 10-min
+          # -timeout) and the upload.
           # A module left unsized fails the planner after it writes the plan;
           # scripts/gremlins-shard.py assign owns how it is sharded.
+          read -ra modules <<<"${MODULES}"
           plan_args=()
-          for m in $MODULES; do
-            plan_args+=(--module "${m}=plan/modules/${m}")
+          for i in "${!modules[@]}"; do
+            m="${modules[i]}"
+            # The host names the plan directory by the module's index, never by
+            # the module's own path, so no two modules can be handed one.
+            plan_args+=("--module=${m}=plan/modules/${i}")
             if [ "$(date +%s)" -ge "${PLAN_DEADLINE}" ]; then
               gha_annotate error 'the plan deadline passed before %s module %s started' "${REPO}" "${m}"
+              # No container ran for it, so the planner is told that and not a status.
+              plan_args+=("--sizing-exit=${m}=none")
               continue
             fi
             gha_annotate group 'size %s module %s' "${REPO}" "${m}"
             rc=0
-            PLAN_DIR="${PWD}/plan/modules/${m}" bash scripts/gremlins-container.sh "${m}" || rc=$?
+            # The role is this call's own argument; the script derives
+            # plan/modules/<slot> from the index passed beside it.
+            bash scripts/gremlins-container.sh "${m}" "${i}" plan || rc=$?
             echo "::endgroup::"
+            # The host's own view of how that container ended, which decides
+            # whether the module is sized: plan.env is the container's own file,
+            # and a run can write sized=1 and then die.
+            plan_args+=("--sizing-exit=${m}=${rc}")
+            # 123 is "the container's end is not established"
+            # (scripts/gremlins-container.sh owns that status). A later module's
+            # concurrency probe, worker count and pass timings would be measured
+            # beside a container the host could not kill, and that module's own
+            # exit of 0 would have the planner accept them, so nothing after this
+            # module is sized: each is planned with no status of its own.
+            if [ "${rc}" -eq 123 ]; then
+              gha_annotate error '%s module %s cannot be confirmed stopped, so no later module is sized' \
+                "${REPO}" "${m}"
+              for j in "${!modules[@]}"; do
+                [ "${j}" -gt "${i}" ] || continue
+                plan_args+=("--module=${modules[j]}=plan/modules/${j}")
+                plan_args+=("--sizing-exit=${modules[j]}=none")
+              done
+              break
+            fi
             if [ "${rc}" -ne 0 ]; then
               gha_annotate error 'sizing %s module %s failed (exit %s)' "${REPO}" "${m}" "${rc}"
             fi
           done
           python3 scripts/gremlins-shard.py plan --repo "${REPO}" --sha "${SHA}" \
-            "${plan_args[@]}" --target target --out plan/plan.json
+            "${plan_args[@]}" --blobs prep/blobs --out plan/plan.json
 
       - name: Upload the shard plan
         if: ${{ !cancelled() && hashFiles('plan/plan.json') != '' }}
@@ -208,10 +277,13 @@ jobs:
         env:
           REPO: ${{ inputs.repository }}
           KEY: ${{ needs.setup.outputs.key }}
+          # The plan job's own output, so a refused or unreadable sizing artifact
+          # still pins every row of the matrix to the commit it prepared.
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
           matrix=$(python3 scripts/gremlins-shard.py matrix --repo "${REPO}" --plan sizing/plan.json \
-            --attempts 3 --history history/costs.json \
+            --sha "${SHA}" --attempts 3 --history history/costs.json \
             --out-plan run-plans/plan.json)
           # The record, badge and aggregate jobs download exactly these names (a
           # brace list for several), so no other call's artifact reaches them.
@@ -253,9 +325,24 @@ jobs:
       SHARD: ${{ matrix.shard }}
       SHARDS: ${{ matrix.shards }}
     steps:
+      # The deadline is stamped before anything else runs, so checkout, setup,
+      # the clone and the gremlins build spend the job's 20-minute reserve and
+      # not the measurement; GITHUB_ENV lives outside the workspace checkout cleans.
+      - name: Stamp the run deadline
+        env:
+          JOB_TIMEOUT_MINUTES: ${{ needs.setup.outputs.run_timeout_minutes }}
+        run: |
+          set -euo pipefail
+          printf 'RUN_DEADLINE=%s\n' "$(($(date +%s) + (JOB_TIMEOUT_MINUTES - 20) * 60))" >>"$GITHUB_ENV"
+
       # Checkout FIRST: actions/checkout cleans the workspace, so it must not
       # run after the target clone below.
       - name: Checkout ci (for configs/ and scripts/)
+        # Each step before the preparation is bounded inside the 20-minute
+        # reserve the deadline stamp set aside, so a stalled one cannot spend
+        # the measurement's own time: nothing bounds these until
+        # gremlins-prepare.sh reads the deadline.
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -265,22 +352,39 @@ jobs:
           persist-credentials: false
 
       - name: Setup Python
+        timeout-minutes: 5
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
       - name: Download the run plan
         if: ${{ matrix.shards }}
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gremlinsplans-${{ needs.setup.outputs.key }}
           path: plan
+
+      # scripts/gremlins-scope.py resolves the central config's build and coverage
+      # selection with a YAML parser; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.4
+          pip install -q "PyYAML==${VERSION}"
 
       - name: Clone the target repo and scope its modules
         id: prepare
         env:
           REPO: ${{ inputs.repository }}
           GREMLINS_MODULE: ${{ inputs.module }}
+          # Every matrix row carries the commit the plan job prepared, so this
+          # checkout is that commit and no attempt follows a moving branch.
+          PLANNED_SHA: ${{ matrix.sha }}
+          # The deadline this job owns, which bounds the clone and preparation.
+          PREPARE_DEADLINE: ${{ env.RUN_DEADLINE }}
         run: |
           set -euo pipefail
           if [ -n "${SHARDS}" ]; then
@@ -294,9 +398,14 @@ jobs:
         env:
           REPO: ${{ inputs.repository }}
           ATTEMPT: ${{ matrix.attempt }}
+          PLANNED_SHA: ${{ steps.prepare.outputs.sha }}
           MODULES: ${{ steps.prepare.outputs.modules }}
           UNTESTED: ${{ steps.prepare.outputs.untested }}
           JOB_TIMEOUT_MINUTES: ${{ needs.setup.outputs.run_timeout_minutes }}
+          # The selection scripts/gremlins-scope.py resolved from the central
+          # config: the tool is given it rather than parsing /work's own copy.
+          GREMLINS_TAGS: ${{ steps.prepare.outputs.tags }}
+          GREMLINS_COVERPKG: ${{ steps.prepare.outputs.coverpkg }}
         run: |
           set -uo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
@@ -318,63 +427,149 @@ jobs:
           # and at the worker count the plan measured for the whole module (a
           # module the plan could not size gets neither and measures its own),
           # and skips the rest. A module the module input left out is skipped too.
+          # slots[i] is runs[i]'s index in MODULES, the slot gremlins-prepare.sh
+          # keyed its image, config and blob map by.
           runs=()
+          slots=()
           modes=()
           workers=()
           MERGE_ARGS=()
           COST_ARGS=()
-          for m in ${UNTESTED:-}; do MERGE_ARGS+=(--skip-module "${m}"); done
+          for m in ${UNTESTED:-}; do MERGE_ARGS+=("--skip-module=${m}"); done
           if [ -n "${SHARDS}" ]; then
             plan_lines=$(python3 scripts/gremlins-shard.py modules --plan plan/plan.json \
-              --shard "${SHARD}" --modules "${MODULES}") \
+              --shard "${SHARD}" "--modules=${MODULES}") \
               || fail "no module list for ${REPO} shard ${SHARD} of ${SHARDS}" 1
+            # One line per module of MODULES, in its order (gremlins-shard.py shard_modules).
+            slot=0
             while read -r verb m mode n; do
               if [ "${verb}" = run ]; then
                 runs+=("${m}")
+                slots+=("${slot}")
                 modes+=("${mode}")
                 workers+=("${n}")
               else
-                MERGE_ARGS+=(--skip-module "${m}")
+                MERGE_ARGS+=("--skip-module=${m}")
               fi
+              slot=$((slot + 1))
             done <<<"${plan_lines}"
           else
             for m in $MODULES; do
               runs+=("${m}")
+              slots+=("${#slots[@]}")
               modes+=("")
               workers+=("")
             done
           fi
 
-          # Every module's mutation pass stops by this (gremlins-run.sh
-          # unleash_mutants), leaving the cost record, merge and upload time
-          # inside the job's cap.
-          RUN_DEADLINE=$(($(date +%s) + (JOB_TIMEOUT_MINUTES - 20) * 60))
-          export RUN_DEADLINE
+          # Every module's coverage runs and mutation passes stop by RUN_DEADLINE
+          # (gremlins-run.sh limit_to_deadline), which the job's first step
+          # stamped, leaving the cost record, merge and upload inside the cap.
+
+          # Which module reached which phase, written before the first container
+          # and after every state change: a shard stopped at the deadline says
+          # which module stopped where and which never started, and the upload
+          # below carries it beside the error marker. gremlins-run.sh writes the
+          # phase beside its OUT, which is this module's results/<slot>/.
+          STATES=/tmp/gremlins-modules.json
+          states=()
+          phases=()
+          codes=()
+          # Serialized first and moved over the record only once jq has accepted
+          # every row: a refused row would otherwise leave the file truncated,
+          # and the shard's artifact would say nothing about any module. A
+          # refusal fails, and the step fails for it once the costs are written.
+          states_lost=0
+          record_states() {
+            local i rc=0
+            for i in "${!runs[@]}"; do
+              printf '%s\t%s\t%s\t%s\n' "${runs[i]}" "${states[i]}" "${phases[i]}" "${codes[i]}"
+            done | jq -R -s 'split("\n") | map(select(length > 0) | split("\t")
+              | {module: .[0], state: .[1]}
+              + (if .[2] == "" then {} else {phase: .[2]} end)
+              + (if .[3] == "" then {} else {exit: (.[3] | tonumber)} end)) | {modules: .}' \
+              >"${STATES}.tmp" || rc=$?
+            if [ "${rc}" -ne 0 ] || ! mv "${STATES}.tmp" "${STATES}"; then
+              gha_annotate error 'the module state record was refused, so it holds an earlier state or none'
+              return 1
+            fi
+          }
+          for m in "${runs[@]}"; do
+            states+=(unstarted)
+            phases+=('')
+            codes+=('')
+          done
+          record_states || states_lost=1
           rc=0
           for i in "${!runs[@]}"; do
             m="${runs[i]}"
-            gha_annotate group 'gremlins %s module %s' "${REPO}" "${m}"
-            OUT="/work/${m}/gremlins-out.json" GREMLINS_MODE="${modes[i]}" GREMLINS_WORKERS="${workers[i]}" \
-              bash scripts/gremlins-container.sh "${m}" || rc=$?
-            echo "::endgroup::"
-            if [ "$rc" -ne 0 ]; then
+            # A late image pull, probe or predecessor must not eat the 20-minute
+            # upload reserve: a module with no budget left never starts.
+            if [ "$(date +%s)" -ge "$RUN_DEADLINE" ]; then
+              gha_annotate error 'the run deadline passed before %s module %s started, so it ran no mutant' \
+                "${REPO}" "${m}"
+              rc=124
               break
             fi
-            MERGE_ARGS+=(--module "${m}=target/${m}/gremlins-out.json")
+            gha_annotate group 'gremlins %s module %s' "${REPO}" "${m}"
+            states[i]=started
+            record_states || states_lost=1
+            mrc=0
+            # The host names this module's results directory by its own index in
+            # the loop: no name the measured module chose reaches a host path.
+            GREMLINS_MODE="${modes[i]}" GREMLINS_WORKERS="${workers[i]}" \
+              bash scripts/gremlins-container.sh "${m}" "${slots[i]}" run || mrc=$?
+            echo "::endgroup::"
+            if [ "$mrc" -ne 0 ]; then
+              states[i]=stopped
+              # 122 is "nothing recorded how this module's phase ended"
+              # (scripts/gremlins-container.sh owns that status), which is not a
+              # deadline: the record's R6 refuses the module for its own status
+              # rather than the week reading as a run that was cut short.
+              [ "${mrc}" -ne 122 ] || states[i]=infrastructure
+              # The marker is written inside the container, so the phase reader
+              # owns which values and which file can reach this record.
+              phases[i]=$(python3 scripts/gremlins-shard.py phase \
+                --path "results/${slots[i]}/gremlins-out.phase")
+              codes[i]="${mrc}"
+              record_states || states_lost=1
+              rc="${mrc}"
+              # This module wrote no result to merge, and the modules after it
+              # are independent of it.
+              MERGE_ARGS+=("--skip-module=${m}")
+              # 124 is the job deadline, and 123 is "the container's end is not
+              # established" (scripts/gremlins-container.sh owns that status).
+              # Both end the dispatch: a later module would either start past the
+              # deadline or share the host with a measurement that may still be
+              # running. An ordinary module-local failure is that module's own
+              # refusal, so its siblings keep their runs and the step still
+              # fails for it below.
+              case "${mrc}" in
+                124) break ;;
+                123)
+                  gha_annotate error '%s module %s cannot be confirmed stopped, so no later module of this shard is dispatched' \
+                    "${REPO}" "${m}"
+                  break
+                  ;;
+              esac
+              gha_annotate warning '%s module %s is refused (phase %s, exit %s), and the modules after it still run' \
+                "${REPO}" "${m}" "${phases[i]}" "${mrc}"
+              continue
+            fi
+            states[i]=completed
+            record_states || states_lost=1
+            # gremlins-run.sh recorded, in results/<slot>/manifest.json, every
+            # mutation pass it ran and the report each wrote; gremlins-merge.py
+            # folds exactly those into the module's one result, under the module
+            # directory this loop assigned that slot.
+            MERGE_ARGS+=("--module=${m}=results/${slots[i]}/manifest.json")
+            # The supervisor ledger gremlins-container.sh captured off this
+            # module's container stderr, outside every mount of its slot.
+            MERGE_ARGS+=("--ledger=${m}=supervisor/${slots[i]}.ledger")
           done
-          for m in "${runs[@]}"; do
-            [ -f "target/${m}/gremlins-out.json.times" ] && COST_ARGS+=(--module "${m}=target/${m}/gremlins-out.json.times")
-          done
-          # Next week's shard job prices each file from this record, a failed
-          # module's finished files included.
-          if [ "${#COST_ARGS[@]}" -eq 0 ] \
-            || ! python3 scripts/gremlins-shard.py costs "${COST_ARGS[@]}" --out /tmp/gremlins-costs.json; then
-            gha_annotate warning 'no cost record for %s, so next week prices it from its probe' "${REPO}"
-          fi
-
           # Hand the result to the badge/aggregate jobs, which read /tmp.
           if [ "$rc" -eq 124 ]; then
-            fail "gremlins for ${REPO} (attempt ${ATTEMPT}) stopped at the run deadline, with its finished mutants' costs recorded" 124
+            fail "gremlins for ${REPO} (attempt ${ATTEMPT}) stopped at the run deadline" 124
           elif [ "$rc" -ne 0 ]; then
             fail "gremlins failed for ${REPO} (attempt ${ATTEMPT}), exit ${rc}" "$rc"
           fi
@@ -386,6 +581,36 @@ jobs:
             fail "merging per-module gremlins results failed for ${REPO} (attempt ${ATTEMPT})" 1
           fi
 
+          # Costs come after the merge, and only from the modules the host saw
+          # complete: the merged result is where a mutant's verdict shows, and a
+          # measure of a mutant no verdict covers is a measure of nothing
+          # (gremlins-shard.py completed). A module this shard never finished
+          # contributes none at all.
+          for i in "${!runs[@]}"; do
+            [ "${states[i]}" = completed ] || continue
+            COST_ARGS+=("--module=${runs[i]}=results/${slots[i]}/gremlins-out.json.times")
+            COST_ARGS+=("--ledger=${runs[i]}=supervisor/${slots[i]}.ledger")
+          done
+          # The one gremlins build this job paid for comes off the next run's
+          # per-shard band. gremlins-container.sh writes that figure outside every
+          # mount a container receives, so this read follows no name a container
+          # could have planted. Run with no module too: this job may have built
+          # the tool, and that build is the one cost every shard of the next run
+          # pays, whatever the modules did (gremlins-shard.py assign). A job with
+          # no build figure passes none, so history keeps the last estimate.
+          if [ -f gremlins-build-secs ]; then
+            COST_ARGS+=("--build-secs=$(cat gremlins-build-secs)")
+          fi
+          if ! python3 scripts/gremlins-shard.py costs "${COST_ARGS[@]}" \
+            --merged /tmp/gremlins-out.json --out /tmp/gremlins-costs.json; then
+            gha_annotate warning 'no cost record for %s, so next week prices it from its probe' "${REPO}"
+          fi
+          # The merged score stands on the manifests; only the record is lost.
+          if [ "${states_lost}" -ne 0 ]; then
+            gha_annotate error 'the module state record for %s (attempt %s) was lost' "${REPO}" "${ATTEMPT}"
+            exit 1
+          fi
+
       # actions/download-artifact extracts a single matched artifact with no
       # directory, so its name is lost and the attempt and shard ride in meta.json.
       # The readers take the repo from the names they download, never from here.
@@ -394,11 +619,15 @@ jobs:
         env:
           REPO: ${{ inputs.repository }}
           ATTEMPT: ${{ matrix.attempt }}
+          PREPARED_SHA: ${{ steps.prepare.outputs.sha }}
         run: |
           # A shard also records which of how many, so the aggregate merges an
-          # attempt's shards before it compares attempts.
+          # attempt's shards before it compares attempts. The prepared commit
+          # lets history refuse timings measured on another one.
           jq -n --arg repo "$REPO" --arg attempt "$ATTEMPT" --arg shard "$SHARD" --arg shards "$SHARDS" \
+            --arg sha "$PREPARED_SHA" \
             '{repo: $repo, attempt: $attempt}
+             + if $sha == "" then {} else {sha: $sha} end
              + if $shards == "" then {} else {shard: $shard, shards: $shards} end' > /tmp/meta.json
 
       - name: Upload full mutants.json (artifact, 90-day retention)
@@ -412,13 +641,14 @@ jobs:
             /tmp/gremlins-out.json
             /tmp/meta.json
             /tmp/gremlins-costs.json
+            /tmp/gremlins-modules.json
           if-no-files-found: warn
           retention-days: 90
 
   # Next week's prices and the capped note, from the run's artifacts and the
   # history the shard job priced from; holds no token, which only publishing needs.
   record:
-    needs: [setup, shard, run]
+    needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -462,9 +692,17 @@ jobs:
       - name: Record this repo's measured costs
         env:
           REPO: ${{ inputs.repository }}
+          # The record's own provenance: a week the plan and shard jobs' outputs
+          # cannot reconcile keeps last week's prices and records no new measure.
+          EXPECTED: ${{ needs.plan.outputs.modules }}
+          REFUSED: ${{ needs.plan.outputs.refused }}
+          PREPARED_SHA: ${{ needs.plan.outputs.sha }}
+          GRID: ${{ needs.shard.outputs.matrix }}
         run: |
           python3 scripts/gremlins-shard.py history --repo "$REPO" --artifacts-dir artifacts \
-            --previous run-plans/history.json --plan run-plans/plan.json --out costs/costs.json
+            --previous run-plans/history.json --plan run-plans/plan.json \
+            --expected-modules="$EXPECTED" --refused "$REFUSED" \
+            --sha "$PREPARED_SHA" --grid "$GRID" --out costs/costs.json
 
       - name: Upload this repo's cost history
         if: ${{ hashFiles('costs/costs.json') != '' }}
@@ -480,7 +718,7 @@ jobs:
   # blocks the other. scripts/gremlins-aggregate.py computes the efficacy. A
   # one-module call publishes neither, because both describe the whole repo.
   badge:
-    needs: [setup, shard, run]
+    needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -530,6 +768,16 @@ jobs:
           # targets each repo's orphan `badges` branch.
           TOKEN: ${{ secrets.CI_SCHEDULE }}
           REPO: ${{ inputs.repository }}
+          # The module set this call expected and the modules it refused, written
+          # on the host by the plan job before any measured code ran: no score of
+          # the whole repository is published while one of them is missing.
+          EXPECTED: ${{ needs.plan.outputs.modules }}
+          REFUSED: ${{ needs.plan.outputs.refused }}
+          # The commit the plan job prepared and the grid the shard job planned:
+          # the record reconciles every arrived artifact against both, so a leg
+          # that never came back cannot leave its attempt out of the denominator.
+          PREPARED_SHA: ${{ needs.plan.outputs.sha }}
+          GRID: ${{ needs.shard.outputs.matrix }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
@@ -544,17 +792,20 @@ jobs:
           python3 scripts/gremlins-aggregate.py \
             --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --expected-modules="$EXPECTED" --refused "$REFUSED" \
+            --sha "$PREPARED_SHA" --grid "$GRID" \
             --badge-file "$badge" >/dev/null
-          # Written only when an attempt parsed, so a repo whose every attempt
-          # errored keeps its badge rather than showing 0%.
+          # Written only when this week minted a measurement record and every
+          # attempt it reconciled folded into a score, so a repo whose week is no
+          # measurement of itself keeps its badge rather than showing 0%.
           if [ ! -s "$badge" ]; then
-            gha_say 'no parseable attempts for %s, so its badge is left untouched' "${REPO}"
+            gha_say 'no measurement of %s this week, so its badge is left untouched' "${REPO}"
             exit 0
           fi
           bash actions/publish-badge/publish-badge.sh "cplieger/${REPO}" "$TOKEN" mutation.json "$(cat "$badge")"
 
   aggregate:
-    needs: [setup, shard, run]
+    needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -603,6 +854,13 @@ jobs:
       - name: Aggregate + update this repo's tracker issue
         env:
           REPO: ${{ inputs.repository }}
+          # The badge job's expected module set, for the same reason: a refusal is
+          # named in the tracker body instead of scored.
+          EXPECTED: ${{ needs.plan.outputs.modules }}
+          REFUSED: ${{ needs.plan.outputs.refused }}
+          # The badge job's provenance, for the same reason.
+          PREPARED_SHA: ${{ needs.plan.outputs.sha }}
+          GRID: ${{ needs.shard.outputs.matrix }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
@@ -619,11 +877,13 @@ jobs:
           python3 scripts/gremlins-aggregate.py \
             --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --expected-modules="$EXPECTED" --refused "$REFUSED" \
+            --sha "$PREPARED_SHA" --grid "$GRID" \
             --regression-marker-file "$RUNNER_TEMP/regression.txt" \
             --attempts-marker-file "$RUNNER_TEMP/attempts.txt" \
             --existing-body-file "$RUNNER_TEMP/existing.md" > "$RUNNER_TEMP/body.md"
           if [ "$(cat "$RUNNER_TEMP/attempts.txt" 2>/dev/null || echo 0)" -eq 0 ]; then
-            gha_say 'no parseable attempts for %s, so its tracker issue is left untouched' "${REPO}"
+            gha_say 'no attempt of %s arrived whole this week, so its tracker issue is left untouched' "${REPO}"
             exit 0
           fi
           flag=off

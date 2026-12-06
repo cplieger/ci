@@ -39,6 +39,10 @@ WORKFLOW = {
 }
 STRYKER_JOBS = ('discover', 'plan', 'shard', 'run', 'merge', 'badge', 'aggregate')
 GREMLINS_JOBS = ('setup', 'plan', 'shard', 'run', 'record', 'badge', 'aggregate')
+# Every counter gremlins-merge.py reports for a module: a fixture row carries all
+# of them, because mutation-summary.py reads one missing as a module nothing
+# reported rather than as a module that scored zero.
+GREMLINS_COUNTERS = ('killed', 'lived', 'not_covered', 'not_viable', 'timed_out', 'total')
 GIT_STUB = (
     '#!/bin/bash\n'
     'if [ "$1" = clone ]; then mkdir -p scan; while IFS= read -r c; do [ -n "$c" ] || continue\n'
@@ -141,10 +145,18 @@ class Calls(unittest.TestCase):
     # --- both --------------------------------------------------------------
 
     @staticmethod
-    def merged(tool: str, needs: dict, cwd: Path, judged: dict | None) -> None:
+    def merged(
+        tool: str,
+        needs: dict,
+        cwd: Path,
+        judged: dict | None,
+        lost: tuple[str, str] | None = None,
+        sha: str = SHA,
+    ) -> None:
         """The merged results the result job downloads: per dir or module, JUDGED's statuses
         (Stryker; an int N is N Killed) or judged count per attempt (gremlins; an int is every
-        attempt's). None gives every planned entry one judged mutant."""
+        attempt's, a dict of GREMLINS_COUNTERS names the module's own row and a None value in it
+        leaves that counter out). None gives every planned entry one judged mutant."""
         out = needs['shard'].get('outputs') or {}
         try:
             merge = json.loads(out.get('merge') or '[]')
@@ -170,28 +182,63 @@ class Calls(unittest.TestCase):
             judged = dict.fromkeys(modules.split(), 1) if isinstance(modules, str) else {}
         for leg in legs:
             a, shard = leg['attempt'], leg.get('shard')
+            # A leg whose artifact never arrived: the upload failed, or the job
+            # was cancelled after a sibling of the same attempt had passed.
+            if lost == (str(a), str(shard)):
+                continue
             d = cwd / 'attempts' / f'gremlins-a-{a}{"" if shard is None else f"-shard{shard}"}'
             d.mkdir(parents=True)
-            meta = {'repo': 'a', 'attempt': str(a)}
+            meta = {'repo': 'a', 'attempt': str(a), 'sha': sha}
             if shard is not None:
                 meta |= {'shard': str(shard), 'shards': str(leg['shards'])}
             (d / 'meta.json').write_text(json.dumps(meta))
+            # The run step's own state record, written on the host beside the
+            # result: every module this leg ran, and that the host saw it end.
+            (d / 'gremlins-modules.json').write_text(
+                json.dumps({'modules': [{'module': m, 'state': 'completed'} for m in judged]})
+            )
             rows = []
-            for m, n in judged.items() if shard in (None, 1) else ():
-                n = n if isinstance(n, int) else n.get(a)
-                if n is not None:
-                    rows.append({'dir': m, 'mutants_killed': n, 'mutants_lived': 0,
-                                 'mutants_not_covered': 0, 'mutants_timed_out': 0})  # fmt: skip
+            # A module's shards measure different files of it, so its counters
+            # belong to one shard and the others report the module at zero.
+            for m, n in judged.items() if shard in (None, 1) else dict.fromkeys(judged, 0).items():
+                if isinstance(n, dict) and all(isinstance(k, str) for k in n):
+                    row = dict.fromkeys(GREMLINS_COUNTERS, 0) | n
+                    if 'total' not in n:
+                        row['total'] = row['killed'] + row['lived'] + row['not_viable']
+                else:
+                    n = n if isinstance(n, int) else n.get(a)
+                    if n is None:
+                        continue
+                    row = dict.fromkeys(GREMLINS_COUNTERS, 0) | {'killed': n, 'total': n}
+                rows.append(
+                    {'dir': m}
+                    | {f'mutants_{k}': v for k, v in row.items() if v is not None}
+                    # What gremlins-merge.py carried off the supervisor ledger
+                    # for that module: the record reads its passes from here.
+                    | {
+                        'ledger': {
+                            'passes': 1,
+                            'rows': [[1, 'report']],
+                            'cover': ['covered', 'set'],
+                        }
+                    }
+                )
             (d / 'gremlins-out.json').write_text(json.dumps({'files': [], 'modules': rows}))
 
     def call(
-        self, tool: str, needs: dict, judged: dict | None = None, **inputs: str
+        self,
+        tool: str,
+        needs: dict,
+        judged: dict | None = None,
+        lost: tuple[str, str] | None = None,
+        sha: str = SHA,
+        **inputs: str,
     ) -> tuple[int | None, dict | None]:
         """The result job's (status, record): None, None when the job is skipped; status 1 when it fails."""
         cwd = self.dir()
         target = 'dir' if tool == 'stryker' else 'module'
         context = {'needs': needs, 'inputs': {'repository': 'a', target: '', **inputs}}
-        self.merged(tool, needs, cwd, judged)
+        self.merged(tool, needs, cwd, judged, lost, sha)
         rc, out = self.replay(
             tool, 'result', context, cwd,
             stop_before="Upload this call's result", skip="Download this call's merged results",
@@ -242,10 +289,12 @@ class Calls(unittest.TestCase):
         want: str,
         states: dict[str, str],
         judged: dict | None = None,
+        lost: tuple[str, str] | None = None,
+        sha: str = SHA,
         **inputs: str,
     ) -> dict:
         """Assert the record's WANT outcome and STATES, the result job's status, and the fleet's row."""
-        rc, doc = self.call(tool, needs, judged, **inputs)
+        rc, doc = self.call(tool, needs, judged, lost, sha, **inputs)
         self.assertIsNotNone(doc, 'the result job wrote no record')
         green = want in ('passed', 'opted out')
         self.assertEqual((doc['outcome'], rc), (want, 0 if green else 1), doc)
@@ -469,8 +518,12 @@ class Calls(unittest.TestCase):
     def gremlins_needs(found: dict | None = None, legs: list | None = None, **results: str) -> dict:
         needs = {j: {'result': 'success', 'outputs': {}} for j in GREMLINS_JOBS}
         needs['setup']['outputs'] = {'key': 'a'}
+        # Every call's plan job exports the commit it prepared, which the record
+        # checks each artifact's own meta.sha against.
         needs['plan']['outputs'] = (
-            {'modules': '. mapread', 'refused': '[]'} if found is None else found
+            {'modules': '. mapread', 'refused': '[]', 'sha': SHA}
+            if found is None
+            else {'sha': SHA} | found
         )
         legs = (
             [{'attempt': a, 'shard': s, 'shards': 2} for a in (1, 2, 3) for s in (1, 2)]
@@ -491,23 +544,83 @@ class Calls(unittest.TestCase):
                            {'.': 'tested', 'mapread': 'tested'})  # fmt: skip
         self.assertEqual(doc['shards'], 1)
 
-    def test_gremlins_tested_is_the_fewest_judged_mutants_over_the_attempts(self):
+    def test_gremlins_tested_counts_the_mutants_the_weeks_attempts_judged(self):
+        """The record's own count: every mutant judged in an attempt it reconciled.
+
+        The attempts are measurements of the same module, so a module judged in
+        one of them and in none of the others is refused by the record (R4) rather
+        than counted at its smallest attempt.
+        """
         doc = self.outcome('gremlins', self.gremlins_needs(), 'passed', {'.': 'tested', 'mapread': 'tested'},
                            {'.': {1: 5, 2: 3, 3: 4}, 'mapread': 2})  # fmt: skip
         self.assertEqual(
-            (doc['entries']['.']['mutants'], doc['entries']['mapread']['mutants']), (3, 2)
+            (doc['entries']['.']['mutants'], doc['entries']['mapread']['mutants']), (12, 6)
         )
 
-    def test_gremlins_a_module_an_attempt_did_not_judge_is_not_run(self):
+    def test_gremlins_a_module_an_attempt_did_not_judge_leaves_the_call_unmeasured(self):
+        """One record per call: a module no attempt judged leaves no entry tested.
+
+        The week is one measurement of the whole repository, so a module missing
+        from an attempt is a reason the call publishes nothing, not a per-module
+        note beside a sibling that scored.
+        """
         for label, judged in {
             'no result at all': {},
             'one attempt lost the module': {'.': 1, 'mapread': {1: 1, 2: 1}},
             'judged nothing': {'.': 1, 'mapread': 0},
         }.items():
             with self.subTest(label):
-                states = {'.': 'tested' if '.' in judged else 'not run', 'mapread': 'not run'}
+                states = {'.': 'not run', 'mapread': 'not run'}
                 doc = self.outcome('gremlins', self.gremlins_needs(), 'not run', states, judged)
                 self.assertIn('mapread: not run', doc['reason'])
+
+    def test_gremlins_a_module_no_test_judged_is_not_run(self):
+        """KILLED or LIVED is what a test judging a mutant looks like in the report.
+
+        A module whose mutants were all NOT COVERED or all TIMED OUT was measured by
+        nothing, and a module missing a counter was not reported at all: neither is a
+        module whose tests scored zero.
+        """
+        for label, counters, reason in (
+            ('only not covered', {'not_covered': 7}, 'judged no mutant in attempt'),
+            ('only timed out', {'timed_out': 3}, 'judged no mutant in attempt'),
+            (
+                'a counter missing',
+                {'killed': 4, 'total': None},
+                'which is unknown rather than zero',
+            ),
+        ):
+            with self.subTest(label):
+                doc = self.outcome('gremlins', self.gremlins_needs(), 'not run',
+                                   {'.': 'not run', 'mapread': 'not run'},
+                                   {'.': 1, 'mapread': counters})  # fmt: skip
+                self.assertIn(reason, doc['entries']['mapread']['reason'])
+
+    def test_gremlins_a_green_run_with_a_lost_shard_artifact_is_not_run(self):
+        """A matrix job is green when any leg is green and no leg failed.
+
+        A lost shard therefore leaves needs.run.result == 'success' with a
+        sibling that never arrived, and the entry would read TESTED off a count
+        folded from the legs that did. The record reconciles against the planned
+        grid instead, so the call names the leg and tests nothing.
+        """
+        needs = self.gremlins_needs()
+        doc = self.outcome(
+            'gremlins', needs, 'not run', {'.': 'not run', 'mapread': 'not run'},
+            {'.': 1, 'mapread': 1}, lost=('3', '2'),
+        )  # fmt: skip
+        self.assertIn(
+            'attempt 3 shard 2 of 2 was planned and no artifact of it arrived', doc['reason']
+        )
+
+    def test_gremlins_an_artifact_of_another_commit_is_not_run(self):
+        """Every artifact records the commit the plan job prepared, or it is no measure of it."""
+        doc = self.outcome(
+            'gremlins', self.gremlins_needs(), 'not run',
+            {'.': 'not run', 'mapread': 'not run'}, {'.': 1, 'mapread': 1}, sha='c' * 40,
+        )  # fmt: skip
+        self.assertIn(f'records commit {"c" * 40}', doc['reason'])
+        self.assertIn(f'not the {SHA} the plan job prepared', doc['reason'])
 
     def test_gremlins_setup_failed_leaves_no_record_and_the_fleet_red(self):
         needs = self.gremlins_needs(setup='failure')
@@ -527,15 +640,18 @@ class Calls(unittest.TestCase):
         )
         self.assertIn('failed jobs: plan', doc['reason'])
 
-    def test_gremlins_a_refused_module_beside_siblings_is_red_and_they_are_tested(self):
+    def test_gremlins_a_refused_module_leaves_no_sibling_tested(self):
+        """A refusal is the week's, not one module's: with any, the call measures less
+        than the repository and publishes for none of it (measurement.py R5)."""
         refused = json.dumps(
             [{'dir': 'odd dir', 'reason': "directory 'odd dir' is not a relative path"}]
         )
         doc = self.outcome(
             'gremlins', self.gremlins_needs({'modules': '.', 'refused': refused}), 'failed',
-            {'.': 'tested', 'odd dir': 'refused'},
+            {'.': 'not run', 'odd dir': 'refused'},
         )  # fmt: skip
         self.assertIn('odd dir: refused', doc['reason'])
+        self.assertIn("directory 'odd dir' is not a relative path", doc['entries']['.']['reason'])
 
     def test_gremlins_a_repo_whose_every_module_is_refused_is_red_naming_each(self):
         # gremlins-prepare.sh writes the refused dir, then fails the plan job and each run leg.

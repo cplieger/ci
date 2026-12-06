@@ -26,6 +26,7 @@ import re
 import sys
 from pathlib import Path
 
+import measurement
 import mutation_cost
 import workflow_commands
 
@@ -43,11 +44,9 @@ GREEN = ('passed', OPTED_OUT)
 # The job that finds the call's entries, and the jobs an entry must pass through to be tested.
 FINDER = {'gremlins': 'plan', 'stryker': 'discover'}
 PIPELINE = {'gremlins': ('shard', 'run'), 'stryker': ('shard', 'run', 'merge')}
-# The statuses of a mutant a test judged, in each tool's merged result.
-JUDGED = {
-    'stryker': frozenset(stryker_aggregate.DETECTED | stryker_aggregate.UNDETECTED),
-    'gremlins': frozenset(('killed', 'lived', 'not_covered', 'timed_out')),
-}
+# The statuses of a mutant a test judged in Stryker's merged report; the gremlins
+# side is the record's own counting.
+STRYKER_JUDGED = frozenset(stryker_aggregate.DETECTED | stryker_aggregate.UNDETECTED)
 # mutation_cost.entry_key's characters, its separators included.
 KEY = re.compile(r'[A-Za-z0-9._~=-]+')
 
@@ -161,40 +160,36 @@ def stryker_judged(reports: Path, repo: str) -> dict[str, int | str]:
             for f in files.values()
             if isinstance(f, dict) and isinstance(f.get('mutants'), list)
             for m in f['mutants']
-            if isinstance(m, dict) and m.get('status') in JUDGED['stryker']
+            if isinstance(m, dict) and m.get('status') in STRYKER_JUDGED
         )
     return out
 
 
-def gremlins_judged(reports: Path, repo: str, legs: object) -> dict[str, int | str]:
-    """Per module, the fewest mutants a test judged in any planned attempt (its shards summed).
+def gremlins_judged(reports: Path, repo: str, needs: dict) -> dict[str, int | str]:
+    """Per module, the mutants a test judged in this call's one reconciled measurement.
 
-    An attempt whose result did not arrive counts 0 for every module.
+    The record is minted from the plan job's own commit, module set and refusals,
+    the shard job's planned grid, and the artifacts under REPORTS with the
+    host-observed statuses and supervisor ledgers that came with them. A call
+    whose run job is green with one shard's artifact missing therefore has no
+    judged count at all: every expected module carries the reasons instead, which
+    state() turns into NOT RUN, and the matrix job's own green stays a failure
+    signal rather than a measurement.
     """
-    if not isinstance(legs, list) or not legs:
-        return {}
-    attempts = {str(r.get('attempt')) for r in legs if isinstance(r, dict)}
-    per: dict[str, dict[str, int]] = {a: {} for a in attempts}
-    for meta_path in sorted(reports.rglob('meta.json')) if reports.is_dir() else []:
-        try:
-            meta = mutation_cost.load_json(meta_path)
-            if not isinstance(meta, dict) or meta.get('repo') != repo:
-                continue
-            got = per.get(str(meta.get('attempt')))
-            doc = mutation_cost.load_json(meta_path.parent / 'gremlins-out.json', None)
-            modules = doc.get('modules') if isinstance(doc, dict) else None
-            if got is None or not isinstance(modules, list):
-                continue
-            for m in modules:
-                if not isinstance(m, dict) or not isinstance(m.get('dir'), str):
-                    continue
-                n = [m.get(f'mutants_{s}') for s in sorted(JUDGED['gremlins'])]
-                if all(mutation_cost.count(v) for v in n):
-                    got[m['dir']] = got.get(m['dir'], 0) + sum(n)
-        except Exception:
-            continue
-    dirs = {d for counts in per.values() for d in counts}
-    return {d: min(counts.get(d, 0) for counts in per.values()) for d in dirs}
+    plan = needs['plan'].get('outputs') or {}
+    expected = plan.get('modules', '').split() if isinstance(plan.get('modules'), str) else []
+    try:
+        record = measurement.mint(
+            repo=repo,
+            sha=plan.get('sha'),
+            expected=expected,
+            refused=_json(plan.get('refused'), None),
+            grid=_json((needs['shard'].get('outputs') or {}).get('matrix'), None),
+            **measurement.on_disk(reports, repo),
+        )
+    except measurement.Unmeasured as exc:
+        return {d.rstrip('/') or '.': ' '.join(exc.reasons) for d in expected}
+    return dict(record.judged)
 
 
 def state(
@@ -289,8 +284,7 @@ def record(
     if tool == 'stryker':
         judged = stryker_judged(reports, repo)
     else:
-        legs = _json((needs['shard'].get('outputs') or {}).get('matrix'), None)
-        judged = gremlins_judged(reports, repo, legs)
+        judged = gremlins_judged(reports, repo, needs)
     unsafe = plan_failed(needs) if tool == 'stryker' else None
     entries |= {d: state(tool, needs, d, plan, judged, unsafe) for d in testable}
     doc = {

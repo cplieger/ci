@@ -33,6 +33,14 @@ RUN_URL = 'https://github.com/cplieger/ci/actions/runs/34900000001'
 
 HEADER = '| Run (UTC) | Score | Δ score |\n|---|---|---|'
 
+# The provenance the gremlins fixture's own artifacts record: the commit each
+# meta.json names, the module set they report, and one unsharded leg per attempt.
+GREMLINS_SHA = 'c4b1f0b8d0a94d1a9b0e6a2f0d5c3e7a1b2c4d6e'
+GREMLINS_GRID = (
+    '[{"repo":"scheduler","attempt":"1"},{"repo":"scheduler","attempt":"2"},'
+    '{"repo":"scheduler","attempt":"3"}]'
+)
+
 
 def render(script: str, *args: str) -> str:
     proc = subprocess.run(
@@ -92,6 +100,13 @@ class GoldenBodyTest(unittest.TestCase):
             'scheduler',
             '--artifacts-dir',
             str(FIXTURES / 'gremlins'),
+            '--expected-modules=.',
+            '--refused',
+            '[]',
+            '--sha',
+            GREMLINS_SHA,
+            '--grid',
+            GREMLINS_GRID,
         )
 
     def test_stryker_golden(self) -> None:

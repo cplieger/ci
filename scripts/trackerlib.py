@@ -125,8 +125,8 @@ def update_history_block(
 
     # The delta is its OWN cell and the run marker sits AFTER the closing pipe:
     # both must add a trailing cell, never shift an index a reader uses
-    # (cells[1] for the score, cells[4] for the gremlins live count, cells[6]
-    # and cells[7] for the gremlins mode and mutators).
+    # (cells[1] for the score, cells[4] for the gremlins live count, cells[6] to
+    # cells[8] for the gremlins mode, mutators and timeout policy).
     row = new_row.rstrip() + f' {delta_str} |'
     for cell in after_delta:
         row += f' {cell} |'

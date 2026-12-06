@@ -12,20 +12,22 @@ needs them (fit).
 from __future__ import annotations
 
 import argparse
+import errno
 import heapq
 import json
 import math
 import os
 import re
+import stat
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import workflow_commands
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
-    from pathlib import Path
     from string.templatelib import Template
 
 # The bar a sharded run meets (bar_faults): the run's measured time within BAND of
@@ -107,20 +109,23 @@ class Bin:
     items: list[Item] = field(default_factory=list)
 
 
-def pack(items: list[Item], k: int, setup: dict[str, float]) -> list[Bin]:
-    """Greedy longest-first packing into k shards.
+def pack(items: list[Item], k: int, setup: dict[str, float], build: float = 0.0) -> list[Bin]:
+    """Greedy longest-first packing into k shards, each starting at BUILD seconds.
 
     Each item goes to the shard whose projected time it raises least, counting
     its group's setup only where that group is not yet present; ties go to a
     shard that already runs the group, then to the lower index. With one group
-    this is the classic longest-processing-time rule.
+    this is the classic longest-processing-time rule. BUILD is what every shard
+    spends before any work of its own (the gremlins build), so it is each bin's
+    starting load rather than a reduction of the band: a shard count cannot
+    divide it, and the projection a run publishes includes it.
     """
-    bins = [Bin() for _ in range(k)]
+    bins = [Bin(load=build) for _ in range(k)]
     groups = {it.group for it in items}
     # Per group, (load, index) heaps of the shards that run it and of those that
     # do not; an entry whose load or membership has since changed is skipped.
     have: dict[str, list[tuple[float, int]]] = {g: [] for g in groups}
-    lack: dict[str, list[tuple[float, int]]] = {g: [(0.0, i) for i in range(k)] for g in groups}
+    lack: dict[str, list[tuple[float, int]]] = {g: [(build, i) for i in range(k)] for g in groups}
 
     def lowest(heap: list[tuple[float, int]], g: str, *, member: bool) -> tuple[float, int] | None:
         while heap and (
@@ -189,13 +194,22 @@ def bar_faults(projected: list[float], attempts: list[list[float | None]]) -> li
     return faults
 
 
-def floor_secs(items: list[Item], setup: dict[str, float]) -> float:
-    """The slowest one item and its setup can run, which no shard count shortens."""
-    return max((it.work + setup[it.group] for it in items), default=0.0)
+def build_secs_of(build: object) -> float:
+    """BUILD as the seconds every shard spends before its own work; a value that is no measure costs nothing."""
+    return float(build) if nonnegative(build) else 0.0
+
+
+def floor_secs(items: list[Item], setup: dict[str, float], build: float = 0.0) -> float:
+    """The slowest one item, its setup and the build can run, which no shard count shortens."""
+    return build + max((it.work + setup[it.group] for it in items), default=0.0)
 
 
 def choose(
-    items: list[Item], setup: dict[str, float], top: float, limit: int = MAX_SHARDS
+    items: list[Item],
+    setup: dict[str, float],
+    top: float,
+    limit: int = MAX_SHARDS,
+    build: float = 0.0,
 ) -> tuple[int, list[Bin]]:
     """The shard count for a band whose top is TOP seconds (TOP_SECS), at most LIMIT, and its packing.
 
@@ -208,28 +222,30 @@ def choose(
     lowest: no count shortens an item running alone.
     """
     high, low = top, top * (1 - BAND) / (1 + BAND)
-    one = pack(items, 1, setup)
+    one = pack(items, 1, setup, build)
     if one[0].load <= high:
         return 1, one
-    floor = floor_secs(items, setup)
+    floor = floor_secs(items, setup, build)
     limit = min(limit, max(1, len(items)))
     if one[0].load <= floor or limit == 1:
         return 1, one
     total, setups = sum(it.work for it in items), sum(setup[g] for g in {it.group for it in items})
     # Every shard count below this one has a shard past both the top and the floor.
     bound = max(high, floor)
-    least = total / bound if bound > 0 else math.inf
+    # The build is on every shard, so only what is left of the bound packs work.
+    room = bound - build
+    least = total / room if room > 0 else math.inf
     start = min(limit, max(2, math.ceil(least))) if math.isfinite(least) else limit
     fit: tuple[int, list[Bin]] | None = None
     best: tuple[tuple[float, float], int, list[Bin]] = ((crowded(one), one[0].load), 1, one)
     for k in range(start, limit + 1):
-        bins = pack(items, k, setup)
+        bins = pack(items, k, setup, build)
         loads = [b.load for b in bins]
         if max(loads) <= high:
             if min(loads) >= low:
                 return k, bins
             fit = fit or (k, bins)
-            if total / (k + 1) + setups < low:
+            if build + total / (k + 1) + setups < low:
                 break
         elif fit is None and all(b.load <= high or len(b.items) == 1 for b in bins):
             return k, bins
@@ -240,21 +256,25 @@ def choose(
     return best[1], best[2]
 
 
-def measured_load(b: Bin, setup: dict[str, float]) -> float:
-    """B's projection without its estimates: its setups and the work measures priced."""
-    return sum(setup[g] for g in b.groups) + sum(
-        it.work if it.known is None else it.known for it in b.items
+def measured_load(b: Bin, setup: dict[str, float], build: float = 0.0) -> float:
+    """B's projection without its estimates: the build, its setups and the work measures priced."""
+    return (
+        build
+        + sum(setup[g] for g in b.groups)
+        + sum(it.work if it.known is None else it.known for it in b.items)
     )
 
 
-def exempt(it: Item, setup: dict[str, float]) -> bool:
+def exempt(it: Item, setup: dict[str, float], build: float = 0.0) -> bool:
     """IT holds an estimate that passes BOUND_SECS while its measured part fits, so alone in a
     shard it is the job deadline's (breaches)."""
-    alone = Bin(load=setup[it.group] + it.work, groups={it.group}, items=[it])
-    return alone.load > BOUND_SECS and not breaches([alone], setup)
+    alone = Bin(load=build + setup[it.group] + it.work, groups={it.group}, items=[it])
+    return alone.load > BOUND_SECS and not breaches([alone], setup, build=build)
 
 
-def breaches(bins: list[Bin], setup: dict[str, float], *, whole: bool = False) -> list[int]:
+def breaches(
+    bins: list[Bin], setup: dict[str, float], *, whole: bool = False, build: float = 0.0
+) -> list[int]:
     """The indices of BINS that project past BOUND_SECS, but for a shard the job's deadline bounds.
 
     That is a shard of one item alone, or with WHOLE its items as one job no
@@ -269,14 +289,16 @@ def breaches(bins: list[Bin], setup: dict[str, float], *, whole: bool = False) -
         and not (
             (whole or len(b.items) == 1)
             and any(it.known is not None for it in b.items)
-            and measured_load(b, setup) <= BOUND_SECS
+            and measured_load(b, setup, build) <= BOUND_SECS
         )
     ]
 
 
-def deadline_bound(bins: list[Bin], setup: dict[str, float], *, whole: bool = False) -> list[int]:
+def deadline_bound(
+    bins: list[Bin], setup: dict[str, float], *, whole: bool = False, build: float = 0.0
+) -> list[int]:
     """The indices of BINS past BOUND_SECS that breaches() leaves to the job's deadline."""
-    unsafe = set(breaches(bins, setup, whole=whole))
+    unsafe = set(breaches(bins, setup, whole=whole, build=build))
     return [i for i, b in enumerate(bins) if b.load > BOUND_SECS and i not in unsafe]
 
 
@@ -290,6 +312,7 @@ def fit(
     top: float,
     limit: int = MAX_SHARDS,
     most: int = MATRIX_LIMIT,
+    build: float = 0.0,
 ) -> tuple[int, list[Bin]]:
     """choose()'s count and packing in at most LIMIT shards when no shard breaches the bound,
     else the fewest shards up to MOST in which none does; with a MOST of 1, the items are one job.
@@ -302,19 +325,20 @@ def fit(
     over = [
         it
         for it in items
-        if setup[it.group] + (it.work if it.known is None else it.known) > BOUND_SECS
+        if build + setup[it.group] + (it.work if it.known is None else it.known) > BOUND_SECS
     ]
     if over:
         it = max(over, key=lambda x: x.work if x.known is None else x.known)
         measured = it.work if it.known is None else it.known
         worst = f', its costliest measured mutant {it.worst}' if it.worst else ''
         raise UnsafePlanError(
-            f'{it.unit or it.group} alone projects {(setup[it.group] + measured) / 60:.4g} min of '
-            f'measured setup and work{worst}, past the {BOUND_SECS / 60:.0f} min a job may '
-            f'project, and no cut or shard count shortens it'
+            f'{it.unit or it.group} alone projects '
+            f'{(build + setup[it.group] + measured) / 60:.4g} min of measured build, setup and '
+            f'work{worst}, past the {BOUND_SECS / 60:.0f} min a job may project, and no cut or '
+            f'shard count shortens it'
         )
-    k, bins = choose(items, setup, top, max(1, min(limit, most)))
-    if not breaches(bins, setup, whole=whole):
+    k, bins = choose(items, setup, top, max(1, min(limit, most)), build)
+    if not breaches(bins, setup, whole=whole, build=build):
         return k, bins
     if whole:
         raise UnsafePlanError(
@@ -323,15 +347,19 @@ def fit(
         )
     # One shard per item is the most that helps: pack() then gives each item a shard of its own.
     hi = min(most, len(items))
-    alone = [it for it in items if exempt(it, setup)]
-    rest = [it for it in items if not exempt(it, setup)]
-    least = len(alone) + math.ceil(
-        (sum(it.work for it in rest) + sum(setup[g] for g in {it.group for it in rest}))
-        / BOUND_SECS
+    alone = [it for it in items if exempt(it, setup, build)]
+    rest = [it for it in items if not exempt(it, setup, build)]
+    room = BOUND_SECS - build
+    least = len(alone) + (
+        math.ceil(
+            (sum(it.work for it in rest) + sum(setup[g] for g in {it.group for it in rest})) / room
+        )
+        if room > 0
+        else len(rest)
     )
     for n in range(min(hi, max(k + 1, least)), hi + 1):
-        bins = pack(items, n, setup)
-        if not breaches(bins, setup):
+        bins = pack(items, n, setup, build)
+        if not breaches(bins, setup, build=build):
             return n, bins
     raise UnsafePlanError(
         f'no count of up to {most} shards keeps every job within the {BOUND_SECS / 60:.0f} min a '
@@ -483,13 +511,20 @@ def clean_files(files: object) -> dict[str, dict]:
 
 
 def record_fault(rec: object) -> str:
-    """Why REC is not a cost history ({files: {path: {blob, secs}}, setup_secs, prior_error}), or ''.
+    """Why REC is not a cost history ({files, setup_secs, prior_error, timeout_policy}), or ''.
 
     Only its shape is judged: a value that is no measure is dropped where it is
-    read (clean_secs), and a key no planned mutant holds prices nothing (pair).
+    read (clean_secs), a key no planned mutant holds prices nothing (pair), and a
+    timeout policy outside the vocabulary reads as the absent one
+    (gremlins-shard.py recorded_policy), which prices from the prior instead.
     """
-    if not isinstance(rec, dict) or not set(rec) <= {'files', 'setup_secs', 'prior_error'}:
-        return 'it is not a {files, setup_secs, prior_error} object'
+    if not isinstance(rec, dict) or not set(rec) <= {
+        'files',
+        'setup_secs',
+        'prior_error',
+        'timeout_policy',
+    }:
+        return 'it is not a {files, setup_secs, prior_error, timeout_policy} object'
     files = rec.get('files', {})
     if not isinstance(files, dict) or not all(
         isinstance(e, dict)
@@ -504,6 +539,8 @@ def record_fault(rec: object) -> str:
     for key in ('setup_secs', 'prior_error'):
         if rec.get(key) is not None and not nonnegative(rec[key]):
             return f'its {key} {rec[key]!r:.200} is not a measure'
+    if rec.get('timeout_policy') is not None and not isinstance(rec['timeout_policy'], str):
+        return f'its timeout_policy {rec["timeout_policy"]!r:.200} is not a word'
     return ''
 
 
@@ -617,18 +654,80 @@ def note_prior_error(where: str, measured: float | None) -> None:
         )
 
 
-def load_json(path: Path, limit: int | None = MAX_INPUT_BYTES) -> object:
-    """PATH's JSON value.
+class SlotError(OSError):
+    """A name in a result slot that is there but cannot be read: never its absence."""
 
-    Raises OSError when it is unreadable, ValueError when it is past LIMIT
-    bytes (None for no limit), not UTF-8 or not JSON, and RecursionError when
-    it nests deeper than the parser can follow.
+
+def open_in_slot(slot_dir: Path, name: str, limit: int | None = MAX_INPUT_BYTES) -> bytes:
+    """NAME's bytes inside SLOT_DIR, when NAME is a regular file opened without following a link.
+
+    The inputs of a mutation run are written inside the container that runs the
+    measured suite, which can replace any of them with a link to a host file, a
+    pipe no writer ever opens, a file that grows without bound, or leave the slot
+    itself unsearchable. The caller owns SLOT_DIR and NAME; this owns that NAME
+    resolves to nothing else, under a descriptor of SLOT_DIR itself.
+
+    Raises FileNotFoundError only when NAME is absent from a searchable SLOT_DIR,
+    SlotError when the slot or NAME is there but is no readable regular file, and
+    ValueError when NAME holds more than LIMIT bytes (None for no limit).
     """
-    with open(path, 'rb') as f:
-        data = f.read() if limit is None else f.read(limit + 1)
+    where = str(slot_dir / name)
+    try:
+        dfd = os.open(slot_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise SlotError(
+            exc.errno, f'its slot is not a searchable directory ({exc.strerror})', where
+        ) from None
+    try:
+        # O_NONBLOCK so a FIFO reaches the regular-file arm below: a read-only open
+        # of one waits for a writer, and a container that is gone sends none.
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise SlotError(exc.errno, f'is not readable ({exc.strerror})', where) from None
+    finally:
+        os.close(dfd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SlotError(errno.EINVAL, 'is not a regular file', where)
+        with open(fd, 'rb', closefd=False) as f:
+            data = f.read() if limit is None else f.read(limit + 1)
+    finally:
+        os.close(fd)
     if limit is not None and len(data) > limit:
-        raise ValueError(f'{path} is past {limit} bytes')
-    return json.loads(data.decode())
+        raise ValueError(f'{where} is past {limit} bytes')
+    return data
+
+
+def read_regular(path: Path, limit: int | None = MAX_INPUT_BYTES) -> bytes:
+    """PATH's bytes, read with open_in_slot under PATH's own directory."""
+    return open_in_slot(path.parent, path.name, limit)
+
+
+def load_json(path: Path, limit: int | None = MAX_INPUT_BYTES) -> object:
+    """PATH's JSON value, read as a regular file (read_regular).
+
+    Raises OSError when it is not an openable regular file, ValueError when it is
+    past LIMIT bytes (None for no limit), not UTF-8 or not JSON, and
+    RecursionError when it nests deeper than the parser can follow.
+    """
+    return json.loads(read_regular(path, limit).decode())
+
+
+def parse_module_arg(raw: str, option: str = '--module') -> tuple[str, Path]:
+    """A `--module DIR=PATH` value, as (module dir, path), DIR empty meaning the root module.
+
+    The caller passes the module directory it assigned the run beside the path it
+    gave that run's output, so a reader never has to take the directory from a
+    document the run itself wrote. OPTION names the option in the refusal, for a
+    caller that passes a second path per module.
+    """
+    dir_, sep, path = raw.partition('=')
+    if not sep or not path:
+        raise SystemExit(f'{option} expects DIR=PATH, got {raw!r:.200}')
+    return dir_.rstrip('/') or '.', Path(path)
 
 
 def describe(exc: BaseException) -> str:

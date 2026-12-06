@@ -893,6 +893,10 @@ if mode == 'fetch':
 """
 
 
+# The commit the plan job prepares, which every artifact of its week records.
+PREPARED_SHA = 'd4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607'
+
+
 def gremlins_out(efficacy: float) -> dict:
     return {
         'go_module': 'example.com/x',
@@ -903,6 +907,22 @@ def gremlins_out(efficacy: float) -> dict:
         'mutants_lived': 2,
         'mutants_not_viable': 0,
         'mutants_not_covered': 0,
+        # The module this attempt covered, with every counter the merge reports
+        # and the supervisor ledger it captured: the record is minted from these,
+        # and no publisher scores a week it cannot mint.
+        'modules': [
+            {
+                'dir': '.',
+                'timeout_policy': 'min60-coef3',
+                'mutants_total': 10,
+                'mutants_killed': 8,
+                'mutants_lived': 2,
+                'mutants_not_covered': 0,
+                'mutants_not_viable': 0,
+                'mutants_timed_out': 0,
+                'ledger': {'passes': 1, 'rows': [[1, 'report']], 'cover': ['covered', 'set']},
+            }
+        ],
         'files': [],
     }
 
@@ -981,8 +1001,10 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
             '--skip',
             'Upload the run plan',
         ]
+        # The plan job's own commit, which every matrix row is pinned to.
+        sha = 'b' * 40
         needs = {
-            'plan': {'result': 'success', 'outputs': {}},
+            'plan': {'result': 'success', 'outputs': {'sha': sha}},
             'setup': {'result': 'success', 'outputs': {'key': 'a'}},
         }
         matrix = [r for r in GREMLINS_MATRIX if r['repo'] == 'a']
@@ -999,7 +1021,7 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
             log,
             [
                 (
-                    'shard matrix --repo a --plan sizing/plan.json --attempts 3 '
+                    f'shard matrix --repo a --plan sizing/plan.json --sha {sha} --attempts 3 '
                     '--history history/costs.json --out-plan run-plans/plan.json'
                 )
             ],
@@ -1054,14 +1076,37 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
         badge = tmp / 'cwd' / PUBLISHER_STUB_PATH
         badge.parent.mkdir(parents=True)
         badge.write_text(PUBLISH_BADGE_STUB)
+        grid = []
         for name, (meta, file, content) in artifacts.items():
-            (tmp / 'cwd' / 'artifacts' / name).mkdir(parents=True)
-            (tmp / 'cwd' / 'artifacts' / name / 'meta.json').write_text(json.dumps(meta))
-            (tmp / 'cwd' / 'artifacts' / name / file).write_text(json.dumps(content))
+            where = tmp / 'cwd' / 'artifacts' / name
+            where.mkdir(parents=True)
+            if 'attempt' in meta:
+                # The commit the plan job prepared and the state record the run
+                # step wrote beside the result, both of them the host's own.
+                meta = {**meta, 'sha': PREPARED_SHA}
+                (where / 'gremlins-modules.json').write_text(
+                    json.dumps({'modules': [{'module': '.', 'state': 'completed'}]})
+                )
+                if meta['repo'] == 'a':
+                    grid.append({'repo': 'a', 'attempt': meta['attempt']})
+            (where / 'meta.json').write_text(json.dumps(meta))
+            (where / file).write_text(json.dumps(content))
         steps = [s.get('name') for s in load(workflow)['jobs'][job]['steps']]
         args = [a for s in steps[:-1] for a in ('--skip', s)]
         needs = {
-            n: {'result': 'success', 'outputs': {'merge': '[{"key": "a~"}]', 'artifacts': 'x'}}
+            n: {
+                'result': 'success',
+                'outputs': {
+                    'merge': '[{"key": "a~"}]',
+                    'artifacts': 'x',
+                    # The plan job's own module set and refusal list, which both
+                    # publishers read before they score the whole repository.
+                    'modules': '.',
+                    'refused': '[]',
+                    'sha': PREPARED_SHA,
+                    'matrix': json.dumps(grid),
+                },
+            }
             for n in ('discover', 'setup', 'plan', 'shard', 'run', 'merge')
         }
         rc, result, log = replay_job(

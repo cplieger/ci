@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import re
@@ -498,6 +500,16 @@ class Say(unittest.TestCase):
                 out = bash('gha_say "$@"', fmt, *args)
                 self.assertEqual((out.returncode, out.stdout), (0, self.said(msg)))
 
+    def test_gha_say_lines_writes_the_lines_say_lines_writes(self):
+        # LF-only: splitlines also splits at a CR, which gha_say shows as \\r in its line.
+        for text in ('## a\n::add-mask::x', 'x\n##[error]y', 'one\n'):
+            with self.subTest(text):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    wc.say_lines(text)
+                got = bash('printf %s "$1" | gha_say_lines', text)
+                self.assertEqual((got.returncode, got.stdout), (0, out.getvalue()))
+
     def test_run_main_writes_a_refusal_as_one_command_and_a_crash_through_say(self):
         def refuse():
             raise SystemExit(HOSTILE)
@@ -592,13 +604,10 @@ class PlainWriters(unittest.TestCase):
             'gremlins-aggregate': lambda: self.py(
                 'gremlins-aggregate.py',
                 *('--repo', INJECT, '--artifacts-dir', str(self.tmp), '--week', 'w'),
-                *('--run-url', 'u'),
+                *('--run-url', 'u', '--expected-modules', '.', '--refused', '[]'),
+                *('--sha', 'a' * 40, '--grid', '[{"attempt": "1"}]'),
             ),
-            'gremlins-merge': lambda: self.call(
-                lambda: load(SCRIPTS / 'gremlins-merge.py').load_module(
-                    INJECT, pathlib.Path(nothing)
-                )
-            ),
+            'gremlins-merge': self.gremlins_merge,
             'gremlins-scope': self.gremlins_scope,
             'mutation_cost': lambda: self.call(lambda: mutation_cost.note_prior_error(INJECT, 1.0)),
             'perf_gate': lambda: self.call(
@@ -796,12 +805,42 @@ class PlainWriters(unittest.TestCase):
         ):
             return self.call(ga.main)
 
+    def gremlins_merge(self) -> str:
+        merge = load(SCRIPTS / 'gremlins-merge.py')
+        mutation = {'type': 'ARITHMETIC_BASE', 'status': 'KILLED', 'line': 1, 'column': 1}
+        report = self.tmp / 'gremlins-out-pass-1.json'
+        report.write_text(
+            json.dumps(merge.gremlins_doc(INJECT, [{'file_name': 'a.go', 'mutations': [mutation]}]))
+        )
+        digest = hashlib.sha256(report.read_bytes()).hexdigest()
+        passes = [('pass 1', report, 'report', digest)]
+        mod = merge.Module(
+            dir=INJECT,
+            mode='per-package',
+            policy='min60-coef3',
+            passes=passes,
+            led={
+                'passes': 1,
+                'outcomes': {1: 'report'},
+                'digests': {1: digest},
+                'cover': ['covered', 'set'],
+                'workers': '2',
+                'launch': '1',
+                'policy': 'min60-coef3',
+                'inventory': '0' * 64,
+                'tests': 1,
+            },
+            inventory=merge.identities({'files': [{'file_name': 'a.go', 'mutations': [mutation]}]}),
+        )
+        return self.call(lambda: merge.merge([mod]))
+
     def gremlins_scope(self) -> str:
-        (self.tmp / 'a').mkdir()
+        (self.tmp / '0').mkdir()
         (self.tmp / 'central.yaml').write_text('unleash:\n  exclude-files:\n')
         return self.py(
             'gremlins-scope.py',
-            *('--config', str(self.tmp / 'central.yaml'), '--target', str(self.tmp)),
+            *('--config', str(self.tmp / 'central.yaml'), '--out-dir', str(self.tmp)),
+            '--slot=a=0',
             *('--exclude-dir', f'a/{INJECT}', 'a'),
         )
 

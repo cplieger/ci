@@ -169,7 +169,9 @@ but rarely all runnable mutants (equivalent mutants form a noise floor). The
 badge links to the per-repo `gremlins-tracker` issue, which carries the rolling
 12-week history and the current live-mutant list. It shows `invalid` until the
 first weekly run publishes the file, and updates weekly (not per-push — mutation
-testing is too expensive for the PR path).
+testing is too expensive for the PR path). A week that did not measure every Go
+module of the repo publishes no score, so the badge keeps the last measured
+week's value and the tracker issue names each reason.
 
 `actions/publish-badge/publish-badge.sh` requires a token with `contents:write` on the target
 repo. An in-repo publisher uses the consumer's own `GITHUB_TOKEN`;
