@@ -35,6 +35,14 @@ on:
           that default of 10 minutes per test binary.
         type: string
         default: ''
+      workspace-dirs:
+        description: >-
+          The module directories, space separated and this module's first, to build
+          under one generated go.work, so this module builds against their checked-out
+          source. ci.yaml passes the in-repo modules a pull request changes that this
+          one requires; empty builds against the versions this module's go.mod names.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -44,7 +52,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     env:
-      GOWORK: 'off'
+      GOWORK: ${{ inputs.workspace-dirs != '' && 'auto' || 'off' }}
     defaults:
       run:
         # Git Bash on Windows, so every step body is the same script on each runner.
@@ -80,6 +88,22 @@ jobs:
         with:
           go-version-file: ${{ inputs.go-version-file }}
           cache: true
+
+      # The workspace's go line is the highest module's, which can sit above the
+      # toolchain setup-go installed from this module's go.mod (setup-go exports
+      # GOTOOLCHAIN=local), so every later step follows the workspace's instead.
+      - name: Build the sibling workspace
+        if: ${{ inputs.workspace-dirs != '' }}
+        working-directory: '.'
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          WORKSPACE_DIRS: ${{ inputs.workspace-dirs }}
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          read -ra dirs <<< "$WORKSPACE_DIRS"
+          bash "$CI_TOOLS/go-workspace.sh" "${dirs[@]}"
+          echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
 
       - name: Install golangci-lint
         env:

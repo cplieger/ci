@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -206,9 +207,11 @@ class Harness(unittest.TestCase):
             old.unlink(missing_ok=True)
         script = self.tmp / 'step.sh'
         script.write_text(body.replace(MARKER, str(self.tmp / 'ci_failures')))
-        node = shutil.which('node')
-        if node and not (self.bin / 'node').exists():
-            (self.bin / 'node').symlink_to(node)
+        # The real node and python3, which a detect or analyze body runs; every
+        # other command on PATH is a stub above.
+        for name, tool in (('node', shutil.which('node')), ('python3', sys.executable)):
+            if tool and not (self.bin / name).exists():
+                (self.bin / name).symlink_to(tool)
         full_env = {
             'PATH': os.pathsep.join([str(self.bin), '/usr/bin', '/bin']),
             'HOME': str(self.tmp),
