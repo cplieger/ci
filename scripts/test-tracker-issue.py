@@ -28,12 +28,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TRACKER = HERE / 'tracker_issue.py'
 NOTIFY_FAILURE = HERE.parent / '.github' / 'workflows' / 'notify-failure.yaml'
+# A page is requested as an absolute URL on the API root (ghrest.walk_pages),
+# while a single resource stays a relative path.
+API_ROOT = (os.environ.get('GITHUB_API_URL') or 'https://api.github.com').rstrip('/')
 
 # Each request is logged as {op, method, path, body}; `op` names the route
 # (`GET issues`, `PATCH issue`, ...) so a case reads like the API it drives.
 STUB_GH = r"""#!/usr/bin/env python3
 import json, os, re, sys
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 scenario = json.load(open(os.environ['GH_STUB_SCENARIO']))
 args = sys.argv[1:]
 if args[:2] != ['api', '-i']:
@@ -61,11 +64,17 @@ routes = (
     ('POST', r'repos/[^/]+/[^/]+/issues/\d+/assignees', 'POST assignees'),
     ('DELETE', r'repos/[^/]+/[^/]+/issues/\d+/labels/[^/]+', 'DELETE issue-label'),
 )
-op = next((name for m, rx, name in routes if m == method and re.fullmatch(rx, url.path)), None)
+# A page is asked for by absolute URL and everything else by relative path, both
+# of which gh accepts, so the route is the path below the API root.
+route = url.path.lstrip('/')
+op = next((name for m, rx, name in routes if m == method and re.fullmatch(rx, route)), None)
 with open(os.environ['GH_STUB_LOG'], 'a') as log:
     log.write(json.dumps({'op': op, 'method': method, 'path': path, 'body': body}) + '\n')
-def answer(status, doc):
-    sys.stdout.write(f'HTTP/2.0 {status} Reason\nContent-Type: application/json\r\n\r\n')
+def answer(status, doc, link=None):
+    sys.stdout.write(f'HTTP/2.0 {status} Reason\n')
+    if link is not None:
+        sys.stdout.write(f'Link: <{link}>; rel="next"\r\n')
+    sys.stdout.write('Content-Type: application/json\r\n\r\n')
     sys.stdout.write(json.dumps(doc))
     sys.exit(0 if status < 300 else 1)
 if op is None:
@@ -81,7 +90,13 @@ if op == 'GET issues':
     if 'labels' in query:
         issues = [i for i in issues if query['labels'] in [l['name'] for l in i['labels']]]
     per_page, page = int(query.get('per_page', 30)), int(query.get('page', 1))
-    answer(200, issues[(page - 1) * per_page : page * per_page])
+    # The REST API ends a listing by advertising no next page, never by a short
+    # page, and ghrest.walk_pages reads it that way.
+    nxt = None
+    if page * per_page < len(issues):
+        later = urlencode({**query, 'page': page + 1})
+        nxt = urlunsplit((url.scheme, url.netloc, url.path, later, ''))
+    answer(200, issues[(page - 1) * per_page : page * per_page], nxt)
 if op == 'POST issues':
     answer(201, {'number': scenario.get('next_number', 101)})
 if op == 'POST labels' and body['name'] in scenario.get('existing_labels', []):
@@ -113,7 +128,11 @@ WRITES = (
     'DELETE issue-label',
     'POST assignees',
 )
-LISTING = 'repos/cplieger/x/issues?state=open&labels=gremlins-tracker&per_page=100&page=1'
+LISTING = (
+    f'{API_ROOT}/repos/cplieger/x/issues?state=open&labels=gremlins-tracker&per_page=100&page=1'
+)
+# recur matches by title among every open issue, so it reads the listing unfiltered.
+TITLE_LISTING = f'{API_ROOT}/repos/cplieger/x/issues?state=open&per_page=100&page=1'
 
 
 class TrackerIssueTest(unittest.TestCase):
@@ -356,7 +375,7 @@ class TrackerIssueTest(unittest.TestCase):
         listing = self.last('GET issues')['path']
         self.assertEqual(
             listing,
-            'repos/cplieger/x/issues?state=open&per_page=100&page=1',
+            TITLE_LISTING,
             'recur matches by title among every open issue, not by label or search',
         )
         comment = self.last('POST comment')
@@ -568,7 +587,7 @@ class TrackerIssueTest(unittest.TestCase):
             (
                 'recur',
                 ('--body-file', str(self.body), '--comment-file', str(self.comment)),
-                'repos/cplieger/x/issues?state=open&per_page=100&page=1',
+                TITLE_LISTING,
             ),
             ('close-when-clean', ('--comment-file', str(self.comment)), LISTING),
             ('fetch', ('--body-file', str(self.tmp / 'existing.md')), LISTING),
