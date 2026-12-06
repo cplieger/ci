@@ -37,6 +37,7 @@ jobs:
       ts_nested_dirs: ${{ steps.detect.outputs.ts_nested_dirs }}
       run_go_work: ${{ steps.detect.outputs.run_go_work }}
       go_work_dirs: ${{ steps.detect.outputs.go_work_dirs }}
+      go_sibling_heads: ${{ steps.detect.outputs.go_sibling_heads }}
       run_go_os: ${{ steps.detect.outputs.run_go_os }}
       go_os_matrix: ${{ steps.detect.outputs.go_os_matrix }}
       run_ts: ${{ steps.detect.outputs.run_ts }}
@@ -104,6 +105,14 @@ jobs:
             go build -C .cplieger-ci/scripts/go-os-files -trimpath -o "$RUNNER_TEMP/go-os-files/go-os-files" .
           fi
 
+      # detect's sibling-head map runs Python, and only for a pull request in a
+      # repository that has a Go module.
+      - name: Setup Python for the sibling-head map
+        if: ${{ github.event_name == 'pull_request' && steps.go.outputs.found == 'true' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       # detect's find probes would count its files as the repo's.
       - name: Move the ci source out of the workspace
         run: |
@@ -124,6 +133,7 @@ jobs:
           ts_nested_dirs="[]"
           run_go_work=false
           go_work_dirs="[]"
+          go_sibling_heads="{}"
           run_go_os=false
           go_os_matrix="[]"
           run_ts=false
@@ -226,7 +236,9 @@ jobs:
 
             # A module requiring a sibling by version, with no replace of it, builds
             # against the sibling's tag, so every module's head is also tested
-            # together under a generated go.work.
+            # together under a generated go.work. Each in-repo require, replaced or
+            # not, is also recorded as a <dir> TAB <required dir> edge, the graph the
+            # sibling-head map below walks.
             gomod_field() {
               awk -v want="$2" '
                 { gsub(/\r/, ""); gsub(/"/, "") }
@@ -239,15 +251,25 @@ jobs:
             }
             mod_dirs=$(jq -r '.[]' <<< "$go_nested_dirs")
             [ -f go.mod ] && mod_dirs=$(printf '.\n%s' "$mod_dirs")
-            mod_paths=$(while IFS= read -r d; do if [ -n "$d" ]; then gomod_field "$d" module; fi; done <<< "$mod_dirs")
+            # One <dir> TAB <module path> row per module dir, so a require's module
+            # path maps back to the dir that declares it; a go.mod with no module
+            # line keeps its row with an empty path, which no require matches.
+            mod_table=$(while IFS= read -r d; do
+              if [ -n "$d" ]; then printf '%s\t%s\n' "$d" "$(gomod_field "$d" module)"; fi
+            done <<< "$mod_dirs")
+            mod_paths=$(cut -f2 <<< "$mod_table")
+            mod_edges=""
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               own=$(gomod_field "$d" module)
               replaced=$(gomod_field "$d" replace)
               while IFS= read -r p; do
-                if [ -n "$p" ] && [ "$p" != "$own" ] && grep -qxF -- "$p" <<< "$mod_paths" \
-                  && ! grep -qxF -- "$p" <<< "$replaced"; then
-                  run_go_work=true
+                if [ -n "$p" ] && [ "$p" != "$own" ] && grep -qxF -- "$p" <<< "$mod_paths"; then
+                  mod_edges=$(printf '%s\n%s\t%s' "$mod_edges" "$d" \
+                    "$(awk -F'\t' -v p="$p" '$2 == p { print $1; exit }' <<< "$mod_table")")
+                  if ! grep -qxF -- "$p" <<< "$replaced"; then
+                    run_go_work=true
+                  fi
                 fi
               done < <(gomod_field "$d" require)
               # A replaced sibling, required directly or not, keeps every module: a
@@ -260,6 +282,32 @@ jobs:
             done <<< "$mod_dirs"
             if [ "$run_go_work" = true ]; then
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
+            fi
+
+            # On a pull request that also changes an in-repo module this one requires,
+            # directly or through another module, the go, go-nested and go-os legs build
+            # that module from the pull request's head under a go.work, because the
+            # version its go.mod names carries none of the pull request's changes yet. A
+            # module whose required siblings the pull request leaves alone is absent from
+            # the map and keeps building against those pins, as its consumers do.
+            if [ "$scope_modules" = true ] && [ -n "$mod_edges" ]; then
+              # Each changed path belongs to the deepest module dir above it, the root
+              # module only when there is one, as the module-scoping block below counts it.
+              changed_mods=$(MOD_DIRS="$mod_dirs" awk '
+                BEGIN { n = split(ENVIRON["MOD_DIRS"], m, "\n") }
+                $0 == "" { next }
+                {
+                  best = ""
+                  for (i = 1; i <= n; i++) {
+                    if (m[i] == "" || m[i] == ".") continue
+                    if (index($0, m[i] "/") == 1 && length(m[i]) > length(best)) best = m[i]
+                  }
+                  if (best == "") { for (i = 1; i <= n; i++) if (m[i] == ".") best = "." }
+                  if (best != "") print best
+                }' <<< "$changed" | sort -u)
+              go_sibling_heads=$(MOD_DIRS="$mod_dirs" CHANGED_MODS="$changed_mods" \
+                python3 "$CI_TOOLS/go_sibling_heads.py" <<< "$mod_edges")
+              gha_say 'pull request: building the changed siblings from this head %s' "$go_sibling_heads"
             fi
 
             # A module gets a windows or darwin runner for each file GO_OS_FILES
@@ -437,6 +485,7 @@ jobs:
             echo "ts_nested_dirs=$ts_nested_dirs"
             echo "run_go_work=$run_go_work"
             echo "go_work_dirs=$go_work_dirs"
+            echo "go_sibling_heads=$go_sibling_heads"
             echo "run_go_os=$run_go_os"
             echo "go_os_matrix=$go_os_matrix"
             echo "run_ts=$run_ts"
@@ -461,6 +510,7 @@ jobs:
             echo "| go       | $run_go | . |"
             echo "| go-nested | $run_go_nested | $go_nested_dirs |"
             echo "| go-work  | $run_go_work | $go_work_dirs |"
+            echo "| sibling heads | $([ "$go_sibling_heads" != "{}" ] && echo true || echo false) | $go_sibling_heads |"
             echo "| go-os    | $run_go_os | $go_os_matrix |"
             echo "| ts       | $run_ts | . |"
             echo "| web      | $run_web | ${web_dir:-—} |"
@@ -503,6 +553,7 @@ jobs:
     with:
       runner: ${{ inputs.runner }}
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      workspace-dirs: ${{ fromJSON(needs.detect.outputs.go_sibling_heads)['.'] || '' }}
 
   # Nested Go modules (independent release lanes — see release.yaml's
   # go-nested job): `go test ./...` at the root does not cross module
@@ -521,6 +572,7 @@ jobs:
       go-version-file: ${{ matrix.dir }}/go.mod
       runner: ${{ inputs.runner }}
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      workspace-dirs: ${{ fromJSON(needs.detect.outputs.go_sibling_heads)[matrix.dir] || '' }}
 
   # Builds every module's head against the others' heads, so a change that breaks
   # a sibling fails before it is tagged; the go.work exists only in this checkout.
@@ -565,8 +617,7 @@ jobs:
         run: |
           . "$CI_TOOLS/gha-log.sh"
           mapfile -t dirs < <(jq -r '.[]' <<< "$DIRS")
-          go work init
-          go work use "${dirs[@]}"
+          bash "$CI_TOOLS/go-workspace.sh" "${dirs[@]}"
           rc=0
           for d in "${dirs[@]}"; do
             gha_annotate group '%s' "$d"
@@ -591,6 +642,7 @@ jobs:
       working-directory: ${{ matrix.dir }}
       go-version-file: ${{ matrix.dir }}/go.mod
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      workspace-dirs: ${{ fromJSON(needs.detect.outputs.go_sibling_heads)[matrix.dir] || '' }}
 
   ts:
     needs: detect

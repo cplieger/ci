@@ -16,7 +16,9 @@ from pathlib import Path
 import workflow_replay as wr
 import yaml
 from test_deadset_steps import GO_CI, META, ROOT, Harness, git_repo, run_detect, workflow_step
+from test_runner_input import Evaluate
 
+GO_OS_CI = GO_CI.with_name('go-os-ci.yaml')
 GO_FILE = 'package m\n'
 SENTINEL = 'module web-ignore\n'
 HALF = {'package.json': '{}', 'package-lock.json': '{}', 'jsr.json': '{}', 'mod.ts': ''}
@@ -186,6 +188,36 @@ def git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def pr_detect(
+    harness: Harness, repo: Path, opened: str, env: dict[str, str] | None = None
+) -> dict[str, str]:
+    """The detect body on a pull request checkout of repo, whose event base SHA is opened."""
+    body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
+    body = body.replace('${{ github.event_name }}', 'pull_request')
+    body = body.replace('${{ github.event.pull_request.base.sha }}', opened)
+    body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
+    run = harness.run_body(body, repo, env or {})
+    harness.assertEqual(run.rc, 0, run.out)
+    return run.outputs
+
+
+def pull_request(repo: Path, files: dict[str, str], changes: dict[str, str]) -> str:
+    """A merge-ref checkout of repo whose head changes those files; the event base SHA."""
+    git_repo(repo, files)
+    git(repo, 'checkout', '-qb', 'dev')
+    git(repo, 'commit', '-qm', 'the modules as the base has them')
+    opened = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'checkout', '-qb', 'topic')
+    for name, text in changes.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', 'the pull request changes them')
+    git(repo, 'checkout', '-q', '--detach', 'dev')
+    git(repo, 'merge', '-q', '--no-ff', '-m', 'merge ref', 'topic')
+    return opened
+
+
 class PullRequestBase(Harness):
     """A pull request's diff starts at its merge ref's first parent, not at the
     event's base SHA, which GitHub leaves at the base branch's tip when the
@@ -214,13 +246,7 @@ class PullRequestBase(Harness):
         git(repo, 'update-ref', 'refs/remotes/origin/dev', self.built_on)
 
     def detect(self, env: dict[str, str]) -> dict[str, str]:
-        body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
-        body = body.replace('${{ github.event_name }}', 'pull_request')
-        body = body.replace('${{ github.event.pull_request.base.sha }}', self.opened)
-        body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
-        run = self.run_body(body, self.repo, env)
-        self.assertEqual(run.rc, 0, run.out)
-        return run.outputs
+        return pr_detect(self, self.repo, self.opened, env)
 
     def test_a_base_that_moved_after_the_pull_request_opened_adds_no_module(self):
         out = self.detect({'GITHUB_BASE_REF': 'dev'})
@@ -274,6 +300,63 @@ class PullRequestBase(Harness):
         self.assertEqual(intake['with']['base-sha'], '${{ needs.detect.outputs.pr_base }}')
 
 
+EDIT = 'package m\n\nvar Edited = 1\n'
+PAIR = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', REQUIRES_ALPHA)}
+CHAIN = {**PAIR, **module('gamma', 'example.com/r/gamma', '\nrequire example.com/r/beta v1.9.9\n')}
+
+
+class SiblingHeadDetect(Harness):
+    """A module whose required sibling the pull request also changes builds that sibling
+    from the pull request's head; every other module keeps the versions its go.mod names."""
+
+    def heads(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
+        repo = self.tmp / f'heads-{len(list(self.tmp.glob("heads-*")))}'
+        opened = pull_request(repo, files, changes)
+        return json.loads(pr_detect(self, repo, opened)['go_sibling_heads'])
+
+    def test_a_changed_sibling_is_built_from_this_head_and_needs_no_workspace_itself(self):
+        heads = self.heads(PAIR, {'alpha/m.go': EDIT, 'beta/m.go': EDIT})
+        self.assertEqual(heads, {'beta': 'beta alpha'})
+
+    def test_the_dependent_alone_builds_against_its_committed_pin(self):
+        self.assertEqual(self.heads(PAIR, {'beta/m.go': EDIT}), {})
+
+    def test_a_sibling_reached_through_another_module_is_built_from_this_head(self):
+        heads = self.heads(CHAIN, {'alpha/m.go': EDIT, 'gamma/m.go': EDIT})
+        self.assertEqual(heads, {'beta': 'beta alpha', 'gamma': 'gamma alpha'})
+
+    def test_a_changed_module_no_module_requires_leaves_every_leg_on_its_pins(self):
+        files = {**PAIR, **module('gamma', 'example.com/r/gamma')}
+        self.assertEqual(self.heads(files, {'gamma/m.go': EDIT}), {})
+
+    def test_a_push_of_the_same_change_leaves_every_leg_on_its_pins(self):
+        repo = self.tmp / 'push'
+        before = pull_request(repo, PAIR, {'alpha/m.go': EDIT, 'beta/m.go': EDIT})
+        body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
+        body = body.replace('${{ github.event_name }}', 'push')
+        body = body.replace('${{ github.event.before }}', before)
+        body = body.replace('${{ github.sha }}', 'HEAD')
+        body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
+        run = self.run_body(body, repo, {})
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(run.outputs['go_sibling_heads'], '{}')
+        self.assertEqual(json.loads(run.outputs['go_nested_dirs']), ['alpha', 'beta'])
+
+    def test_each_leg_builds_the_map_s_workspace_for_its_own_module(self):
+        jobs = workflow()['jobs']
+        self.assertEqual(
+            jobs['detect']['outputs']['go_sibling_heads'],
+            '${{ steps.detect.outputs.go_sibling_heads }}',
+        )
+        key = "${{ fromJSON(needs.detect.outputs.go_sibling_heads)[%s] || '' }}"
+        self.assertEqual(jobs['go']['with']['workspace-dirs'], key % "'.'")
+        for name in ('go-nested', 'go-os'):
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]['with']['workspace-dirs'], key % 'matrix.dir')
+        # The canary builds other repositories at fixed commits, which no pull request changes.
+        self.assertNotIn('workspace-dirs', jobs['go-os-canary']['with'])
+
+
 # CI must run these, so a runner without Go fails them instead of skipping.
 @unittest.skipUnless(shutil.which('go') or os.environ.get('CI'), 'go is not installed')
 class GoWorkStep(Harness):
@@ -315,8 +398,16 @@ class GoWorkStep(Harness):
 
 class GoWorkWiring(unittest.TestCase):
     def test_each_module_job_builds_as_its_consumers_do(self):
+        expression = "${{ inputs.workspace-dirs != '' && 'auto' || 'off' }}"
+        for path in (GO_CI, GO_OS_CI):
+            with self.subTest(workflow=path.name):
+                self.assertEqual(
+                    yaml.safe_load(path.read_text())['jobs']['validate']['env'],
+                    {'GOWORK': expression},
+                )
+        self.assertEqual(Evaluate(expression, {'inputs.workspace-dirs': ''}).value(), 'off')
         self.assertEqual(
-            yaml.safe_load(GO_CI.read_text())['jobs']['validate']['env'], {'GOWORK': 'off'}
+            Evaluate(expression, {'inputs.workspace-dirs': 'beta alpha'}).value(), 'auto'
         )
 
     def test_the_workspace_job_lets_the_toolchain_follow_go_work(self):

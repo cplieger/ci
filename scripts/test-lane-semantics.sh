@@ -672,6 +672,40 @@ LANE_ARGS=()
 set -- git-cliff --unreleased --tag v1.2.3 "${LANE_ARGS[@]}" --strip header
 chk "L-F4 empty LANE_ARGS contributes zero argv words" "$#" "6"
 
+# ── the sibling require graph ───────────────────────────────────────────────
+# ci.yaml's detect records one <dir> TAB <required dir> edge per in-repo require,
+# replaced or not, which is the graph go_sibling_heads.py walks to decide which
+# modules a leg builds from the pull request's head. run_go_work still ignores a
+# replaced sibling, which already builds from disk.
+cat >"$WORK/edges-run.sh" <<'SH'
+go_nested_dirs='["filesafe","httpclient","keyenc","measure","ssrf"]'
+run_go_work=false
+sibling_replaced=false
+# shellcheck source=/dev/null
+. "$1" >/dev/null
+printf 'edges=%s work=%s\n' \
+  "$(printf '%s' "$mod_edges" | grep -v '^[[:space:]]*$' | tr '\t' ':' | paste -sd, -)" "$run_go_work"
+SH
+edges() { # required|replaced -> the recorded edges and whether go-work runs
+  local d m
+  d=$(mktemp -d "$WORK/edges.XXXXXX")
+  git -C "$d" init -q
+  for m in filesafe httpclient keyenc measure ssrf; do
+    mkdir -p "$d/$m"
+    printf 'module example.com/r/%s\n' "$m" >"$d/$m/go.mod"
+  done
+  printf 'require example.com/r/ssrf v0.1.0\n' >>"$d/measure/go.mod"
+  if [ "$1" = replaced ]; then
+    printf 'replace example.com/r/ssrf => ../ssrf\n' >>"$d/measure/go.mod"
+  fi
+  (cd "$d" && bash -eo pipefail "$WORK/edges-run.sh" "$WORK/go-work.sh") \
+    || fail "ci.yaml's sibling block failed for '$1'"
+}
+chk "G-E1 a sibling required by version is recorded as an edge and runs go-work" \
+  "$(edges required)" 'edges=measure:ssrf work=true'
+chk "G-E2 a replaced sibling is recorded as an edge too and runs no go-work" \
+  "$(edges replaced)" 'edges=measure:ssrf work=false'
+
 # ── module scoping on a pull request ─────────────────────────────────────────
 # ci.yaml's detect narrows go-nested, go-os and ts-nested to the modules a
 # changed path belongs to, on a pull request in a repo with no root go.mod. Each
