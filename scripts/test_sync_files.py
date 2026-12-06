@@ -901,13 +901,13 @@ class Stale(unittest.TestCase):
         import ghrest
 
         prs = [('cplieger/a', 'dev', 7, opened(72))]
-        (stuck, waiting), _read = self.graded(prs, error=ghrest.ApiError(403, 'held'))
+        (stuck, waiting), _ = self.graded(prs, error=ghrest.ApiError(403, 'held'))
         self.assertEqual((stuck, waiting), (['cplieger/a#7 (72h, could not be read)'], []))
 
     def test_a_draft_names_what_no_run_can_arm(self):
         prs = [('cplieger/a', 'dev', 7, opened(72))]
         rows = {'repos/cplieger/a/pulls/7': {'state': 'open', 'draft': True}}
-        (stuck, waiting), _read = self.graded(prs, rows)
+        (stuck, waiting), _ = self.graded(prs, rows)
         self.assertEqual(
             (stuck, waiting), (['cplieger/a#7 (72h, a draft, which no run can arm)'], [])
         )
@@ -926,7 +926,7 @@ class Stale(unittest.TestCase):
             ('pending', 'armed, and its own `ci / validate` is still running'),
         ):
             with self.subTest(state=state):
-                (stuck, waiting), _read = self.graded(prs, rows, state=state)
+                (stuck, waiting), _ = self.graded(prs, rows, state=state)
                 self.assertEqual((stuck, waiting), ([], [f'cplieger/a#7 (72h, {reason})']))
 
     def test_an_armed_pull_request_no_check_run_answers_is_the_engines(self):
@@ -940,7 +940,7 @@ class Stale(unittest.TestCase):
                 'head': {'sha': 'headsha'},
             }
         }
-        (stuck, waiting), _read = self.graded(prs, rows, state='absent')
+        (stuck, waiting), _ = self.graded(prs, rows, state='absent')
         self.assertEqual(
             (stuck, waiting),
             (['cplieger/a#7 (72h, armed, and no `ci / validate` run exists at its head)'], []),
@@ -960,7 +960,7 @@ class Stale(unittest.TestCase):
             (None, 'armed, and its `ci / validate` could not be read'),
         ):
             with self.subTest(state=state):
-                (stuck, waiting), _read = self.graded(prs, rows, state=state)
+                (stuck, waiting), _ = self.graded(prs, rows, state=state)
                 self.assertEqual((stuck, waiting), ([f'cplieger/a#7 (72h, {reason})'], []))
 
 
