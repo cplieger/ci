@@ -220,7 +220,7 @@ commit_on() { # <branch> <message> [path=content | path=@file]... -> the new com
   git -C "$O" update-ref "refs/heads/$b" "$c" ${parent:+"$parent"}
   echo "$c"
 }
-gomod() { printf 'module github.com/o/app\\n\\ngo 1.27\\n\\nrequire example.org/dep %s' "$1"; }
+gomod() { printf 'module github.com/o/app%s\\n\\ngo 1.27\\n\\nrequire example.org/dep %s' "${MAJOR_SUFFIX:-}" "$1"; }
 head_of() { git -C "$O" rev-parse "refs/heads/$1"; }
 tag_of() { git -C "$O" rev-list -n1 "$1" 2>/dev/null || true; }
 published() { # <tag> <commit> <receipt yes|no>: what the publishing jobs leave behind
@@ -480,7 +480,10 @@ commit_on dev "fix(deps): update module example.org/dep to v1.3.2" go.mod="$(gom
 run_release dev d6
 chk "M16 dev cuts no build of the bump main published as v1.2.1" "$(result)" ""
 chk "M16 since its code is v1.2.1's" "$(git -C "$O" diff --name-only v1.2.1 dev)" ""
-commit_on dev "feat!: rename the greeting flag" main.go='package main\n// v5' >/dev/null
+# A v2 release needs the module path to say v2, so the breaking commit moves it and every later
+# commit of this sequence keeps it: compute.sh refuses a major the declared path cannot carry.
+MAJOR_SUFFIX=/v2
+commit_on dev "feat!: rename the greeting flag" main.go='package main\n// v5' go.mod="$(gomod v1.3.2)" >/dev/null
 run_release dev d7
 chk "M16 a breaking dev build reserves the next major" "$(result)" "v2.0.0-dev.1"
 out=$(run_promote r3)
@@ -542,7 +545,10 @@ chk "M27 R4 publishes its minor" "$(result)" "v2.1.0"
 NB=$(commit_on dev "feat!: require the strict lint set" .golangci.yaml='linters: {}')
 run_release dev nb
 chk "M28 a breaking commit to a path no lane ships cuts no dev build" "$(result)" ""
-commit_on dev "fix: shorten the farewell" main.go='package main\n// v8' >/dev/null
+# The lane is going to v3, so the commit that releases it raises the module path: the dep pin is
+# unchanged at v1.3.5, so the path move is all this adds.
+MAJOR_SUFFIX=/v3
+commit_on dev "fix: shorten the farewell" main.go='package main\n// v8' go.mod="$(gomod v1.3.5)" >/dev/null
 run_release dev nf
 chk "M28 the next dev fix counts it and takes the next major" "$(result)" "v3.0.0-dev.1"
 out=$(TARGET=$NB run_promote r5)

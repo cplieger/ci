@@ -406,18 +406,6 @@ fc() { # <repo> <path> <message>
 # checkout carries, which a dev run needs.
 publish_main() { git -C "$1" update-ref refs/remotes/origin/main refs/heads/main; }
 
-compute_refused() { # <repo> <channel> <lane> <go-lanes> -> the refusal log; fails when it computes
-  local repo="$1" outfile rc=0
-  outfile="$(mktemp "$WORK/compute-out.XXXXXX")"
-  (
-    cd "$repo" && GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$CLIFF" GITHUB_OUTPUT="$outfile" \
-      CHANNEL="$2" PENDING_VERSION="" PENDING_IN_RANGE=false PENDING_COMMIT="" \
-      LANE="${3:-}" GO_LANES_JSON="${4:-[]}" bash "$ACTION" >"$WORK/compute.log" 2>&1
-  ) || rc=$?
-  [ "$rc" -ne 0 ] || fail "compute.sh numbered a version in $repo where it must refuse: $(cat "$WORK/compute.log")"
-  cat "$WORK/compute.log"
-}
-
 # ── State ZM: the major the module path declares decides the version's major ─
 # A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so
 # a version numbered outside it is a tag `go get` refuses on sight. Reproduced from cplieger/go's
@@ -444,21 +432,6 @@ assert_eq "$OUT_BASE" "envx/v2.0.0" "ZM4: the second lane of the same run is num
 compute "$ZM" dev httpserver '["httpserver","envx"]'
 assert_eq "$OUT_DEV" "httpserver/v2.0.0-dev.1" "ZM5: the dev build is numbered inside the declared major too"
 
-# ── State ZN: a change level that would leave the declared major is refused ──
-ZN=$(mkfixture chan-zn)
-mkdir -p "$ZN/httpserver"
-printf 'module github.com/cplieger/go/httpserver\n\ngo 1.25\n' >"$ZN/httpserver/go.mod"
-fc "$ZN" httpserver/a.go "feat: initial"
-git -C "$ZN" tag httpserver/v1.5.0
-fc "$ZN" httpserver/b.go "feat!: drop the old constructor"
-publish_main "$ZN"
-ZNLOG=$(compute_refused "$ZN" stable httpserver '["httpserver"]')
-assert_eq "$(grep -c 'while the module path declares no major suffix' <<<"$ZNLOG")" "1" \
-  "ZN1: a major-level range on a path with no suffix is refused rather than numbered"
-assert_eq "$(grep -c 'asks for httpserver/v2.0.0' <<<"$ZNLOG")" "1" "ZN2: naming the version it asks for"
-assert_eq "$(grep -c 'Add the /v2 suffix to the module path' <<<"$ZNLOG")" "1" \
-  "ZN3: and the one change that lets it publish"
-
 # ── State ZO: inside the declared major, the change level still decides ──────
 ZO=$(mkfixture chan-zo)
 mkdir -p "$ZO/httpserver"
@@ -470,13 +443,6 @@ publish_main "$ZO"
 compute "$ZO" stable httpserver '["httpserver"]'
 assert_eq "$OUT_BASE" "httpserver/v2.1.1" \
   "ZO1: inside the declared major the channel's own arithmetic stands, a patch above the stable tag"
-fc "$ZO" httpserver/c.go "feat!: drop another constructor"
-publish_main "$ZO"
-ZOLOG=$(compute_refused "$ZO" stable httpserver '["httpserver"]')
-assert_eq "$(grep -c 'while the module path declares /v2' <<<"$ZOLOG")" "1" \
-  "ZO2: a major change inside /v2 is refused rather than numbered v3"
-assert_eq "$(grep -c 'raise the module path to /v3 first' <<<"$ZOLOG")" "1" \
-  "ZO3: naming the module-path change that would let it publish"
 
 # ── State ZP: a root with no go.mod is numbered as before ───────────────────
 ZP=$(mkfixture chan-zp)

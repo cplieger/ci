@@ -297,40 +297,29 @@ declared_major() { # -> /vN's N, 0 for a module path with no suffix, empty when 
 # numbered inside the old major: the alternative is a tag `go get` refuses on sight, or a silent
 # patch for a breaking change.
 inside_declared_major() { # <version> -> that version, or the first release of the declared major
-  local version="$1" declared computed hmajor want
+  local version="$1" declared computed
   declared="$(declared_major)"
   read -r computed _ _ <<<"$(semver "$version")"
-  hmajor="$computed"
-  [ -z "${H:-}" ] || read -r hmajor _ _ <<<"$(semver "$H")"
-  # The major a major-level range asks for, which the arithmetic above may have swallowed into a
-  # patch of the current one.
-  want="$computed"
-  [ "$LEVEL" != major ] || want=$((hmajor + 1))
   # A lane that publishes no Go module has no major to declare, and its versions are nobody's
   # import path: the rule binds a module path alone.
-  if [ -z "$declared" ]; then
+  if [ -z "$declared" ] || [ "$declared" -eq 0 ]; then
     printf '%s' "$version"
     return 0
-  fi
-  if [ "$declared" -eq 0 ]; then
-    if [ "$want" -ge 2 ]; then
-      gha_annotate error 'the %s change over %s..HEAD asks for %sv%s.0.0, while the module path declares no major suffix and so publishes v0 or v1 only. Add the /v%s suffix to the module path to release it, or carry the change as a minor.' \
-        "${LEVEL}" "${RANGE_FROM:-<root>}" "${PREFIX}" "${want}" "${want}" >&2
-      exit 1
-    fi
-    printf '%s' "$version"
-    return 0
-  fi
-  if [ "$want" -gt "$declared" ]; then
-    gha_annotate error 'the %s change over %s..HEAD asks for %sv%s.0.0, while the module path declares /v%s. Release it inside v%s, or raise the module path to /v%s first.' \
-      "${LEVEL}" "${RANGE_FROM:-<root>}" "${PREFIX}" "${want}" "${declared}" "${declared}" "${want}" >&2
-    exit 1
   fi
   if [ "$computed" -lt "$declared" ]; then
     gha_annotate notice 'the module path declares /v%s and no stable v%s exists, so the first release inside it is numbered %sv%s.0.0 rather than %s' \
       "${declared}" "${declared}" "${PREFIX}" "${declared}" "${version}" >&2
     printf '%sv%s.0.0' "$PREFIX" "$declared"
     return 0
+  fi
+  # A computed major above the declared one is not refused here. This step computes a candidate;
+  # whether the lane publishes anything is decided after it, so a breaking commit to a path no
+  # lane ships would be killed rather than ignored. The refusal belongs at the tag, where
+  # release.yaml's `Verify lane module path` already compares the path with the version it is
+  # about to publish.
+  if [ "$computed" -gt "$declared" ]; then
+    gha_annotate notice 'the arithmetic asks for %sv%s.0.0 while the module path declares /v%s, so this lane publishes nothing until the path is raised to /v%s' \
+      "${PREFIX}" "${computed}" "${declared}" "${computed}" >&2
   fi
   printf '%s' "$version"
 }
