@@ -730,11 +730,11 @@ jobs:
             dir: '.'
             runner: macos-latest
           - repository: cplieger/grelot
-            ref: 622da885ecbc9aeaee3ac1dcbc4bd4e3dd6a8483
+            ref: 42744a0873c9e98bc8684bab0937cfe252bd52c2
             dir: '.'
             runner: windows-latest
           - repository: cplieger/grelot
-            ref: 622da885ecbc9aeaee3ac1dcbc4bd4e3dd6a8483
+            ref: 42744a0873c9e98bc8684bab0937cfe252bd52c2
             dir: '.'
             runner: macos-latest
           # cplieger/go filesafe: the Windows POSIX-rename and sharing tests.
