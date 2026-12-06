@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import copy
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import audit
+import ghrest
 import yaml
 
 HOST = 'deploy.example'
@@ -201,13 +203,14 @@ class TwoChannel(unittest.TestCase):
         self.assertTrue(any("ruleset 'main' missing" in h for h in hard), hard)
 
     def collect_rulesets_with(self, answers: dict) -> dict:
-        original = audit.gh_json
+        originals = (audit.gh_json, audit.gh_pages)
         audit.gh_json = lambda *args: answers[args[-1]]
+        audit.gh_pages = lambda path, **_kw: answers[path]
         s = two_channel()
         try:
             audit.collect_rulesets('httpx', s)
         finally:
-            audit.gh_json = original
+            audit.gh_json, audit.gh_pages = originals
         return s
 
     def test_a_failed_ruleset_list_read_is_one_error_and_no_finding(self):
@@ -217,6 +220,54 @@ class TwoChannel(unittest.TestCase):
         hard, warn, _ = audit.compliance(s)
         self.assertEqual([h for h in hard if 'ruleset' in h], [])
         self.assertEqual([w for w in warn if 'ruleset' in w], [])
+
+    def test_an_unreadable_ruleset_first_page_is_not_an_absence_of_rulesets(self):
+        """Through the real gh_pages: a first page that is no JSON list is a
+        failed read, and a repository whose rulesets could not be read is not
+        one without any."""
+        reads = []
+
+        def fake_gh(*args):
+            reads.append(gh_path(args))
+            return gh_paged({'message': 'Bad credentials'})
+
+        original = audit.gh
+        audit.gh = fake_gh
+        s = two_channel()
+        try:
+            audit.collect_rulesets('httpx', s)
+        finally:
+            audit.gh = original
+        self.assertEqual(reads, ['repos/cplieger/httpx/rulesets?per_page=100&page=1'])
+        self.assertEqual(s['errors'], ['rulesets unreadable (API); rulesets not graded'])
+        self.assertIsNone(s['custom_rulesets'])
+        self.assertIsNone(s['rulesets_full'])
+
+    def collect_rulesets_over_gh(self, reply) -> dict:
+        original = audit.gh
+        audit.gh = lambda *args: reply
+        s = two_channel()
+        try:
+            audit.collect_rulesets('httpx', s)
+        finally:
+            audit.gh = original
+        return s
+
+    def test_a_refused_ruleset_listing_is_not_an_absence_of_rulesets(self):
+        """A permission refusal read as "no rulesets" cleared every ruleset
+        check of the repository."""
+        for status in (403, 422):
+            with self.subTest(status=status):
+                s = self.collect_rulesets_over_gh(gh_http(status))
+                self.assertEqual(s['errors'], ['rulesets unreadable (API); rulesets not graded'])
+                self.assertIsNone(s['rulesets_full'])
+                self.assertIsNone(s['custom_rulesets'])
+
+    def test_a_ruleset_listing_that_is_not_there_is_no_rulesets(self):
+        s = self.collect_rulesets_over_gh(gh_http(404))
+        self.assertEqual(s['errors'], [])
+        self.assertEqual(s['rulesets_full'], {})
+        self.assertEqual(s['custom_rulesets'], [])
 
     def test_a_failed_full_ruleset_read_grades_no_ruleset(self):
         s = self.collect_rulesets_with(
@@ -425,12 +476,34 @@ def listing(*runs: dict) -> dict:
     return {'total_count': len(runs), 'workflow_runs': list(runs)}
 
 
+def release_runs(repo: str) -> str:
+    """The first page of the repo's release workflow runs, as the audit reads it."""
+    return f'repos/cplieger/{repo}/actions/workflows/release.yaml/runs?per_page=100&page=1'
+
+
+def run_row(status: str, created: datetime, updated: datetime | None = None) -> dict:
+    def iso(when):
+        return when.isoformat().replace('+00:00', 'Z')
+
+    return {'status': status, 'created_at': iso(created), 'updated_at': iso(updated or created)}
+
+
 def gh_ok(body) -> subprocess.CompletedProcess:
     """`gh api -i` on HTTP 200: the status line, a header, a blank line, the body."""
     raw = body if isinstance(body, str) else json.dumps(body)
     return subprocess.CompletedProcess(
         ['gh'], 0, stdout=f'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n{raw}', stderr=''
     )
+
+
+def gh_paged(body, nxt=None) -> subprocess.CompletedProcess:
+    """`gh api -i` on HTTP 200 for a listing page, advertising `nxt` as the page
+    after it the way GitHub's `Link` header does."""
+    head = 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n'
+    if nxt:
+        head += f'Link: <https://api.github.com/{nxt}>; rel="next"\r\n'
+    raw = body if isinstance(body, str) else json.dumps(body)
+    return subprocess.CompletedProcess(['gh'], 0, stdout=f'{head}\r\n{raw}', stderr='')
 
 
 def gh_http(status: int) -> subprocess.CompletedProcess:
@@ -445,10 +518,14 @@ def gh_http(status: int) -> subprocess.CompletedProcess:
     )
 
 
+# The walker requests absolute URLs on the configured base; the fakes route by path.
+API = 'https://api.github.com/'
+
+
 def gh_path(args) -> str:
     """The API path of a faked `gh` call: the last word of a REST read (`api -i
     PATH`), the second of the pre-REST form a baseline module makes."""
-    return args[-1] if '-i' in args else args[1]
+    return args[-1].removeprefix(API) if '-i' in args else args[1]
 
 
 def legacy_reply(answer, args) -> subprocess.CompletedProcess:
@@ -478,7 +555,7 @@ def audit_over_answers(module, scenario: dict) -> dict:
             return legacy_reply(answers.get(path), args)
         if path not in answers:
             return gh_http(404)
-        return gh_ok(answers[path])
+        return gh_paged(answers[path], scenario.get('links', {}).get(path))
 
     saved = (module.gh, module.used_by_package_scrape, module.WEBHOOK_HOST)
     module.gh = fake_gh
@@ -499,6 +576,184 @@ def audit_over_answers(module, scenario: dict) -> dict:
     return {'hard': hard, 'warn': warn, 'accepted': accepted, 'errors': s['errors'], 'reads': reads}
 
 
+class PagedListings(unittest.TestCase):
+    """The listings whose absence arm grades something are read to their end:
+    page one is not the set, and a continuation this run could not read is not
+    the end of it. A ruleset, secret, hook or required check on page two was
+    reported missing before."""
+
+    def pages(self, replies: dict, path='repos/cplieger/httpx/hooks', **kw):
+        reads = []
+
+        def fake_gh(*args):
+            reads.append(gh_path(args))
+            return replies.get(gh_path(args), gh_http(404))
+
+        original = audit.gh
+        audit.gh = fake_gh
+        try:
+            return audit.gh_pages(path, **kw), reads
+        finally:
+            audit.gh = original
+
+    def test_a_short_page_advertising_a_next_page_is_followed(self):
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        second = 'repos/cplieger/httpx/hooks?per_page=100&after=t2'
+        got, reads = self.pages(
+            {first: gh_paged([{'id': 1}], nxt=second), second: gh_paged([{'id': 2}])}
+        )
+        self.assertEqual(got, [{'id': 1}, {'id': 2}])
+        self.assertEqual(reads, [first, second])
+
+    def test_a_page_advertising_nothing_is_the_whole_listing(self):
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        got, reads = self.pages({first: gh_paged([{'id': n} for n in range(100)])})
+        self.assertEqual(len(got), 100)
+        self.assertEqual(reads, [first])
+
+    def test_a_first_page_404_is_absence_only_where_the_caller_allows_it(self):
+        got, reads = self.pages({}, missing_ok=True)
+        self.assertIsNone(got)
+        self.assertEqual(len(reads), 1)
+        got, reads = self.pages({})
+        self.assertIs(got, audit.API_ERROR)
+        self.assertEqual(len(reads), 1)
+
+    def test_a_refused_first_page_is_a_failed_read_and_not_absence(self):
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        for status in (401, 403, 422):
+            with self.subTest(status=status):
+                got, _ = self.pages({first: gh_http(status)}, missing_ok=True)
+                self.assertIs(got, audit.API_ERROR)
+
+    def test_a_404_after_an_empty_first_page_is_not_absence(self):
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        second = 'repos/cplieger/httpx/hooks?per_page=100&after=t2'
+        got, reads = self.pages({first: gh_paged([], nxt=second)}, missing_ok=True)
+        self.assertIs(got, audit.API_ERROR)
+        self.assertEqual(reads, [first, second])
+
+    def test_a_keyed_listing_page_without_its_envelope_is_a_failed_read(self):
+        """A bare list where the documented envelope belongs is not an empty
+        page of the listing, on page one or any later page."""
+        path = 'repos/cplieger/httpx/actions/secrets'
+        first = f'{path}?per_page=100&page=1'
+        second = f'{path}?per_page=100&after=t2'
+        for replies in (
+            {first: gh_paged([])},
+            {first: gh_paged([{'name': 'DOCKERHUB_TOKEN'}])},
+            {first: gh_paged({'secrets': {}})},
+            {first: gh_paged({'secrets': [{'name': 'A'}]}, nxt=second), second: gh_paged([])},
+        ):
+            with self.subTest(replies=replies):
+                got, _ = self.pages(replies, path=path, key='secrets')
+                self.assertIs(got, audit.API_ERROR)
+
+    def test_a_first_page_that_is_not_a_list_is_a_failed_read(self):
+        """None means one thing, a definitive absence, so a caller may grade it.
+        A first page answering an object or no JSON is a read that failed, and
+        answering None for it let collect_rulesets grade "no custom rulesets"."""
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        for body in ({'message': 'Bad credentials'}, 'not json at all'):
+            with self.subTest(body=body):
+                got, reads = self.pages({first: gh_paged(body)})
+                self.assertIs(got, audit.API_ERROR)
+                self.assertEqual(reads, [first])
+
+    def test_a_definitive_failure_of_a_later_page_is_not_absence(self):
+        """A non-rate-limit 403 on page two became an empty terminal batch, so a
+        prefix graded as the set."""
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        second = 'repos/cplieger/httpx/hooks?per_page=100&after=t2'
+        got, _ = self.pages({first: gh_paged([{'id': 1}], nxt=second), second: gh_http(403)})
+        self.assertIs(got, audit.API_ERROR)
+
+    def test_a_later_page_that_is_not_a_list_is_not_the_end(self):
+        first = 'repos/cplieger/httpx/hooks?per_page=100&page=1'
+        second = 'repos/cplieger/httpx/hooks?per_page=100&after=t2'
+        got, _ = self.pages(
+            {first: gh_paged([{'id': 1}], nxt=second), second: gh_paged({'message': 'x'})}
+        )
+        self.assertIs(got, audit.API_ERROR)
+
+    def test_a_listing_that_outlasts_the_cap_is_not_the_end(self):
+        hooks = 'repos/cplieger/httpx/hooks'
+        pages = {f'{hooks}?per_page=100&page=1': gh_paged([{'id': 1}], nxt=f'{hooks}?after=t2')}
+        pages.update(
+            {
+                f'{hooks}?after=t{n}': gh_paged([{'id': n}], nxt=f'{hooks}?after=t{n + 1}')
+                for n in (2, 3)
+            }
+        )
+        got, reads = self.pages(pages, cap=2)
+        self.assertIs(got, audit.API_ERROR)
+        self.assertEqual(len(reads), 2)
+
+    def test_a_keyed_listing_reads_its_key_on_every_page(self):
+        first = 'repos/cplieger/httpx/actions/secrets?per_page=100&page=1'
+        second = 'repos/cplieger/httpx/actions/secrets?per_page=100&after=t2'
+        got, _ = self.pages(
+            {
+                first: gh_paged({'secrets': [{'name': 'DOCKERHUB_USERNAME'}]}, nxt=second),
+                second: gh_paged({'secrets': [{'name': 'DOCKERHUB_TOKEN'}]}),
+            },
+            path='repos/cplieger/httpx/actions/secrets',
+            key='secrets',
+        )
+        self.assertEqual([s['name'] for s in got], ['DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN'])
+
+
+class NewestPullRequests(unittest.TestCase):
+    """The pull-request heads the phantom-context check samples: the newest
+    `n` by update, read across pages, since GitHub may answer a page shorter
+    than it was asked for."""
+
+    PATH = 'repos/cplieger/httpx/pulls?state=all&sort=updated&direction=desc&per_page=3'
+
+    def newest(self, replies: dict):
+        reads = []
+
+        def fake_gh(*args):
+            reads.append(gh_path(args))
+            return replies.get(gh_path(args), gh_http(404))
+
+        saved = (audit.gh, audit.REST.sleep)
+        audit.gh, audit.REST.sleep = fake_gh, lambda _seconds: None
+        try:
+            return audit.newest_prs('httpx', 3), reads
+        finally:
+            audit.gh, audit.REST.sleep = saved
+
+    def test_a_short_first_page_is_followed_to_the_sample(self):
+        first, second = f'{self.PATH}&page=1', f'{self.PATH}&after=t2'
+        third = f'{self.PATH}&after=t3'
+        got, reads = self.newest(
+            {
+                first: gh_paged([{'number': 1}], nxt=second),
+                second: gh_paged([{'number': 2}, {'number': 3}, {'number': 4}], nxt=third),
+            }
+        )
+        self.assertEqual([pr['number'] for pr in got], [1, 2, 3])
+        self.assertEqual(reads, [first, second])
+
+    def test_a_repository_with_fewer_pull_requests_answers_them_all(self):
+        got, _ = self.newest({f'{self.PATH}&page=1': gh_paged([{'number': 1}])})
+        self.assertEqual(got, [{'number': 1}])
+
+    def test_a_failed_or_malformed_page_is_a_failed_read(self):
+        first, second = f'{self.PATH}&page=1', f'{self.PATH}&after=t2'
+        for replies in (
+            {},
+            {first: gh_http(403)},
+            {first: gh_paged({'message': 'x'})},
+            {first: gh_paged(['not a pull request'])},
+            {first: gh_paged([{'number': 1}], nxt=second), second: gh_http(502)},
+        ):
+            with self.subTest(replies=replies):
+                got, _ = self.newest(replies)
+                self.assertIs(got, audit.API_ERROR)
+
+
 class TagProvenance(unittest.TestCase):
     A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
     BOT: ClassVar[dict] = {'author': {'login': 'github-actions[bot]'}}
@@ -516,40 +771,47 @@ class TagProvenance(unittest.TestCase):
         newest_ended: datetime | None = None,
         live: str = '',
     ) -> dict:
-        """The three reads of the repo's release workflow runs: nothing queued
-        or in progress unless `live` names that status, the newest run ended
-        three hours ago unless `newest_ended` says otherwise."""
+        """The repo's release workflow runs, one page: a run in the `live`
+        status first when it names one, then a completed run that ended three
+        hours ago unless `newest_ended` says otherwise."""
         ended = newest_ended or self.NOW - timedelta(hours=3)
-        run = {'status': 'completed', 'updated_at': ended.isoformat().replace('+00:00', 'Z')}
-        base = f'repos/cplieger/{repo}/actions/workflows/release.yaml/runs'
-        return {
-            f'{base}?status=in_progress&per_page=1': listing(
-                *([{'status': 'in_progress'}] if live == 'in_progress' else [])
-            ),
-            f'{base}?status=queued&per_page=1': listing(
-                *([{'status': 'queued'}] if live == 'queued' else [])
-            ),
-            f'{base}?per_page=1': listing(run),
-        }
+        rows = [run_row(live, self.NOW - timedelta(minutes=5))] if live else []
+        rows.append(run_row('completed', ended - timedelta(minutes=20), ended))
+        return {release_runs(repo): listing(*rows)}
 
-    def collect(self, repo: str, answers: dict, asked: list | None = None) -> dict:
+    def collect(
+        self, repo: str, answers: dict, asked: list | None = None, links: dict | None = None
+    ) -> dict:
         """collect_version_tags over stubbed JSON reads: every path, the runs
-        listing's three included, answers from `answers` (None is a 404, so a
-        runs path answering None is a repo without the workflow file); `asked`
-        records the paths in order."""
+        listing included, answers from `answers` (None is a 404, so a runs
+        path answering None is a repo without the workflow file); `links`
+        gives a path the next page its Link header advertises; `asked` records
+        the paths in order."""
 
         def fake(*args):
             if asked is not None:
-                asked.append(args[-1])
-            return answers[args[-1]]
+                asked.append(args[-1].removeprefix(API))
+            return answers[args[-1].removeprefix(API)]
 
-        originals = (audit.gh_json, audit.gh_json_strict)
+        def fake_page(url):
+            url = url.removeprefix(API)
+            nxt = (links or {}).get(url)
+            body = fake(url)
+            if body is None:
+                raise ghrest.NotFoundError(404, f'GET {url}: not found')
+            if body is audit.API_ERROR:
+                raise ghrest.ApiError(503, f'GET {url}: unavailable')
+            head = {'link': f'<https://api.github.com/{nxt}>; rel="next"'} if nxt else {}
+            return ghrest.Response(200, head, json.dumps(body).encode())
+
+        originals = (audit.gh_json, audit.gh_json_strict, audit.gh_json_page)
         audit.gh_json = audit.gh_json_strict = fake
+        audit.gh_json_page = fake_page
         s = {'errors': []}
         try:
             audit.collect_version_tags(repo, s, self.NOW)
         finally:
-            audit.gh_json, audit.gh_json_strict = originals
+            audit.gh_json, audit.gh_json_strict, audit.gh_json_page = originals
         return s
 
     def collect_over_gh(self, repo: str, replies: dict, asked: list | None = None) -> dict:
@@ -636,8 +898,8 @@ class TagProvenance(unittest.TestCase):
         self.assertEqual(s['dev_tags_without_receipt'], ['v1.4.0-dev.2'])
         self.assertEqual(s['tags_in_grace'], 0)
         self.assertEqual(s['errors'], [])
-        # No run is read as provenance evidence: the only Actions reads are the
-        # deferral's three, which say whether a receipt is still on its way.
+        # No run is read as provenance evidence: the only Actions read is the
+        # deferral's, which says whether a receipt is still on its way.
         self.assertEqual([a for a in asked if '/actions/' in a], list(self.runs('httpx')))
 
     def test_a_handed_off_dev_tag_is_accounted_for(self):
@@ -760,7 +1022,7 @@ class TagProvenance(unittest.TestCase):
         ]
         answers = {
             'repos/cplieger/envx/tags?per_page=100&page=1': page1,
-            'repos/cplieger/envx/tags?per_page=100&page=2': page2,
+            'repos/cplieger/envx/tags?per_page=100&after=t2': page2,
             'repos/cplieger/envx/releases/tags/yamlenv/v9.0.0': None,
             f'repos/cplieger/envx/commits/{self.A}/status?per_page=100': {
                 'statuses': [
@@ -777,11 +1039,104 @@ class TagProvenance(unittest.TestCase):
         }
         answers.update({f'repos/cplieger/envx/releases/tags/v1.{n}.0': self.BOT for n in range(5)})
         asked = []
-        s = self.collect('envx', answers, asked)
-        self.assertIn('repos/cplieger/envx/tags?per_page=100&page=2', asked)
+        links = {
+            'repos/cplieger/envx/tags?per_page=100&page=1': (
+                'repos/cplieger/envx/tags?per_page=100&after=t2'
+            )
+        }
+        s = self.collect('envx', answers, asked, links=links)
+        self.assertIn('repos/cplieger/envx/tags?per_page=100&after=t2', asked)
         self.assertEqual(s['stable_tags_without_release'], ['yamlenv/v9.0.0'])
         self.assertEqual(s['dev_tags_without_receipt'], ['yamlenv/v9.0.1-dev.1'])
         self.assertEqual(s['errors'], [])
+
+    def test_a_short_tag_page_advertising_a_next_page_is_followed(self):
+        # GitHub may answer fewer tags than the page asked for: page 1 holds one
+        # clean root tag and advertises page 2, where the lane's stable tag
+        # without a Release sits.
+        first = 'repos/cplieger/envx/tags?per_page=100&page=1'
+        answers = {
+            first: [{'name': 'v1.3.0', 'commit': {'sha': self.C}}],
+            'repos/cplieger/envx/tags?per_page=100&after=t2': [
+                {'name': 'yamlenv/v9.0.0', 'commit': {'sha': self.A}}
+            ],
+            'repos/cplieger/envx/releases/tags/v1.3.0': self.BOT,
+            'repos/cplieger/envx/releases/tags/yamlenv/v9.0.0': None,
+            f'repos/cplieger/envx/commits/{self.A}/status?per_page=100': {'statuses': []},
+            f'repos/cplieger/envx/commits/{self.C}/status?per_page=100': {
+                'statuses': [{'context': 'release/complete/v1.3.0', 'state': 'success'}]
+            },
+            **self.commits('envx', self.A, self.C),
+            **self.runs('envx'),
+        }
+        links = {first: 'repos/cplieger/envx/tags?per_page=100&after=t2'}
+        s = self.collect('envx', answers, links=links)
+        self.assertEqual(s['stable_tags_without_release'], ['yamlenv/v9.0.0'])
+        self.assertEqual(s['errors'], [])
+
+    def test_an_invalid_tag_continuation_grades_nothing(self):
+        """A continuation that is not a list of tags is not an empty terminal
+        batch: what was read is a prefix, so the grade is unreadable. A page of
+        non-objects used to raise inside the fetcher instead."""
+        first = 'repos/cplieger/envx/tags?per_page=100&page=1'
+        second = 'repos/cplieger/envx/tags?per_page=100&after=t2'
+        for bad in (None, {'message': 'nope'}, ['v1.3.0'], [{'name': 'v1.3.0'}, 'v1.2.0']):
+            with self.subTest(repr(bad)):
+                answers = {
+                    first: [{'name': 'v1.4.0', 'commit': {'sha': self.C}}],
+                    second: bad,
+                    **self.runs('envx'),
+                }
+                s = self.collect('envx', answers, links={first: second})
+                self.assertEqual(s['errors'], ['tags unreadable (API)'])
+                self.assertNotIn('stable_tags_without_release', s)
+
+    def test_a_malformed_tag_row_after_a_good_page_grades_nothing(self):
+        """A row with no text name dropped out of lane grading as an empty name,
+        and a commit or name of another type raised past the error line."""
+        first = 'repos/cplieger/envx/tags?per_page=100&page=1'
+        second = 'repos/cplieger/envx/tags?per_page=100&after=t2'
+        for bad in (
+            [{}],
+            [{'name': ''}],
+            [{'name': ['v1.2.0'], 'commit': {'sha': self.A}}],
+            [{'name': 'v1.2.0', 'commit': [self.A]}],
+            [{'name': 'v1.2.0', 'commit': 'sha'}],
+            [{'name': 'v1.2.0', 'commit': {'sha': 7}}],
+        ):
+            with self.subTest(repr(bad)):
+                answers = {
+                    first: [{'name': 'v1.4.0', 'commit': {'sha': self.C}}],
+                    second: bad,
+                    **self.runs('envx'),
+                }
+                s = self.collect('envx', answers, links={first: second})
+                self.assertEqual(s['errors'], ['tags unreadable (API)'])
+                self.assertNotIn('stable_tags_without_release', s)
+
+    def test_a_tag_naming_no_commit_sha_keeps_its_own_diagnosis(self):
+        for row in ({'name': 'v1.4.0'}, {'name': 'v1.4.0', 'commit': None}):
+            with self.subTest(row=row):
+                answers = {
+                    'repos/cplieger/httpx/tags?per_page=100&page=1': [row],
+                    **self.runs('httpx'),
+                }
+                s = self.collect('httpx', answers)
+                self.assertEqual(s['errors'], ['tag v1.4.0 carries no commit sha; not graded'])
+
+    def test_a_tag_listing_that_outlasts_the_page_cap_is_an_error_line(self):
+        """The walker's cap reaches the tag model as its own truncation, which
+        is what lets the model carry no HTTP client."""
+        cap = audit.release_channels.TAG_PAGE_CAP
+        base = 'repos/cplieger/envx/tags?per_page=100'
+        urls = [f'{base}&page=1', *(f'{base}&after=t{n}' for n in range(2, cap + 2))]
+        answers = {
+            url: [{'name': f'v0.{i}.0-dev.1', 'commit': {'sha': self.C}}]
+            for i, url in enumerate(urls)
+        }
+        answers.update(self.runs('envx'))
+        s = self.collect('envx', answers, links=dict(itertools.pairwise(urls)))
+        self.assertTrue(any('truncated' in e for e in s['errors']), s)
 
     def test_a_truncated_tag_listing_is_an_error_line_not_a_grade(self):
         original = audit.release_channels.collect_all_tags
@@ -811,12 +1166,7 @@ class TagProvenance(unittest.TestCase):
         self.assertTrue(s['version_tags_deferred'])
         self.assertNotIn('stable_tags_without_release', s)
         self.assertEqual(s['errors'], [])
-        self.assertEqual(
-            asked,
-            [
-                'repos/cplieger/httpx/actions/workflows/release.yaml/runs?status=in_progress&per_page=1'
-            ],
-        )
+        self.assertEqual(asked, [release_runs('httpx')])
 
     def test_a_queued_run_or_one_that_ended_inside_the_grace_window_defers_too(self):
         for runs in (
@@ -839,6 +1189,92 @@ class TagProvenance(unittest.TestCase):
         s = self.collect('httpx', answers)
         self.assertNotIn('version_tags_deferred', s)
         self.assertEqual(s['stable_tags_without_release'], ['v1.5.0'])
+
+    RUNS_NEXT = 'repos/cplieger/httpx/actions/workflows/release.yaml/runs?per_page=100&after=t2'
+
+    def graded_answers(self, **runs) -> dict:
+        """The v1.5.0 tag without a Release on an old commit, the finding the
+        audit exists for, with the release runs answering `runs`."""
+        return {
+            'repos/cplieger/httpx/tags?per_page=100&page=1': [
+                {'name': 'v1.5.0', 'commit': {'sha': self.A}}
+            ],
+            'repos/cplieger/httpx/releases/tags/v1.5.0': None,
+            **self.commits('httpx', self.A),
+            **runs,
+        }
+
+    def test_a_run_behind_the_newest_that_ended_inside_the_window_defers(self):
+        """The listing is newest created first, and a re-run keeps its run's
+        creation time: the newest run had ended hours ago while an older one,
+        re-run on page two, ended half an hour ago."""
+        ended = self.NOW - timedelta(hours=3)
+        for late in (
+            run_row('completed', self.NOW - timedelta(days=10), self.NOW - timedelta(minutes=30)),
+            run_row('queued', self.NOW - timedelta(days=10)),
+        ):
+            with self.subTest(late=late):
+                answers = {
+                    release_runs('httpx'): listing(
+                        run_row('completed', ended - timedelta(minutes=20), ended)
+                    ),
+                    self.RUNS_NEXT: listing(late),
+                }
+                asked = []
+                s = self.collect(
+                    'httpx', answers, asked, links={release_runs('httpx'): self.RUNS_NEXT}
+                )
+                self.assertTrue(s.get('version_tags_deferred'), s)
+                self.assertEqual(asked, [release_runs('httpx'), self.RUNS_NEXT])
+
+    def test_the_run_walk_ends_at_a_run_too_old_to_be_running_or_re_run(self):
+        old = self.NOW - audit.RUN_SETTLED_AFTER - timedelta(hours=1)
+        answers = self.graded_answers(
+            **{
+                release_runs('httpx'): listing(
+                    run_row('completed', self.NOW - timedelta(days=3)), run_row('completed', old)
+                )
+            }
+        )
+        asked = []
+        s = self.collect('httpx', answers, asked, links={release_runs('httpx'): self.RUNS_NEXT})
+        self.assertNotIn('version_tags_deferred', s)
+        self.assertEqual(s['stable_tags_without_release'], ['v1.5.0'])
+        self.assertNotIn(self.RUNS_NEXT, asked)
+
+    def test_release_runs_past_the_page_cap_grade_nothing(self):
+        base = 'repos/cplieger/httpx/actions/workflows/release.yaml/runs?per_page=100'
+        cap = audit.RELEASE_RUN_PAGE_CAP
+        urls = [release_runs('httpx'), *(f'{base}&after=t{n}' for n in range(2, cap + 2))]
+        recent = run_row('completed', self.NOW - timedelta(days=1))
+        answers = {url: listing(recent) for url in urls}
+        asked = []
+        s = self.collect('httpx', answers, asked, links=dict(itertools.pairwise(urls)))
+        self.assertEqual(s['errors'], ['workflow runs unreadable (API); version tags not graded'])
+        self.assertEqual(len(asked), cap)
+
+    def test_a_failed_or_malformed_later_run_page_grades_nothing(self):
+        recent = run_row('completed', self.NOW - timedelta(days=1))
+        for later in (None, audit.API_ERROR, [], {'total_count': 1}, listing({'status': 7})):
+            with self.subTest(later=later):
+                answers = {release_runs('httpx'): listing(recent), self.RUNS_NEXT: later}
+                s = self.collect('httpx', answers, links={release_runs('httpx'): self.RUNS_NEXT})
+                self.assertEqual(
+                    s['errors'], ['workflow runs unreadable (API); version tags not graded']
+                )
+                self.assertNotIn('version_tags_deferred', s)
+
+    def test_a_completed_run_without_a_usable_creation_time_grades_nothing(self):
+        ended = (self.NOW - timedelta(hours=3)).isoformat().replace('+00:00', 'Z')
+        for created in ('not-a-date', '2026-09-01T00:00:00', 7, None):
+            with self.subTest(created=created):
+                row = {'status': 'completed', 'updated_at': ended}
+                if created is not None:
+                    row['created_at'] = created
+                s = self.collect('httpx', {release_runs('httpx'): listing(row)})
+                self.assertEqual(
+                    s['errors'], ['workflow runs unreadable (API); version tags not graded']
+                )
 
     def test_a_run_of_another_workflow_inside_the_window_does_not_defer(self):
         # The daily security dispatch ends inside the window in every repo at
@@ -867,14 +1303,11 @@ class TagProvenance(unittest.TestCase):
     def test_a_repo_without_the_workflow_file_is_graded(self):
         # A definitive 404 on the workflow's runs is no run, not an error.
         tags = [{'name': 'v1.5.0', 'commit': {'sha': self.A}}]
-        base = 'repos/cplieger/httpx/actions/workflows/release.yaml/runs'
         answers = {
             'repos/cplieger/httpx/tags?per_page=100&page=1': tags,
             'repos/cplieger/httpx/releases/tags/v1.5.0': None,
             **self.commits('httpx', self.A),
-            f'{base}?status=in_progress&per_page=1': None,
-            f'{base}?status=queued&per_page=1': None,
-            f'{base}?per_page=1': None,
+            release_runs('httpx'): None,
         }
         s = self.collect('httpx', answers)
         self.assertNotIn('version_tags_deferred', s)
@@ -883,20 +1316,13 @@ class TagProvenance(unittest.TestCase):
 
     def test_unreadable_workflow_runs_are_an_error_and_no_grade(self):
         answers = {
-            'repos/cplieger/httpx/actions/workflows/release.yaml/runs?status=in_progress&per_page=1': (
-                audit.API_ERROR
-            )
+            release_runs('httpx'): audit.API_ERROR,
         }
         s = self.collect('httpx', answers)
         self.assertEqual(s['errors'], ['workflow runs unreadable (API); version tags not graded'])
         self.assertNotIn('stable_tags_without_release', s)
 
-    RUNS = 'repos/cplieger/httpx/actions/workflows/release.yaml/runs'
-    RUN_READS: ClassVar[tuple[str, ...]] = (
-        f'{RUNS}?status=in_progress&per_page=1',
-        f'{RUNS}?status=queued&per_page=1',
-        f'{RUNS}?per_page=1',
-    )
+    RUN_READS: ClassVar[tuple[str, ...]] = (release_runs('httpx'),)
 
     def test_an_http_404_on_the_workflow_runs_grades_the_old_stable_tag_hard(self):
         # Driven through the real gh process boundary: gh exits 1 with the
@@ -966,11 +1392,7 @@ class TagProvenance(unittest.TestCase):
                 row = {'status': 'completed'}
                 if updated_at is not None:
                     row['updated_at'] = updated_at
-                replies = {
-                    self.RUN_READS[0]: gh_ok(listing()),
-                    self.RUN_READS[1]: gh_ok(listing()),
-                    self.RUN_READS[2]: gh_ok(listing(row)),
-                }
+                replies = {self.RUN_READS[0]: gh_ok(listing(row))}
                 asked = []
                 s = self.collect_over_gh('httpx', replies, asked)
                 self.assertEqual(
@@ -1510,6 +1932,23 @@ class MainDefaultIdentity(unittest.TestCase):
             with self.subTest(sc['name']):
                 self.assertEqual(audit_over_answers(audit, sc), self.squash_only(sc))
 
+    def test_a_required_check_whose_run_is_on_a_later_page_is_not_phantom(self):
+        """A required context reported by a check run on page two was graded a
+        phantom blocking every PR, with observed_complete still true, because
+        page one was taken for the repository's whole check-run set."""
+        sc = copy.deepcopy(self.SCENARIOS[0])
+        api = f'repos/cplieger/{sc["meta"]["name"]}'
+        first = f'{api}/commits/main/check-runs?per_page=100&page=1'
+        second = f'{api}/commits/main/check-runs?per_page=100&after=t2'
+        required = sc['answers'][first]['check_runs']
+        sc['answers'][first] = {'check_runs': [{'name': 'ci / unrelated'}]}
+        sc['answers'][second] = {'check_runs': required}
+        sc['links'] = {first: second}
+        got = audit_over_answers(audit, sc)
+        self.assertEqual(got['hard'], self.squash_only(sc)['hard'])
+        self.assertIn(second, got['reads'])
+        self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
+
     def test_the_scenarios_cover_the_merge_model_squash_only_would_reject(self):
         repos = [sc['answers'][f'repos/cplieger/{sc["meta"]["name"]}'] for sc in self.SCENARIOS]
         self.assertTrue(any(r['allow_rebase_merge'] for r in repos))
@@ -1693,13 +2132,14 @@ class TwoBranchRulesets(unittest.TestCase):
             'repos/cplieger/httpx/rulesets': [{'id': 2, 'name': 'main'}],
             'repos/cplieger/httpx/rulesets/2': rs,
         }
-        original = audit.gh_json
+        originals = (audit.gh_json, audit.gh_pages)
         audit.gh_json = lambda *args: answers[args[-1]]
+        audit.gh_pages = lambda path, **_kw: answers[path]
         s = {'errors': []}
         try:
             audit.collect_rulesets('httpx', s)
         finally:
-            audit.gh_json = original
+            audit.gh_json, audit.gh_pages = originals
         self.assertEqual(s['ruleset_bypass_actors'], [('main', 'RepositoryRole', 5, 'always')])
 
 

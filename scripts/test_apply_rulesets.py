@@ -16,14 +16,15 @@ RULESETS = ROOT / 'configs' / 'rulesets'
 META_CI = ROOT / '.github' / 'workflows' / 'ci.yaml'
 
 GH_STUB = r"""#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
+API = 'https://api.github.com/'
 fx = json.load(open(os.environ['STUB_FIXTURE']))
 args = sys.argv[1:]
 with open(os.environ['STUB_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\n')
 if args[0] != 'api':
     sys.exit(64)
-method, path, jq, body, i = 'GET', None, None, None, 1
+method, path, jq, body, i, paginate, head = 'GET', None, None, None, 1, False, False
 while i < len(args):
     if args[i] == '-X':
         method = args[i + 1]
@@ -34,10 +35,45 @@ while i < len(args):
     elif args[i] == '-H':
         pass
     else:
-        path = args[i]
+        if args[i] == '--paginate':
+            paginate = True
+        elif args[i] == '-i':
+            head = True
+        else:
+            path = args[i]
         i += 1
         continue
     i += 2
+
+
+def alias(key):
+    # GitHub's continuation spelling of repos/<owner>/<name>/<rest>.
+    parts = key.split('/')
+    rid = fx.get('/'.join(parts[:3]), {}).get('id')
+    return '/'.join(['repositories', str(rid), *parts[3:]]) + '?page=2'
+
+
+def link(key):
+    # Unquoted `rel=next`, as RFC 8288 allows.
+    return f'<{API}{alias(key)}>; rel=next' if f'{key}#p2' in fx else None
+
+
+if head:
+    # `gh api -i <absolute URL>`: the raw response, head and body, exit 1 on a non-2xx.
+    if not path.startswith(API):
+        sys.exit(64)
+    key, _, query = path[len(API):].partition('?')
+    links = {f'{alias(k[:-3])}': k for k in fx if k.endswith('#p2')}
+    rest = f'{key}?{query}'
+    entry, nxt = (fx[links[rest]], None) if rest in links else (fx.get(key), link(key))
+    if 'per_page=' in query and rest not in links and not query.startswith('per_page='):
+        sys.exit(64)
+    status = 404 if entry is None else entry.get('status', 200) if isinstance(entry, dict) else 200
+    out = f'HTTP/2.0 {status} R\n' + (f'Link: {nxt}\r\n' if nxt else '') + '\r\n'
+    if status != 200:
+        entry = {'message': 'refused'}
+    sys.stdout.write(out + json.dumps(entry))
+    sys.exit(0 if status == 200 else 1)
 if method == 'POST':
     out = {'id': 900 + len(body['name'])}
 elif method == 'PUT':
@@ -54,10 +90,20 @@ else:
         sys.stdout.write(entry)
         sys.exit(0)
     out = entry
-text = json.dumps(out)
-if jq:
-    sys.exit(subprocess.run(['jq', '-r', jq], input=text, text=True).returncode)
-sys.stdout.write(text + '\n')
+pages = [out]
+# --paginate follows a next page only where gh's own pattern finds one:
+# https://github.com/cli/cli/blob/trunk/pkg/cmd/api/pagination.go (linkRE).
+nxt = link(path) if paginate else None
+if nxt and re.search(r'<([^>]+)>;\s*rel="next"', nxt):
+    pages.append(fx[f'{path}#p2'])
+for page in pages:
+    text = json.dumps(page)
+    if jq:
+        rc = subprocess.run(['jq', '-r', jq], input=text, text=True).returncode
+        if rc:
+            sys.exit(rc)
+    else:
+        sys.stdout.write(text + '\n')
 """
 
 PIN_OK = 'a' * 40
@@ -113,6 +159,7 @@ class ApplyRulesets(unittest.TestCase):
             pinned = {PIN_OK: META_CI.read_text(), PIN_OLD: META_CI_WITHOUT_POLICY}
         fx = {
             f'repos/cplieger/{repo}': {
+                'id': 77,
                 'name': repo,
                 'default_branch': default,
                 'visibility': 'public',
@@ -138,6 +185,7 @@ class ApplyRulesets(unittest.TestCase):
             PATH=f'{self.tmp / "bin"}:{os.environ["PATH"]}',
             STUB_FIXTURE=str(self.fixture),
             STUB_LOG=str(self.log),
+            GITHUB_API_URL='https://api.github.com',
         )
         proc = subprocess.run(['bash', str(SCRIPT), *args], env=env, capture_output=True, text=True)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -182,6 +230,50 @@ class ApplyRulesets(unittest.TestCase):
                 ('PUT', 'repos/cplieger/httpx/rulesets/12', 'main'),
             ],
         )
+
+    def test_a_ruleset_on_a_later_page_is_updated_and_not_created_again(self):
+        """The whole listing decides create or update. Page one's Link field
+        spells its next page unquoted, which gh's own --paginate does not follow,
+        so a reader relying on it would create `main` a second time."""
+        self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK))
+        fx = json.loads(self.fixture.read_text())
+        fx['repos/cplieger/httpx/rulesets'] = [{'id': 11, 'name': 'dev'}]
+        fx['repos/cplieger/httpx/rulesets#p2'] = [{'id': 12, 'name': 'main'}]
+        self.fixture.write_text(json.dumps(fx))
+        proc, calls = self.run_script('httpx')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            self.writes(calls),
+            [
+                ('PUT', 'repos/cplieger/httpx/rulesets/11', 'dev'),
+                ('PUT', 'repos/cplieger/httpx/rulesets/12', 'main'),
+            ],
+        )
+        self.assertIn(
+            ['api', '-i', 'https://api.github.com/repositories/77/rulesets?page=2'], calls
+        )
+
+    def test_a_ruleset_listing_that_fails_past_page_one_writes_nothing(self):
+        self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK))
+        fx = json.loads(self.fixture.read_text())
+        fx['repos/cplieger/httpx/rulesets'] = [{'id': 11, 'name': 'dev'}]
+        fx['repos/cplieger/httpx/rulesets#p2'] = {'status': 403}
+        self.fixture.write_text(json.dumps(fx))
+        proc, calls = self.run_script('httpx')
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('could not be read whole; nothing written', proc.stderr)
+        self.assertEqual(self.writes(calls), [])
+
+    def test_two_rulesets_of_one_name_write_nothing(self):
+        self.fx(
+            dev_ci=consumer_ci(PIN_OK),
+            main_ci=consumer_ci(PIN_OK),
+            rulesets=[{'id': 11, 'name': 'dev'}, {'id': 13, 'name': 'dev'}],
+        )
+        proc, calls = self.run_script('httpx')
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('more than one ruleset is named dev (ids 11, 13)', proc.stderr)
+        self.assertEqual(self.writes(calls), [])
 
     def test_a_pin_without_pr_policy_refuses_main_and_still_applies_dev(self):
         for dev_pin, main_pin, base in ((PIN_OK, PIN_OLD, 'main'), (PIN_OLD, PIN_OK, 'dev')):

@@ -125,25 +125,28 @@ def plan(
 
 
 def created_at(run: dict) -> float:
-    """A run's creation time as an epoch second; 0 when it carries none."""
+    """A run's creation time as an epoch second; ApiError when it carries none,
+    since a run of unknown age can neither confirm a dispatch nor rule one out."""
     stamp = run.get('created_at')
-    if not isinstance(stamp, str):
-        return 0.0
-    try:
-        return datetime.fromisoformat(stamp).timestamp()
-    except ValueError:
-        return 0.0
+    if isinstance(stamp, str):
+        try:
+            return datetime.fromisoformat(stamp).timestamp()
+        except ValueError:
+            pass
+    raise ghrest.ApiError(None, f'a run carries no creation time {run!r:.200}')
 
 
 def dispatched_since(api: ghrest.Client, target: Target, since: float) -> bool:
-    """Whether a `workflow_dispatch` run of `target` was created at or after `since`."""
+    """Whether a `workflow_dispatch` run of `target` was created at or after `since`.
+    The listing is newest first, so its first run answers: an empty page before
+    it is not the end, and no run listed at all is the only `False` it gives
+    without one."""
     path = (
         f'repos/{OWNER}/{target.repo}/actions/workflows/{WORKFLOW}/runs'
-        f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}&per_page=20'
+        f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}'
     )
-    body = api.get(path) or {}
-    runs = body.get('workflow_runs') or []
-    return any(created_at(run) >= since for run in runs)
+    newest = api.runs(path, stop=lambda _run: True, per_page=20)
+    return bool(newest) and created_at(newest[0]) >= since
 
 
 def dispatch(

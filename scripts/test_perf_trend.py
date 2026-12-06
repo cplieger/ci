@@ -1059,7 +1059,11 @@ class FakeGitHub:
 
     def __call__(self, args, stdin=None, timeout=None):
         method = args[args.index('-X') + 1] if '-X' in args else 'GET'
-        path = next(a for a in args[2:] if a.startswith('repos/'))
+        path = next(
+            a.removeprefix('https://api.github.com/')
+            for a in args[2:]
+            if a.removeprefix('https://api.github.com/').startswith('repos/')
+        )
         body = json.loads(stdin) if stdin else None
         for (m, prefix), status in self.fail.items():
             if m == method and path.startswith(prefix):
@@ -1195,7 +1199,7 @@ class Issues(unittest.TestCase):
 
         def racing(args, stdin=None, timeout=None):
             out = real(args, stdin, timeout)
-            if next(a for a in args[2:] if a.startswith('repos/')).endswith('/labels'):
+            if any(a.split('?')[0].endswith(f'repos/{REPO}/labels') for a in args[2:]):
                 gh.label = True
             return out
 

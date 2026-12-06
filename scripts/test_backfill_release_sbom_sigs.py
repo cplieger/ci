@@ -13,11 +13,17 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / '.github' / 'workflows' / 'backfill-release-sbom-sigs.yaml'
+API = 'https://api.github.com/'
 
 # REST answers from STUB_RELEASES ({repo: [release]}); an asset is its JSON metadata
-# unless the read asks for application/octet-stream, as GitHub answers.
+# unless the read asks for application/octet-stream, as GitHub answers. A listing
+# read with `api -i <absolute URL>` gets a raw head whose Link field spells the next
+# page unquoted (`rel=next`), at an opaque cursor; STUB_SHORT_PAGE is GitHub
+# answering fewer than per_page rows, and STUB_FAIL_PAGE the 1-based page that
+# answers 502.
 GH_STUB = r"""#!/usr/bin/env python3
 import json, os, sys, urllib.parse
+API = 'https://api.github.com/'
 args = sys.argv[1:]
 with open(os.environ['STUB_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\n')
@@ -26,27 +32,39 @@ if args[:2] == ['release', 'upload']:
     sys.exit(0)
 if args[0] != 'api':
     sys.exit(f'gh stub: unexpected {args}')
+if args[1] == '-i':
+    url = args[2]
+    if not url.startswith(API):
+        sys.exit(64)
+    where, _, query = url[len(API):].partition('?')
+    q = dict(urllib.parse.parse_qsl(query))
+    repo = where.split('/')[2]
+    rows = releases.get(repo)
+    if rows is None or not where.endswith('/releases'):
+        sys.stdout.write('HTTP/2.0 404 R\n\r\n{"message": "Not Found"}')
+        sys.exit(1)
+    per = int(q.get('per_page', 30))
+    if os.environ.get('STUB_SHORT_PAGE'):
+        per = min(per, int(os.environ['STUB_SHORT_PAGE']))
+    at = int(q.get('after', 0))
+    page = at // per + 1
+    if str(page) == os.environ.get('STUB_FAIL_PAGE'):
+        sys.stdout.write('HTTP/2.0 502 R\n\r\n{"message": "Bad Gateway"}')
+        sys.exit(1)
+    head = 'HTTP/2.0 200 R\n'
+    if at + per < len(rows):
+        head += f'Link: <{API}{where}?per_page={q.get("per_page", 30)}&after={at + per}>; rel=next\r\n'
+    sys.stdout.write(head + '\r\n' + json.dumps(rows[at : at + per]))
+    sys.exit(0)
 path = [a for a in args[1:] if a.startswith('repos/')][0]
 where, _, query = path.partition('?')
-repo = where.split('/')[2]
-if where.endswith('/releases'):
-    rows = releases.get(repo)
-    if rows is None:
-        sys.exit('gh: Not Found (HTTP 404)')
-    q = dict(urllib.parse.parse_qsl(query))
-    per = int(q['per_page'])
-    pages = [rows[i : i + per] for i in range(0, len(rows), per)] or [[]]
-    out = []
-    for page in pages if '--paginate' in args else pages[:1]:
-        out += page
-    jq = args[args.index('--jq') + 1]
-    sys.stdout.write(__import__('subprocess').run(['jq', '-r', jq], input=json.dumps(out),
-                     capture_output=True, text=True, check=True).stdout)
-elif '/releases/assets/' in where:
+if '/releases/assets/' in where:
     if 'Accept: application/octet-stream' in args:
         print('sbom bytes of ' + where.rsplit('/', 1)[1])
     else:
         print(json.dumps({'id': where.rsplit('/', 1)[1]}))
+else:
+    sys.exit(f'gh stub: unexpected {args}')
 """
 COSIGN_STUB = """#!/bin/sh
 echo "cosign $*" >>"$STUB_LOG"
@@ -158,8 +176,26 @@ class Authentication(unittest.TestCase):
         self.assertEqual(steps[mint_at + 1]['env']['REPOS'], '${{ steps.targets.outputs.repos }}')
 
 
+class Checkout(unittest.TestCase):
+    def test_the_listing_helper_is_checked_out_and_run_on_the_pinned_python(self):
+        """Every listing read goes through ghrest.py walk, which the sparse
+        checkout has to carry and the runner's own python3 cannot run."""
+        steps = yaml.safe_load(WORKFLOW.read_text())['jobs']['backfill']['steps']
+        (checkout,) = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
+        self.assertEqual(
+            checkout['with']['sparse-checkout'].split(), ['scripts/gha-log.sh', 'scripts/ghrest.py']
+        )
+        names = [s.get('name') for s in steps]
+        setup = steps[names.index('Setup Python')]
+        self.assertEqual(setup['with']['python-version'], '3.15')
+        self.assertEqual(names.index('Setup Python'), steps.index(checkout) + 1)
+        self.assertNotIn('--paginate', WORKFLOW.read_text())
+
+
 class SignStep(unittest.TestCase):
-    def run_step(self, releases, repos='app', limit='10', dry_run='true'):
+    def run_step(
+        self, releases, repos='app', limit='10', dry_run='true', short_page=None, fail_page=None
+    ):
         resolved, targets = resolve(repos)
         self.assertEqual(resolved.returncode, 0, resolved.stdout)
         step = step_named('Sign')
@@ -179,7 +215,12 @@ class SignStep(unittest.TestCase):
                 'REPOS': targets,
                 'INPUT_LIMIT': limit,
                 'INPUT_DRY_RUN': dry_run,
+                'GITHUB_API_URL': 'https://api.github.com',
             }
+            if short_page is not None:
+                env['STUB_SHORT_PAGE'] = str(short_page)
+            if fail_page is not None:
+                env['STUB_FAIL_PAGE'] = str(fail_page)
             proc = subprocess.run(
                 ['bash', '-e', '-c', step['run']],
                 capture_output=True,
@@ -207,7 +248,7 @@ class SignStep(unittest.TestCase):
         calls = [json.loads(c) for c in log if c.startswith('[')]
         self.assertEqual(
             calls[0],
-            ['api', 'repos/cplieger/app/releases?per_page=10', '--jq', calls[0][-1]],
+            ['api', '-i', 'https://api.github.com/repos/cplieger/app/releases?per_page=100&page=1'],
         )
         self.assertIn(
             [
@@ -238,17 +279,49 @@ class SignStep(unittest.TestCase):
         self.assertIn('v1.2.0: WOULD sign + upload', proc.stdout)
         self.assertFalse([c for c in log if c.startswith('cosign ') or '"upload"' in c])
 
-    def test_the_limit_bounds_the_newest_releases_read(self):
+    def test_the_limit_bounds_the_releases_scanned_and_pages_past_it_are_never_read(self):
         rows = [release(f'v1.0.{n}', 'notes.txt') for n in range(250, 0, -1)]
-        for limit, pages, scanned in (('3', False, 3), ('150', True, 150)):
+        for limit, scanned, reads in (('3', 3, 1), ('100', 100, 1), ('150', 150, 2)):
             with self.subTest(limit=limit):
                 proc, log = self.run_step({'app': rows}, limit=limit)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertIn(f'skipped={scanned} ', proc.stdout)
-                listing = json.loads(log[0])
-                self.assertEqual('--paginate' in listing, pages)
-                per_page = min(int(limit), 100)
-                self.assertIn(f'releases?per_page={per_page}', ' '.join(listing))
+                listing = [json.loads(c) for c in log if c.startswith('["api", "-i"')]
+                self.assertEqual(len(listing), reads)
+                self.assertEqual(
+                    listing[0][2], f'{API}repos/cplieger/app/releases?per_page=100&page=1'
+                )
+
+    def test_a_page_shorter_than_the_request_does_not_underfill_the_limit(self):
+        """GitHub answers the page size it chooses, so a limit of 5 read from
+        pages of 2 follows the advertised next page until five are read."""
+        rows = [release(f'v1.0.{n}', 'notes.txt') for n in range(10, 0, -1)]
+        proc, log = self.run_step({'app': rows}, limit='5', short_page=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('skipped=5 ', proc.stdout)
+        self.assertEqual(len([c for c in log if c.startswith('["api", "-i"')]), 3)
+
+    def test_a_failure_after_the_limit_was_met_is_never_reached(self):
+        """A limit of one met on page one needs no page two, so page two's
+        failure cannot fail the repository; a limit of two needs it and fails."""
+        rows = [release('v1.0.2', 'notes.txt'), release('v1.0.1', 'notes.txt')]
+        proc, _ = self.run_step({'app': rows}, limit='1', short_page=1, fail_page=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('skipped=1 ', proc.stdout)
+        proc, log = self.run_step({'app': rows}, limit='2', short_page=1, fail_page=2)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('::error::cplieger/app: could not list the releases', proc.stdout)
+        self.assertFalse([c for c in log if c.startswith('cosign ')])
+
+    def test_a_failed_listing_read_stops_the_run_rather_than_reading_as_no_releases(self):
+        """A repository the token cannot list answers an error, not an empty
+        listing, and signing fewer releases than asked at exit 0 is the failure
+        an operator cannot see."""
+        proc, log = self.run_step({'other': [release('v2.0.0', 'sbom.spdx.json')]}, repos='app')
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('::error::cplieger/app: could not list the releases', proc.stdout)
+        self.assertNotIn('no releases found', proc.stdout)
+        self.assertFalse([c for c in log if c.startswith('cosign ')])
 
     def test_a_limit_that_is_not_a_positive_integer_reads_nothing(self):
         for limit in ('', '0', 'ten', '-1'):
@@ -282,7 +355,8 @@ class SignStep(unittest.TestCase):
         self.assertIn('v1.2.0: signed + uploaded', proc.stdout)
 
     def test_a_repo_without_releases_is_reported_and_the_run_goes_on(self):
-        proc, _ = self.run_step({'other': [release('v2.0.0', 'notes.txt')]}, repos='all')
+        releases = {'app': [], 'other': [release('v2.0.0', 'notes.txt')]}
+        proc, _ = self.run_step(releases, repos='all')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('no releases found', proc.stdout)
         self.assertIn('v2.0.0: no sbom.spdx.json asset, skip', proc.stdout)

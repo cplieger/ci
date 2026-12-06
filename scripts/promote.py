@@ -112,9 +112,16 @@ def gh_send(method: str, path: str, body: dict):
         raise GhError(str(err)) from None
 
 
-def gh_pages(path: str) -> list:
+def gh_pages(path: str, key: str | None = None) -> list:
     try:
-        return ghrest.pages(path)
+        return ghrest.pages(path, key)
+    except ghrest.ApiError as err:
+        raise GhError(str(err)) from None
+
+
+def gh_runs(path: str, stop=None) -> list[dict]:
+    try:
+        return ghrest.runs(path, stop)
     except ghrest.ApiError as err:
         raise GhError(str(err)) from None
 
@@ -534,12 +541,29 @@ def trivy_findings(ref: str) -> set[tuple[str, str]]:
     }
 
 
+# The run states a release can still tag main from; `completed` is the only other.
+# https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
+UNFINISHED = ('requested', 'queued', 'waiting', 'pending', 'in_progress')
+
+
 def release_runs(repo: str, sha: str) -> list[dict]:
-    data = gh_json(
-        f'repos/{OWNER}/{repo}/actions/workflows/release.yaml/runs'
-        f'?branch=main&head_sha={sha}&per_page=100'
-    )
-    return (data or {}).get('workflow_runs') or []
+    """The release runs of main at `sha` still able to tag it, each read through
+    its own status filter, then the newest run listed at all, [] when none is.
+    A filtered run search answers at most 1,000 runs, so completed runs never
+    stand between the gate and an unfinished one; GhError when a search
+    reaches that ceiling without its answer, or a run carries no integer id
+    and text status."""
+    path = f'repos/{OWNER}/{repo}/actions/workflows/release.yaml/runs?branch=main&head_sha={sha}'
+    found: dict[int, dict] = {}
+    for listing in (
+        *(gh_runs(f'{path}&status={status}') for status in UNFINISHED),
+        gh_runs(path, stop=lambda _run: True),
+    ):
+        for run in listing:
+            if type(run.get('id')) is not int or not isinstance(run.get('status'), str):
+                raise GhError(f'GET {path}: a release run is malformed {run!r:.200}')
+            found.setdefault(run['id'], run)
+    return list(found.values())
 
 
 def main_release_in_flight(repo: str, main: str, committed: datetime) -> list[dict] | None:

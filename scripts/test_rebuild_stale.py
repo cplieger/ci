@@ -56,7 +56,7 @@ if args[0] == 'api':
         elif rest[i] in ('--paginate', '-i'):
             i += 1
         else:
-            path = rest[i]
+            path = rest[i].removeprefix('https://api.github.com/')
             i += 1
     entry = fx['api'].get(f'{method} {path}')
     if isinstance(entry, list):
@@ -943,7 +943,7 @@ class ImageCreated(unittest.TestCase):
 
 CHECKS = (
     'GET repos/cplieger/tb/commits/headsha/check-runs'
-    '?check_name=ci%20%2F%20validate&filter=latest&per_page=100'
+    '?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1'
 )
 
 

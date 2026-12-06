@@ -371,11 +371,12 @@ jobs:
 
             # On a pull request in a repository of modules with no root go.mod,
             # go-nested, go-os and ts-nested run only for the modules a changed
-            # path belongs to: each go-nested and go-os leg builds with GOWORK=off
-            # against its siblings' tags, and go-work still tests every head
-            # together. A non-doc path outside every module, a replace of a
-            # sibling, or a symlink that leaves its module or that realpath cannot
-            # resolve keeps them all, as does a push.
+            # path belongs to: each go-nested and go-os leg builds against its
+            # siblings' tags, or from a sibling's head when this pull request
+            # changes it, and go-work still tests every head together. A non-doc
+            # path outside every module, a replace of a sibling, or a symlink that
+            # leaves its module or that realpath cannot resolve keeps them all, as
+            # does a push.
             # scripts/test-lane-semantics.sh runs this block.
             if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then

@@ -93,8 +93,9 @@ URL_ATTRS = frozenset(
 # The label on every issue this job keeps; a notice adds its own from its row.
 ISSUE_LABEL = 'community-data'
 OPENS_MAX = 10
-# The most issues check lists, in pages of ISSUES_PAGE (read_issues).
-ISSUES_MAX = 200
+# The most page requests check spends on a repository's issues, open ones
+# first, ISSUES_PAGE to a page (read_issues).
+ISSUES_REQUESTS = 2
 ISSUES_PAGE = 100
 # An issue is this job's by its body's last line, so text a person quotes
 # above it cannot claim an id.
@@ -220,43 +221,139 @@ def read_notices(root: Path, row: dict) -> list[Notice] | None:
     return notices
 
 
-def issue_pages(gh: ghrest.Client, path: str, pages: int) -> tuple[list[dict], int, bool]:
-    """Up to `pages` pages of the issue listing at `path`, pull requests
-    dropped, with the pages that listed an issue and whether the listing ended
-    within them."""
-    issues = []
-    for page in range(1, pages + 1):
-        batch = gh.get(f'{path}&page={page}')
-        if not isinstance(batch, list) or not all(
-            isinstance(i, dict) and type(i.get('number')) is int for i in batch
+def value_in(body, keys: tuple[str, ...]):
+    """The value `keys` names in `body`, a response body, or None where a step
+    of the path is not an object holding the next one."""
+    found = body
+    for key in keys:
+        found = found.get(key) if isinstance(found, dict) else None
+    return found
+
+
+def text_or_none(body, keys: tuple[str, ...]) -> str | None:
+    """The text `keys` names in `body`, a response body, None when the path is
+    not there or its value is not text."""
+    found = value_in(body, keys)
+    return found if isinstance(found, str) else None
+
+
+def text_in(body, keys: tuple[str, ...], where: str, noun: str) -> str:
+    """The text `keys` names in `body`, the body `where` answered. Refuses
+    unless the path is there and the value is text, so a body this job cannot
+    read reaches the log as an error rather than a traceback."""
+    found = text_or_none(body, keys)
+    if found is None:
+        raise RefusedError(f'{where} answered no {noun}')
+    return found
+
+
+def int_in(body, keys: tuple[str, ...], where: str, noun: str) -> int:
+    """The integer `keys` names in `body`, the body `where` answered, refused
+    like text_in. True is no integer, so a bool never reaches a path or a cap."""
+    found = value_in(body, keys)
+    if type(found) is not int:
+        raise RefusedError(f'{where} answered no {noun}')
+    return found
+
+
+def objects_in(body, where: str, noun: str) -> list[dict]:
+    """`body`, the listing `where` answered, as its objects. Refuses unless it
+    is a list of objects, so a field read off an item is there to read or
+    diagnosed here."""
+    if not isinstance(body, list) or not all(isinstance(i, dict) for i in body):
+        raise RefusedError(f'{where} answered no list of {noun}')
+    return body
+
+
+def issues_in(body, where: str, repo: str) -> list[dict]:
+    """`body`, the issue listing `where` answered, as its issues: each an
+    object of `repo` by its `repository_url`, with an integer number, a state
+    of open or closed and a list of label objects with text names. The planner reads those fields
+    without checking them again and writes to `repo`'s issue of that number,
+    and an edit replaces its labels with the ones read, so a listing it cannot
+    plan from is refused here."""
+    found = objects_in(body, where, 'issues')
+    home = f'{ghrest.api_base()}repos/{OWNER}/{repo}'.casefold()
+    for issue in found:
+        labels = issue.get('labels')
+        if (
+            type(issue.get('number')) is not int
+            or issue.get('state') not in ('open', 'closed')
+            or not (isinstance(labels, list) and all(text_or_none(n, ('name',)) for n in labels))
         ):
-            raise RefusedError(f'GET {path}&page={page} answered no list of issues')
-        issues += [i for i in batch if 'pull_request' not in i]
-        if len(batch) < ISSUES_PAGE:
-            return issues, page if batch else page - 1, True
-    return issues, pages, False
+            raise RefusedError(f'{where} answered no list of issues')
+        if (text_or_none(issue, ('repository_url',)) or '').casefold() != home:
+            raise RefusedError(
+                f'{where} answered issue {issue["number"]} of'
+                f' {issue.get("repository_url")!r}, not of {OWNER}/{repo}'
+            )
+    return found
 
 
-def read_issues(gh: ghrest.Client, repo: str) -> list[dict]:
-    """`repo`'s ISSUE_LABEL issues in at most ISSUES_MAX listed: every open
-    one, then the closed ones newest update first in the pages left, which
-    only a reopen reads. The bound counts the listing's items, labelled pull
-    requests included, which are then dropped. Refused when the open items
-    fill ISSUES_MAX, since a partial open set would plan a duplicate or miss
-    a close."""
+class Listing(NamedTuple):
+    """What issue_pages read: the issues, pull requests dropped; `listed`, the
+    rows its pages carried, pull requests included; `made`, the requests spent;
+    and whether the listing ended within them."""
+
+    issues: list[dict]
+    listed: int
+    made: int
+    ended: bool
+
+
+def issue_pages(gh: ghrest.Client, path: str, repo: str, requests: int) -> Listing:
+    """The issues of `repo` the listing at `path` holds within `requests` page
+    requests. The end is the page the API does not continue: a page shorter
+    than the one asked for is its own choice of page size, not an end, which is
+    why rows and requests are counted apart. No request is made, and the
+    listing has not ended, when `requests` is not positive."""
+    issues: list[dict] = []
+    listed = made = 0
+    if requests <= 0:
+        return Listing(issues, listed, made, ended=False)
+    try:
+        for url, resp in gh.page_responses(path, ISSUES_PAGE, requests):
+            made += 1
+            batch = issues_in(gh.json_of('GET', url, resp), f'GET {url}', repo)
+            listed += len(batch)
+            issues += [i for i in batch if 'pull_request' not in i]
+    except ghrest.PageCapError:
+        return Listing(issues, listed, made, ended=False)
+    return Listing(issues, listed, made, ended=True)
+
+
+def read_issues(gh: ghrest.Client, repo: str) -> tuple[list[dict], str | None]:
+    """`repo`'s ISSUE_LABEL issues within ISSUES_REQUESTS page requests, and
+    why their CLOSED history is incomplete, None when it is not: every open
+    one, then the closed ones newest update first in the requests left.
+    Labelled pull requests are listed with them and dropped. Refused when the
+    open listing does not end inside the budget, since a partial open set would
+    plan a duplicate or miss a close; an incomplete closed history is reported
+    rather than refused, because only a create needs it (issue_plan)."""
     path = (
-        f'repos/{OWNER}/{repo}/issues?labels={ISSUE_LABEL}&state={{}}'
-        f'&sort=updated&direction=desc&per_page={ISSUES_PAGE}'
+        f'repos/{OWNER}/{repo}/issues?labels={ISSUE_LABEL}&state={{}}&sort=updated&direction=desc'
     )
-    pages = ISSUES_MAX // ISSUES_PAGE
-    opened, used, ended = issue_pages(gh, path.format('open'), pages)
-    if not ended:
+    where = f'{ISSUE_LABEL} listing of {OWNER}/{repo}'
+    opened = issue_pages(gh, path.format('open'), repo, ISSUES_REQUESTS)
+    if not opened.ended:
         raise RefusedError(
-            f'{OWNER}/{repo} lists {ISSUES_MAX} or more open {ISSUE_LABEL} issues'
-            f' and pull requests, the most this job reads'
+            f'the open {where} did not end within the {ISSUES_REQUESTS} requests this job'
+            f' makes: {opened.made} requests listed {opened.listed} issues and pull requests'
         )
-    closed, _, _ = issue_pages(gh, path.format('closed'), pages - used)
-    return opened + closed
+    closed = issue_pages(gh, path.format('closed'), repo, ISSUES_REQUESTS - opened.made)
+    if closed.ended:
+        return opened.issues + closed.issues, None
+    if not closed.made:
+        gap = (
+            f'no request was left for the closed {where}: the open listing spent all'
+            f' {ISSUES_REQUESTS} this job makes'
+        )
+    else:
+        gap = (
+            f'the closed {where} did not end within the {closed.made} of {ISSUES_REQUESTS}'
+            f' requests left to it, which listed {closed.listed} issues and pull requests'
+        )
+    return opened.issues + closed.issues, gap
 
 
 def last_line(text: str) -> str:
@@ -284,7 +381,7 @@ def written(kind: str, title: str, body: str, labels, issue: dict | None, manage
     """The `kind` action writing `title`, `body` and `labels` to `issue` (None
     to create one), or None for an edit of an issue already in step. The
     labels a person added outside `managed` are kept."""
-    theirs = [n['name'] for n in issue.get('labels', ()) if isinstance(n, dict)] if issue else []
+    theirs = [n['name'] for n in issue.get('labels', ())] if issue else []
     want = [ISSUE_LABEL, *labels, *(n for n in theirs if n not in managed)]
     if kind == 'edit':
         now = (issue.get('title'), issue.get('body'), set(theirs))
@@ -312,14 +409,28 @@ def bulk_body(titles: list[str]) -> str:
     )
 
 
-def issue_plan(notices: list[Notice], issues: list[dict], managed) -> list[dict]:
-    """The writes that bring a repository's `issues` in step with `notices`:
-    one issue per notice id, created, reopened or edited in notice order, at
-    most OPENS_MAX created or reopened with the rest listed in one bulk issue,
-    then every open issue no notice lists closed. Of several issues with one
-    id, an open one outranks a closed one, then the higher number, and the
-    other open ones are closed. `managed` is the row's labels, which an edit
-    replaces."""
+class Plan(NamedTuple):
+    """The writes that bring a repository's issues in step with its notices,
+    and `held`: the names of the issues this plan does not create because an
+    incomplete closed history cannot tell an absent issue from an unread
+    closed one (a notice id, or BULK_TITLE for the bulk tracker). A caller
+    that applies the plan owes a person a warning naming them, since they stay
+    without an issue until a run reads their closed history."""
+
+    actions: list[dict]
+    held: list[str]
+
+
+def issue_plan(
+    notices: list[Notice], issues: list[dict], managed, closed_complete: bool = True
+) -> Plan:
+    """The writes that bring a repository's `issues` in step with `notices`: one
+    issue per notice id, created, reopened or edited in notice order, at most
+    OPENS_MAX created or reopened (the rest in one bulk issue), then every open
+    issue no notice lists closed. Of several with one id, an open one outranks a
+    closed one, then the higher number. `managed` is the labels an edit replaces.
+    When `closed_complete` is false the closed history was not read whole, so a
+    create is held (its closed issue may be unread) and the rest is planned."""
     managed = {ISSUE_LABEL, *managed}
     kept, closes = {}, []
     for issue in sorted(issues, key=lambda i: (is_open(i), i['number']), reverse=True):
@@ -331,7 +442,7 @@ def issue_plan(notices: list[Notice], issues: list[dict], managed) -> list[dict]
                 closes.append(issue['number'])
             continue
         kept[key] = issue
-    actions, deferred, opens = [], [], 0
+    actions, deferred, held, opens = [], [], [], 0
     for n in notices:
         issue = kept.get(n.id)
         if issue and is_open(issue):
@@ -340,6 +451,9 @@ def issue_plan(notices: list[Notice], issues: list[dict], managed) -> list[dict]
             deferred.append(n.title)
             continue
         else:
+            if issue is None and not closed_complete:
+                held.append(n.id)
+                continue
             opens += 1
             action = written(
                 'reopen' if issue else 'create', n.title, n.body, n.labels, issue, managed
@@ -347,16 +461,18 @@ def issue_plan(notices: list[Notice], issues: list[dict], managed) -> list[dict]
         if action:
             actions.append(action)
     bulk = kept.pop(BULK, None)
-    if deferred:
+    if deferred and (bulk is not None or closed_complete):
         kind = 'create' if bulk is None else 'edit' if is_open(bulk) else 'reopen'
         action = written(kind, BULK_TITLE, bulk_body(deferred), (), bulk, managed)
         if action:
             actions.append(action)
+    elif deferred:
+        held.append(BULK_TITLE)
     elif bulk and is_open(bulk):
         closes.append(bulk['number'])
     listed = {n.id for n in notices}
     closes += [i['number'] for k, i in kept.items() if k not in listed and is_open(i)]
-    return actions + [{'kind': 'close', 'number': n} for n in sorted(closes)]
+    return Plan(actions + [{'kind': 'close', 'number': n} for n in sorted(closes)], held)
 
 
 class Rendering(HTMLParser):
@@ -419,23 +535,25 @@ def apply_issues(gh: ghrest.Client, repo: str, actions: list[dict]) -> list[str]
     that `repo` lacks first; one line per action, '<verb> <issue url>'."""
     api = f'repos/{OWNER}/{repo}'
     for name in dict.fromkeys(n for a in actions for n in a.get('labels', ())):
-        if gh.get_or_none(f'{api}/labels/{quote(name, safe="")}') is None:
+        if not present(gh, f'{api}/labels/{quote(name, safe="")}', ('name',), 'label name'):
             gh.send('POST', f'{api}/labels', {'name': name, 'color': LABEL_COLOR})
     said = []
     for a in actions:
         text = {k: a[k] for k in ('title', 'body', 'labels') if k in a}
+        issue = f'{api}/issues/{a["number"]}' if 'number' in a else ''
         match a['kind']:
             case 'create':
-                verb, done = 'opened', gh.send('POST', f'{api}/issues', text)
+                verb, method, path, body = 'opened', 'POST', f'{api}/issues', text
             case 'edit':
-                verb, done = 'edited', gh.send('PATCH', f'{api}/issues/{a["number"]}', text)
+                verb, method, path, body = 'edited', 'PATCH', issue, text
             case 'reopen':
+                verb, method, path = 'reopened', 'PATCH', issue
                 body = {'state': 'open', **text}
-                verb, done = 'reopened', gh.send('PATCH', f'{api}/issues/{a["number"]}', body)
             case _:
+                verb, method, path = 'closed', 'PATCH', issue
                 body = {'state': 'closed', 'state_reason': 'completed'}
-                verb, done = 'closed', gh.send('PATCH', f'{api}/issues/{a["number"]}', body)
-        said.append(f'{verb} {done["html_url"]}')
+        done = gh.send(method, path, body)
+        said.append(f'{verb} {text_in(done, ("html_url",), f"{method} {path}", "issue url")}')
     return said
 
 
@@ -483,39 +601,56 @@ class Run(NamedTuple):
 def locate(gh: ghrest.Client, repo: str) -> Run:
     """The newest completed refresh run of `repo` on its base branch, refused
     unless it succeeded and still holds its proposal: an older proposal is
-    never read in its place."""
+    never read in its place. The listing is walked only until a run on the base
+    branch is found, so the usual read is one page. "No run" is a fact about the
+    whole listing, and a listing that reaches GitHub's run-search ceiling
+    without one is refused as inconclusive (ghrest.SearchCeilingError)."""
     branch = listed(repo)['branch']
-    runs = gh.get(
+    path = (
         f'repos/{OWNER}/{repo}/actions/workflows/{WORKFLOW}/runs'
-        f'?branch={branch}&status=completed&exclude_pull_requests=true&per_page=100'
-    )['workflow_runs']
-    for r in runs:
-        if (
-            r.get('event') not in EVENTS
-            or r.get('head_branch') != branch
-            or (r.get('head_repository') or {}).get('full_name') != f'{OWNER}/{repo}'
-        ):
-            continue
-        if r.get('conclusion') != 'success':
-            raise RefusedError(
-                f"{repo}'s newest refresh run {r.get('html_url')} concluded"
-                f' {r.get("conclusion")}, so it proposes nothing'
-            )
-        if not isinstance(r.get('id'), int) or not SHA.fullmatch(str(r.get('head_sha'))):
-            raise RefusedError(f'run {r.get("html_url")} names no run id and commit')
-        run = Run(r['id'], r['head_sha'], r['html_url'])
-        check_proposal_held(gh, repo, run)
-        return run
-    raise RefusedError(f'{repo} has no completed {WORKFLOW} run on {branch}')
+        f'?branch={branch}&status=completed&exclude_pull_requests=true'
+    )
+
+    def eligible(r: dict) -> bool:
+        event = r.get('event')
+        if not isinstance(event, str):
+            raise RefusedError(f'GET {path} answered a workflow run with no event')
+        return (
+            event in EVENTS
+            and r.get('head_branch') == branch
+            and text_or_none(r, ('head_repository', 'full_name')) == f'{OWNER}/{repo}'
+        )
+
+    runs = gh.runs(path, stop=eligible)
+    if not runs or not eligible(runs[-1]):
+        raise RefusedError(f'{repo} has no completed {WORKFLOW} run on {branch}')
+    r = runs[-1]
+    if r.get('conclusion') != 'success':
+        raise RefusedError(
+            f"{repo}'s newest refresh run {r.get('html_url')} concluded"
+            f' {r.get("conclusion")}, so it proposes nothing'
+        )
+    if type(r.get('id')) is not int or not SHA.fullmatch(text_or_none(r, ('head_sha',)) or ''):
+        raise RefusedError(f'run {r.get("html_url")} names no run id and commit')
+    run = Run(r['id'], r['head_sha'], text_in(r, ('html_url',), f'GET {path}', 'run url'))
+    check_proposal_held(gh, repo, run)
+    return run
 
 
 def check_proposal_held(gh: ghrest.Client, repo: str, run: Run) -> None:
     """Refuses unless `run` holds an unexpired ARTIFACT, which the repository's
-    own workflow keeps only for its retention-days."""
-    artifacts = gh.get(f'repos/{OWNER}/{repo}/actions/runs/{run.id}/artifacts?name={ARTIFACT}')
-    named = [a for a in artifacts['artifacts'] if a.get('name') == ARTIFACT]
-    if any(a.get('expired') is False for a in named):
-        return
+    own workflow keeps only for its retention-days. The listing is read up to
+    the page holding a live one, so a page past it is never requested."""
+    path = f'repos/{OWNER}/{repo}/actions/runs/{run.id}/artifacts?name={ARTIFACT}'
+    named = False
+    for url, resp in gh.page_responses(path):
+        where = f'GET {url}'
+        batch = ghrest.page_batch(url, gh.json_of('GET', url, resp), 'artifacts')
+        for a in objects_in(batch, where, 'artifacts'):
+            if a.get('name') == ARTIFACT:
+                if a.get('expired') is False:
+                    return
+                named = True
     first = f"Run {repo}'s {WORKFLOW} first, then this workflow"
     if not named:
         raise RefusedError(
@@ -605,7 +740,17 @@ def cmd_check(a) -> int:
     p = Proposal(Path(a.proposal), row)
     actions = []
     if p.notices is not None:
-        actions = issue_plan(p.notices, read_issues(ghrest.DEFAULT, a.repo), row['labels'])
+        issues, gap = read_issues(ghrest.DEFAULT, a.repo)
+        plan = issue_plan(p.notices, issues, row['labels'], gap is None)
+        actions = plan.actions
+        if plan.held:
+            print(
+                workflow_commands.command(
+                    'warning',
+                    f'{gap}, so {", ".join(plan.held)} may already have a closed issue and'
+                    ' none is created for them in this run',
+                )
+            )
         check_renders(ghrest.DEFAULT, a.repo, p.notices, actions)
     Path(a.plan).write_text(json.dumps(actions, indent=2) + '\n')
     write_outputs(
@@ -617,27 +762,52 @@ def cmd_check(a) -> int:
     return 0
 
 
+def present(gh: ghrest.Client, url: str, keys: tuple[str, ...], noun: str) -> bool:
+    """Whether GET `url` answers the resource: False only on a 404, True only
+    when the body holds the text `keys` names; any other answer refuses, so an
+    empty or malformed 2xx never reads as absence or as presence."""
+    try:
+        found = gh.get(url)
+    except ghrest.NotFoundError:
+        return False
+    text_in(found, keys, f'GET {url}', noun)
+    return True
+
+
+def text_at(gh: ghrest.Client, url: str, keys: tuple[str, ...], noun: str) -> str:
+    """The text `keys` names in the one resource GET `url` answers; text_in owns
+    the refusal."""
+    return text_in(gh.get(url), keys, f'GET {url}', noun)
+
+
+def commit_tree(gh: ghrest.Client, repo: str, commit: str) -> str:
+    return text_at(gh, f'repos/{OWNER}/{repo}/git/commits/{commit}', ('tree', 'sha'), 'commit tree')
+
+
 def tree_of(gh: ghrest.Client, repo: str, base: str, p: Proposal) -> str:
     """The SHA of the tree that is commit `base`'s with `p.changes` applied."""
     api = f'repos/{OWNER}/{repo}/git'
-    base_tree = gh.get(f'{api}/commits/{base}')['tree']['sha']
+    base_tree = commit_tree(gh, repo, base)
     entries = []
     for path in p.changes:
         content = base64.b64encode(p.file(path).read_bytes()).decode()
         blob = gh.send('POST', f'{api}/blobs', {'content': content, 'encoding': 'base64'})
-        entries.append({'path': path, 'mode': '100644', 'type': 'blob', 'sha': blob['sha']})
-    return gh.send('POST', f'{api}/trees', {'base_tree': base_tree, 'tree': entries})['sha']
+        sha = text_in(blob, ('sha',), f'POST {api}/blobs', 'blob id')
+        entries.append({'path': path, 'mode': '100644', 'type': 'blob', 'sha': sha})
+    made = gh.send('POST', f'{api}/trees', {'base_tree': base_tree, 'tree': entries})
+    return text_in(made, ('sha',), f'POST {api}/trees', 'tree id')
 
 
 def object_at(gh: ghrest.Client, repo: str, ref: str, path: str) -> str | None:
     """The git object id of `path` at `ref`, None when `ref` has no such path."""
     # The object media type answers one object, with no content past 1 MB, for a
     # file, a folder or a link: https://docs.github.com/en/rest/repos/contents
-    found = gh.get_or_none(
-        f'repos/{OWNER}/{repo}/contents/{path}?ref={ref}',
-        ('Accept: application/vnd.github.object+json',),
-    )
-    return None if found is None else found['sha']
+    url = f'repos/{OWNER}/{repo}/contents/{path}?ref={ref}'
+    try:
+        found = gh.get(url, ('Accept: application/vnd.github.object+json',))
+    except ghrest.NotFoundError:
+        return None
+    return text_in(found, ('sha',), f'GET {url}', 'object id')
 
 
 def edited_since(gh: ghrest.Client, repo: str, base: str, tip: str, p: Proposal) -> list[str]:
@@ -658,6 +828,88 @@ class Outcome(NamedTuple):
     warning: bool = False
 
 
+class Pr(NamedTuple):
+    """The open proposal pull request as this job reads it; `body` is '' for the
+    empty body GitHub answers as null."""
+
+    number: int
+    head: str
+    url: str
+    title: str
+    body: str
+
+
+def read_pr(gh: ghrest.Client, api: str, base_branch: str) -> Pr | None:
+    """The open pull request from BRANCH into `base_branch`, None only when the
+    listing ends holding none: a page with no pull request but a next page is
+    read on. Refuses unless the first one carries every field this job writes
+    against, so no caller indexes the listing itself."""
+    path = f'{api}/pulls?state=open&head={OWNER}:{BRANCH}&base={base_branch}'
+    for url, resp in gh.page_responses(path):
+        where = f'GET {url}'
+        found = objects_in(gh.json_of('GET', url, resp), where, 'open pull requests')
+        if found:
+            break
+    else:
+        return None
+    pr = found[0]
+    body = pr.get('body')
+    if body is not None and not isinstance(body, str):
+        raise RefusedError(f'{where} answered no pull request body')
+    head = text_in(pr, ('head', 'sha'), where, 'pull request head commit')
+    if not SHA.fullmatch(head):
+        raise RefusedError(f'{where} answered no pull request head commit')
+    return Pr(
+        int_in(pr, ('number',), where, 'pull request number'),
+        head,
+        text_in(pr, ('html_url',), where, 'pull request url'),
+        text_in(pr, ('title',), where, 'pull request title'),
+        body or '',
+    )
+
+
+# Requires each ref to point at its beforeOid, all zeros for a ref that must
+# not exist, and applies every update or none:
+# https://docs.github.com/en/graphql/reference/mutations#updaterefs
+UPDATE_REFS = """
+mutation($repo: ID!, $ref: GitRefname!, $after: GitObjectID!, $before: GitObjectID!) {
+  updateRefs(input: {repositoryId: $repo, refUpdates: [
+    {name: $ref, afterOid: $after, beforeOid: $before, force: true}]}) {
+    clientMutationId
+  }
+}
+"""
+ABSENT = '0' * 40
+
+
+def branch_oid(gh: ghrest.Client, api: str) -> str:
+    """The commit BRANCH points at, ABSENT on the 404 that says it is not there;
+    any other answer refuses."""
+    url = f'{api}/git/ref/heads/{BRANCH}'
+    try:
+        found = gh.get(url)
+    except ghrest.NotFoundError:
+        return ABSENT
+    oid = text_in(found, ('object', 'sha'), f'GET {url}', 'commit for the branch')
+    if not SHA.fullmatch(oid):
+        raise RefusedError(f'GET {url} answered no commit for the branch')
+    return oid
+
+
+def move_branch(gh: ghrest.Client, api: str, before: str, commit: str) -> None:
+    """Point BRANCH at `commit` only while it still points at `before`, so a
+    push made since `before` was read refuses rather than being overwritten."""
+    node = text_at(gh, api, ('node_id',), 'repository id')
+    variables = {'repo': node, 'ref': f'refs/heads/{BRANCH}', 'after': commit, 'before': before}
+    done = gh.send('POST', 'graphql', {'query': UPDATE_REFS, 'variables': variables})
+    errors = value_in(done, ('errors',))
+    if errors is not None or not isinstance(value_in(done, ('data', 'updateRefs')), dict):
+        raise RefusedError(
+            f'{BRANCH} was not moved from {before} to {commit}, so this run proposes'
+            f' nothing: {json.dumps(errors if errors is not None else done)[:300]}'
+        )
+
+
 def propose(gh: ghrest.Client, repo: str, bot: str, base: str, p: Proposal) -> Outcome:
     """Open or update the pull request from BRANCH into `repo`'s base branch
     carrying `p` as one commit on `base`, the commit its refresh ran on. An
@@ -665,19 +917,41 @@ def propose(gh: ghrest.Client, repo: str, bot: str, base: str, p: Proposal) -> O
     left as it is, with a warning; one already carrying the proposed tree gets
     no new commit. Refuses, writing nothing, when `base` is no longer in the
     base branch's history, or when the base branch changed a proposed path
-    since `base`, which the proposal would overwrite."""
+    since `base`, which the proposal would overwrite. A push to BRANCH since
+    this run read it refuses too, and the branch keeps that push."""
     base_branch = listed(repo)['branch']
     api = f'repos/{OWNER}/{repo}'
-    open_prs = gh.get(f'{api}/pulls?state=open&head={OWNER}:{BRANCH}&base={base_branch}')
-    pr = open_prs[0] if open_prs else None
+    pr = read_pr(gh, api, base_branch)
     if pr:
-        commits = gh.pages(f'{api}/pulls/{pr["number"]}/commits')
+        listing = f'{api}/pulls/{pr.number}/commits'
+        commits = objects_in(gh.pages(listing), f'GET {listing}', 'commits')
+        shas = {text_or_none(c, ('sha',)) for c in commits}
+        if not all(sha and SHA.fullmatch(sha) for sha in shas):
+            raise RefusedError(f'GET {listing} answered a commit with no commit id')
+        if pr.head not in shas:
+            raise RefusedError(
+                f'GET {listing} does not hold {pr.head}, the head of {pr.url}, so it is left'
+                ' as it is and this run proposes nothing rather than guess whose work it carries'
+            )
+        # The listing stops at 250 commits however well it is paged, so it alone
+        # cannot say every commit is the bot's; the pull request's own count at
+        # the same head is what settles it:
+        # https://docs.github.com/en/rest/pulls/pulls#list-commits-on-a-pull-request
+        detail = gh.get(f'{api}/pulls/{pr.number}')
+        head = text_or_none(detail, ('head', 'sha'))
+        counted = value_in(detail, ('commits',))
+        if head != pr.head or type(counted) is not int or counted != len(shas):
+            raise RefusedError(
+                f'{pr.url} reports {counted} commits at {head} and this'
+                f' run read {len(shas)} at {pr.head}, so it is left as it is and this'
+                f' run proposes nothing rather than guess whose work it carries'
+            )
         others = sorted(
-            {(c.get('author') or {}).get('login') or '(unknown)' for c in commits} - {bot}
+            {text_or_none(c, ('author', 'login')) or '(unknown)' for c in commits} - {bot}
         )
         if others:
             return Outcome(
-                f'{pr["html_url"]} carries commits by {", ".join(others)}, so it is left as it is'
+                f'{pr.url} carries commits by {", ".join(others)}, so it is left as it is'
                 ' and this run proposes nothing',
                 warning=True,
             )
@@ -685,15 +959,19 @@ def propose(gh: ghrest.Client, repo: str, bot: str, base: str, p: Proposal) -> O
     # One read of the tip, so the history and path checks judge the same commit.
     # git/ref/ answers one exact ref; git/refs/ also answers a list of the refs
     # it prefixes: https://docs.github.com/en/rest/git/refs#get-a-reference
-    ref = gh.get_or_none(f'{api}/git/ref/heads/{base_branch}')
+    head_ref = f'{api}/git/ref/heads/{base_branch}'
+    ref = gh.get_or_none(head_ref)
     if ref is None:
         raise RefusedError(f'{repo} has no {base_branch} branch to propose to')
-    tip = ref['object']['sha']
+    tip = text_in(ref, ('object', 'sha'), f'GET {head_ref}', 'commit for the branch')
+    if not SHA.fullmatch(tip):
+        raise RefusedError(f'GET {head_ref} answered no commit for the branch')
     # status is not cut by the endpoint's 300-file cap
     # (https://docs.github.com/en/rest/commits/commits#compare-two-commits); a
     # base with no common ancestor, or one GitHub no longer holds, answers 404.
+    compare = f'{api}/compare/{base}...{tip}?per_page=1'
     try:
-        status = gh.get(f'{api}/compare/{base}...{tip}?per_page=1')['status']
+        status = text_at(gh, compare, ('status',), 'comparison status')
     except ghrest.NotFoundError:
         status = 'gone'
     if status not in ('ahead', 'identical'):
@@ -708,27 +986,28 @@ def propose(gh: ghrest.Client, repo: str, bot: str, base: str, p: Proposal) -> O
             f' ran on, which the proposal would overwrite. {again}'
         )
     tree = tree_of(gh, repo, base, p)
-    if pr and gh.get(f'{api}/git/commits/{pr["head"]["sha"]}')['tree']['sha'] == tree:
-        if (pr['title'], pr.get('body') or '') == (p.title, p.body):
-            return Outcome(f'{pr["html_url"]} already proposes this change')
-        gh.send('PATCH', f'{api}/pulls/{pr["number"]}', {'title': p.title, 'body': p.body})
-        return Outcome(f'updated the text of {pr["html_url"]}')
-    commit = gh.send(
+    if pr and commit_tree(gh, repo, pr.head) == tree:
+        if (pr.title, pr.body) == (p.title, p.body):
+            return Outcome(f'{pr.url} already proposes this change')
+        gh.send('PATCH', f'{api}/pulls/{pr.number}', {'title': p.title, 'body': p.body})
+        return Outcome(f'updated the text of {pr.url}')
+    posted = gh.send(
         'POST', f'{api}/git/commits', {'message': p.title, 'tree': tree, 'parents': [base]}
-    )['sha']
-    if gh.get_or_none(f'{api}/git/ref/heads/{BRANCH}') is None:
-        gh.send('POST', f'{api}/git/refs', {'ref': f'refs/heads/{BRANCH}', 'sha': commit})
-    else:
-        gh.send('PATCH', f'{api}/git/refs/heads/{BRANCH}', {'sha': commit, 'force': True})
+    )
+    commit = text_in(posted, ('sha',), f'POST {api}/git/commits', 'commit id')
+    # With a pull request, its head is the one the authorship check judged.
+    move_branch(gh, api, pr.head if pr else branch_oid(gh, api), commit)
     if pr:
-        gh.send('PATCH', f'{api}/pulls/{pr["number"]}', {'title': p.title, 'body': p.body})
-        return Outcome(f'updated {pr["html_url"]}')
+        gh.send('PATCH', f'{api}/pulls/{pr.number}', {'title': p.title, 'body': p.body})
+        return Outcome(f'updated {pr.url}')
     made = gh.send(
         'POST',
         f'{api}/pulls',
         {'title': p.title, 'body': p.body, 'head': BRANCH, 'base': base_branch},
     )
-    return Outcome(f'opened {made["html_url"]}')
+    return Outcome(
+        f'opened {text_in(made, ("html_url",), f"POST {api}/pulls", "pull request url")}'
+    )
 
 
 def cmd_propose(a) -> int:
@@ -792,7 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
     a = parse_args(argv)
     try:
         return a.func(a)
-    except RefusedError as err:
+    except (RefusedError, ghrest.ApiError) as err:
         print(workflow_commands.command('error', err), file=sys.stderr)
         return 1
 

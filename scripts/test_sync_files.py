@@ -95,13 +95,15 @@ while i < len(args):
     elif args[i] == '-i':
         include, i = True, i + 1
     else:
-        path, i = args[i], i + 1
+        path, i = args[i].removeprefix('https://api.github.com/'), i + 1
 where, _, query = path.partition('?')
 q = dict(urllib.parse.parse_qsl(query))
 parts = where.split('/')
 repo = '/'.join(parts[1:3])
 if f'{method} {where}' in fx.get('fail', {}):
     reply(fx['fail'][f'{method} {where}'], {'message': 'Resource not accessible by integration'})
+if (method, where) == ('GET', 'installation/repositories') and 'listing' in fx:
+    reply(200, fx['listing'])
 if (method, where) == ('GET', 'installation/repositories'):
     rows = [{'name': n, 'fork': n in fx.get('forks', [])} for n in fx['repos']]
     reply(200, {'total_count': len(rows), 'repositories': rows if q.get('page') == '1' else []})
@@ -218,7 +220,7 @@ def api_call(args):
             i += 1
         else:
             body = json.loads(args[-1]) if '--input' in args else None
-            return method, args[i], body
+            return method, args[i].removeprefix('https://api.github.com/'), body
     return method, path, None
 
 
@@ -414,6 +416,22 @@ class MainDefault(unittest.TestCase):
         self.assertEqual(got['rc'], 1)
         self.assertIn('forks cannot be excluded — refusing to sync', got['stderr'])
         self.assertEqual(got['git'], [])
+
+    def test_a_repo_list_that_is_not_the_documented_listing_refuses_to_sync(self):
+        for listing in (
+            [],
+            {'total_count': 0},
+            {'total_count': 1, 'repositories': [{'name': 'e'}]},
+            {'total_count': 1, 'repositories': [{'name': 'e', 'fork': 'true'}]},
+            {'total_count': 1, 'repositories': [{'fork': True}]},
+            {'total_count': 1, 'repositories': ['e']},
+        ):
+            with self.subTest(listing=listing):
+                fixture = {**MAIN_FIXTURE, 'listing': listing}
+                got = run_sync(SCRIPTS / 'sync-files.py', MAIN_MANIFEST, fixture)
+                self.assertEqual(got['rc'], 1)
+                self.assertIn('forks cannot be excluded — refusing to sync', got['stderr'])
+                self.assertEqual(got['git'], [])
 
 
 class TwoBranch(unittest.TestCase):
@@ -1187,7 +1205,7 @@ class Sweep(unittest.TestCase):
                     },
                 },
                 'repos/cplieger/edge/commits/headsha/check-runs'
-                '?check_name=ci%20%2F%20validate&filter=latest&per_page=100': {
+                '?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1': {
                     'check_runs': [
                         {'app': {'id': app}, 'status': status, 'conclusion': conclusion}
                         for app, status, conclusion in runs

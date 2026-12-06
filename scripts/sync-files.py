@@ -316,13 +316,21 @@ def fork_names():
     """
     try:
         # The App token's listing (classify-repos.py discover_repos says why).
-        repos = REST.pages('installation/repositories', key='repositories')
+        repos = REST.pages(
+            'installation/repositories',
+            key='repositories',
+            row=lambda r: (
+                isinstance(r, dict)
+                and isinstance(r.get('name'), str)
+                and type(r.get('fork')) is bool
+            ),
+        )
     except ghrest.ApiError as err:
         sys.exit(
             f"sync-files: cannot read {OWNER}'s repo list, so forks cannot "
             f'be excluded — refusing to sync: {err}'
         )
-    return {repo['name'] for repo in repos if repo.get('fork')}
+    return {repo['name'] for repo in repos if repo['fork']}
 
 
 def drop_forks(mapping):

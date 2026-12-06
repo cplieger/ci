@@ -410,6 +410,17 @@ class GoWorkWiring(unittest.TestCase):
             Evaluate(expression, {'inputs.workspace-dirs': 'beta alpha'}).value(), 'auto'
         )
 
+    def test_go_mod_verify_is_skipped_under_a_sibling_workspace(self):
+        # go mod verify loads the main module's own requirement graph whatever the
+        # workspace says, so it asks for the sibling version the workspace
+        # supersedes, which no release carries.
+        expression = "${{ inputs.workspace-dirs == '' }}"
+        self.assertEqual(workflow_step(GO_CI, 'Verify modules')['if'], expression)
+        self.assertEqual(Evaluate(expression, {'inputs.workspace-dirs': ''}).value(), 'true')
+        self.assertEqual(Evaluate(expression, {'inputs.workspace-dirs': 'beta alpha'}).value(), '')
+        os_steps = yaml.safe_load(GO_OS_CI.read_text())['jobs']['validate']['steps']
+        self.assertNotIn('Verify modules', [s.get('name') for s in os_steps])
+
     def test_the_workspace_job_lets_the_toolchain_follow_go_work(self):
         job = workflow()['jobs']['go-work']
         self.assertEqual(job['needs'], 'detect')
