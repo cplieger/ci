@@ -4109,6 +4109,9 @@ publish_site() { # <site> <read status> -> rc|the gh calls joined by ';'
   d=$(mktemp -d "$WORK/ps.XXXXXX")
   echo notes >"$d/NOTES.md"
   : >"$d/log"
+  # The tag step reaches tag-ref.sh's dev-line gate, which refuses a checkout it cannot read the
+  # lane's dev tags from, as every real job's fetch-depth 0 checkout is.
+  git -C "$d" init -q
   (cd "$d" && PATH="$RBIN:$PATH" REL_LOG="$d/log" REL_READ="$2" GH_TOKEN=t GITHUB_REPOSITORY=o/app GITHUB_OUTPUT="$d/out" \
     GITHUB_REF_NAME=main GITHUB_SHA=c0ffee VERSION="$rtag" CHANNEL=stable CI_TOOLS="$ROOT/scripts" bash -e "$body") >"$WORK/ps.log" 2>&1 || rc=$?
   echo "$rc|$(paste -sd ';' "$d/log")"

@@ -252,6 +252,26 @@ A stable promotion re-tags the runner images that the dev channel built for the 
 
 A job that runs a script or action from cplieger/ci first checks out cplieger/ci at the commit you pinned. The copy goes to `.cplieger-ci` beside your checkout and keeps no token on disk. So the commit you pin decides every line of cplieger/ci code the run executes. The `pr-policy` job of `ci.yaml` works the same way.
 
+## The dev-line ancestry gate
+
+Semver ranks `v2.0.0` above every `v2.0.0-dev.N`, unconditionally. So a stable tag must be cut from a commit that contains every dev tag of its own base version. A tag that is not publishes the behaviour of an earlier draft under a higher number, and Renovate, `go get`, `go list -m -u` and a person reading the versions all take it for an upgrade.
+
+Every path that creates a stable tag goes through the check, not only a promotion anyone decided: none of the tags this was found on came from a decision. A dependency release ran, the arithmetic found a breaking commit, and the tag landed on a tree three prereleases behind. There was no moment at which anyone chose to cut them, which is the argument for a gate rather than for more care.
+
+The comparison is **same-base only**, and that distinction is the rule rather than a detail. Cutting `arrapi/v3.1.3` asks whether every `arrapi/v3.1.3-dev.N` is an ancestor of the commit being tagged. A dev line that has moved on to a higher base has no such tags, so the check passes and that is correct. The defect is not that the stable line is behind dev: on a two-branch repository `main` is behind `dev` by design, and refusing on that would block ordinary patch releases on every library. The defect is that this tag's own base already published prereleases the tag does not contain.
+
+Three further properties the check holds to:
+
+- **Every dev tag of the base is tested, not the highest.** Sampling the top tag catches the cases found so far and misses the one that matters, a dev line whose highest tag was reverted while an earlier one carried the fix.
+- **The refusal names the commits the tag would drop.** The condition went unnoticed because nothing in a bump's title or diff says its behaviour is older, so naming them is as much of the fix as the check.
+- **Any dropped commit refuses, with no opinion about which matter.** A dependency-only commit refuses exactly as a security fix does. A check that refused only on changes it rated would teach a reader that the gate has a view, and it has none.
+
+The check reads the dev tags in the job's own checkout, so every path that creates a stable tag checks the repository out at `fetch-depth: 0`, which fetches all of `refs/tags/*`. A checkout missing those tags cannot tell a base with no prereleases from prereleases it simply cannot see, and that answer would pass, so the gate refuses outright on a shallow repository and names the checkout as the cause. The lane it is given is checked against the tag for the same reason: a lane that does not own the tag would filter the tag's whole dev line away and pass. Tag creation through `tag-ref.sh`'s funnel, the path eleven of the twelve stable-tag-creation paths take, refuses on the same ground when the checkout's `origin` names a GitHub repository other than the one the tag is for, because the dev line read there belongs to another repository. The twelfth path, `self-release.yaml`'s own push, is not held to that check and needs none: it reads the dev line from the tree it pushes, so it has no second name for the repository to disagree with. A checkout whose `origin` is absent, or is not a GitHub URL, is not checked either, since that is how the tests run and their dev tags are local either way.
+
+It is not the API check in another form. The per-lane `gorelease` run catches an incompatible change publishing inside a major. This catches a correct change being dropped by a tag cut from the wrong commit, which `gorelease` cannot see: the mis-cut tag's API is self-consistent, valid and merely older, and where the lost commit is pure behaviour there is no API difference at all. Both gates are needed.
+
+A mis-cut module tag cannot be withdrawn. The Go module proxy keeps a version once it has been fetched, and deleting the tag does not remove it, so the only remedy after the fact is to correct the release notes and let the next version supersede it. That is what makes this gate preventive rather than one more thing to clean up afterwards.
+
 ## The two-branch release model
 
 In a repository whose default branch is `dev`, human work merges into `dev`, and `main` takes machine updates and promotions only. A promotion moves `main` to a tested `dev` commit, and `promote.yaml`, described below, is the one way to start it.

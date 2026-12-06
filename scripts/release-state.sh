@@ -1048,6 +1048,34 @@ built_past() { # <key> <T> -> 0 when dev's history holds a proven dev build of t
   return 1
 }
 
+# Semver ranks v2.0.0 above every v2.0.0-dev.N, so a stable tag whose commit does not contain the
+# prereleases of its OWN BASE publishes older behaviour under a higher version. Same-base only, and
+# that distinction is the whole rule: "main is behind dev" is the normal state of a two-branch
+# repository, not the defect, and refusing on it would block ordinary patch releases. Every dev tag
+# of the base is tested rather than the highest, because a line whose top tag was reverted while an
+# earlier one carried the fix is what sampling misses. docs/workflows.md "The dev-line ancestry
+# gate" states the property, the fixtures it rests on and why it is not the API check. A shallow
+# checkout is refused: dev tags it never fetched read the same as a base with no prereleases.
+stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, naming what it drops
+  local lane=$1 tag=$2 sha=$3 dev re dropped='' lost own=.
+  [[ $tag != */* ]] || own=${tag%/*}
+  [ "$lane" = "$own" ] || die "lane ${lane} was asked about ${tag}, which belongs to lane ${own}: a lane is told about its own dev line only, so nothing is published, tagged or receipted for it"
+  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || die "lane ${lane} cannot be told whether ${tag} at ${sha} drops its dev line, because this checkout is shallow, so the gate needs a fetch-depth 0 checkout and nothing is published, tagged or receipted for it"
+  re=$(dev_re "$lane")
+  while IFS= read -r dev; do
+    [ -n "$dev" ] || continue
+    [[ $dev =~ $re ]] || continue
+    if ! git merge-base --is-ancestor "$dev" "$sha" 2>/dev/null; then
+      lost=$(git log --format='%h %s' "${sha}..${dev}" --) \
+        || die "lane ${lane} cannot be told whether ${tag} at ${sha} would drop the work of ${dev}, because git cannot walk between them, so nothing is published, tagged or receipted for it"
+      dropped="${dropped}${dev} (not in ${sha}):"$'\n'"${lost}"$'\n'
+    fi
+  done <<<"$(git tag --list "${tag}-dev.*")"
+  [ -z "$dropped" ] && return 0
+  gha_annotate error '%s' "lane ${lane}: ${tag} would be cut from ${sha}, which does not contain every dev tag of ${tag}, so it would publish older behaviour under a higher version that Renovate and go get both read as an upgrade. It drops:"$'\n'"${dropped}" >&2
+  die "lane ${lane} would publish ${tag} without the work its own dev line already carries, so nothing is published, tagged or receipted for it"
+}
+
 # A dev run publishes a TS subpackage only when its range changed it, and only
 # after the run's root tag, so no root dev tag shows whether it published.
 promoted_subpackages() { # <R> -> JSON array of the subpackages R's promotion publishes
@@ -1636,7 +1664,7 @@ cmd_renumber() {
   elif [ "$key" != . ]; then
     cmd_half_free "$key" "$new" "$d"
   fi
-  tag_ref "$repo" "$new" "$d" || die "tag ${new} is not at ${d}, so the build is not renumbered"
+  tag_ref "$repo" "$new" "$d" || die "tag ${new} is not at ${d}, so the build is not renumbered (tag_ref rc $?)"
   for w in "${writes[@]}"; do
     # shellcheck disable=SC2086 # three words
     retag $w
@@ -1678,6 +1706,10 @@ case "${1:-}" in
     cmd_half_free "$2" "$3" "$4"
     ;;
   handoff-read) cmd_handoff_read "${2:?usage: release-state.sh handoff-read <file>}" ;;
+  dev-line)
+    [ "$#" -eq 4 ] || die "usage: release-state.sh dev-line <lane> <stable tag> <commit>"
+    stable_contains_dev_line "$2" "$3" "$4"
+    ;;
   handoff-name) handoff_name "${2:?usage: release-state.sh handoff-name <prefix> <id>}" "${3:?usage: release-state.sh handoff-name <prefix> <id>}" ;;
   signing-window) signing_window "${2:?usage: release-state.sh signing-window <tag>}" ;;
   release-digest) release_digest "${2:?usage: release-state.sh release-digest <tag>}" ;;
@@ -1687,5 +1719,5 @@ case "${1:-}" in
     shift
     "$cmd" "$@"
     ;;
-  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|handoff-read|handoff-name|renumber|signing-window|release-digest|security-shas" ;;
+  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
 esac
