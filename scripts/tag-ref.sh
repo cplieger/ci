@@ -10,18 +10,48 @@ TAG_CLAIM_PREFIX='release/claim/'
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
 
-# tag_ref <owner/repo> <tag> <commit>: makes refs/tags/<tag> point at <commit>
-# through retry, reading the tag again before each attempt: a release run's lanes
-# create tags in one repository at once, and GitHub has refused concurrent writes
-# to one repository (#845) and ref creates with a bare 422
-# (github/rest-api-description#4887). Returns 0 once the tag is at <commit>, with
-# TAG_CREATED=true only when a create this call sent was accepted; 1 when the tag
-# is at another commit, which is never moved; 2 when every attempt failed.
+# tag_ref <owner/repo> <tag> <commit>: makes refs/tags/<tag> point at <commit> through retry,
+# reading the tag again before each attempt: a release run's lanes create tags in one repository at
+# once, and GitHub has refused concurrent writes to one repository (#845) and ref creates with a
+# bare 422 (github/rest-api-description#4887). The cwd must be a non-shallow checkout of
+# <owner/repo>, which cwd_is_checkout_of holds it to. Returns 0 once the tag is at <commit>, with
+# TAG_CREATED=true only when a create this call sent was accepted; 1 when the tag is at another
+# commit, which is never moved; 2 when every attempt failed; 3 when the dev-line gate refused the
+# tag or the cwd is a checkout of another repository.
 tag_ref() {
+  local lane
   TAG_CREATED=false TAG_ELSEWHERE=""
+  # Every path that creates a stable tag reaches this funnel, so the dev-line ancestry gate sits
+  # here and not at any one decision: none of the tags it stops came from a promotion anyone chose.
+  if [[ $2 != *-dev.* ]]; then
+    lane=.
+    [[ $2 != */* ]] || lane=${2%/*}
+    cwd_is_checkout_of "$1" || return 3
+    bash "$(dirname -- "${BASH_SOURCE[0]}")/release-state.sh" dev-line "$lane" "$2" "$3" || return 3
+  fi
   retry tag_ref_once "$1" "$2" "$3" || return 2
   [ -n "$TAG_ELSEWHERE" ] || return 0
   gha_annotate error 'Tag %s exists at %s, not %s. A published version never moves, so nothing is published under it.' "$2" "${TAG_ELSEWHERE}" "$3"
+  return 1
+}
+
+# The create is sent to <owner/repo> while the dev-line gate reads the dev line from the cwd, two
+# names for one repository that nothing else ties together: were they to diverge, one repository's
+# tags would authorise the other's tag, the silent wrong answer the gate exists to stop. A cwd whose
+# origin names no GitHub repository is NOT checked, by design: a bare test repository is the
+# legitimate case, and its dev tags are local either way, so the guard catches a real mismatch in
+# CI and not a contrived one.
+cwd_is_checkout_of() { # <owner/repo>
+  local url
+  url=$(git remote get-url origin 2>/dev/null) || return 0
+  # Anchored on github.com as actions/comment-audit/comment-audit.py's reader is, with the trailing
+  # slash stripped before the .git: an origin this cannot read names no repository, which is the
+  # unchecked arm above rather than a mismatch.
+  url=${url%/}
+  url=${url%.git}
+  [[ $url =~ github\.com[:/]([^/]+/[^/]+)$ ]] || return 0
+  [ "${BASH_REMATCH[1]}" = "$1" ] && return 0
+  gha_annotate error 'A tag of %s is being created from a checkout of %s, so the dev line was read from another repository and nothing is tagged.' "$1" "${BASH_REMATCH[1]}"
   return 1
 }
 tag_ref_once() { # <owner/repo> <tag> <commit>
@@ -54,9 +84,9 @@ branch_moved_past() {
 # integration token's ref create (ui#42, deadset#281, toolbelt#506), and runs
 # queue per ref, so the run on the new head releases this range under its own
 # claim. Returns 0 when the tag is at <commit>, 2 when the create failed after
-# <branch> moved on (a handoff, warned and recorded on <commit>), 1 otherwise:
-# the tag sits elsewhere, or the create failed while <commit> is still the head
-# or the head cannot be read.
+# <branch> moved on (a handoff, warned and recorded on <commit>), else tag_ref's
+# own code: 1 for a tag elsewhere or a create that failed under this head, 3 for
+# a dev-line refusal.
 tag_ref_or_handoff() {
   local rc=0 head mrc=0
   tag_ref "$1" "$3" "$4" || rc=$?

@@ -84,6 +84,11 @@ class RunsTagRef:
     ):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix='tag-ref-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        # tag_ref's dev-line gate reads the lane's dev tags from the working directory and refuses
+        # a shallow or unreadable one, and CI runs this suite in a depth-1 checkout of ci itself.
+        repo = tmp / 'repo'
+        repo.mkdir()
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
         (tmp / 'gh').write_text(GH_STUB)
         (tmp / 'gh').chmod(0o755)
         state = tmp / 'state.json'
@@ -115,7 +120,7 @@ class RunsTagRef:
             'GITHUB_RUN_ID': '7',
         }
         res = subprocess.run(
-            ['bash', '-c', script], env=env, capture_output=True, text=True, check=False
+            ['bash', '-c', script], cwd=repo, env=env, capture_output=True, text=True, check=False
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         doc = json.loads(state.read_text())

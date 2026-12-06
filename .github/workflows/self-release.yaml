@@ -50,12 +50,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The tag history this job reads twice over, for git-cliff's version computation and for
+          # the dev-line ancestry gate below. Depth 0 fetches tags today, so this is a declaration
+          # of what the job needs rather than a switch that changes the fetch.
           fetch-tags: true
           # Read-only default token, and do NOT persist it: the untrusted
           # git-cliff binary downloaded below must never run with a write-capable
           # credential in git config. RELEASE_PAT is materialized only in the
           # push step's env (one-shot auth header), after the binary has run.
           persist-credentials: false
+
+      # The dev-line ancestry gate in the push step runs release-state.sh, which can reach Python,
+      # so this job carries the interpreter floor like every other job that runs the repository's
+      # scripts.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       # The reusable workflows and actions run scripts/ at the commit a
       # consumer pins, so those scripts are Channel 2: each `$CI_TOOLS/<file>`
@@ -303,6 +314,11 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "${VERSION}" -m "Release ${VERSION}"
+          # The twelfth stable-tag-creation path, and the only one that does not reach
+          # tag-ref.sh's funnel: the dev-line ancestry gate is called here instead, so no path
+          # creates a stable tag behind the prereleases of its own base. Run from this repository's
+          # own tree, as every other script this workflow runs is.
+          bash "$GITHUB_WORKSPACE/scripts/release-state.sh" dev-line . "$VERSION" "$GITHUB_SHA"
           # Scope the write-capable PAT to just this push: set the auth header in
           # local git config (kept out of process args and the remote URL), push,
           # then remove it. Mirrors actions/checkout's own credential mechanism.
