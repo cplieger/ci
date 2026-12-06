@@ -11892,6 +11892,10 @@ def unprivileged(fn) -> list[str]:
             with contextlib.redirect_stderr(buf):
                 result = fn()
             os.write(w, json.dumps([repr(result), buf.getvalue()]).encode())
+        # This is the forked child: every exception it raises is reported through
+        # the pipe before os._exit(0) in finally. Narrowing to Exception lets a
+        # SystemExit escape the fork, and the parent harness then runs its
+        # remaining tests a second time.
         except BaseException as exc:
             os.write(w, json.dumps([f'raised {exc!r}', '']).encode())
         finally:
@@ -12127,9 +12131,7 @@ def test_boundary_intervening_directory_symlink(tmp: Path) -> None:
     and that work/<slot> without .git builds every measured module.
     """
     src = tmp / 'src-repo'
-    sha = commit_fixture(
-        src, {'real/go.mod': 'module example.com/r\n\ngo 1.99\n', 'r.go': 'package r\n'}
-    )
+    commit_fixture(src, {'real/go.mod': 'module example.com/r\n\ngo 1.99\n', 'r.go': 'package r\n'})
     (src / 'm').symlink_to('real')
     (src / 'go.mod').symlink_to('real/go.mod')
     subprocess.run(['git', '-C', str(src), 'add', 'm', 'go.mod'], check=True)
