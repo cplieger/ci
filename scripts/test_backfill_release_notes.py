@@ -42,9 +42,12 @@ with open(os.path.join(d, 'gh.argv'), 'a') as f:
     f.write(json.dumps(args) + '\\n')
 tags = os.environ.get('FAKE_TAGS', 'v1.0.0 v1.1.0').split()
 drafts = os.environ.get('FAKE_DRAFTS', '').split()
-def answer(status, body):
+def answer(status, body, link=None):
     raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-    sys.stdout.buffer.write(f'HTTP/2.0 {status} X\\r\\n\\r\\n'.encode() + raw)
+    head = f'HTTP/2.0 {status} X\\r\\n'
+    if link:
+        head += f'Link: <https://api.github.com/{link}>; rel="next"\\r\\n'
+    sys.stdout.buffer.write((head + '\\r\\n').encode() + raw)
     sys.exit(0 if status < 300 else 1)
 def assets(tag):
     names = ['sbom.spdx.json', 'sbom.spdx.json.sigstore.json']
@@ -58,20 +61,26 @@ if args[:2] == ['api', '-i']:
             headers += [args[i + 1]] if args[i] == '-H' else []
             i += 2
         else:
-            path, i = args[i], i + 1
+            path, i = args[i].removeprefix('https://api.github.com/'), i + 1
     where, _, query = path.partition('?')
     q = dict(urllib.parse.parse_qsl(query))
     if (method, where) == ('GET', 'repos/owner/app'):
         answer(200, {'full_name': 'owner/app'})
+    if (method, where) == ('GET', 'repos/owner/app/pulls'):
+        with open(os.path.join(d, 'gh-api.argv'), 'a') as f:
+            f.write(path + '\\n')
+        pulls = os.path.join(d, f'pulls-{q["base"]}.json')
+        answer(200, json.load(open(pulls)) if os.path.exists(pulls) else [])
     if (method, where) == ('GET', 'repos/owner/app/releases'):
-        per = int(q['per_page'])
+        per, page = int(q['per_page']), int(q['page'])
+        nxt = f'{where}?per_page={per}&page={page + 1}'
         if os.environ.get('FAKE_FULL_PAGES'):
             answer(200, [{'tag_name': f'v0.0.{n}', 'draft': False, 'prerelease': False}
-                         for n in range(per)])
+                         for n in range(per)], link=nxt)
         rows = [{'tag_name': t, 'draft': t in drafts, 'prerelease': '-' in t}
                 for t in tags + drafts]
-        page = int(q['page'])
-        answer(200, rows[(page - 1) * per : page * per])
+        answer(200, rows[(page - 1) * per : page * per],
+               link=nxt if len(rows) > page * per else None)
     if method == 'GET' and where.startswith('repos/owner/app/releases/tags/'):
         tag = urllib.parse.unquote(where.rsplit('/', 1)[1])
         if tag not in tags:
@@ -484,7 +493,10 @@ class BackfillRenderTest(unittest.TestCase):
         )
         calls = self.rest_calls()
         self.assertEqual(calls[0], ['api', '-i', 'repos/owner/app'])
-        self.assertEqual(calls[1], ['api', '-i', 'repos/owner/app/releases?per_page=100&page=1'])
+        self.assertEqual(
+            calls[1],
+            ['api', '-i', 'https://api.github.com/repos/owner/app/releases?per_page=100&page=1'],
+        )
         patches = [c for c in calls if '-X' in c]
         self.assertEqual(
             patches, [['api', '-i', '-X', 'PATCH', 'repos/owner/app/releases/1001', '--input', '-']]

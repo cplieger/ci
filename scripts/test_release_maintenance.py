@@ -37,11 +37,13 @@ P = f'repos/cplieger/{R}'
 NOW = dt.datetime(2026, 10, 10, 13, 0, tzinfo=dt.UTC)  # a Saturday
 SHA = 'a' * 40
 MAIN_HEAD = 'b' * 40
-CHECKS = 'check-runs?check_name=ci%20%2F%20validate&filter=latest&per_page=100'
+CHECKS = 'check-runs?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1'
 OPEN = f'GET {P}/pulls?state=open&per_page=100&page=1'
 CLOSED = f'GET {P}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1'
-SHIPPED = f'GET {P}/actions/workflows/release.yaml/runs?branch=main&status=success&per_page=1'
-ARTIFACTS = f'GET {P}/actions/artifacts?name=security-main&per_page=100'
+SHIPPED = (
+    f'GET {P}/actions/workflows/release.yaml/runs?branch=main&status=success&per_page=100&page=1'
+)
+ARTIFACTS = f'GET {P}/actions/artifacts?name=security-main&per_page=100&page=1'
 DASHBOARD = f'GET {P}/issues?state=open&labels=renovate&per_page=100&page=1'
 DOCKERFILE = f'GET {P}/contents/Dockerfile?ref=main'
 TWO_BRANCH_BOARD = (TESTDATA / 'dashboard-two-branch.md').read_text()
@@ -60,7 +62,7 @@ def request_key(args) -> str:
         elif args[i] == '-i':
             i += 1
         else:
-            path, i = args[i], i + 1
+            path, i = args[i].removeprefix('https://api.github.com/'), i + 1
     return f'{method} {path}'
 
 
@@ -69,6 +71,12 @@ class Status:
 
     def __init__(self, code: int, body=None):
         self.code, self.body = code, body or {'message': f'HTTP {code}'}
+
+
+def next_page_key(key: str) -> str:
+    """`key` with its page number raised by one, or '' when it names no page."""
+    m = re.search(r'&page=(\d+)$', key)
+    return f'{key[: m.start()]}&page={int(m[1]) + 1}' if m else ''
 
 
 class FakeGh:
@@ -95,7 +103,13 @@ class FakeGh:
             return subprocess.CompletedProcess(args, 1, out, b'')
         out = value if isinstance(value, bytes) else json.dumps(value).encode()
         if args[0] == 'api':
-            out = b'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n' + out
+            head = b'HTTP/2.0 200 OK\nContent-Type: application/json\r\n'
+            # A listing ends where its Link header says it does, so a fixture
+            # holding the page after this one advertises it.
+            nxt = next_page_key(key)
+            if nxt in self.responses:
+                head += f'Link: <https://api.github.com/{nxt.split(" ", 1)[1]}>; rel="next"\r\n'.encode()
+            out = head + b'\r\n' + out
         return subprocess.CompletedProcess(args, 0, out, b'')
 
     def called(self) -> list[str]:
@@ -203,7 +217,8 @@ def scan_run(run_id=900, started='2026-10-10T03:05:00Z', event='workflow_dispatc
 def dashboard_issue(
     number=3, login='cplieger', body=TWO_BRANCH_BOARD, title='Dependency Dashboard'
 ):
-    return {'number': number, 'title': title, 'user': {'login': login}, 'body': body}
+    issue = {'number': number, 'title': title, 'user': {'login': login}, 'body': body}
+    return {'repository_url': f'https://api.github.com/{P}', **issue}
 
 
 def world(**over) -> dict:
@@ -211,13 +226,14 @@ def world(**over) -> dict:
     responses = {
         OPEN: [],
         SHIPPED: {
+            'total_count': 1,
             'workflow_runs': [
                 {
                     'created_at': '2026-10-01T00:00:00Z',
                     'updated_at': '2026-10-01T00:20:00Z',
                     'head_sha': MAIN_HEAD,
                 }
-            ]
+            ],
         },
         CLOSED: [],
         ARTIFACTS: {
@@ -389,6 +405,14 @@ class SecurityMerges(unittest.TestCase):
         self.assertEqual(row['merge'], [])
         self.assertEqual(row['notes'], ['#1 into dev: auto-merge already armed'])
         self.assertFalse(any('check-runs' in k for k in gh.called()))
+
+    def test_a_latest_check_run_on_a_later_page_decides_green(self):
+        """filter=latest still pages, so a second `ci / validate` run past page
+        one decided green unseen and a red one was merged over."""
+        first = f'GET {P}/commits/{SHA}/{CHECKS}'
+        gh = FakeGh({first: GREEN, next_page_key(first): checks((15368, 'completed', 'failure'))})
+        self.assertFalse(rm.validate_green(rm.Api(gh), R, SHA))
+        self.assertIn(next_page_key(first), gh.called())
 
     def test_a_merge_rereads_the_pull_request_and_its_check_and_is_never_armed(self):
         for base in ('dev', 'main'):
@@ -576,13 +600,14 @@ class Blockers(unittest.TestCase):
             **{
                 CLOSED: [merged],
                 SHIPPED: {
+                    'total_count': 1,
                     'workflow_runs': [
                         {
                             'created_at': '2026-10-10T03:01:00Z',
                             'updated_at': '2026-10-10T03:30:00Z',
                             'head_sha': MAIN_HEAD,
                         }
-                    ]
+                    ],
                 },
                 f'GET {P}/compare/{12:040d}...{MAIN_HEAD}': {'status': 'ahead'},
             }
@@ -597,13 +622,14 @@ class Blockers(unittest.TestCase):
             **{
                 CLOSED: [merged],
                 SHIPPED: {
+                    'total_count': 1,
                     'workflow_runs': [
                         {
                             'created_at': '2026-10-10T03:01:00Z',
                             'updated_at': '2026-10-10T03:30:00Z',
                             'head_sha': promotion,
                         }
-                    ]
+                    ],
                 },
                 f'GET {P}/compare/{12:040d}...{promotion}': {'status': 'ahead'},
             }
@@ -617,19 +643,61 @@ class Blockers(unittest.TestCase):
             **{
                 CLOSED: [merged],
                 SHIPPED: {
+                    'total_count': 1,
                     'workflow_runs': [
                         {
                             'created_at': '2026-10-10T03:01:00Z',
                             'updated_at': '2026-10-10T03:30:00Z',
                             'head_sha': MAIN_HEAD,
                         }
-                    ]
+                    ],
                 },
                 f'GET {P}/compare/{12:040d}...{MAIN_HEAD}': {'status': 'behind'},
             }
         )
         row, _ = plan(responses)
         self.assertEqual(len(row['blockers']['weekly']), 1)
+
+    def test_a_short_first_page_of_release_runs_is_read_past_to_the_newest_run(self):
+        merged = pr(12, GROUP, created='2026-10-10T02:00:00Z', merged='2026-10-10T03:00:00Z')
+        run = {
+            'created_at': '2026-10-10T03:01:00Z',
+            'updated_at': '2026-10-10T03:30:00Z',
+            'head_sha': MAIN_HEAD,
+        }
+        responses = world(
+            **{
+                CLOSED: [merged],
+                SHIPPED: {'total_count': 1, 'workflow_runs': []},
+                SHIPPED.replace('&page=1', '&page=2'): {'total_count': 1, 'workflow_runs': [run]},
+                f'GET {P}/compare/{12:040d}...{MAIN_HEAD}': {'status': 'ahead'},
+            }
+        )
+        row, gh = plan(responses)
+        self.assertEqual((row['errors'], row['blockers']['weekly']), ([], []))
+        self.assertIn(SHIPPED.replace('&page=1', '&page=2'), gh.called())
+
+    def test_a_newest_release_run_that_is_malformed_is_an_error_not_unshipped(self):
+        for run in (
+            {'created_at': None, 'updated_at': '2026-10-10T03:30:00Z', 'head_sha': MAIN_HEAD},
+            {'created_at': '2026-10-10T03:01:00Z', 'updated_at': '2026-10-10T03:30:00Z'},
+            {'created_at': '2026-10-10T03:01:00Z', 'head_sha': MAIN_HEAD},
+            {'created_at': 'soon', 'updated_at': '2026-10-10T03:30:00Z', 'head_sha': MAIN_HEAD},
+            {
+                'created_at': '2026-10-10T03:01:00Z',
+                'updated_at': '2026-10-10T03:30:00Z',
+                'head_sha': 'b',
+            },
+        ):
+            with self.subTest(run=run):
+                merged = pr(
+                    12, GROUP, created='2026-10-10T02:00:00Z', merged='2026-10-10T03:00:00Z'
+                )
+                row, _ = plan(
+                    world(**{CLOSED: [merged], SHIPPED: {'total_count': 1, 'workflow_runs': [run]}})
+                )
+                self.assertTrue(row['errors'], row)
+                self.assertIn('the newest release run is malformed', row['errors'][0])
 
     def test_an_old_merge_stays_blocked_while_no_release_has_ever_succeeded(self):
         old = pr(
@@ -639,7 +707,9 @@ class Blockers(unittest.TestCase):
             merged='2026-09-01T07:00:00Z',
         )
         human = pr(31, 'feature/x', updated='2026-10-09T00:00:00Z', merged='2026-10-09T00:00:00Z')
-        row, _ = plan(world(**{CLOSED: [human, old], SHIPPED: {'workflow_runs': []}}))
+        row, _ = plan(
+            world(**{CLOSED: [human, old], SHIPPED: {'total_count': 0, 'workflow_runs': []}})
+        )
         self.assertEqual(row['errors'], [])
         self.assertEqual(
             row['blockers']['late'],
@@ -656,9 +726,9 @@ class Blockers(unittest.TestCase):
         listing = {
             f'GET {P}/pulls?state=closed&base=main&sort=updated&direction=desc'
             f'&per_page=100&page={n}': page
-            for n in range(1, rm.PAGE_CAP + 1)
+            for n in range(1, rm.PAGE_CAP + 2)
         }
-        row, _ = plan(world(**{**listing, SHIPPED: {'workflow_runs': []}}))
+        row, _ = plan(world(**{**listing, SHIPPED: {'total_count': 0, 'workflow_runs': []}}))
         self.assertEqual(len(row['errors']), 1, row['errors'])
         self.assertTrue(row['errors'][0].startswith('pull requests into main: '), row['errors'])
         self.assertEqual(row['unread'], [key for key, _ in rm.SECTIONS])
@@ -1115,6 +1185,21 @@ class DashboardLookup(unittest.TestCase):
                 row, _ = plan(with_scan(NET, **{DASHBOARD: rows}))
                 self.assertEqual((row['errors'], row['tick']), ([], tick))
 
+    def test_a_row_not_of_this_repository_is_refused_and_nothing_is_ticked(self):
+        other = 'https://api.github.com/repos/cplieger/access'
+        for name, row in (
+            ('another repository', {**dashboard_issue(), 'repository_url': other}),
+            ('no repository', {**dashboard_issue(), 'repository_url': None}),
+            ('a number that is no integer', {**dashboard_issue(), 'number': True}),
+        ):
+            with self.subTest(name):
+                row_, _ = plan(with_scan(NET, **{DASHBOARD: [row]}))
+                self.assertIsNone(row_['tick'])
+                self.assertEqual(len(row_['errors']), 1)
+                self.assertIn(
+                    'holds a row that is not an issue of cplieger/subflux', row_['errors'][0]
+                )
+
     def test_two_renovate_dashboards_are_refused_and_neither_is_ticked(self):
         rows = [dashboard_issue(), dashboard_issue(number=9, login='tribble-trouble[bot]')]
         row, _ = plan(with_scan(NET, **{DASHBOARD: rows}))
@@ -1165,13 +1250,14 @@ class Rebuild(unittest.TestCase):
         extra = {
             CLOSED: [merged],
             SHIPPED: {
+                'total_count': 1,
                 'workflow_runs': [
                     {
                         'created_at': '2026-10-09T05:11:00Z',
                         'updated_at': '2026-10-09T05:40:00Z',
                         'head_sha': MAIN_HEAD,
                     }
-                ]
+                ],
             },
             f'GET {P}/compare/{30:040d}...{MAIN_HEAD}': {'status': 'identical'},
         }
@@ -1651,6 +1737,59 @@ class Scan(unittest.TestCase):
                     row['blockers']['unrouted'][0][:30], 'No scan of `main` was found. R'
                 )
 
+    def test_a_qualifying_artifact_on_a_later_page_is_the_scan(self):
+        """ "No scan" is a fact about the whole listing: a page of expired or
+        other-branch artifacts used to answer it off page one."""
+        stale = {'id': 76, 'expired': True, 'workflow_run': {'id': 900, 'head_branch': 'main'}}
+        live = {'id': 77, 'expired': False, 'workflow_run': {'id': 900, 'head_branch': 'main'}}
+        row, gh = plan(
+            world(
+                **{
+                    ARTIFACTS: {'artifacts': [stale]},
+                    next_page_key(ARTIFACTS): {'artifacts': [live]},
+                }
+            )
+        )
+        self.assertEqual(row['blockers']['unrouted'], [])
+        self.assertIn(next_page_key(ARTIFACTS), gh.called())
+
+    def test_a_qualifying_scan_on_page_one_is_read_without_the_next_page(self):
+        """The newest qualifying record answers: a later page that would fail or
+        exceed the cap is never requested."""
+        live = {'id': 77, 'expired': False, 'workflow_run': {'id': 900, 'head_branch': 'main'}}
+        row, gh = plan(
+            world(
+                **{
+                    ARTIFACTS: {'artifacts': [live]},
+                    next_page_key(ARTIFACTS): rm.GhError('HTTP 502'),
+                }
+            )
+        )
+        self.assertEqual((row['errors'], row['blockers']['unrouted']), ([], []))
+        self.assertNotIn(next_page_key(ARTIFACTS), gh.called())
+
+    def test_a_failed_or_malformed_page_before_the_scan_is_an_error(self):
+        stale = {'id': 76, 'expired': True, 'workflow_run': {'id': 900, 'head_branch': 'main'}}
+        for later in (
+            rm.GhError('HTTP 502'),
+            [],
+            {'total_count': 1},
+            {'artifacts': ['x']},
+            {'artifacts': [{'expired': False, 'workflow_run': {'head_branch': 'main'}}]},
+            {'artifacts': [{'expired': False, 'workflow_run': {'id': 900, 'head_branch': 'main'}}]},
+        ):
+            with self.subTest(later=later):
+                row, _ = plan(
+                    world(
+                        **{
+                            ARTIFACTS: {'artifacts': [stale]},
+                            next_page_key(ARTIFACTS): later,
+                        }
+                    )
+                )
+                self.assertEqual(row['unread'], ['unrouted'])
+                self.assertTrue(row['errors'][0].startswith('scan of main: '), row['errors'])
+
     def test_a_missing_stale_or_incomplete_scan_is_a_blocker(self):
         row, _ = plan(world(**{ARTIFACTS: {'artifacts': []}}))
         self.assertEqual(
@@ -1746,7 +1885,7 @@ class FailClosed(unittest.TestCase):
     def test_a_truncated_listing_is_an_error(self):
         many = [pr(i, 'renovate/dev-x', 'dev') for i in range(100)]
         responses = world()
-        for page in range(1, 11):
+        for page in range(1, 12):
             responses[f'GET {P}/pulls?state=open&per_page=100&page={page}'] = many
         row, _ = plan(responses)
         self.assertIn('10 pages did not reach the end', row['errors'][0])

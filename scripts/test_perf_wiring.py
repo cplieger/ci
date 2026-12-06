@@ -553,7 +553,7 @@ class Trend(unittest.TestCase):
         s = step(self.jobs['plan'], 'Resolve')
         gh = f"""#!/usr/bin/env bash
 case "$*" in
-  'api -i repos/cplieger/a/issues?state=all&labels=performance&per_page=100&page=1')
+  'api -i https://api.github.com/repos/cplieger/a/issues?state=all&labels=performance&per_page=100&page=1')
     printf 'HTTP/2.0 200 OK\r\n\r\n%s' "$ISSUES" ;;
   'api repos/cplieger/a --jq .default_branch') echo {default} ;;
   'api repos/cplieger/a/git/ref/heads/'*' --jq .object.sha') echo "${{2#repos/cplieger/a/git/ref/heads/}}" | sha1sum | cut -c1-40 ;;

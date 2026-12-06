@@ -81,7 +81,10 @@ class Discovery(unittest.TestCase):
     def test_only_public_non_fork_live_repositories_are_listed(self):
         client, run, _ = api(reply(200, REPOS))
         self.assertEqual([r['name'] for r in ds.owned_repos(client)], ['docker-age', 'subflux'])
-        self.assertEqual(run.paths()[0], 'user/repos?affiliation=owner&per_page=100&page=1')
+        self.assertEqual(
+            run.paths()[0],
+            'https://api.github.com/user/repos?affiliation=owner&per_page=100&page=1',
+        )
 
     def test_a_repo_without_security_yml_is_skipped_and_a_two_branch_one_adds_main(self):
         client, run, _ = api(reply(200, {'id': 1}), reply(404, {'message': 'Not Found'}))
@@ -133,10 +136,11 @@ def runs(*ages: float) -> dict:
     from datetime import UTC, datetime
 
     return {
+        'total_count': len(ages),
         'workflow_runs': [
             {'created_at': datetime.fromtimestamp(NOW - a, UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}
             for a in ages
-        ]
+        ],
     }
 
 
@@ -180,9 +184,40 @@ class Dispatch(unittest.TestCase):
         _, run, _ = self.dispatch(reply(500), reply(200, runs(1)))
         self.assertEqual(
             run.paths()[0],
-            'repos/cplieger/ui/actions/workflows/security.yml/runs'
-            '?event=workflow_dispatch&branch=main&per_page=20',
+            'https://api.github.com/repos/cplieger/ui/actions/workflows/security.yml/runs'
+            '?event=workflow_dispatch&branch=main&per_page=20&page=1',
         )
+
+    def test_an_empty_continued_page_is_read_past_and_its_run_confirms(self):
+        later = (
+            'https://api.github.com/repos/cplieger/ui/actions/workflows/security.yml/runs'
+            '?event=workflow_dispatch&branch=main&per_page=20&after=c2'
+        )
+        row, run, _ = self.dispatch(
+            reply(502),
+            reply(200, {'total_count': 1, 'workflow_runs': []}, {'Link': f'<{later}>; rel="next"'}),
+            reply(200, runs(5)),
+        )
+        self.assertEqual(row.state, 'dispatched')
+        self.assertEqual(len(run.paths('POST')), 1)
+        self.assertEqual(run.paths()[1], later)
+
+    def test_a_run_of_unknown_age_fails_the_row_without_a_blind_retry(self):
+        for bad in ({}, {'created_at': None}, {'created_at': 'yesterday'}):
+            with self.subTest(run=bad):
+                row, run, _ = self.dispatch(
+                    reply(500), reply(200, {'total_count': 1, 'workflow_runs': [bad]})
+                )
+                self.assertTrue(row.failed)
+                self.assertIn('the run list refused the check', row.note)
+                self.assertEqual(len(run.paths('POST')), 1)
+
+    def test_a_confirmation_page_that_is_not_a_run_listing_fails_the_row(self):
+        for body in ([], {'workflow_runs': []}, {'total_count': 0}):
+            with self.subTest(body=body):
+                row, run, _ = self.dispatch(reply(500), reply(200, body))
+                self.assertTrue(row.failed)
+                self.assertEqual(len(run.paths('POST')), 1)
 
     def test_a_refusal_that_is_a_fact_about_the_repository_ends_the_row(self):
         row, run, sleeps = self.dispatch(reply(404, {'message': 'Not Found'}))

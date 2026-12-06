@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
+import ghrest
 import promote
 import workflow_replay
 import yaml
@@ -383,15 +384,20 @@ def run_snapshot(fx, repo='demo', target='', meta=None, runs=None, on_poll=None)
 
     def gh_json(path):
         calls.append(path)
-        if RUNS_PATH not in path:
-            return meta
+        return meta
+
+    def gh_pages(path, key=None):
+        calls.append(path)
         polled = sum(RUNS_PATH in c for c in calls) - 1
         if on_poll:
             on_poll(polled)
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
-        return {'workflow_runs': answer}
+        return answer
+
+    def release_runs(name, sha):
+        return gh_pages(f'repos/cplieger/{name}{RUNS_PATH}?branch=main&head_sha={sha}')
 
     real_wait = promote.wait_for_main_release
     clock = iter(range(0, 10**6, promote.MAIN_RUN_POLL_SECONDS))
@@ -404,6 +410,8 @@ def run_snapshot(fx, repo='demo', target='', meta=None, runs=None, on_poll=None)
     )
     with (
         unittest.mock.patch.object(promote, 'gh_json', side_effect=gh_json),
+        unittest.mock.patch.object(promote, 'gh_pages', side_effect=gh_pages),
+        unittest.mock.patch.object(promote, 'release_runs', side_effect=release_runs),
         unittest.mock.patch.object(promote, 'wait_for_main_release', side_effect=wait),
         unittest.mock.patch.object(promote, 'CLONE_URL', fx.url()),
         unittest.mock.patch.dict(
@@ -413,6 +421,147 @@ def run_snapshot(fx, repo='demo', target='', meta=None, runs=None, on_poll=None)
         rc = promote.cmd_snapshot(args)
     values = dict(line.split('=', 1) for line in out.read_text().splitlines())
     return rc, values, calls
+
+
+# Every run state but `completed`, as the run listing documents them.
+UNFINISHED = ('requested', 'queued', 'waiting', 'pending', 'in_progress')
+
+
+class ReleaseRuns(unittest.TestCase):
+    """release_runs over the real walker, with only the `gh` process faked: a
+    page is served at the target the page before it advertised and nowhere else,
+    and a URL no fixture names is a 404."""
+
+    SHA = 'm' * 40
+
+    def runs(self, served: dict):
+        asked = []
+
+        def run(args, stdin=None, timeout=None):
+            url = args[-1].removeprefix('https://api.github.com/')
+            asked.append(url)
+            if url not in served:
+                return subprocess.CompletedProcess(
+                    ['gh'], 1, b'HTTP/2.0 404 R\r\n\r\n{"message": "Not Found"}', b''
+                )
+            body, nxt = served[url]
+            head = 'HTTP/2.0 200 OK\n'
+            if nxt:
+                head += f'Link: <https://api.github.com/{nxt}>; rel="next"\r\n'
+            out = (head + '\r\n').encode() + json.dumps(body).encode()
+            return subprocess.CompletedProcess(['gh'], 0, out, b'')
+
+        client = ghrest.Client(run=run, sleep=lambda _s: None)
+        with (
+            unittest.mock.patch.object(ghrest, 'runs', client.runs),
+            unittest.mock.patch.object(ghrest, 'pages', client.pages),
+        ):
+            return promote.release_runs('demo', self.SHA), asked
+
+    def path(self, tail=''):
+        return f'repos/cplieger/demo{RUNS_PATH}?branch=main&head_sha={self.SHA}{tail}'
+
+    def first(self, status=''):
+        return self.path(
+            f'&status={status}&per_page=100&page=1' if status else '&per_page=100&page=1'
+        )
+
+    def served(self, **pages):
+        """Every status search answering no run, the listing answering none, then `pages`."""
+        out = {self.first(s): ({'total_count': 0, 'workflow_runs': []}, None) for s in UNFINISHED}
+        out[self.first()] = ({'total_count': 0, 'workflow_runs': []}, None)
+        return {**out, **pages}
+
+    @staticmethod
+    def listing(runs, total=None):
+        return {'total_count': len(runs) if total is None else total, 'workflow_runs': runs}
+
+    def test_an_unfinished_run_behind_a_saturated_listing_holds_the_gate(self):
+        """Ten full pages of completed runs end the unfiltered search at its
+        1,000-result ceiling while an unfinished run of main sits past them."""
+        pages = {}
+        for n in range(1, 11):
+            url = self.first() if n == 1 else self.path(f'&per_page=100&after=c{n}')
+            nxt = self.path(f'&per_page=100&after=c{n + 1}') if n < 10 else None
+            done = [{'id': n * 1000 + i, 'status': 'completed'} for i in range(100)]
+            pages[url] = (self.listing(done, 1500), nxt)
+        busy = {'id': 1, 'status': 'in_progress'}
+        got, _ = self.runs(
+            self.served(**{self.first('in_progress'): (self.listing([busy]), None)}, **pages)
+        )
+        committed = datetime.now(UTC)
+        with unittest.mock.patch.object(promote, 'release_runs', return_value=got):
+            self.assertEqual(promote.main_release_in_flight('demo', self.SHA, committed), [busy])
+
+    def test_an_unfinished_run_on_a_later_page_of_its_search_holds_the_gate(self):
+        later = self.path('&status=queued&per_page=100&after=t2')
+        busy = {'id': 2, 'status': 'queued'}
+        got, asked = self.runs(
+            self.served(
+                **{
+                    self.first('queued'): (self.listing([], 1), later),
+                    later: (self.listing([busy], 1), None),
+                }
+            )
+        )
+        self.assertEqual(got, [busy])
+        self.assertIn(later, asked)
+
+    def test_each_run_is_named_once_and_the_listing_is_read_to_its_first_run(self):
+        busy = {'id': 7, 'status': 'in_progress'}
+        got, asked = self.runs(
+            self.served(
+                **{
+                    self.first('in_progress'): (self.listing([busy]), None),
+                    self.first(): (self.listing([busy, {'id': 6, 'status': 'completed'}]), 'x'),
+                }
+            )
+        )
+        self.assertEqual(got, [busy])
+        self.assertEqual(asked, [*(self.first(s) for s in UNFINISHED), self.first()])
+
+    def test_no_run_listed_at_all_is_an_empty_answer(self):
+        got, _ = self.runs(self.served())
+        self.assertEqual(got, [])
+
+    def test_a_completed_run_alone_clears_the_gate(self):
+        done = {'id': 3, 'status': 'completed'}
+        got, _ = self.runs(self.served(**{self.first(): (self.listing([done]), None)}))
+        self.assertEqual(got, [done])
+        with unittest.mock.patch.object(promote, 'release_runs', return_value=got):
+            self.assertIsNone(promote.main_release_in_flight('demo', self.SHA, datetime.now(UTC)))
+
+    def test_a_status_search_at_the_ceiling_is_a_gh_error(self):
+        full = self.path('&status=waiting&per_page=100&after=w2')
+        with self.assertRaises(promote.GhError) as caught:
+            self.runs(
+                self.served(
+                    **{
+                        self.first('waiting'): (self.listing([], 1000), full),
+                        full: (self.listing([], 1000), None),
+                    }
+                )
+            )
+        self.assertIn('search ceiling', str(caught.exception))
+
+    def test_a_bare_list_continuation_is_a_gh_error_not_the_end(self):
+        later = self.path('&status=pending&per_page=100&after=t2')
+        pages = {self.first('pending'): (self.listing([], 1), later), later: ([], None)}
+        with self.assertRaises(promote.GhError):
+            self.runs(self.served(**pages))
+
+    def test_a_run_without_an_id_or_status_is_a_gh_error(self):
+        for run in (
+            {'status': 'queued'},
+            {'id': 1, 'status': None},
+            {'id': '1', 'status': 'queued'},
+        ):
+            with self.subTest(run=run), self.assertRaises(promote.GhError):
+                self.runs(self.served(**{self.first('queued'): (self.listing([run]), None)}))
+
+    def test_a_failed_page_is_a_gh_error_not_an_empty_listing(self):
+        with self.assertRaises(promote.GhError):
+            self.runs({})
 
 
 class Snapshot(unittest.TestCase):

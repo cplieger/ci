@@ -72,7 +72,7 @@
           },
           "url": "https://api.github.com/x"
         },
-        "repos/cplieger/httpx/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/httpx/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -102,7 +102,7 @@
         "repos/cplieger/httpx/contents/go.mod": {
           "content": "bW9kdWxlIGdpdGh1Yi5jb20vY3BsaWVnZXIvaHR0cHgvdjUKCmdvIDEuMjcK"
         },
-        "repos/cplieger/httpx/hooks": [
+        "repos/cplieger/httpx/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -122,7 +122,7 @@
         "repos/cplieger/httpx/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/httpx/rulesets": [],
+        "repos/cplieger/httpx/rulesets?per_page=100&page=1": [],
         "repos/cplieger/httpx/vulnerability-alerts": {}
       },
       "expected": {
@@ -136,8 +136,8 @@
           "repos/cplieger/httpx/vulnerability-alerts",
           "repos/cplieger/httpx/private-vulnerability-reporting",
           "repos/cplieger/httpx/branches/main/protection",
-          "repos/cplieger/httpx/rulesets",
-          "repos/cplieger/httpx/commits/main/check-runs?per_page=100",
+          "repos/cplieger/httpx/rulesets?per_page=100&page=1",
+          "repos/cplieger/httpx/commits/main/check-runs?per_page=100&page=1",
           "repos/cplieger/httpx/actions/permissions/workflow",
           "repos/cplieger/httpx/contents/.github/workflows",
           "repos/cplieger/httpx/contents/go.mod",
@@ -146,7 +146,7 @@
           "repos/cplieger/httpx/contents/.github/dependabot.yml",
           "repos/cplieger/httpx/contents/README.md",
           "repos/cplieger/httpx/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/httpx/hooks"
+          "repos/cplieger/httpx/hooks?per_page=100&page=1"
         ],
         "warn": []
       },
@@ -231,7 +231,7 @@
           },
           "url": "https://api.github.com/x"
         },
-        "repos/cplieger/httpx/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/httpx/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -261,7 +261,7 @@
         "repos/cplieger/httpx/contents/go.mod": {
           "content": "bW9kdWxlIGdpdGh1Yi5jb20vY3BsaWVnZXIvaHR0cHgvdjUKCmdvIDEuMjcK"
         },
-        "repos/cplieger/httpx/hooks": [
+        "repos/cplieger/httpx/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -281,7 +281,7 @@
         "repos/cplieger/httpx/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/httpx/rulesets": [],
+        "repos/cplieger/httpx/rulesets?per_page=100&page=1": [],
         "repos/cplieger/httpx/vulnerability-alerts": {}
       },
       "expected": {
@@ -297,8 +297,8 @@
           "repos/cplieger/httpx/vulnerability-alerts",
           "repos/cplieger/httpx/private-vulnerability-reporting",
           "repos/cplieger/httpx/branches/main/protection",
-          "repos/cplieger/httpx/rulesets",
-          "repos/cplieger/httpx/commits/main/check-runs?per_page=100",
+          "repos/cplieger/httpx/rulesets?per_page=100&page=1",
+          "repos/cplieger/httpx/commits/main/check-runs?per_page=100&page=1",
           "repos/cplieger/httpx/actions/permissions/workflow",
           "repos/cplieger/httpx/contents/.github/workflows",
           "repos/cplieger/httpx/contents/go.mod",
@@ -307,7 +307,7 @@
           "repos/cplieger/httpx/contents/.github/dependabot.yml",
           "repos/cplieger/httpx/contents/README.md",
           "repos/cplieger/httpx/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/httpx/hooks"
+          "repos/cplieger/httpx/hooks?per_page=100&page=1"
         ],
         "warn": [
           "squash_merge_commit_title=PR_TITLE (want COMMIT_OR_PR_TITLE)",
@@ -395,7 +395,7 @@
           },
           "url": "https://api.github.com/x"
         },
-        "repos/cplieger/httpx/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/httpx/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -425,7 +425,7 @@
         "repos/cplieger/httpx/contents/go.mod": {
           "content": "bW9kdWxlIGdpdGh1Yi5jb20vY3BsaWVnZXIvaHR0cHgvdjUKCmdvIDEuMjcK"
         },
-        "repos/cplieger/httpx/hooks": [
+        "repos/cplieger/httpx/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -445,7 +445,7 @@
         "repos/cplieger/httpx/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/httpx/rulesets": [
+        "repos/cplieger/httpx/rulesets?per_page=100&page=1": [
           {
             "id": 1,
             "name": "main"
@@ -515,17 +515,17 @@
         "errors": [],
         "hard": [
           "default_branch=main with a release.yaml caller (want dev, because release.yaml publishes only from a dev default)",
-          "ruleset 'main' has an Integration bypass actor (id 99) — likely a stale/decommissioned app; remove it"
+          "ruleset 'main' has an Integration bypass actor (id 99) \u2014 likely a stale/decommissioned app; remove it"
         ],
         "reads": [
           "repos/cplieger/httpx",
           "repos/cplieger/httpx/vulnerability-alerts",
           "repos/cplieger/httpx/private-vulnerability-reporting",
           "repos/cplieger/httpx/branches/main/protection",
-          "repos/cplieger/httpx/rulesets",
+          "repos/cplieger/httpx/rulesets?per_page=100&page=1",
           "repos/cplieger/httpx/rulesets/1",
           "repos/cplieger/httpx/rulesets/2",
-          "repos/cplieger/httpx/commits/main/check-runs?per_page=100",
+          "repos/cplieger/httpx/commits/main/check-runs?per_page=100&page=1",
           "repos/cplieger/httpx/actions/permissions/workflow",
           "repos/cplieger/httpx/contents/.github/workflows",
           "repos/cplieger/httpx/contents/go.mod",
@@ -534,7 +534,7 @@
           "repos/cplieger/httpx/contents/.github/dependabot.yml",
           "repos/cplieger/httpx/contents/README.md",
           "repos/cplieger/httpx/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/httpx/hooks"
+          "repos/cplieger/httpx/hooks?per_page=100&page=1"
         ],
         "warn": [
           "unexpected custom ruleset 'main' (active) (standard is classic branch protection)",
@@ -606,7 +606,7 @@
           "can_approve_pull_request_reviews": false,
           "default_workflow_permissions": "read"
         },
-        "repos/cplieger/knell/actions/secrets": {
+        "repos/cplieger/knell/actions/secrets?per_page=100&page=1": {
           "secrets": [
             {
               "name": "DOCKERHUB_USERNAME"
@@ -637,7 +637,7 @@
           },
           "url": "https://api.github.com/x"
         },
-        "repos/cplieger/knell/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/knell/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -676,7 +676,7 @@
         "repos/cplieger/knell/contents/scripts/repin-sha.sh": {
           "content": "IyEvYmluL3NoCmVjaG8gZHJpZnRlZAo="
         },
-        "repos/cplieger/knell/hooks": [
+        "repos/cplieger/knell/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -696,7 +696,7 @@
         "repos/cplieger/knell/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/knell/rulesets": [],
+        "repos/cplieger/knell/rulesets?per_page=100&page=1": [],
         "repos/cplieger/knell/vulnerability-alerts": {}
       },
       "expected": {
@@ -714,15 +714,15 @@
           "repos/cplieger/knell/vulnerability-alerts",
           "repos/cplieger/knell/private-vulnerability-reporting",
           "repos/cplieger/knell/branches/main/protection",
-          "repos/cplieger/knell/rulesets",
-          "repos/cplieger/knell/commits/main/check-runs?per_page=100",
+          "repos/cplieger/knell/rulesets?per_page=100&page=1",
+          "repos/cplieger/knell/commits/main/check-runs?per_page=100&page=1",
           "repos/cplieger/knell/actions/permissions/workflow",
           "repos/cplieger/knell/contents/.github/workflows",
           "repos/cplieger/knell/contents/go.mod",
           "repos/cplieger/knell/contents/package.json",
           "repos/cplieger/knell/contents/Dockerfile",
           "repos/cplieger/knell/contents/.github/dependabot.yml",
-          "repos/cplieger/knell/actions/secrets",
+          "repos/cplieger/knell/actions/secrets?per_page=100&page=1",
           "repos/cplieger/ci/contents/configs/repin-sha.sh",
           "repos/cplieger/knell/contents/scripts/repin-sha.sh",
           "repos/cplieger/ci/contents/configs/collect-licenses.sh",
@@ -730,11 +730,11 @@
           "repos/cplieger/knell/contents/README.md",
           "repos/cplieger/knell/contents/compose.yaml",
           "repos/cplieger/knell/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/knell/hooks"
+          "repos/cplieger/knell/hooks?per_page=100&page=1"
         ],
         "warn": [
-          "scripts/repin-sha.sh differs from its canonical in cplieger/ci (synced file, edit the canonical — the next sync overwrites this copy)",
-          "go.mod module 'github.com/cplieger/knell/v5' carries a /vN suffix (want 'github.com/cplieger/knell'; apps use the plain module path at every major — drop the suffix and rewrite internal imports)",
+          "scripts/repin-sha.sh differs from its canonical in cplieger/ci (synced file, edit the canonical \u2014 the next sync overwrites this copy)",
+          "go.mod module 'github.com/cplieger/knell/v5' carries a /vN suffix (want 'github.com/cplieger/knell'; apps use the plain module path at every major \u2014 drop the suffix and rewrite internal imports)",
           "compose.yaml example missing. Every image repo ships a reference compose file",
           "deploy-trigger webhook content_type=form (want json; the orchestrator parses a JSON body)",
           "deploy-trigger webhook last delivery failed (HTTP 502)"
@@ -821,7 +821,7 @@
           },
           "url": "https://api.github.com/x"
         },
-        "repos/cplieger/tool-catalog/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/tool-catalog/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -848,7 +848,7 @@
         "repos/cplieger/tool-catalog/contents/README.md": {
           "content": "IyB4CgpTdW1tYXJ5LgoKIyMgTGljZW5zZQoKVGhpcyBwcm9qZWN0IGlzIGJ1aWx0IHdpdGggY2FyZSBhbmQgZm9sbG93cyBzZWN1cml0eSBiZXN0IHByYWN0aWNlcywgYnV0IGl0IGlzIGludGVuZGVkIGZvciBwZXJzb25hbCAvIHNlbGYtaG9zdGVkIHVzZS4gTm8gZ3VhcmFudGVlcyBvZiBmaXRuZXNzIGZvciBwcm9kdWN0aW9uIGVudmlyb25tZW50cy4gVXNlIGF0IHlvdXIgb3duIHJpc2suCgpUaGlzIHByb2plY3Qgd2FzIGJ1aWx0IHdpdGggQUkgYXNzaXN0YW5jZS4gVGhlIGh1bWFuIG1haW50YWluZXIgZGVmaW5lcyBhcmNoaXRlY3R1cmUsIHN1cGVydmlzZXMgaW1wbGVtZW50YXRpb24sIGFuZCBtYWtlcyBhbGwgZmluYWwgZGVjaXNpb25zLgo="
         },
-        "repos/cplieger/tool-catalog/hooks": [
+        "repos/cplieger/tool-catalog/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -868,7 +868,7 @@
         "repos/cplieger/tool-catalog/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/tool-catalog/rulesets": [],
+        "repos/cplieger/tool-catalog/rulesets?per_page=100&page=1": [],
         "repos/cplieger/tool-catalog/vulnerability-alerts": {}
       },
       "expected": {
@@ -880,8 +880,8 @@
           "repos/cplieger/tool-catalog/vulnerability-alerts",
           "repos/cplieger/tool-catalog/private-vulnerability-reporting",
           "repos/cplieger/tool-catalog/branches/main/protection",
-          "repos/cplieger/tool-catalog/rulesets",
-          "repos/cplieger/tool-catalog/commits/main/check-runs?per_page=100",
+          "repos/cplieger/tool-catalog/rulesets?per_page=100&page=1",
+          "repos/cplieger/tool-catalog/commits/main/check-runs?per_page=100&page=1",
           "repos/cplieger/tool-catalog/actions/permissions/workflow",
           "repos/cplieger/tool-catalog/contents/.github/workflows",
           "repos/cplieger/tool-catalog/contents/go.mod",
@@ -890,7 +890,7 @@
           "repos/cplieger/tool-catalog/contents/.github/dependabot.yml",
           "repos/cplieger/tool-catalog/contents/README.md",
           "repos/cplieger/tool-catalog/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/tool-catalog/hooks"
+          "repos/cplieger/tool-catalog/hooks?per_page=100&page=1"
         ],
         "warn": []
       },
@@ -949,7 +949,7 @@
           "can_approve_pull_request_reviews": false,
           "default_workflow_permissions": "read"
         },
-        "repos/cplieger/notes/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/notes/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -976,7 +976,7 @@
         "repos/cplieger/notes/contents/README.md": {
           "content": "IyB4CgpTdW1tYXJ5LgoKIyMgTGljZW5zZQoKVGhpcyBwcm9qZWN0IGlzIGJ1aWx0IHdpdGggY2FyZSBhbmQgZm9sbG93cyBzZWN1cml0eSBiZXN0IHByYWN0aWNlcywgYnV0IGl0IGlzIGludGVuZGVkIGZvciBwZXJzb25hbCAvIHNlbGYtaG9zdGVkIHVzZS4gTm8gZ3VhcmFudGVlcyBvZiBmaXRuZXNzIGZvciBwcm9kdWN0aW9uIGVudmlyb25tZW50cy4gVXNlIGF0IHlvdXIgb3duIHJpc2suCgpUaGlzIHByb2plY3Qgd2FzIGJ1aWx0IHdpdGggQUkgYXNzaXN0YW5jZS4gVGhlIGh1bWFuIG1haW50YWluZXIgZGVmaW5lcyBhcmNoaXRlY3R1cmUsIHN1cGVydmlzZXMgaW1wbGVtZW50YXRpb24sIGFuZCBtYWtlcyBhbGwgZmluYWwgZGVjaXNpb25zLgo="
         },
-        "repos/cplieger/notes/hooks": [
+        "repos/cplieger/notes/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -996,7 +996,7 @@
         "repos/cplieger/notes/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/notes/rulesets": [],
+        "repos/cplieger/notes/rulesets?per_page=100&page=1": [],
         "repos/cplieger/notes/vulnerability-alerts": {}
       },
       "expected": {
@@ -1010,7 +1010,7 @@
           "repos/cplieger/notes/vulnerability-alerts",
           "repos/cplieger/notes/private-vulnerability-reporting",
           "repos/cplieger/notes/branches/main/protection",
-          "repos/cplieger/notes/rulesets",
+          "repos/cplieger/notes/rulesets?per_page=100&page=1",
           "repos/cplieger/notes/actions/permissions/workflow",
           "repos/cplieger/notes/contents/.github/workflows",
           "repos/cplieger/notes/contents/go.mod",
@@ -1018,7 +1018,7 @@
           "repos/cplieger/notes/contents/Dockerfile",
           "repos/cplieger/notes/contents/.github/dependabot.yml",
           "repos/cplieger/notes/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/notes/hooks"
+          "repos/cplieger/notes/hooks?per_page=100&page=1"
         ],
         "warn": []
       },
@@ -1103,7 +1103,7 @@
           },
           "url": "https://api.github.com/x"
         },
-        "repos/cplieger/animap/commits/main/check-runs?per_page=100": {
+        "repos/cplieger/animap/commits/main/check-runs?per_page=100&page=1": {
           "check_runs": [
             {
               "name": "ci / validate"
@@ -1133,7 +1133,7 @@
         "repos/cplieger/animap/contents/go.mod": {
           "content": "bW9kdWxlIGdpdGh1Yi5jb20vY3BsaWVnZXIvYW5pbWFwL3Y1CgpnbyAxLjI3Cg=="
         },
-        "repos/cplieger/animap/hooks": [
+        "repos/cplieger/animap/hooks?per_page=100&page=1": [
           {
             "active": true,
             "config": {
@@ -1153,7 +1153,7 @@
         "repos/cplieger/animap/private-vulnerability-reporting": {
           "enabled": true
         },
-        "repos/cplieger/animap/rulesets": [],
+        "repos/cplieger/animap/rulesets?per_page=100&page=1": [],
         "repos/cplieger/animap/vulnerability-alerts": {}
       },
       "expected": {
@@ -1167,8 +1167,8 @@
           "repos/cplieger/animap/vulnerability-alerts",
           "repos/cplieger/animap/private-vulnerability-reporting",
           "repos/cplieger/animap/branches/main/protection",
-          "repos/cplieger/animap/rulesets",
-          "repos/cplieger/animap/commits/main/check-runs?per_page=100",
+          "repos/cplieger/animap/rulesets?per_page=100&page=1",
+          "repos/cplieger/animap/commits/main/check-runs?per_page=100&page=1",
           "repos/cplieger/animap/actions/permissions/workflow",
           "repos/cplieger/animap/contents/.github/workflows",
           "repos/cplieger/animap/contents/go.mod",
@@ -1177,10 +1177,10 @@
           "repos/cplieger/animap/contents/.github/dependabot.yml",
           "repos/cplieger/animap/contents/README.md",
           "repos/cplieger/animap/contents/.github/workflows/ci.yaml",
-          "repos/cplieger/animap/hooks"
+          "repos/cplieger/animap/hooks?per_page=100&page=1"
         ],
         "warn": [
-          "used-by counter shows 'github.com/cplieger/animap' (want 'github.com/cplieger/animap/v5'; no API — fix by hand: Settings -> Advanced Security -> Used by counter)"
+          "used-by counter shows 'github.com/cplieger/animap' (want 'github.com/cplieger/animap/v5'; no API \u2014 fix by hand: Settings -> Advanced Security -> Used by counter)"
         ]
       },
       "meta": {

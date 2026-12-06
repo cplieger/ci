@@ -223,43 +223,76 @@ class Check(unittest.TestCase):
             self.assertEqual(cdr.main([*argv, '--plan', str(self.root / 'plan.json')]), 1)
 
 
-def reply(status: int, body=None) -> subprocess.CompletedProcess:
-    data = b'' if body is None else json.dumps(body).encode()
+JSON_NULL = object()
+
+
+def reply(status: int, body=None, link=None) -> subprocess.CompletedProcess:
+    """A `gh api -i` answer; a None body is an empty one, JSON_NULL is `null`."""
+    data = b'null' if body is JSON_NULL else b'' if body is None else json.dumps(body).encode()
     rc = 0 if 200 <= status < 300 else 1
-    return subprocess.CompletedProcess(
-        ['gh'], rc, f'HTTP/2.0 {status} R\n\r\n'.encode() + data, b''
-    )
+    head = f'HTTP/2.0 {status} R\n'
+    if link:
+        head += f'Link: <{link}>; rel="next"\n'
+    return subprocess.CompletedProcess(['gh'], rc, f'{head}\r\n'.encode() + data, b'')
 
 
 class FakeGitHub:
     """`gh api -i` over a route table of (method, path) to a JSON body, a
-    missing route answering 404; every write is logged with its JSON body."""
+    missing route answering 404; `links` gives a path the next page its Link
+    header advertises; every write is logged with its JSON body and every
+    request's path in `asked`. `prefix` is the API root the paths hang off."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, links=None, prefix='https://api.github.com/'):
         self.routes = routes
+        self.links = links or {}
+        self.prefix = prefix
         self.writes = []
+        self.asked = []
 
     def __call__(self, args, stdin=None, timeout=None):
         method = args[args.index('-X') + 1] if '-X' in args else 'GET'
-        path = args[args.index('--input') - 1] if '--input' in args else args[-1]
+        path = (args[args.index('--input') - 1] if '--input' in args else args[-1]).removeprefix(
+            self.prefix
+        )
+        self.asked.append(path)
         if method != 'GET':
             self.writes.append((method, path, json.loads(stdin)))
         if (method, path) not in self.routes:
             return reply(404, {'message': 'Not Found'})
-        return reply(200, self.routes[method, path])
+        return reply(200, self.routes[method, path], self.links.get(path))
+
+
+LISTING = f'{API}/pulls?state=open&head=cplieger:{cdr.BRANCH}&base=dev&per_page=100&page=1'
+HEAD = 'a' * 40
+NEW = 'c' * 40
+
+
+def bot_commit(sha=HEAD):
+    return {'sha': sha, 'author': {'login': BOT}}
+
+
+def moved(before, after=NEW):
+    """The one branch write propose makes: BRANCH to `after` while it is `before`."""
+    variables = {
+        'repo': 'R_langtag',
+        'ref': f'refs/heads/{cdr.BRANCH}',
+        'after': after,
+        'before': before,
+    }
+    return ('POST', 'graphql', {'query': cdr.UPDATE_REFS, 'variables': variables})
 
 
 def base_routes(extra=None):
     routes = {
-        ('GET', f'{API}/pulls?state=open&head=cplieger:{cdr.BRANCH}&base=dev'): [],
+        ('GET', LISTING): [],
+        ('GET', API): {'node_id': 'R_langtag'},
         ('GET', f'{API}/git/ref/heads/dev'): {'object': {'sha': TIP}},
         ('GET', f'{API}/compare/{BASE}...{TIP}?per_page=1'): {'status': 'ahead'},
         ('GET', f'{API}/git/commits/{BASE}'): {'tree': {'sha': 'basetree'}},
         ('POST', f'{API}/git/blobs'): {'sha': 'blob1'},
         ('POST', f'{API}/git/trees'): {'sha': 'newtree'},
         ('POST', f'{API}/git/commits'): {'sha': 'c' * 40},
-        ('POST', f'{API}/git/refs'): {},
-        ('PATCH', f'{API}/git/refs/heads/{cdr.BRANCH}'): {},
+        ('POST', 'graphql'): {'data': {'updateRefs': {'clientMutationId': None}}},
         ('POST', f'{API}/pulls'): {'html_url': 'https://github.com/cplieger/langtag/pull/9'},
         ('PATCH', f'{API}/pulls/7'): {},
     }
@@ -270,7 +303,7 @@ def base_routes(extra=None):
     return routes
 
 
-def open_pr(head_sha='h' * 40, title='feat: x', body='Body.\n'):
+def open_pr(head_sha=HEAD, title='feat: x', body='Body.\n'):
     pr = {'number': 7, 'html_url': 'https://github.com/cplieger/langtag/pull/7', 'title': title}
     return {**pr, 'body': body, 'head': {'sha': head_sha}}
 
@@ -286,22 +319,61 @@ class Propose(unittest.TestCase):
         )
         self.proposal = cdr.Proposal(Path(tmp.name), ROW)
 
-    def run_propose(self, routes):
-        fake = FakeGitHub(routes)
+    def run_propose(self, routes, links=None):
+        fake = FakeGitHub(routes, links)
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         return cdr.propose(gh, 'langtag', BOT, BASE, self.proposal), fake.writes
 
-    def with_pr(self, pr, commits, head_tree='oldtree'):
+    def with_pr(self, pr, commits, head_tree='oldtree', listed=None):
+        """Routes for an open pull request whose commit listing is `commits`.
+        Its detail reports as many commits as the listing holds unless `listed`
+        says otherwise, which is how a listing cut by GitHub's 250-commit
+        ceiling shows."""
         return base_routes(
             {
-                ('GET', f'{API}/pulls?state=open&head=cplieger:{cdr.BRANCH}&base=dev'): [pr],
+                ('GET', LISTING): [pr],
                 ('GET', f'{API}/pulls/7/commits?per_page=100&page=1'): commits,
-                ('GET', f'{API}/git/commits/{pr["head"]["sha"]}'): {'tree': {'sha': head_tree}},
-                ('GET', f'{API}/git/ref/heads/{cdr.BRANCH}'): {
-                    'object': {'sha': pr['head']['sha']}
+                ('GET', f'{API}/pulls/7'): {
+                    'head': {'sha': pr['head']['sha']},
+                    'commits': len(commits) if listed is None else listed,
                 },
+                ('GET', f'{API}/git/commits/{pr["head"]["sha"]}'): {'tree': {'sha': head_tree}},
             }
         )
+
+    def refused_by_main(self, routes) -> tuple[str, list]:
+        """propose through the command boundary, which is where a body it
+        cannot read shows either as an annotated refusal or as a traceback
+        naming no cause."""
+        fake = FakeGitHub(routes)
+        err = io.StringIO()
+        with (
+            unittest.mock.patch.object(
+                ghrest, 'DEFAULT', ghrest.Client(run=fake, sleep=lambda _: None)
+            ),
+            redirect_stderr(err),
+            redirect_stdout(io.StringIO()),
+        ):
+            argv = ['propose', '--repo', 'langtag', '--base', BASE]
+            argv += ['--proposal', str(self.proposal.root), '--bot', BOT]
+            self.assertEqual(cdr.main(argv), 1)
+        self.assertIn('::error::', err.getvalue())
+        return err.getvalue(), fake.writes
+
+    def test_a_commit_listing_the_pull_request_does_not_account_for_is_refused(self):
+        """GitHub lists at most 250 commits, so the listing alone cannot say
+        every commit is the bot's; a count that disagrees with the pull
+        request's own is refused rather than read as all-bot."""
+        routes = self.with_pr(open_pr(), [bot_commit()], listed=251)
+        with self.assertRaisesRegex(cdr.RefusedError, 'reports 251 commits .* and this run read 1'):
+            self.run_propose(routes)
+
+    def test_a_head_that_moved_under_the_commit_read_is_refused(self):
+        pr = open_pr()
+        routes = self.with_pr(pr, [bot_commit()])
+        routes['GET', f'{API}/pulls/7'] = {'head': {'sha': 'f' * 40}, 'commits': 1}
+        with self.assertRaisesRegex(cdr.RefusedError, 'commits at ffff'):
+            self.run_propose(routes)
 
     def test_a_first_proposal_opens_the_pull_request(self):
         said, writes = self.run_propose(base_routes())
@@ -335,7 +407,7 @@ class Propose(unittest.TestCase):
                     f'{API}/git/commits',
                     {'message': 'feat: x', 'tree': 'newtree', 'parents': [BASE]},
                 ),
-                ('POST', f'{API}/git/refs', {'ref': f'refs/heads/{cdr.BRANCH}', 'sha': 'c' * 40}),
+                moved(cdr.ABSENT),
                 (
                     'POST',
                     f'{API}/pulls',
@@ -345,30 +417,45 @@ class Propose(unittest.TestCase):
         )
 
     def test_a_branch_left_by_a_closed_pull_request_is_moved(self):
-        routes = base_routes({('GET', f'{API}/git/ref/heads/{cdr.BRANCH}'): {'object': {}}})
+        routes = base_routes(
+            {('GET', f'{API}/git/ref/heads/{cdr.BRANCH}'): {'object': {'sha': 'd' * 40}}}
+        )
         said, writes = self.run_propose(routes)
         self.assertEqual(said.text, 'opened https://github.com/cplieger/langtag/pull/9')
-        self.assertIn(
-            ('PATCH', f'{API}/git/refs/heads/{cdr.BRANCH}', {'sha': 'c' * 40, 'force': True}),
-            writes,
-        )
-        self.assertFalse([w for w in writes if w[:2] == ('POST', f'{API}/git/refs')])
+        self.assertEqual([w for w in writes if w[1] == 'graphql'], [moved('d' * 40)])
+
+    def test_a_branch_answer_naming_no_commit_moves_no_ref(self):
+        """Only a 404 says the branch is not there to create, and only a ref
+        naming its commit says it is there to move."""
+        for name, body in (
+            ('an empty body', None),
+            ('a null body', JSON_NULL),
+            ('an object without the commit', {'object': {}}),
+            ('a list of refs', [{'object': {'sha': 'd' * 40}}]),
+            ('a commit that is no commit id', {'object': {'sha': 'd1'}}),
+        ):
+            with self.subTest(name):
+                routes = base_routes({('GET', f'{API}/git/ref/heads/{cdr.BRANCH}'): body})
+                err, writes = self.refused_by_main(routes)
+                self.assertIn(f'heads/{cdr.BRANCH} answered no commit for the branch', err)
+                self.assertFalse([w for w in writes if w[1] == 'graphql' or '/pulls' in w[1]])
 
     def test_an_open_bot_pull_request_is_updated(self):
-        said, writes = self.run_propose(self.with_pr(open_pr(), [{'author': {'login': BOT}}]))
+        said, writes = self.run_propose(self.with_pr(open_pr(), [bot_commit()]))
         self.assertEqual(said.text, 'updated https://github.com/cplieger/langtag/pull/7')
         self.assertEqual(
             [w[:2] for w in writes][-3:],
             [
                 ('POST', f'{API}/git/commits'),
-                ('PATCH', f'{API}/git/refs/heads/{cdr.BRANCH}'),
+                ('POST', 'graphql'),
                 ('PATCH', f'{API}/pulls/7'),
             ],
         )
+        self.assertEqual(writes[-2], moved(HEAD))
         self.assertEqual(writes[-1][2], {'title': 'feat: x', 'body': 'Body.\n'})
 
     def test_an_open_pull_request_with_the_same_change_gets_no_commit(self):
-        routes = self.with_pr(open_pr(), [{'author': {'login': BOT}}], head_tree='newtree')
+        routes = self.with_pr(open_pr(), [bot_commit()], head_tree='newtree')
         said, writes = self.run_propose(routes)
         self.assertEqual(
             said.text, 'https://github.com/cplieger/langtag/pull/7 already proposes this change'
@@ -383,9 +470,7 @@ class Propose(unittest.TestCase):
         )
 
     def test_an_open_pull_request_with_the_same_files_gets_the_new_text(self):
-        routes = self.with_pr(
-            open_pr(body='Old.\n'), [{'author': {'login': BOT}}], head_tree='newtree'
-        )
+        routes = self.with_pr(open_pr(body='Old.\n'), [bot_commit()], head_tree='newtree')
         said, writes = self.run_propose(routes)
         self.assertEqual(
             said.text, 'updated the text of https://github.com/cplieger/langtag/pull/7'
@@ -393,12 +478,14 @@ class Propose(unittest.TestCase):
         self.assertEqual(
             writes[-1], ('PATCH', f'{API}/pulls/7', {'title': 'feat: x', 'body': 'Body.\n'})
         )
-        self.assertFalse(
-            [w for w in writes if w[1].endswith(('/git/commits', f'/heads/{cdr.BRANCH}'))]
-        )
+        self.assertFalse([w for w in writes if w[1].endswith(('/git/commits', 'graphql'))])
 
     def test_an_open_pull_request_carrying_someone_elses_commit_is_left_alone(self):
-        commits = [{'author': {'login': BOT}}, {'author': {'login': 'cplieger'}}, {'author': None}]
+        commits = [
+            bot_commit(),
+            {'sha': 'e' * 40, 'author': {'login': 'cplieger'}},
+            {'sha': 'f' * 40, 'author': None},
+        ]
         said, writes = self.run_propose(self.with_pr(open_pr(), commits))
         self.assertEqual(
             said,
@@ -429,7 +516,7 @@ class Propose(unittest.TestCase):
     def test_a_base_gone_from_the_base_branch_history_writes_nothing(self):
         for status in ('diverged', 'behind', 'gone'):
             with self.subTest(status):
-                routes = self.with_pr(open_pr(), [{'author': {'login': BOT}}])
+                routes = self.with_pr(open_pr(), [bot_commit()])
                 compare = 'GET', f'{API}/compare/{BASE}...{TIP}?per_page=1'
                 if status == 'gone':
                     del routes[compare]
@@ -452,8 +539,59 @@ class Propose(unittest.TestCase):
             cdr.propose(gh, 'langtag', BOT, BASE, self.proposal)
         self.assertEqual(fake.writes, [])
 
+    def test_a_base_branch_tip_that_is_no_commit_id_writes_nothing_and_names_it(self):
+        """The tip is put into the compare path and the object reads, so a
+        value of any other shape would be read as a commit it is not."""
+        for name, sha in (('a JSON number', int('1' * 40)), ('a short id', 'd' * 7)):
+            routes = base_routes({('GET', f'{API}/git/ref/heads/dev'): {'object': {'sha': sha}}})
+            with self.subTest(name):
+                err, writes = self.refused_by_main(routes)
+                self.assertIn('answered no commit for the branch', err)
+                self.assertEqual(writes, [])
+
+    def test_a_base_commit_naming_no_tree_writes_nothing_and_names_it(self):
+        """Indexing a single resource for its field raises past main's
+        handlers, so the step would end in a traceback with no cause logged."""
+        for name, body in (
+            ('an object without the key', {'sha': BASE}),
+            ('a tree that is not an object', {'tree': 'basetree'}),
+            ('a list', [{'tree': {'sha': 'basetree'}}]),
+        ):
+            with self.subTest(name):
+                routes = base_routes({('GET', f'{API}/git/commits/{BASE}'): body})
+                err, writes = self.refused_by_main(routes)
+                self.assertIn(f'GET {API}/git/commits/{BASE} answered no commit tree', err)
+                self.assertEqual(writes, [])
+
+    def test_a_comparison_naming_no_status_writes_nothing_and_names_it(self):
+        compare = 'GET', f'{API}/compare/{BASE}...{TIP}?per_page=1'
+        for name, body in (
+            ('an object without the key', {'ahead_by': 1}),
+            ('a status that is not text', {'status': ['ahead']}),
+            ('a list', [{'status': 'ahead'}]),
+        ):
+            with self.subTest(name):
+                err, writes = self.refused_by_main(base_routes({compare: body}))
+                self.assertIn(f'GET {compare[1]} answered no comparison status', err)
+                self.assertEqual(writes, [])
+
+    def test_a_head_commit_naming_no_tree_proposes_nothing_and_names_it(self):
+        head = HEAD
+        for name, body in (
+            ('an object without the key', {'sha': head}),
+            ('a tree that is not an object', {'tree': 'oldtree'}),
+            ('a list', [{'tree': {'sha': 'oldtree'}}]),
+        ):
+            with self.subTest(name):
+                routes = self.with_pr(open_pr(head_sha=head), [bot_commit()])
+                routes['GET', f'{API}/git/commits/{head}'] = body
+                err, writes = self.refused_by_main(routes)
+                self.assertIn(f'GET {API}/git/commits/{head} answered no commit tree', err)
+                self.assertFalse([w for w in writes if w[1].endswith(('/git/commits', '/pulls'))])
+                self.assertFalse([w for w in writes if w[1] == 'graphql'])
+
     def test_a_base_branch_edit_to_a_proposed_path_writes_nothing(self):
-        routes = self.with_pr(open_pr(), [{'author': {'login': BOT}}])
+        routes = self.with_pr(open_pr(), [bot_commit()])
         routes['GET', f'{API}/contents/scripttable.go?ref={TIP}'] = {'sha': 'by hand'}
         del routes['GET', f'{API}/contents/names/table.go?ref={TIP}']
         fake = FakeGitHub(routes)
@@ -484,6 +622,179 @@ class Propose(unittest.TestCase):
                 self.assertEqual(cdr.main(argv), 0)
             self.assertEqual(out.getvalue(), f'::warning::{left.text}\n')
             self.assertEqual(summary.read_text(), left.text + '\n')
+
+    def pr_routes(self, pr, commits=None, head_tree='oldtree'):
+        """with_pr's routes for a well-formed open pull request, with `pr` as
+        the one the listing answers, so a field missing from it is reached at
+        the line that reads it rather than at a 404 on a path built from it."""
+        if commits is None:
+            commits = [bot_commit()]
+        routes = self.with_pr(open_pr(), commits, head_tree=head_tree)
+        routes['GET', LISTING] = [pr]
+        return routes
+
+    def test_a_pull_request_listing_that_is_no_list_is_refused(self):
+        """open_prs[0] reads an object body as a key and an empty body as a
+        subscript of None, both past main's handlers."""
+        for name, body in (
+            ('an object', {'message': 'x'}),
+            ('an empty body', None),
+            ('a list of something else', ['x']),
+        ):
+            with self.subTest(name):
+                err, writes = self.refused_by_main(base_routes({('GET', LISTING): body}))
+                self.assertIn('answered no list of open pull requests', err)
+                self.assertEqual(writes, [])
+
+    def test_an_open_pull_request_missing_a_field_this_job_writes_against(self):
+        """Each field is indexed somewhere in propose, one of them only after
+        the branch has been written, so the refusal belongs at the read."""
+
+        def without(key):
+            return {k: v for k, v in open_pr().items() if k != key}
+
+        for name, pr, want in (
+            ('no number', without('number'), 'answered no pull request number'),
+            ('a number that is text', {**open_pr(), 'number': '7'}, 'no pull request number'),
+            ('no head commit', {**open_pr(), 'head': {}}, 'no pull request head commit'),
+            ('a head that is no object', {**open_pr(), 'head': []}, 'no pull request head commit'),
+            ('no url', without('html_url'), 'answered no pull request url'),
+            ('no title', without('title'), 'answered no pull request title'),
+            ('a body that is no text', {**open_pr(), 'body': {'x': 1}}, 'no pull request body'),
+        ):
+            with self.subTest(name):
+                err, writes = self.refused_by_main(self.pr_routes(pr, head_tree='newtree'))
+                self.assertIn(want, err)
+                self.assertEqual(writes, [])
+
+    def test_a_commit_listing_item_that_is_no_object_is_refused(self):
+        routes = self.pr_routes(open_pr())
+        routes['GET', f'{API}/pulls/7/commits?per_page=100&page=1'] = ['c1']
+        err, writes = self.refused_by_main(routes)
+        self.assertIn('answered no list of commits', err)
+        self.assertEqual(writes, [])
+
+    def test_a_pull_request_detail_that_is_no_object_is_refused(self):
+        """The count check reads the detail's head and commit count, so a body
+        that is no object answers neither and the counts cannot agree."""
+        routes = self.pr_routes(open_pr())
+        routes['GET', f'{API}/pulls/7'] = ['x']
+        err, writes = self.refused_by_main(routes)
+        self.assertIn('reports None commits at None', err)
+        self.assertEqual(writes, [])
+
+    def test_a_push_since_the_authorship_check_is_not_overwritten(self):
+        """The branch moves only while it is still the head the check judged;
+        GitHub refusing that answers in a 200 body, which is no move."""
+        for name, body in (
+            ('a stale head', {'data': {'updateRefs': None}, 'errors': [{'message': 'stale'}]}),
+            ('no update', {'data': {'updateRefs': None}}),
+            ('an empty body', None),
+        ):
+            with self.subTest(name):
+                routes = self.with_pr(open_pr(), [bot_commit()])
+                routes['POST', 'graphql'] = body
+                err, writes = self.refused_by_main(routes)
+                self.assertIn(f'{cdr.BRANCH} was not moved from {HEAD} to {NEW}', err)
+                self.assertEqual(writes[-1], moved(HEAD))
+
+    def test_a_repository_answering_no_id_moves_no_branch(self):
+        for name, body in (('no id', {'name': 'langtag'}), ('a list', [{'node_id': 'R'}])):
+            with self.subTest(name):
+                err, writes = self.refused_by_main(base_routes({('GET', API): body}))
+                self.assertIn(f'GET {API} answered no repository id', err)
+                self.assertFalse([w for w in writes if w[1] == 'graphql' or '/pulls' in w[1]])
+
+    def test_a_pull_request_on_a_later_listing_page_is_checked(self):
+        """A first page holding none is not "no pull request": opening a second
+        one would skip the authorship check on the first."""
+        routes = self.with_pr(open_pr(), [bot_commit()])
+        later = LISTING.replace('&page=1', '&after=p2')
+        routes['GET', LISTING], routes['GET', later] = [], [open_pr()]
+        said, writes = self.run_propose(routes, {LISTING: f'https://api.github.com/{later}'})
+        self.assertEqual(said.text, 'updated https://github.com/cplieger/langtag/pull/7')
+        self.assertIn(moved(HEAD), writes)
+        self.assertFalse([w for w in writes if w[:2] == ('POST', f'{API}/pulls')])
+
+    def test_a_commit_listing_row_naming_no_commit_id_is_refused(self):
+        """A row without its id would count as one more distinct commit."""
+        for name, row in (
+            ('no sha', {'author': {'login': BOT}}),
+            ('a sha that is no text', {'sha': 1, 'author': {'login': BOT}}),
+            ('a sha that is no commit id', {'sha': 'c1', 'author': {'login': BOT}}),
+        ):
+            with self.subTest(name):
+                routes = self.pr_routes(open_pr(), commits=[bot_commit(), row])
+                err, writes = self.refused_by_main(routes)
+                self.assertIn('answered a commit with no commit id', err)
+                self.assertEqual(writes, [])
+
+    def test_a_commit_listing_without_the_head_is_refused(self):
+        routes = self.pr_routes(open_pr(), commits=[bot_commit('e' * 40)])
+        err, writes = self.refused_by_main(routes)
+        self.assertIn(f'does not hold {HEAD}, the head of', err)
+        self.assertEqual(writes, [])
+
+    def test_a_commit_count_that_is_no_integer_is_refused(self):
+        """True and 1.0 both equal one, so only an exact integer is a count."""
+        for counted in (True, 1.0, '1'):
+            with self.subTest(counted):
+                routes = self.pr_routes(open_pr())
+                routes['GET', f'{API}/pulls/7'] = {'head': {'sha': HEAD}, 'commits': counted}
+                err, writes = self.refused_by_main(routes)
+                self.assertIn(f'reports {counted} commits at {HEAD}', err)
+                self.assertEqual(writes, [])
+
+    def test_a_pull_request_head_that_is_no_commit_id_is_refused(self):
+        err, writes = self.refused_by_main(self.pr_routes({**open_pr(), 'head': {'sha': 'h1'}}))
+        self.assertIn('answered no pull request head commit', err)
+        self.assertEqual(writes, [])
+
+    def test_a_branch_ref_naming_no_commit_is_refused(self):
+        for name, body in (
+            ('an object without the commit', {'object': {}}),
+            ('an object whose object is a list', {'object': []}),
+            ('a list of refs', [{'object': {'sha': TIP}}]),
+        ):
+            with self.subTest(name):
+                routes = base_routes({('GET', f'{API}/git/ref/heads/dev'): body})
+                err, writes = self.refused_by_main(routes)
+                self.assertIn('answered no commit for the branch', err)
+                self.assertEqual(writes, [])
+
+    def test_a_contents_answer_naming_no_object_id_is_refused(self):
+        for name, body in (('an object without it', {}), ('a list of entries', [{'sha': 'x'}])):
+            with self.subTest(name):
+                path = f'{API}/contents/scripttable.go?ref={BASE}'
+                err, writes = self.refused_by_main(base_routes({('GET', path): body}))
+                self.assertIn(f'GET {path} answered no object id', err)
+                self.assertEqual(writes, [])
+
+    def test_a_path_absent_at_the_base_and_unread_at_the_tip_is_refused(self):
+        """A 404 is the one answer of absence, so a tip answering no object
+        cannot pass for the same absence the base reported."""
+        for name, body in (('an empty body', None), ('a null body', JSON_NULL)):
+            with self.subTest(name):
+                tip = f'{API}/contents/scripttable.go?ref={TIP}'
+                routes = base_routes({('GET', tip): body})
+                del routes['GET', f'{API}/contents/scripttable.go?ref={BASE}']
+                err, writes = self.refused_by_main(routes)
+                self.assertIn(f'GET {tip} answered no object id', err)
+                self.assertEqual(writes, [])
+
+    def test_a_write_answer_naming_no_id_or_url_is_refused(self):
+        """Each of these is a POST, so the refusal is diagnosed after the write
+        it reports; the write before it is still logged."""
+        for name, route, want in (
+            ('a blob', ('POST', f'{API}/git/blobs'), 'answered no blob id'),
+            ('a tree', ('POST', f'{API}/git/trees'), 'answered no tree id'),
+            ('a commit', ('POST', f'{API}/git/commits'), 'answered no commit id'),
+            ('a pull request', ('POST', f'{API}/pulls'), 'answered no pull request url'),
+        ):
+            for shape, body in (('an object without it', {}), ('an empty body', None)):
+                with self.subTest(f'{name}, {shape}'):
+                    err, _ = self.refused_by_main(base_routes({route: body}))
+                    self.assertIn(want, err)
 
     def test_the_command_writes_nothing_for_an_unchanged_proposal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -570,10 +881,25 @@ class GitGitHub:
             == 0
         )
 
+    def update_refs(self, v) -> dict:
+        """updateRefs on the one ref it names: git's own expected-old-value
+        check, all zeros for a ref that must not exist, decides whether it moves."""
+        moved = subprocess.run(
+            ['git', 'update-ref', v['ref'], v['after'], v['before']],
+            cwd=self.root,
+            capture_output=True,
+            check=False,
+        )
+        if moved.returncode:
+            return {'data': {'updateRefs': None}, 'errors': [{'message': 'stale beforeOid'}]}
+        return {'data': {'updateRefs': {'clientMutationId': None}}}
+
     def answer(self, method, path, body, headers):
         git = path.removeprefix(f'{API}/git/')
-        if (method, path) == ('GET', f'{API}/pulls?state=open&head=cplieger:{cdr.BRANCH}&base=dev'):
+        if (method, path) == ('GET', LISTING):
             return self.pulls
+        if (method, path) == ('GET', API):
+            return {'node_id': 'R_langtag'}
         if method == 'GET' and (
             m := re.fullmatch(rf'{API}/compare/(\w+)\.\.\.(\w+)\?per_page=1', path)
         ):
@@ -616,9 +942,8 @@ class GitGitHub:
         if (method, git) == ('POST', 'commits'):
             parents = [a for p in body['parents'] for a in ('-p', p)]
             return {'sha': self.git('commit-tree', body['tree'], *parents, '-m', body['message'])}
-        if (method, git) == ('POST', 'refs'):
-            self.git('update-ref', body['ref'], body['sha'])
-            return {}
+        if (method, path) == ('POST', 'graphql'):
+            return self.update_refs(body['variables'])
         if method == 'POST' and path == f'{API}/pulls':
             self.pulls.append({**body, 'number': 9, 'html_url': 'https://example.invalid/9'})
             return self.pulls[-1]
@@ -626,7 +951,9 @@ class GitGitHub:
 
     def __call__(self, args, stdin=None, timeout=None):
         method = args[args.index('-X') + 1] if '-X' in args else 'GET'
-        path = args[args.index('--input') - 1] if '--input' in args else args[-1]
+        path = (args[args.index('--input') - 1] if '--input' in args else args[-1]).removeprefix(
+            'https://api.github.com/'
+        )
         body = json.loads(stdin) if stdin else None
         headers = [args[i + 1] for i, a in enumerate(args) if a == '-H']
         if method != 'GET':
@@ -658,6 +985,24 @@ class ProposeOnGit(unittest.TestCase):
         with self.assertRaisesRegex(cdr.RefusedError, want):
             self.propose()
         self.assertEqual(self.gh.writes, [])
+
+    def test_a_branch_pushed_after_its_read_is_not_overwritten(self):
+        """git's own expected-old-value check is what refuses, as updateRefs'
+        beforeOid does, so the push made between the read and the write stays."""
+        self.gh.git('update-ref', f'refs/heads/{cdr.BRANCH}', self.root)
+        answer = self.gh.answer
+
+        def push_after_read(method, path, body, headers):
+            out = answer(method, path, body, headers)
+            if (method, path) == ('GET', f'{API}/git/ref/heads/{cdr.BRANCH}'):
+                self.gh.git('update-ref', f'refs/heads/{cdr.BRANCH}', self.base)
+            return out
+
+        self.gh.answer = push_after_read
+        with self.assertRaisesRegex(cdr.RefusedError, f'was not moved from {self.root}'):
+            self.propose()
+        self.assertEqual(self.gh.git('rev-parse', cdr.BRANCH), self.base)
+        self.assertEqual(self.gh.writes[-1], ('POST', 'graphql'))
 
     def test_dev_moved_on_an_unlisted_path_proceeds_and_merges(self):
         self.gh.commit({'README.md': b'edited\n'})
@@ -701,7 +1046,7 @@ class ProposeOnGit(unittest.TestCase):
 
 RUNS = (
     f'{API}/actions/workflows/{cdr.WORKFLOW}/runs'
-    '?branch=dev&status=completed&exclude_pull_requests=true&per_page=100'
+    '?branch=dev&status=completed&exclude_pull_requests=true&per_page=100&page=1'
 )
 
 
@@ -718,8 +1063,14 @@ def a_run(run_id=41, **kw):
     return {**run, **kw}
 
 
+def runs_page(runs, total=None):
+    """A workflow-run listing page, its total_count the runs it holds unless
+    `total` says otherwise."""
+    return {'total_count': len(runs) if total is None else total, 'workflow_runs': runs}
+
+
 def artifacts_of(run_id, api=API):
-    return f'{api}/actions/runs/{run_id}/artifacts?name=community-data-refresh'
+    return f'{api}/actions/runs/{run_id}/artifacts?name=community-data-refresh&per_page=100&page=1'
 
 
 def an_artifact(**kw):
@@ -727,18 +1078,65 @@ def an_artifact(**kw):
 
 
 class Locate(unittest.TestCase):
-    def locate(self, runs, artifacts=None):
+    def locate(self, runs, artifacts=None, later=None, art_later=None):
         """locate over `runs`, each run holding a live proposal unless
-        `artifacts` maps its id to another artifact list."""
-        routes = {('GET', RUNS): {'workflow_runs': runs}}
-        for r in runs:
+        `artifacts` maps its id to another artifact list. `later` is a second
+        page of runs the first advertises, and `art_later` a second page of a
+        run's artifacts, so a decision made off page one alone shows; a run
+        mapped to None there advertises a second page that answers 404."""
+        routes = {('GET', RUNS): runs_page(runs, len(runs) + len(later or []))}
+        links = {}
+        if later is not None:
+            second = RUNS.replace('&page=1', '&after=t2')
+            routes['GET', second] = runs_page(later, len(runs) + len(later))
+            links[RUNS] = f'https://api.github.com/{second}'
+        for r in runs + (later or []):
             listed = (artifacts or {}).get(r['id'], [an_artifact()])
-            routes['GET', artifacts_of(r['id'])] = {
-                'total_count': len(listed),
-                'artifacts': listed,
-            }
-        fake = FakeGitHub(routes)
+            first = artifacts_of(r['id'])
+            routes['GET', first] = {'total_count': len(listed), 'artifacts': listed}
+            if art_later is not None and r['id'] in art_later:
+                second = first.replace('&page=1', '&after=t2')
+                if art_later[r['id']] is not None:
+                    routes['GET', second] = {'artifacts': art_later[r['id']]}
+                links[first] = f'https://api.github.com/{second}'
+        fake = FakeGitHub(routes, links)
         return cdr.locate(ghrest.Client(run=fake, sleep=lambda _: None), 'langtag'), fake.writes
+
+    def test_a_matching_run_on_a_later_page_is_found(self):
+        """Page one holding only other branches' runs is not "no run": the
+        listing was reported empty of refresh runs off its first page alone."""
+        run, _ = self.locate([a_run(3, head_branch='other')], later=[a_run(8)])
+        self.assertEqual(run, cdr.Run(8, BASE, a_run(8)['html_url']))
+
+    def test_no_run_is_a_fact_about_the_whole_listing(self):
+        with self.assertRaisesRegex(cdr.RefusedError, 'has no completed .* run on dev'):
+            self.locate([a_run(3, head_branch='other')], later=[a_run(4, head_branch='other')])
+
+    def test_a_live_artifact_on_a_later_page_is_not_an_expired_proposal(self):
+        run, _ = self.locate(
+            [a_run(7)],
+            artifacts={7: [an_artifact(expired=True)]},
+            art_later={7: [an_artifact(id=10)]},
+        )
+        self.assertEqual(run.id, 7)
+
+    def test_a_live_artifact_ends_the_artifact_listing(self):
+        """A page past the one holding the live proposal is never asked for, so
+        its failure cannot refuse a run that holds one."""
+        run, _ = self.locate([a_run(7)], art_later={7: None})
+        self.assertEqual(run.id, 7)
+
+    def test_a_failing_artifact_page_before_any_live_one_raises(self):
+        with self.assertRaises(ghrest.NotFoundError):
+            self.locate([a_run(7)], artifacts={7: [an_artifact(expired=True)]}, art_later={7: None})
+
+    def test_an_artifact_page_that_is_no_envelope_raises(self):
+        for body in ([an_artifact()], {'total_count': 1}, None):
+            with self.subTest(body=body):
+                fake = FakeGitHub({('GET', artifacts_of(7)): body})
+                gh = ghrest.Client(run=fake, sleep=lambda _: None)
+                with self.assertRaisesRegex(ghrest.ApiError, 'the page is not'):
+                    cdr.check_proposal_held(gh, 'langtag', cdr.Run(7, BASE, 'u'))
 
     def test_the_newest_run_of_the_base_branch_is_read(self):
         runs = [
@@ -803,6 +1201,163 @@ class Locate(unittest.TestCase):
         ):
             with self.subTest(name), self.assertRaisesRegex(cdr.RefusedError, want):
                 self.locate(runs)
+
+    def test_an_unusable_continuation_is_an_annotated_refusal_not_a_traceback(self):
+        """LinkError and PageCapError are ghrest.ApiError subclasses, so the
+        command boundary translates them or the step ends in a traceback and the
+        log names no cause."""
+        fake = FakeGitHub(
+            {('GET', RUNS): runs_page([a_run(3, head_branch='other')])},
+            {RUNS: 'https://evil.example/steal?t=1'},
+        )
+        err = io.StringIO()
+        with (
+            unittest.mock.patch.object(
+                ghrest, 'DEFAULT', ghrest.Client(run=fake, sleep=lambda _: None)
+            ),
+            redirect_stderr(err),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+        self.assertIn('::error::', err.getvalue())
+        self.assertIn('evil.example', err.getvalue())
+
+    def test_a_page_carrying_no_list_of_runs_is_an_annotated_refusal(self):
+        """Indexing a page body for its key raises past main's handlers, so the
+        step would end in a traceback with no cause in the log. Page one carried
+        the shape before this listing was walked; a later page is new."""
+        second = RUNS.replace('&page=1', '&after=t2')
+        for name, body, want in (
+            (
+                'an object without the key',
+                {'total_count': 1},
+                "not an object with a 'workflow_runs'",
+            ),
+            ('a list', [a_run(8)], "not an object with a 'workflow_runs'"),
+            ('no total count', {'workflow_runs': [a_run(8)]}, 'not a workflow-run listing'),
+            (
+                'a total count that is text',
+                runs_page([a_run(8)], '2'),
+                'not a workflow-run listing',
+            ),
+        ):
+            fake = FakeGitHub(
+                {
+                    ('GET', RUNS): runs_page([a_run(3, head_branch='other')], 2),
+                    ('GET', second): body,
+                },
+                {RUNS: f'https://api.github.com/{second}'},
+            )
+            err = io.StringIO()
+            with (
+                self.subTest(name),
+                unittest.mock.patch.object(
+                    ghrest, 'DEFAULT', ghrest.Client(run=fake, sleep=lambda _: None)
+                ),
+                redirect_stderr(err),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+            self.assertIn('::error::', err.getvalue())
+            self.assertIn(want, err.getvalue())
+
+    def test_a_run_field_of_another_type_is_an_annotated_refusal(self):
+        """Each field locate reads is held to the type it is used as: the event
+        to text before it is looked up among EVENTS, the id to an int that is
+        no bool, and the commit to text before it is matched and passed on."""
+        for name, run, want in (
+            ('an event that is a list', a_run(event=[]), 'answered a workflow run with no event'),
+            ('no event', {k: v for k, v in a_run().items() if k != 'event'}, 'with no event'),
+            ('an id that is a bool', a_run(run_id=True), 'names no run id and commit'),
+            ('a commit that is a number', a_run(head_sha=int('1' * 40)), 'names no run id'),
+            ('a commit that is a list', a_run(head_sha=[BASE]), 'names no run id and commit'),
+        ):
+            fake = FakeGitHub(
+                {
+                    ('GET', RUNS): runs_page([run]),
+                    ('GET', artifacts_of(run.get('id'))): {'artifacts': [an_artifact()]},
+                }
+            )
+            err, out = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(name),
+                unittest.mock.patch.object(
+                    ghrest, 'DEFAULT', ghrest.Client(run=fake, sleep=lambda _: None)
+                ),
+                redirect_stderr(err),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+                self.assertIn('::error::', err.getvalue())
+                self.assertIn(want, err.getvalue())
+                self.assertNotIn('run-id=', out.getvalue())
+
+    def test_a_run_that_is_no_object_is_refused(self):
+        """The filter reads each item's event, which a body of something else
+        answers with an attribute error past main's handlers."""
+        fake = FakeGitHub({('GET', RUNS): runs_page(['x'])})
+        gh = ghrest.Client(run=fake, sleep=lambda _: None)
+        with self.assertRaisesRegex(ghrest.ApiError, 'not a workflow-run listing'):
+            cdr.locate(gh, 'langtag')
+
+    def saturated(self, last):
+        """Ten full pages of runs of other events, totalling 1000, the last
+        run of the last page being `last`."""
+        routes, links, url = {}, {}, RUNS
+        for n in range(10):
+            page = [a_run(n * 100 + i, event='push') for i in range(100)]
+            if n == 9:
+                page[-1] = last
+            routes['GET', url] = runs_page(page, 1000)
+            if n < 9:
+                nxt = RUNS.replace('&page=1', f'&after=c{n + 1}')
+                links[url] = f'https://api.github.com/{nxt}'
+                url = nxt
+        routes['GET', artifacts_of(999)] = {'total_count': 1, 'artifacts': [an_artifact()]}
+        return FakeGitHub(routes, links)
+
+    def test_a_saturated_search_without_a_refresh_run_is_inconclusive(self):
+        """GitHub serves a branch-filtered run search only its first 1000
+        results, so 1000 runs of other events are not "no refresh run": the
+        one sought can sit past what was served. The refusal names the ceiling,
+        and nothing is written."""
+        fake = self.saturated(a_run(999, event='push'))
+        err, out = io.StringIO(), io.StringIO()
+        with (
+            unittest.mock.patch.object(
+                ghrest, 'DEFAULT', ghrest.Client(run=fake, sleep=lambda _: None)
+            ),
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+        self.assertIn('::error::', err.getvalue())
+        self.assertIn('1000-result search ceiling', err.getvalue())
+        self.assertNotIn('has no completed', err.getvalue())
+        self.assertNotIn('run-id=', out.getvalue())
+        self.assertEqual(fake.writes, [])
+
+    def test_a_refresh_run_inside_a_saturated_search_is_read(self):
+        """The ceiling refuses only a search that ended without its answer."""
+        fake = self.saturated(a_run(999))
+        run = cdr.locate(ghrest.Client(run=fake, sleep=lambda _: None), 'langtag')
+        self.assertEqual(run.id, 999)
+
+    def test_a_run_naming_no_url_is_refused(self):
+        """The id and commit check names the url it refuses with, so the url
+        itself was the one field of Run nothing checked."""
+        run = {k: v for k, v in a_run(41).items() if k != 'html_url'}
+        with self.assertRaisesRegex(cdr.RefusedError, 'answered no run url'):
+            self.locate([run])
+
+    def test_a_head_repository_that_is_no_object_is_not_this_repositorys_run(self):
+        with self.assertRaisesRegex(cdr.RefusedError, 'has no completed'):
+            self.locate([a_run(41, head_repository=['x'])])
+
+    def test_an_artifact_that_is_no_object_is_refused(self):
+        """The artifact check reads each item's name and expiry."""
+        with self.assertRaisesRegex(cdr.RefusedError, 'answered no list of artifacts'):
+            self.locate([a_run(41)], artifacts={41: ['x']})
 
     def test_the_command_writes_the_run_id_and_base(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1161,7 +1716,7 @@ class Rendered(unittest.TestCase):
             with self.subTest(title):
                 entries = [a_notice(f'n{i:02}') for i in range(10)]
                 notices = notices_of([*entries, a_notice('n10', title=title)])
-                actions = cdr.issue_plan(notices, [], SUBFLUX['labels'])
+                actions = cdr.issue_plan(notices, [], SUBFLUX['labels']).actions
                 bulk = actions[-1]['body']
                 self.assertIn(f'- `` {title} ``\n' if '`' in title else f'- ` {title} `\n', bulk)
                 fake = RenderingGitHub()
@@ -1180,8 +1735,12 @@ class Rendered(unittest.TestCase):
                 self.check([a_notice()], fail=fail)
 
 
+SUBFLUX_URL = f'https://api.github.com/{SAPI}'
+
+
 def an_issue(number, notice, state='open', **kw):
     issue = {
+        'repository_url': SUBFLUX_URL,
         'number': number,
         'state': state,
         'title': notice.title,
@@ -1203,15 +1762,60 @@ BULK_MARKER = '<!-- community-data bulk -->'
 
 def a_bulk(number, state='open', body=f'Old.\n\n{BULK_MARKER}\n'):
     labels = [{'name': cdr.ISSUE_LABEL}]
-    return {'number': number, 'state': state, 'title': 'x', 'body': body, 'labels': labels}
+    issue = {'number': number, 'state': state, 'title': 'x', 'body': body, 'labels': labels}
+    return {'repository_url': SUBFLUX_URL, **issue}
 
 
 class IssuePlan(unittest.TestCase):
     def setUp(self):
         self.a, self.b = notices_of([a_notice('a'), a_notice('b', labels=['out-of-model'])])
 
-    def plan(self, notices, issues):
-        return cdr.issue_plan(notices, issues, SUBFLUX['labels'])
+    def plan(self, notices, issues, closed_complete=True):
+        return cdr.issue_plan(notices, issues, SUBFLUX['labels'], closed_complete).actions
+
+    def whole(self, notices, issues, closed_complete=True):
+        return cdr.issue_plan(notices, issues, SUBFLUX['labels'], closed_complete)
+
+    def test_a_create_on_an_incomplete_closed_history_is_held(self):
+        """A notice with no issue among the ones read cannot be told from one
+        whose closed issue went unread, so creating it would duplicate that
+        issue; the create is held and named rather than made."""
+        self.assertEqual(self.whole([self.a], [], closed_complete=False), cdr.Plan([], ['a']))
+
+    def test_a_held_create_does_not_cost_the_edits_and_closes_of_its_run(self):
+        """Incompleteness of the closed history bears on creates alone, so a
+        run that refused the whole plan lost the edits and closes with it."""
+        edited = an_issue(3, self.b, title='old')
+        (stale,) = notices_of([a_notice('stale')])
+        gone = an_issue(4, stale)
+        plan = self.whole([self.a, self.b], [edited, gone], closed_complete=False)
+        self.assertEqual(plan.held, ['a'])
+        self.assertEqual(
+            plan.actions,
+            [
+                wants('edit', self.b, 3),
+                {'kind': 'close', 'number': 4},
+            ],
+        )
+
+    def test_an_incomplete_closed_history_still_edits_and_closes(self):
+        issue = an_issue(3, self.a)
+        self.assertEqual(self.plan([self.a], [issue], closed_complete=False), [])
+        self.assertEqual(
+            self.plan([], [issue], closed_complete=False), [{'kind': 'close', 'number': 3}]
+        )
+
+    def test_a_bulk_create_on_an_incomplete_closed_history_is_held(self):
+        """BULK is a marker like any other, so a bulk tracker that may exist
+        closed and unread is not created either."""
+        notices = notices_of([a_notice(f'n{i:02}') for i in range(12)])
+        closed = [an_issue(10 + i, n, state='closed') for i, n in enumerate(notices)]
+        plan = self.whole(notices, closed, closed_complete=False)
+        self.assertEqual(plan.held, [cdr.BULK_TITLE])
+        self.assertEqual([a['kind'] for a in plan.actions], ['reopen'] * cdr.OPENS_MAX)
+        plan = self.whole(notices, [*closed, a_bulk(99)], closed_complete=False)
+        self.assertEqual(plan.held, [])
+        self.assertEqual([a['kind'] for a in plan.actions], ['reopen'] * cdr.OPENS_MAX + ['edit'])
 
     def test_a_new_notice_opens_an_issue(self):
         self.assertEqual(self.plan([self.a], []), [wants('create', self.a)])
@@ -1326,30 +1930,38 @@ ISSUES = f'{SAPI}/issues?labels=community-data&state={{}}&sort=updated&direction
 OPEN, CLOSED = ISSUES.format('open'), ISSUES.format('closed')
 
 
-def issue_page(start, count=100, state='open'):
+def issue_page(start, count=100, state='open', repo_url=SUBFLUX_URL):
     return [
-        {'number': n, 'state': state, 'title': 't', 'body': '', 'labels': []}
+        {
+            'repository_url': repo_url,
+            'number': n,
+            'state': state,
+            'title': 't',
+            'body': '',
+            'labels': [],
+        }
         for n in range(start, start + count)
     ]
 
 
 class ReadIssues(unittest.TestCase):
-    def read(self, routes):
-        fake = FakeGitHub(routes)
+    def read(self, routes, links=None):
+        fake = FakeGitHub(routes, links)
         return cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'subflux')
 
-    def numbers(self, routes):
-        return [i['number'] for i in self.read(routes)]
+    def numbers(self, routes, links=None):
+        return [i['number'] for i in self.read(routes, links)[0]]
 
     def test_every_open_issue_is_read_then_closed_ones_in_the_pages_left(self):
         first = issue_page(1)
         first[0] = {**first[0], 'pull_request': {'url': 'x'}}
         routes = {
             ('GET', f'{OPEN}&page=1'): first,
-            ('GET', f'{OPEN}&page=2'): issue_page(101, 99),
+            ('GET', f'{OPEN}&after=t2'): issue_page(101, 99),
             ('GET', f'{CLOSED}&page=1'): issue_page(300, state='closed'),
         }
-        self.assertEqual(self.numbers(routes), list(range(2, 200)))
+        on = {f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2'}
+        self.assertEqual(self.numbers(routes, on), list(range(2, 200)))
         routes[('GET', f'{OPEN}&page=1')] = issue_page(1, 5)
         self.assertEqual(self.numbers(routes), [1, 2, 3, 4, 5, *range(300, 400)])
 
@@ -1362,10 +1974,38 @@ class ReadIssues(unittest.TestCase):
         routes[('GET', f'{OPEN}&page=1')] = []
         self.assertEqual(self.numbers(routes), [9, 10])
 
+    def test_a_continuation_filtering_by_since_is_not_the_end_of_the_open_set(self):
+        """`since` drops every issue not updated after it, so an empty page
+        behind it says nothing about the open issues left unread."""
+        later = f'{OPEN}&after=t2&since=2999-01-01T00:00:00Z'
+        fake = FakeGitHub(
+            {('GET', f'{OPEN}&page=1'): issue_page(1, 5), ('GET', later): []},
+            {f'{OPEN}&page=1': f'https://api.github.com/{later}'},
+        )
+        gh = ghrest.Client(run=fake, sleep=lambda _: None)
+        with self.assertRaisesRegex(ghrest.LinkError, 'changes the listing filters'):
+            cdr.issue_pages(gh, OPEN.removesuffix('&per_page=100'), 'subflux', 2)
+        with self.assertRaisesRegex(ghrest.LinkError, 'changes the listing filters'):
+            cdr.read_issues(gh, 'subflux')
+        self.assertNotIn(later, fake.asked)
+        self.assertFalse([p for p in fake.asked if 'state=closed' in p])
+
+    def test_a_short_page_advertising_a_next_page_is_followed(self):
+        # GitHub may answer five issues for a page of 100; issue 6 is on the
+        # page its Link header advertises, and a plan missing it reopens or
+        # duplicates that issue.
+        routes = {
+            ('GET', f'{OPEN}&page=1'): issue_page(1, 5),
+            ('GET', f'{OPEN}&after=t2'): issue_page(6, 2),
+            ('GET', f'{CLOSED}&page=1'): [],
+        }
+        links = {f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2'}
+        self.assertEqual(self.numbers(routes, links), [1, 2, 3, 4, 5, 6, 7])
+
     def test_an_empty_last_open_page_leaves_its_page_to_the_closed_read(self):
         routes = {
             ('GET', f'{OPEN}&page=1'): issue_page(1),
-            ('GET', f'{OPEN}&page=2'): [],
+            ('GET', f'{OPEN}&after=t2'): [],
             ('GET', f'{CLOSED}&page=1'): issue_page(300, 3, state='closed'),
         }
         self.assertEqual(self.numbers(routes), [*range(1, 101), 300, 301, 302])
@@ -1373,14 +2013,107 @@ class ReadIssues(unittest.TestCase):
     def test_open_issues_filling_the_read_are_refused(self):
         routes = {
             ('GET', f'{OPEN}&page=1'): issue_page(1),
-            ('GET', f'{OPEN}&page=2'): issue_page(101),
+            ('GET', f'{OPEN}&after=t2'): issue_page(101),
+        }
+        links = {
+            f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2',
+            f'{OPEN}&after=t2': f'https://api.github.com/{OPEN}&after=t3',
         }
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            'cplieger/subflux lists 200 or more open community-data issues and pull requests,'
-            ' the most this job reads',
+            'the open community-data listing of cplieger/subflux did not end within the 2'
+            ' requests this job makes: 2 requests listed 200 issues and pull requests',
         ):
-            self.read(routes)
+            self.read(routes, links)
+
+    def test_short_pages_report_requests_and_rows_apart(self):
+        routes = {
+            ('GET', f'{OPEN}&page=1'): issue_page(1, 5),
+            ('GET', f'{OPEN}&after=t2'): issue_page(6, 5),
+        }
+        links = {
+            f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2',
+            f'{OPEN}&after=t2': f'https://api.github.com/{OPEN}&after=t3',
+        }
+        with self.assertRaises(cdr.RefusedError) as caught:
+            self.read(routes, links)
+        self.assertEqual(
+            str(caught.exception),
+            'the open community-data listing of cplieger/subflux did not end within the 2'
+            ' requests this job makes: 2 requests listed 10 issues and pull requests',
+        )
+
+    def test_a_closed_listing_left_no_request_says_so(self):
+        routes = {
+            ('GET', f'{OPEN}&page=1'): issue_page(1, 5),
+            ('GET', f'{OPEN}&after=t2'): issue_page(6, 5),
+        }
+        links = {f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2'}
+        fake = FakeGitHub(routes, links)
+        issues, gap = cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'subflux')
+        self.assertEqual([i['number'] for i in issues], list(range(1, 11)))
+        self.assertEqual(
+            gap,
+            'no request was left for the closed community-data listing of cplieger/subflux:'
+            ' the open listing spent all 2 this job makes',
+        )
+        self.assertNotIn(f'{CLOSED}&page=1', fake.asked)
+
+    def test_a_closed_listing_cut_short_names_its_requests_and_rows(self):
+        routes = {
+            ('GET', f'{OPEN}&page=1'): issue_page(1, 5),
+            ('GET', f'{CLOSED}&page=1'): issue_page(300, 3, state='closed'),
+        }
+        links = {f'{CLOSED}&page=1': f'https://api.github.com/{CLOSED}&after=t2'}
+        issues, gap = self.read(routes, links)
+        self.assertEqual(len(issues), 8)
+        self.assertEqual(
+            gap,
+            'the closed community-data listing of cplieger/subflux did not end within the 1 of'
+            ' 2 requests left to it, which listed 3 issues and pull requests',
+        )
+
+    def test_a_complete_read_has_no_gap(self):
+        routes = {('GET', f'{OPEN}&page=1'): [], ('GET', f'{CLOSED}&page=1'): []}
+        self.assertEqual(self.read(routes), ([], None))
+
+    def test_an_issue_of_another_repository_is_refused(self):
+        # A continuation the walk accepted, or a page answered for the wrong
+        # repository, still cannot put another repository's issue 17 in the
+        # plan, whose writes go to this repository's issue 17.
+        access = 'https://api.github.com/repos/cplieger/access'
+        for name, row in (
+            ('another repository', {'repository_url': access}),
+            ('another forge', {'repository_url': f'https://ghe.example/api/v3/{SAPI}'}),
+            ('no repository', {'repository_url': None}),
+            ('missing', None),
+        ):
+            (issue,) = issue_page(17, 1)
+            issue = (
+                {**issue, **row}
+                if row
+                else {k: v for k, v in issue.items() if k != 'repository_url'}
+            )
+            routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
+            with (
+                self.subTest(name),
+                self.assertRaisesRegex(cdr.RefusedError, 'answered issue 17 of'),
+            ):
+                self.read(routes)
+
+    def test_a_repository_url_in_another_case_is_this_repository(self):
+        (issue,) = issue_page(17, 1, repo_url='https://API.github.com/repos/CPlieger/SubFlux')
+        routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
+        self.assertEqual([i['number'] for i in self.read(routes)[0]], [17])
+
+    def test_the_repository_is_read_against_the_configured_api_root(self):
+        ghes = 'https://ghe.example/api/v3/'
+        (issue,) = issue_page(17, 1, repo_url=f'{ghes}{SAPI}')
+        routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
+        fake = FakeGitHub(routes, prefix=ghes)
+        with unittest.mock.patch.dict(os.environ, {'GITHUB_API_URL': ghes.rstrip('/')}):
+            issues, _ = cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'subflux')
+        self.assertEqual([i['number'] for i in issues], [17])
 
     def test_pull_requests_count_toward_the_read_and_are_dropped(self):
         first = [
@@ -1388,10 +2121,11 @@ class ReadIssues(unittest.TestCase):
         ]
         routes = {
             ('GET', f'{OPEN}&page=1'): first,
-            ('GET', f'{OPEN}&page=2'): issue_page(101, 99),
+            ('GET', f'{OPEN}&after=t2'): issue_page(101, 99),
             ('GET', f'{CLOSED}&page=1'): issue_page(300, state='closed'),
         }
-        self.assertEqual(self.numbers(routes), [*range(2, 101, 2), *range(101, 200)])
+        links = {f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2'}
+        self.assertEqual(self.numbers(routes, links), [*range(2, 101, 2), *range(101, 200)])
 
     def test_a_page_that_is_no_issue_list_is_refused(self):
         for answer in ({'message': 'x'}, [{'number': '3'}], ['x']):
@@ -1400,6 +2134,28 @@ class ReadIssues(unittest.TestCase):
                 self.assertRaisesRegex(cdr.RefusedError, 'answered no list of issues'),
             ):
                 self.read({('GET', f'{OPEN}&page=1'): answer})
+
+    def test_a_label_the_plan_cannot_read_is_refused_at_the_read(self):
+        """written indexes a label's name, and iterates whatever labels holds,
+        with no check of either: a label object without a name and labels that
+        are no list reach a traceback once the plan is built, and the two
+        shapes below it reach a wrong write. The plan runs here for that
+        reason, on an issue this job wrote so the planner reads its labels."""
+        (notice,) = notices_of([a_notice('a')])
+        for name, labels in (
+            ('a label without a name', [{}]),
+            ('labels that are no list', 5),
+            ('a name that is not text', [{'name': 5}]),
+            ('a label that is no object', ['community-data']),
+        ):
+            issue = {**an_issue(3, notice), 'labels': labels}
+            routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
+            with (
+                self.subTest(name),
+                self.assertRaisesRegex(cdr.RefusedError, 'answered no list of issues'),
+            ):
+                issues, complete = self.read(routes)
+                cdr.issue_plan([notice], issues, SUBFLUX['labels'], complete)
 
 
 def issue_url(n):
@@ -1418,6 +2174,24 @@ class ApplyIssues(unittest.TestCase):
             }
         )
         self.gh = ghrest.Client(run=self.fake, sleep=lambda _: None)
+
+    def test_a_label_answer_naming_no_label_is_refused_before_any_write(self):
+        """Only a 404 says the label is missing, and only a body naming it says
+        it is there."""
+        route = ('GET', f'{SAPI}/labels/{cdr.ISSUE_LABEL}')
+        for name, body in (
+            ('an empty body', None),
+            ('a null body', JSON_NULL),
+            ('an object without a name', {}),
+            ('a name that is no text', {'name': 3}),
+            ('a list', [{'name': cdr.ISSUE_LABEL}]),
+        ):
+            with self.subTest(name):
+                self.fake.routes[route] = body
+                self.fake.writes.clear()
+                with self.assertRaisesRegex(cdr.RefusedError, 'answered no label name'):
+                    cdr.apply_issues(self.gh, 'subflux', [wants('create', self.a)])
+                self.assertEqual(self.fake.writes, [])
 
     def test_each_kind_is_written_and_missing_labels_are_created_first(self):
         actions = [
@@ -1453,23 +2227,56 @@ class ApplyIssues(unittest.TestCase):
             ],
         )
 
+    def test_a_write_answer_naming_no_issue_url_is_refused(self):
+        """The line this reports indexes the write's answer, so a body carrying
+        no url ends the step in a traceback after the issue was written."""
+        for name, body in (('an object without it', {}), ('an empty body', None)):
+            self.fake.routes['POST', f'{SAPI}/issues'] = body
+            with (
+                self.subTest(name),
+                self.assertRaisesRegex(
+                    cdr.RefusedError, f'POST {SAPI}/issues answered no issue url'
+                ),
+            ):
+                cdr.apply_issues(self.gh, 'subflux', [wants('create', self.a)])
+
 
 class CheckNotices(unittest.TestCase):
-    def check(self, root: Path, issues=(), fail=None):
+    def check(self, root: Path, issues=(), fail=None, gap=None):
         out, plan = root / 'out', root / 'plan.json'
         gh = ghrest.Client(run=RenderingGitHub(fail=fail), sleep=lambda _: None)
-        self.err = io.StringIO()
+        self.err, self.out = io.StringIO(), io.StringIO()
         with (
             unittest.mock.patch.dict(os.environ, {'GITHUB_OUTPUT': str(out)}),
             unittest.mock.patch.object(ghrest, 'DEFAULT', gh),
-            unittest.mock.patch.object(cdr, 'read_issues', return_value=list(issues)) as read,
-            redirect_stdout(io.StringIO()),
+            unittest.mock.patch.object(
+                cdr, 'read_issues', return_value=(list(issues), gap)
+            ) as read,
+            redirect_stdout(self.out),
             redirect_stderr(self.err),
         ):
             argv = ['check', '--repo', 'subflux', '--proposal', str(root / 'p')]
             rc = cdr.main([*argv, '--plan', str(plan)])
         written = json.loads(plan.read_text()) if plan.exists() else None
         return rc, out.read_text() if out.exists() else '', written, read
+
+    def test_a_held_create_is_warned_about_and_the_rest_of_the_plan_written(self):
+        """The run reports the create it did not make and applies the edits and
+        closes the incompleteness does not bear on, which refusing the whole
+        plan lost."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_proposal(root / 'p', [], notices=[a_notice('a')])
+            stale = an_issue(4, *notices_of([a_notice('stale')]))
+            rc, outputs, written, _ = self.check(root, [stale], gap='the gap')
+        self.assertEqual(rc, 0)
+        self.assertEqual(written, [{'kind': 'close', 'number': 4}])
+        self.assertEqual(outputs, 'changed=false\nnotices_changed=true\n')
+        self.assertEqual(
+            self.out.getvalue().splitlines()[0],
+            '::warning::the gap, so a may already have a closed issue and none is created for'
+            ' them in this run',
+        )
 
     def test_the_command_writes_the_plan_and_whether_it_moves_an_issue(self):
         (a,) = notices_of([a_notice('a')])
@@ -1502,6 +2309,42 @@ class CheckNotices(unittest.TestCase):
             self.err.getvalue(),
             '::error::notice 0 holds unknown keys: x%0A::warning::injected\n',
         )
+
+    def test_an_issue_the_plan_cannot_read_is_refused_before_a_plan_is_written(self):
+        """An edit replaces the issue's labels with the ones read, so an issue
+        whose labels went unread would have a person's labels erased; an open
+        issue whose state went unread would be planned as a closed one, and a
+        duplicate or a stale issue left open."""
+        (notice,) = notices_of([a_notice('a')])
+        for name, drop, extra in (
+            ('no labels', 'labels', {}),
+            ('no state', 'state', {}),
+            ('a state of another type', None, {'state': ['open']}),
+        ):
+            issue = {
+                k: v for k, v in an_issue(3, notice, title='old', **extra).items() if k != drop
+            }
+            with self.subTest(name):
+                self.refused_by_check(issue)
+
+    def refused_by_check(self, issue):
+        routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_proposal(root / 'p', [], notices=[a_notice('a')])
+            gh = ghrest.Client(run=RenderingGitHub(routes), sleep=lambda _: None)
+            err, plan = io.StringIO(), root / 'plan.json'
+            with (
+                unittest.mock.patch.dict(os.environ, {'GITHUB_OUTPUT': str(root / 'out')}),
+                unittest.mock.patch.object(ghrest, 'DEFAULT', gh),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(err),
+            ):
+                argv = ['check', '--repo', 'subflux', '--proposal', str(root / 'p')]
+                self.assertEqual(cdr.main([*argv, '--plan', str(plan)]), 1)
+            self.assertFalse(plan.exists())
+        self.assertIn('::error::', err.getvalue())
+        self.assertIn('answered no list of issues', err.getvalue())
 
     def test_a_refused_proposal_reads_and_plans_no_issue(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1545,7 +2388,9 @@ FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 method = args[args.index('-X') + 1] if '-X' in args else 'GET'
-path = args[args.index('--input') - 1] if '--input' in args else args[-1]
+path = (args[args.index('--input') - 1] if '--input' in args else args[-1]).removeprefix(
+            'https://api.github.com/'
+        )
 body = json.loads(sys.stdin.read()) if '--input' in args else None
 with open(os.environ['FAKE_GH_LOG'], 'a') as fh:
     fh.write(json.dumps([method, path, body]) + '\n')
@@ -1673,7 +2518,7 @@ class WorkflowRun(unittest.TestCase):
         runs_path = RUNS.replace(API, SAPI)
         run = a_run(41, head_repository={'full_name': 'cplieger/subflux'})
         routes = {
-            f'GET {runs_path}': {'workflow_runs': runs or [run]},
+            f'GET {runs_path}': runs_page(runs or [run]),
             f'GET {artifacts_of(41, SAPI)}': {'total_count': 1, 'artifacts': [an_artifact()]},
             f'GET {OPEN}&page=1': [i for i in issues if i['state'] == 'open'],
             f'GET {CLOSED}&page=1': [i for i in issues if i['state'] != 'open'],
@@ -1829,7 +2674,7 @@ class WorkflowRun(unittest.TestCase):
 
     def test_files_only_opens_the_pull_request_and_writes_no_issue(self):
         routes = {f'{m} {p}': v for (m, p), v in base_routes().items()}
-        routes[f'GET {RUNS}'] = {'workflow_runs': [a_run(41)]}
+        routes[f'GET {RUNS}'] = runs_page([a_run(41)])
         routes[f'GET {artifacts_of(41)}'] = {'total_count': 1, 'artifacts': [an_artifact()]}
 
         def proposal(root):

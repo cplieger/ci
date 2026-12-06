@@ -10,6 +10,7 @@ import sys
 import unittest
 from typing import ClassVar
 
+import ghrest
 import release_channels as rc
 
 # A branch-model variable assigned from a raw default-branch comparison.
@@ -106,15 +107,28 @@ class DevOrdering(unittest.TestCase):
             rc.dev_key('v1.3.0')
 
 
-def paged(names):
-    """A fetch_page over `names` in GitHub's newest-first, 100-per-page shape."""
-    pages = [names[i : i + rc.TAG_PAGE_SIZE] for i in range(0, len(names), rc.TAG_PAGE_SIZE)]
+def pages_of(batches, cap=rc.TAG_PAGE_CAP, seen=None):
+    """`batches` as the page iterable collect_tags reads, ending where the last
+    one does and raising TagListingTruncatedError when a page past `cap` is
+    needed, as the adapters over ghrest.walk_pages do for their transport's own
+    cap (audit.tag_pages, classify-repos.tag_pages)."""
+    batches = list(batches) or [[]]
 
-    def fetch(page):
-        return pages[page - 1] if page <= len(pages) else []
+    def pages():
+        for n, batch in enumerate(batches, 1):
+            if seen is not None:
+                seen.append(n)
+            yield list(batch)
+            if n == cap and n < len(batches):
+                raise rc.TagListingTruncatedError(f'{cap} pages did not reach the end')
 
-    fetch.pages = pages
-    return fetch
+    return pages()
+
+
+def paged(names, cap=rc.TAG_PAGE_CAP, seen=None):
+    """`names` in GitHub's newest-first, TAG_PAGE_SIZE-per-page shape."""
+    size = rc.TAG_PAGE_SIZE
+    return pages_of([names[i : i + size] for i in range(0, len(names), size)], cap, seen)
 
 
 class CollectTags(unittest.TestCase):
@@ -128,15 +142,9 @@ class CollectTags(unittest.TestCase):
         names = ['v1.3.0-dev.3', 'v1.3.0-dev.2', 'v1.3.0-dev.1', 'v1.2.0'] + [
             f'v1.1.0-dev.{n}' for n in range(200)
         ]
-        calls = []
-        fetch = paged(names)
-
-        def counting(page):
-            calls.append(page)
-            return fetch(page)
-
-        got = rc.collect_tags(counting, want_stable=1, want_dev=3)
-        self.assertEqual(calls, [1])
+        seen = []
+        got = rc.collect_tags(paged(names, seen=seen), want_stable=1, want_dev=3)
+        self.assertEqual(seen, [1])
         self.assertEqual(len(got), 100)
 
     def test_keeps_paging_until_both_shapes_are_satisfied(self):
@@ -157,51 +165,75 @@ class CollectTags(unittest.TestCase):
     def test_reaching_the_page_cap_unsatisfied_is_a_visible_failure(self):
         names = [f'v1.4.0-dev.{n}' for n in range(5000, 0, -1)] + ['v1.3.0']
         with self.assertRaises(rc.TagListingTruncatedError):
-            rc.collect_tags(paged(names), want_stable=1, page_cap=3)
+            rc.collect_tags(paged(names, cap=3), want_stable=1)
 
     def test_a_request_satisfied_on_the_last_allowed_page_is_not_truncated(self):
         names = [f'v1.4.0-dev.{n}' for n in range(250, 0, -1)] + ['v1.3.0']
-        got = rc.collect_tags(paged(names), want_stable=1, page_cap=3)
+        got = rc.collect_tags(paged(names, cap=3), want_stable=1)
         self.assertEqual(rc.newest_stable_tag(got), 'v1.3.0')
 
-    def test_a_failed_page_read_is_none_not_a_short_list(self):
-        self.assertIsNone(rc.collect_tags(lambda page: None, want_stable=1))
+    def test_a_failed_page_read_reaches_the_caller(self):
+        """The page source owns the read, so its failure is not a short list."""
+
+        def failing():
+            yield ['v1.4.0-dev.1']
+            raise ghrest.ApiError(502, 'GET tags: HTTP 502')
+
+        with self.assertRaises(ghrest.ApiError) as caught:
+            rc.collect_tags(failing(), want_stable=1)
+        self.assertEqual(caught.exception.status, 502)
+
+    def test_a_short_page_advertising_a_next_page_is_followed(self):
+        got = rc.collect_tags(
+            pages_of([['v1.4.0-dev.2', 'v1.4.0-dev.1'], ['v1.3.0']]), want_stable=1
+        )
+        self.assertEqual(rc.newest_stable_tag(got), 'v1.3.0')
+
+    def test_the_tag_model_carries_no_http_client(self):
+        """The adapters between the walker and this model translate the
+        transport's page cap into TagListingTruncatedError, so the model that
+        decides what a lane's tags mean imports no HTTP client."""
+        self.assertFalse(hasattr(rc, 'ghrest'))
 
 
 class CollectAllTags(unittest.TestCase):
     def test_reads_past_a_page_that_satisfies_every_root_count(self):
         names = [f'v1.{n}.0' for n in range(5)] + [f'v1.5.0-dev.{n}' for n in range(1, 6)]
         names += [f'other-{n}' for n in range(90)] + ['yamlenv/v9.0.0']
-        calls = []
-        fetch = paged(names)
-
-        def counting(page):
-            calls.append(page)
-            return fetch(page)
-
-        got = rc.collect_all_tags(counting)
-        self.assertEqual(calls, [1, 2])
+        seen = []
+        got = rc.collect_all_tags(paged(names, seen=seen))
+        self.assertEqual(seen, [1, 2])
         self.assertIn('yamlenv/v9.0.0', got)
 
-    def test_stops_at_the_first_short_page(self):
+    def test_stops_where_the_listing_ends(self):
         names = [f'v1.4.0-dev.{n}' for n in range(150, 0, -1)]
-        calls = []
-        fetch = paged(names)
-
-        def counting(page):
-            calls.append(page)
-            return fetch(page)
-
-        self.assertEqual(len(rc.collect_all_tags(counting)), 150)
-        self.assertEqual(calls, [1, 2])
+        seen = []
+        self.assertEqual(len(rc.collect_all_tags(paged(names, seen=seen))), 150)
+        self.assertEqual(seen, [1, 2])
 
     def test_a_listing_longer_than_the_cap_is_a_visible_failure(self):
         names = [f'v1.4.0-dev.{n}' for n in range(400, 0, -1)]
         with self.assertRaises(rc.TagListingTruncatedError):
-            rc.collect_all_tags(paged(names), page_cap=3)
+            rc.collect_all_tags(paged(names, cap=3))
 
-    def test_a_failed_page_read_is_none(self):
-        self.assertIsNone(rc.collect_all_tags(lambda page: None))
+    def test_the_cap_worth_of_full_pages_ending_the_listing_is_not_truncated(self):
+        """A full last page is an end, because the end is the one the listing
+        advertises; reading it as a truncation lost every lane's grade."""
+        names = [f'v1.4.0-dev.{n}' for n in range(300, 0, -1)]
+        got = rc.collect_all_tags(paged(names, cap=3))
+        self.assertEqual(len(got), 300)
+
+    def test_a_failed_page_read_reaches_the_caller(self):
+        def failing():
+            yield []
+            raise ghrest.NotFoundError(404, 'GET tags: HTTP 404')
+
+        with self.assertRaises(ghrest.NotFoundError):
+            rc.collect_all_tags(failing())
+
+    def test_a_short_page_advertising_a_next_page_is_followed(self):
+        got = rc.collect_all_tags(pages_of([['other-1'], ['yamlenv/v9.0.0']]))
+        self.assertEqual(got, ['other-1', 'yamlenv/v9.0.0'])
 
 
 class TagReceipts(unittest.TestCase):

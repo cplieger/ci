@@ -102,8 +102,10 @@ TAG_PAGE_CAP = 20
 
 
 class TagListingTruncatedError(Exception):
-    """The page cap was reached before the requested tags were found; the
-    listing read so far is not the repo's tag set and must not be graded."""
+    """A page source ran out of pages before the requested tags were found;
+    the listing read so far is not the repo's tag set and must not be graded.
+    The adapter feeding collect_tags raises it for its transport's own cap, so
+    this model carries no HTTP client."""
 
 
 def tag_receipt_context(tag: str) -> str:
@@ -248,55 +250,47 @@ def tags_by_lane(names: Iterable[str]) -> dict[str, tuple[list[str], list[str]]]
 
 
 def _collect_pages(
-    fetch_page: Callable[[int], list[str] | None],
+    pages: Iterable[list[str]],
     satisfied: Callable[[list[str]], bool],
-    page_cap: int,
     request: str,
-) -> list[str] | None:
+) -> list[str]:
     names: list[str] = []
-    for page in range(1, page_cap + 1):
-        batch = fetch_page(page)
-        if batch is None:
-            return None
-        names.extend(batch)
-        if satisfied(names) or len(batch) < TAG_PAGE_SIZE:
-            return names
-    raise TagListingTruncatedError(
-        f'{page_cap} pages of {TAG_PAGE_SIZE} tags did not reach {request}'
-    )
+    try:
+        for batch in pages:
+            names.extend(batch)
+            if satisfied(names):
+                return names
+    except TagListingTruncatedError as err:
+        raise TagListingTruncatedError(f'{err}, so it did not reach {request}') from None
+    return names
 
 
 def collect_tags(
-    fetch_page: Callable[[int], list[str] | None],
+    pages: Iterable[list[str]],
     want_stable: int,
     want_dev: int = 0,
-    page_cap: int = TAG_PAGE_CAP,
-) -> list[str] | None:
-    """Tag names from successive pages of `fetch_page(page)` (1-based, at most
-    TAG_PAGE_SIZE names each) until at least `want_stable` root stable and
-    `want_dev` root dev tags are present or the pages run out. None when a page
-    read fails; TagListingTruncatedError when `page_cap` full pages did not
-    satisfy the request."""
+) -> list[str]:
+    """Tag names from `pages`, the repository's tag listing page by page, read
+    until at least `want_stable` root stable and `want_dev` root dev tags are
+    present or the listing ends. A satisfied request leaves the pages after it
+    unread, so it costs no further request. TagListingTruncatedError when the
+    listing neither ended nor satisfied the request within `pages`' own bound;
+    every other read failure is `pages`' own."""
 
     def satisfied(names: list[str]) -> bool:
         stable = sum(1 for n in names if is_stable_tag(n))
         dev = sum(1 for n in names if is_dev_tag(n))
         return stable >= want_stable and dev >= want_dev
 
-    return _collect_pages(
-        fetch_page, satisfied, page_cap, f'{want_stable} stable and {want_dev} dev tags'
-    )
+    return _collect_pages(pages, satisfied, f'{want_stable} stable and {want_dev} dev tags')
 
 
-def collect_all_tags(
-    fetch_page: Callable[[int], list[str] | None],
-    page_cap: int = TAG_PAGE_CAP,
-) -> list[str] | None:
-    """Every tag name in the listing, read to its first short page: a lane
+def collect_all_tags(pages: Iterable[list[str]]) -> list[str]:
+    """Every tag name in the listing, read to the end it advertises: a lane
     cannot be counted before its first tag is seen, so a reader grading every
-    lane has no earlier stop. None when a page read fails;
-    TagListingTruncatedError when `page_cap` full pages did not end the listing."""
-    return _collect_pages(fetch_page, lambda _names: False, page_cap, 'the end of the listing')
+    lane has no earlier stop. TagListingTruncatedError when the listing did not
+    end within `pages`' own bound."""
+    return _collect_pages(pages, lambda _names: False, 'the end of the listing')
 
 
 if __name__ == '__main__':

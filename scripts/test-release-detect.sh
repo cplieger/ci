@@ -491,42 +491,123 @@ cat >"$BIN/gh" <<'SH'
 printf '%s\n' "$*" >>"$GH_LOG"
 [ "${1:-}" = api ] || { echo "stub: unexpected gh $*" >&2; exit 22; }
 shift
-jqf="" ep="" method=GET fields=0 paginate=0 hdr="" fl=""
+jqf="" ep="" method=GET fields=0 paginate=0 hdr="" fl="" inc=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --jq) jqf=$2; shift 2 ;;
     -X) method=$2; shift 2 ;;
     -H) hdr=$2; shift 2 ;;
+    -i) inc=1; shift ;;
     -f | -F) fields=1 fl="$fl $2"; shift 2 ;;
     --paginate) paginate=1; shift ;;
-    *) ep=$1; shift ;;
+    *) ep=${1#https://api.github.com/}; shift ;;
   esac
 done
 if [ "$method" = GET ] && [ "$fields" = 1 ]; then method=POST; fi
-# A FILE.p2 beside a page is its second page, served only to --paginate; the
-# filter applies per page, as gh applies it.
-serve() {
-  local f pages=("$1")
-  if [ "$paginate" = 1 ] && [ -f "$1.p2" ]; then pages+=("$1.p2"); fi
-  for f in "${pages[@]}"; do
-    if [ -n "$jqf" ]; then jq -r "$jqf" "$f"; else cat "$f"; fi
+serve() { if [ -n "$jqf" ]; then jq -r "$jqf" "$1"; else cat "$1"; fi; }
+nf() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+# A listing GitHub pages as FILE, FILE.p2, FILE.p3 ..., keyed by its path with
+# per_page and page removed, so both readers reach the same fixture. `-i` on an
+# absolute URL answers page `pg` with a status line, headers and a Link to the
+# next page; --paginate follows that Link only where gh's linkRE
+# (`<([^>]+)>;\s*rel="([^"]+)"`, cli/cli pkg/cmd/api/pagination.go) matches,
+# so $GH_DIR/link-unquoted, which drops the quotes RFC 8288 makes optional,
+# hides every later page from gh's pager. `shape <file>` is each page's body.
+pg=1
+case "$ep" in *"&page="*) pg=${ep##*&page=} pg=${pg%%&*} ;; esac
+key=${ep/&page=$pg/}
+key=${key//&per_page=100/}
+key=${key//per_page=100&/}
+key=${key//per_page=100/}
+key=${key%\?}
+sep='?'
+case "$key" in *'?'*) sep='&' ;; esac
+paged() { # <page-1 file> <shape command...>
+  local first=$1 f n q=""
+  shift
+  [ -f "$GH_DIR/link-unquoted" ] || q='"'
+  if [ "$inc" = 1 ]; then
+    f=$first
+    [ "$pg" = 1 ] || f="$first.p$pg"
+    [ -f "$f" ] || { echo "stub: no page $pg of $key" >&2; exit 22; }
+    printf 'HTTP/2.0 200 OK\n'
+    n=$((pg + 1))
+    [ ! -f "$first.p$n" ] || printf 'Link: <https://api.github.com/%s%sper_page=100&page=%s>; rel=%snext%s\r\n' "$key" "$sep" "$n" "$q" "$q"
+    printf '\r\n'
+    "$@" "$f"
+    return
+  fi
+  f=$first n=1
+  while :; do
+    if [ -n "$jqf" ]; then "$@" "$f" | jq -r "$jqf"; else "$@" "$f"; fi
+    n=$((n + 1))
+    [ "$paginate" = 1 ] && [ -n "$q" ] && [ -f "$first.p$n" ] || break
+    f="$first.p$n"
   done
 }
-nf() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+# A run page carries the total_count GitHub's envelope documents: the file's
+# own, else the runs of every page of the listing that pass `filter`.
+runs_shape() { # <filter> <file>
+  local first=${2%.p[0-9]*} all
+  all=$(cat "$first" "$first".p[0-9]* 2>/dev/null | jq -s "[.[].workflow_runs[] | $1] | length")
+  jq -c --argjson all "$all" ".workflow_runs |= map($1) | .total_count //= \$all" "$2"
+}
+# `gh api -i` prints the status line, the headers and a blank line first. A
+# continuation page is reachable ONLY through the opaque token the Link header
+# advertises, so a reader that builds &page=N instead reaches no second page.
+answer_paged() { # <next token or ''> <body file>
+  if [ "$inc" = 1 ]; then
+    printf 'HTTP/2.0 200 OK\n'
+    if [ -n "${LINK_OVERRIDE:-}" ]; then
+      printf 'Link: <%s>; rel="next"\r\n' "$LINK_OVERRIDE"
+    elif [ -n "$1" ]; then
+      lnk=${ep%%&after=*}
+      printf 'Link: <https://api.github.com/%s&after=%s>; rel="next"\r\n' "${lnk%&page=1}" "$1"
+    fi
+    printf '\r\n'
+  fi
+  cat "$2"
+}
 R=repos/o/app
 case "$method $ep" in
-  "GET $R/commits/"*"/statuses?per_page=100")
+  "GET $R/commits/"*"/statuses?per_page=100"*)
     [ ! -f "$GH_DIR/fail-statuses" ] || { echo "gh: HTTP 502" >&2; exit 1; }
     sha=${ep#"$R"/commits/}
     f="$GH_DIR/statuses-${sha%%/*}.json"
     [ -f "$f" ] || { echo '[]' >"$GH_DIR/empty.json"; f="$GH_DIR/empty.json"; }
-    serve "$f" ;;
-  "GET $R/pulls?state=closed&base="*"&sort=updated&direction=desc&per_page=100&page="*)
-    p=${ep##*&page=} b=${ep#*&base=}
+    paged "$f" cat ;;
+  # The first page spelled with its parameters reordered, served as the server
+  # would serve it, so only the walker's own cycle check can end that walk.
+  "GET $R/pulls?base=main&direction=desc&per_page=100&sort=updated&state=closed")
+    answer_paged "" "$GH_DIR/pulls.json" ;;
+  "GET $R/pulls?state=closed&base="*"&sort=updated&direction=desc&per_page=100"*)
+    case "$ep" in
+      *"&per_page=100&page=1") ;;
+      *"&page="*) echo "stub: closed pulls asked for a constructed page: $ep" >&2; exit 22 ;;
+    esac
+    b=${ep#*&base=}
     b=${b%%&*}
-    case "$b" in main) f="$GH_DIR/pulls.json" ;; dev) f="$GH_DIR/pulls-dev.json" ;; *) echo "stub: base $b" >&2; exit 22 ;; esac
-    [ "$p" = 1 ] || f="$f.p$p"
-    if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi ;;
+    case "$b" in main) bf="$GH_DIR/pulls.json" ;; dev) bf="$GH_DIR/pulls-dev.json" ;; *) echo "stub: base $b" >&2; exit 22 ;; esac
+    # A listing slow enough to matter, for the scan deadline's own cases.
+    [ ! -f "$GH_DIR/slow-main" ] || [ "$b" != main ] || sleep 2
+    [ ! -f "$GH_DIR/slow-dev" ] || [ "$b" != dev ] || sleep 4
+    tok=""
+    case "$ep" in *"&after="*) tok=${ep##*&after=} ;; esac
+    f=$bf
+    [ -z "$tok" ] || f="$bf.$tok"
+    if [ ! -f "$f" ]; then
+      # No fixture is an empty listing, but a token the Link header handed out
+      # must resolve: an unserved continuation would hide a reader's mistake.
+      [ -z "$tok" ] || { echo "stub: no closed-pulls page '$tok' of $b" >&2; exit 22; }
+      echo '[]' >"$GH_DIR/empty-pulls.json"
+      f="$GH_DIR/empty-pulls.json"
+      answer_paged "" "$f"
+      exit 0
+    fi
+    nxt=p2
+    [ -z "$tok" ] || nxt="p$((${tok#p} + 1))"
+    [ -f "$bf.$nxt" ] || nxt=""
+    answer_paged "$nxt" "$f" ;;
   "GET $R/releases/tags/"*)
     [ ! -f "$GH_DIR/fail-release" ] || { echo "gh: HTTP 502" >&2; exit 1; }
     tag=${ep#"$R"/releases/tags/}
@@ -553,10 +634,13 @@ case "$method $ep" in
   # Without $GH_DIR/head-runs.json, dev's head has its own finished push run.
   # $GH_DIR/head-runs-later.json replaces it after HEAD_BUSY_CALLS reads (1),
   # running $GH_DIR/on-head-later once when first served.
-  "GET $R/actions/workflows/release.yaml/runs?branch=dev&per_page=100&head_sha="*)
+  "GET $R/actions/workflows/release.yaml/runs?branch=dev&"*"head_sha="*)
     [ ! -f "$GH_DIR/fail-head-runs" ] || { echo "gh: HTTP 502" >&2; exit 1; }
-    n=$(($(cat "$GH_DIR/head-calls" 2>/dev/null || echo 0) + 1))
-    echo "$n" >"$GH_DIR/head-calls"
+    if [ "$pg" = 1 ]; then
+      n=$(($(cat "$GH_DIR/head-calls" 2>/dev/null || echo 0) + 1))
+      echo "$n" >"$GH_DIR/head-calls"
+    fi
+    n=$(cat "$GH_DIR/head-calls")
     f="$GH_DIR/head-runs.json"
     if [ -f "$GH_DIR/head-runs-later.json" ] && [ "$n" -gt "${HEAD_BUSY_CALLS:-1}" ]; then
       f="$GH_DIR/head-runs-later.json"
@@ -566,15 +650,16 @@ case "$method $ep" in
       fi
     fi
     [ -f "$f" ] || { echo '{"workflow_runs":[{"id":60,"status":"completed","conclusion":"success","event":"push"}]}' >"$GH_DIR/head-default.json"; f="$GH_DIR/head-default.json"; }
-    serve "$f" ;;
+    paged "$f" runs_shape . ;;
   # One poll queries requested first, so that query counts the polls; each
   # status query sees only the runs in that status, as GitHub's filter serves
   # them. With $GH_DIR/runs-seq ("<from query> <file>" lines) the served file
-  # changes between single queries instead, counted in runs-queries.
-  "GET $R/actions/workflows/release.yaml/runs?branch=dev&per_page=100&status="*)
+  # changes between single queries instead, counted in runs-queries. A later
+  # page of one query counts nothing and reads the file its first page read.
+  "GET $R/actions/workflows/release.yaml/runs?branch=dev&"*"status="*)
     [ ! -f "$GH_DIR/hang-runs" ] || exec sleep 600
-    st=${ep##*&status=}
-    if [ "$st" = requested ]; then
+    st=${key##*&status=}
+    if [ "$st" = requested ] && [ "$pg" = 1 ]; then
       echo "$(($(cat "$GH_DIR/runs-calls" 2>/dev/null || echo 0) + 1))" >"$GH_DIR/runs-calls"
     fi
     n=$(cat "$GH_DIR/runs-calls" 2>/dev/null || echo 0)
@@ -585,15 +670,14 @@ case "$method $ep" in
       rm "$GH_DIR/on-idle"
     fi
     if [ -f "$GH_DIR/runs-seq" ]; then
-      q=$(($(cat "$GH_DIR/runs-queries" 2>/dev/null || echo 0) + 1))
-      echo "$q" >"$GH_DIR/runs-queries"
+      q=$(cat "$GH_DIR/runs-queries" 2>/dev/null || echo 0)
+      if [ "$pg" = 1 ]; then
+        q=$((q + 1))
+        echo "$q" >"$GH_DIR/runs-queries"
+      fi
       f=$(awk -v q="$q" '$1 <= q { f = $2 } END { print f }' "$GH_DIR/runs-seq")
     fi
-    pages=("$f")
-    if [ "$paginate" = 1 ] && [ -f "$f.p2" ]; then pages+=("$f.p2"); fi
-    for f in "${pages[@]}"; do
-      jq --arg s "$st" '.workflow_runs |= map(select(.status == $s))' "$f" | jq -r "$jqf"
-    done ;;
+    paged "$f" runs_shape "select(.status == \"$st\")" ;;
   "GET $R/actions/runs/"*) serve "$GH_DIR/run-${ep##*/}.json" ;;
   "GET $R/git/ref/tags/"*)
     tag=${ep#"$R"/git/ref/tags/}
@@ -922,6 +1006,12 @@ printf '[{"context":"release/tag/v1.1.0-dev.1","state":"success"}]\n' >"$GH_DIR/
 chk "P20 and names the highest proven one, not a higher unproven claim at the same commit" \
   "$(kind_at "$O" "$S4_STATE" docker)|$(kind_at "$O" "$S4_STATE" ts)" \
   'Built from `main`, including the promotion of `v1.1.0-dev.1`|Built from `main`, including the promotion of `v1.1.0-dev.1`'
+printf '[{"context":"ci/build","state":"success"}]\n' >"$GH_DIR/statuses-$D1.json"
+printf '[{"context":"release/tag/v1.1.0-dev.1","state":"success"}]\n' >"$GH_DIR/statuses-$D1.json.p2"
+touch "$GH_DIR/link-unquoted"
+chk "P20 a proof behind an unquoted next link of the statuses, which gh's pager stops at, is read" \
+  "$(kind_at "$O" "$S4_STATE" docker)" 'Built from `main`, including the promotion of `v1.1.0-dev.1`'
+rm "$GH_DIR/statuses-$D1.json.p2" "$GH_DIR/link-unquoted"
 printf '[{"context":"release/handoff/v1.1.0-dev.1","state":"success"}]\n' >"$GH_DIR/statuses-$D1.json"
 chk "P20 a handed-off claim is not a proof" "$(kind_at "$O" "$S4_STATE" docker)" \
   'Built from `main`, including the promotion of `dev` at `'"${D1:0:12}"'`'
@@ -1222,10 +1312,10 @@ printf '[{"context":"release/complete/v1.1.0","state":"success"}]\n' >"$GH_DIR/s
 printf '[{"context":"release/complete/yamlenv/v1.1.0","state":"pending"},{"context":"release/tag/yamlenv/v1.1.0","state":"success"}]\n' >"$GH_DIR/statuses-$R2.json"
 cat >"$GH_DIR/pulls.json" <<JSON
 [
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/main-golang-x-net"}, "labels": [{"name": "security"}], "merge_commit_sha": "aaa1"},
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "fix/tls"}, "labels": [{"name": "security"}], "merge_commit_sha": "bbb2"},
-  {"merged_at": null, "head": {"ref": "renovate/main-golang-x-crypto"}, "labels": [{"name": "security"}], "merge_commit_sha": "ccc3"},
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/main-weekly"}, "labels": [{"name": "dependencies"}], "merge_commit_sha": "ddd4"}
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/main-golang-x-net"}, "labels": [{"name": "security"}], "merge_commit_sha": "aaa1000000000000000000000000000000000000"},
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "fix/tls"}, "labels": [{"name": "security"}], "merge_commit_sha": "bbb2000000000000000000000000000000000000"},
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": null, "head": {"ref": "renovate/main-golang-x-crypto"}, "labels": [{"name": "security"}], "merge_commit_sha": "ccc3000000000000000000000000000000000000"},
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/main-weekly"}, "labels": [{"name": "dependencies"}], "merge_commit_sha": "ddd4000000000000000000000000000000000000"}
 ]
 JSON
 receipts() { # -> the repairs JSON; outputs in $WORK/out
@@ -1240,6 +1330,14 @@ r=$(receipts)
 chk "R1 only the tag without its receipt is repaired" "$(jq -r '[.[].tag] | join(" ")' <<<"$r")" "yamlenv/v1.1.0"
 chk "R1 at its own commit, on the lane site" "$(jq -r '.[0] | "\(.commit) \(.site) \(.lane) \(.key)"' <<<"$r")" "$R2 lane yamlenv yamlenv"
 chk "R1 with its kind line" "$(jq -r '.[0].kind_note' <<<"$r")" 'Promoted from `yamlenv/v1.0.1-dev.1`'
+mv "$GH_DIR/statuses-$S1.json" "$GH_DIR/statuses-$S1.json.p2"
+printf '[{"context":"ci/build","state":"success"}]\n' >"$GH_DIR/statuses-$S1.json"
+touch "$GH_DIR/link-unquoted"
+r=$(receipts)
+mv "$GH_DIR/statuses-$S1.json.p2" "$GH_DIR/statuses-$S1.json"
+rm "$GH_DIR/link-unquoted"
+chk "R1 a receipt behind an unquoted next link of the statuses, which gh's pager stops at, is read" \
+  "$(jq -r '[.[].tag] | join(" ")' <<<"$r")" "yamlenv/v1.1.0"
 chk "R24 a lane's repair owes no image assets" "$(outkey repair_images)" "[]"
 chk "R26 a state that is not JSON repairs nothing" "$(STATE_R2='{"."' receipts)" "EXIT"
 chk_has "R26 and says so" "$(cat "$WORK/receipts.log")" "STATE is not the pending step's state"
@@ -1261,32 +1359,138 @@ chk "R24 and names the proven one" "$(jq -r '.[] | select(.key == ".") | .kind_n
   'Built from `main`, including the promotion of `v1.1.0-dev.1`'
 rm "$GH_DIR/statuses-$D1.json"
 mv "$WORK/statuses-s1.saved" "$GH_DIR/statuses-$S1.json"
-chk "R2 only merged Renovate security PRs are marked" "$(outkey security_shas)" "aaa1"
+chk "R2 only merged Renovate security PRs are marked" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000"
 cat >"$GH_DIR/pulls-dev.json" <<JSON
 [
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-golang-x-net"}, "labels": [{"name": "security"}], "merge_commit_sha": "eee5"},
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-weekly"}, "labels": [{"name": "dependencies"}], "merge_commit_sha": "fff6"},
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-golang-x-net"}, "labels": [{"name": "security"}], "merge_commit_sha": "aaa1"}
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-golang-x-net"}, "labels": [{"name": "security"}], "merge_commit_sha": "eee5000000000000000000000000000000000000"},
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-weekly"}, "labels": [{"name": "dependencies"}], "merge_commit_sha": "fff6000000000000000000000000000000000000"},
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-golang-x-net"}, "labels": [{"name": "security"}], "merge_commit_sha": "aaa1000000000000000000000000000000000000"}
 ]
 JSON
 r=$(receipts)
-chk "R2 a security PR merged into dev is marked too, each SHA once" "$(outkey security_shas)" "aaa1 eee5"
+chk "R2 a security PR merged into dev is marked too, each SHA once" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000 eee5000000000000000000000000000000000000"
 mv "$GH_DIR/pulls-dev.json" "$GH_DIR/pulls-dev.json.p2"
-jq -n '[range(100) | {merged_at: "2099-01-02T10:00:00Z", updated_at: "2099-01-02T10:00:00Z", head: {ref: "fix/d\(.)"}, labels: [], merge_commit_sha: "d\(.)"}]' >"$GH_DIR/pulls-dev.json"
+jq -n '[range(100) | {merged_at: "2099-01-02T10:00:00Z", updated_at: "2099-01-02T10:00:00Z", head: {ref: "fix/d\(.)"}, labels: [], merge_commit_sha: ("d" + (. + 1000 | tostring) + "00000000000000000000000000000000000")}]' >"$GH_DIR/pulls-dev.json"
 r=$(receipts)
-chk "R2 a dev security PR behind 100 newer closures is still marked" "$(outkey security_shas)" "aaa1 eee5"
+chk "R2 a dev security PR behind 100 newer closures is still marked" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000 eee5000000000000000000000000000000000000"
 rm "$GH_DIR/pulls-dev.json" "$GH_DIR/pulls-dev.json.p2"
 cp "$GH_DIR/pulls.json" "$GH_DIR/pulls.saved"
-jq -n '[range(100) | {merged_at: "2099-01-02T10:00:00Z", updated_at: "2099-01-02T10:00:00Z", head: {ref: "fix/n\(.)"}, labels: [], merge_commit_sha: "f\(.)"}]' >"$GH_DIR/pulls.json"
+jq -n '[range(100) | {merged_at: "2099-01-02T10:00:00Z", updated_at: "2099-01-02T10:00:00Z", head: {ref: "fix/n\(.)"}, labels: [], merge_commit_sha: ("f" + (. + 1000 | tostring) + "00000000000000000000000000000000000")}]' >"$GH_DIR/pulls.json"
 cp "$GH_DIR/pulls.saved" "$GH_DIR/pulls.json.p2"
 r=$(receipts)
-chk "R2 a security PR behind 100 newer closures is still marked" "$(outkey security_shas)" "aaa1"
+chk "R2 a security PR behind 100 newer closures is still marked" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000"
+cp "$GH_DIR/pulls.json" "$GH_DIR/pulls.filler"
+jq -n '[range(3) | {merged_at: "2099-01-02T10:00:00Z", updated_at: "2099-01-02T10:00:00Z", head: {ref: "fix/s\(.)"}, labels: [], merge_commit_sha: ("c" + (. + 1000 | tostring) + "00000000000000000000000000000000000")}]' >"$GH_DIR/pulls.json"
+r=$(receipts)
+chk "R2 a security PR behind a page shorter than 100 is still marked" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000"
+# R2b: the Link header is the only end, and the only route to a later page, so
+# an empty page advertising one is followed to the merges behind it.
+: >"$GH_LOG"
+echo '[]' >"$GH_DIR/pulls.json"
+r=$(receipts)
+chk "R2b an empty page advertising a next page is followed" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000"
+chk "R2b and the advertised token is what it asks for" "$(grep -c '&after=p2$' "$GH_LOG" || true)" "1"
+# R2c: a next target off the API base would send this run's token elsewhere, and
+# reading it as the end would publish a prefix of the listing as the whole of it.
+for target in "https://evil.example/repos/o/app/pulls?state=closed" \
+  "http://api.github.com/repos/o/app/pulls?state=closed" \
+  "https://user:pw@api.github.com/repos/o/app/pulls?state=closed" \
+  "https://api.github.com/https://evil.example/steal?t=1" \
+  "/https://evil.example/steal?t=1" \
+  "https://api.github.com/-X?page=2" \
+  "https://api.github.com/" \
+  "/"; do
+  chk "R2c a next page off the API base fails the read ($target)" \
+    "$(LINK_OVERRIDE=$target receipts)" "EXIT"
+done
+chk "R2d a next page the read already took fails it" \
+  "$(LINK_OVERRIDE="https://api.github.com/repos/o/app/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1" receipts)" "EXIT"
+chk_has "R2d and the operator sees the repeated target as the cause" "$(cat "$WORK/receipts.log")" \
+  "was already read in this listing"
+# R2d: the first page is a page this walk has read, so a target cycling back to
+# it is refused before it is requested rather than on the lap after.
+: >"$GH_LOG"
+chk "R2d the first page is refused as a repeat without a second request for it" \
+  "$(LINK_OVERRIDE="https://api.github.com/repos/o/app/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1" receipts)|$(grep -c 'pulls?state=closed&base=main' "$GH_LOG" || true)" \
+  "EXIT|1"
+# R2d: a target is compared as spelled, since a cursor's parameter order can
+# be the server's to read: the same parameters in another order are requested,
+# and the cycle they start is refused on the next lap.
+: >"$GH_LOG"
+chk "R2d a target spelled with its query parameters in another order is another page" \
+  "$(LINK_OVERRIDE="https://api.github.com/repos/o/app/pulls?base=main&direction=desc&per_page=100&sort=updated&state=closed" receipts)|$(grep -c 'pulls?base=main' "$GH_LOG" || true)" \
+  "EXIT|1"
+chk_has "R2d and its repeat names the target as the cause" "$(cat "$WORK/receipts.log")" \
+  "pulls?base=main&direction=desc&per_page=100&sort=updated&state=closed was already read"
+chk "R2e a listing longer than the page cap fails the read" \
+  "$(SECURITY_PAGE_CAP=1 receipts)" "EXIT"
+chk_has "R2e and the operator sees the cap as the cause" "$(cat "$WORK/receipts.log")" \
+  "::error::the closed pull requests of main were not read whole: ghrest.py: repos/o/app/pulls?state=closed&base=main&sort=updated&direction=desc: 1 pages did not reach the end"
+chk "R2f a listing that outlasts the deadline fails the read" \
+  "$(SECURITY_SCAN_SECONDS=0 receipts)" "EXIT"
+chk_has "R2f and the operator sees the budget as the cause" "$(cat "$WORK/receipts.log")" \
+  "::error::the closed pull requests of main did not end within 0s"
+mv "$GH_DIR/pulls.filler" "$GH_DIR/pulls.json"
 jq '.[-1].updated_at = "2000-01-01T00:00:00Z"' "$GH_DIR/pulls.json" >"$GH_DIR/pulls.old" && mv "$GH_DIR/pulls.old" "$GH_DIR/pulls.json"
 : >"$GH_LOG"
 r=$(receipts)
-chk "R2 a page ending before every notes range stops the read" "$(outkey security_shas)|$(grep -c '&page=2$' "$GH_LOG" || true)" "|0"
+chk "R2 a page ending before every notes range stops the read" "$(outkey security_shas)|$(grep -c '&after=p2$' "$GH_LOG" || true)" "|0"
+# R2h: a next target the walker refuses is never handed to gh. `gh api` takes
+# any argument holding '://' as the whole request URL, expands {owner} and
+# {repo}, and picks its own host, so such a target must not reach it at all.
+for target in "https://api.github.com/https://evil.example/steal?t=1" \
+  "/https://evil.example/steal?t=1" \
+  "https://api.github.com/repos/{owner}/app/pulls?state=closed&base=main&sort=updated&direction=desc&after=p2" \
+  "https://api.github.com///evil.example/steal?t=1"; do
+  : >"$GH_LOG"
+  chk "R2h a refused next target is not requested ($target)" \
+    "$(LINK_OVERRIDE=$target receipts)|$(grep -c 'evil\|{owner}' "$GH_LOG" || true)" "EXIT|0"
+  chk_has "R2h and the walker names it as the cause ($target)" "$(cat "$WORK/receipts.log")" "were not read whole: ghrest.py:"
+done
+# R2g: one scan budget covers both bases, so a slow main leaves dev the rest of
+# it and the control, not the job timeout, stops the read.
+: >"$GH_DIR/slow-main"
+chk "R2g one scan budget covers main and dev together" "$(SECURITY_SCAN_SECONDS=1 receipts)" "EXIT"
+rm -f "$GH_DIR/slow-main"
+# R2g: the deadline bounds the request in flight, not only the next one's
+# start: a terminal dev page that answers after the budget publishes nothing.
+: >"$GH_DIR/slow-dev"
+started=$SECONDS
+chk "R2g a dev page answering past the budget fails the read" "$(SECURITY_SCAN_SECONDS=2 receipts)" "EXIT"
+chk "R2g and its request is cut at the budget, not waited out" "$((SECONDS - started < 4))" "1"
+chk_has "R2g and the operator sees the budget as the cause" "$(cat "$WORK/receipts.log")" \
+  "the closed pull requests of dev were not read whole"
+rm -f "$GH_DIR/slow-dev"
+# R2i: a page that is not an array of pull requests fails the read rather than
+# ending it: `{}` and an empty body would otherwise select nothing and stop.
+cp "$GH_DIR/pulls.json" "$GH_DIR/pulls.kept"
+cp "$GH_DIR/pulls.json.p2" "$GH_DIR/pulls.p2.kept"
+jq '.[-1].updated_at = "2099-01-02T10:00:00Z"' "$GH_DIR/pulls.kept" >"$GH_DIR/pulls.json"
+for page2 in '{}' '' '[{"merged_at": null}]' '[1]'; do
+  printf '%s' "$page2" >"$GH_DIR/pulls.json.p2"
+  chk "R2i a page two of '$page2' fails the read" "$(receipts)" "EXIT"
+done
+cp "$GH_DIR/pulls.p2.kept" "$GH_DIR/pulls.json.p2"
+for row in 'del(.updated_at)' '.labels = {}' '.labels = [{"name": 1}]' '.head = "x"' '.merge_commit_sha = "aaa1"' '.merged_at = 5'; do
+  jq ".[0] |= ($row)" "$GH_DIR/pulls.p2.kept" >"$GH_DIR/pulls.json.p2"
+  chk "R2i a page-two row with $row fails the read" "$(receipts)" "EXIT"
+done
+chk_has "R2i and the operator sees the malformed row as the cause" "$(cat "$WORK/receipts.log")" \
+  "is not the pull request object GitHub documents"
+# R2j: GitHub leaves merge_commit_sha null until the merge commit exists, so a
+# merged security row without one fails the read rather than publishing `null`;
+# an unmerged row's null is the documented shape and is not marked.
+jq '.[0].merge_commit_sha = null' "$GH_DIR/pulls.p2.kept" >"$GH_DIR/pulls.json.p2"
+chk "R2j a merged security PR with no merge commit SHA fails the read" "$(receipts)|$(outkey security_shas)" "EXIT|"
+chk_has "R2j and the operator sees the missing SHA as the cause" "$(cat "$WORK/receipts.log")" \
+  "a merged Renovate security pull request into main has no merge commit SHA"
+jq '.[2].merge_commit_sha = null' "$GH_DIR/pulls.p2.kept" >"$GH_DIR/pulls.json.p2"
+r=$(receipts)
+chk "R2j an unmerged security PR with no merge commit SHA is not marked" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000"
+mv "$GH_DIR/pulls.p2.kept" "$GH_DIR/pulls.json.p2"
+mv "$GH_DIR/pulls.kept" "$GH_DIR/pulls.json"
 r=$(STATE_R2=$(jq -c '.yamlenv.h_tag = "" | .yamlenv.h_commit = ""' <<<"$STATE_R2") receipts)
-chk "R2 a lane with no stable tag reads every page" "$(outkey security_shas)" "aaa1"
+chk "R2 a lane with no stable tag reads every page" "$(outkey security_shas)" "aaa1000000000000000000000000000000000000"
 # Dated history: a repaired lane's notes start at the tag below it.
 F="$WORK/dated"
 git init -q -b main "$F"
@@ -1302,7 +1506,7 @@ dated_receipts() { # -> security_shas of a receipts run over the dated fixture
     || echo EXIT
   outkey security_shas
 }
-chk "R14 a repaired version's notes reach back to the tag below it" "$(dated_receipts)" "aaa1"
+chk "R14 a repaired version's notes reach back to the tag below it" "$(dated_receipts)" "aaa1000000000000000000000000000000000000"
 printf '[{"context":"release/complete/v1.1.0","state":"success"}]\n' >"$GH_DIR/statuses-$FB.json"
 chk "R14 a receipted version's notes start at the version itself" "$(dated_receipts)" ""
 mv "$GH_DIR/pulls.saved" "$GH_DIR/pulls.json"
@@ -1327,8 +1531,8 @@ commit_in "$SS" "feat: add export (#7)" main.go=v2 >/dev/null
 SSR=$(git -C "$SS" commit-tree "dev^{tree}" -p main -p dev -m "release: promote dev into main")
 cat >"$GH_DIR/pulls-dev.json" <<JSON
 [
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-example-a"}, "labels": [{"name": "security"}], "merge_commit_sha": "$SSEC"},
-  {"merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-example-b"}, "labels": [{"name": "dependencies"}], "merge_commit_sha": "$SDEP"}
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-example-a"}, "labels": [{"name": "security"}], "merge_commit_sha": "$SSEC"},
+  {"updated_at": "2026-10-01T10:00:00Z", "merged_at": "2026-10-01T10:00:00Z", "head": {"ref": "renovate/dev-example-b"}, "labels": [{"name": "dependencies"}], "merge_commit_sha": "$SDEP"}
 ]
 JSON
 printf '[{"context":"release/complete/v1.0.0","state":"success"}]\n' >"$GH_DIR/statuses-$SSB.json"
@@ -2161,16 +2365,26 @@ printf '{"workflow_runs":[{"id":5,"status":"in_progress","created_at":"2026-10-0
 out_b=$(barrier)
 chk "B10 an unfinished dev run on the second page is waited for" "$out_b|$(grep -c '^- waiting for dev release runs' "$WORK/barrier.log")" "|1"
 rm "$GH_DIR/runs-busy.json.p2"
+printf '{"workflow_runs":[{"id":5,"status":"in_progress","created_at":"2026-10-01T11:30:00Z"}]}\n' >"$GH_DIR/runs-busy.json.p2"
+touch "$GH_DIR/link-unquoted"
+out_b=$(barrier)
+rm "$GH_DIR/runs-busy.json.p2" "$GH_DIR/link-unquoted"
+chk "B10 an unfinished dev run behind an unquoted next link, which gh's pager stops at, is waited for" \
+  "$out_b|$(grep -c '^- waiting for dev release runs' "$WORK/barrier.log")" "|1"
+printf '{"total_count":1000,"workflow_runs":[]}\n' >"$GH_DIR/runs-busy.json"
+out_b=$(barrier)
+chk "B10 a status search at GitHub's 1,000-result ceiling holds the publish" "$out_b|$(dispatched)" "EXIT=1|0"
+chk_has "B10 naming the ceiling" "$(cat "$WORK/barrier.log")" "runs reach the 1000-result search ceiling without an answer"
 printf '{"workflow_runs":[{"id":6,"status":"waiting","created_at":"2026-10-01T11:00:00Z"},{"id":7,"status":"requested","created_at":"2026-10-01T11:00:00Z"},{"id":8,"status":"pending","created_at":"2026-10-01T11:00:00Z"}]}\n' >"$GH_DIR/runs-busy.json"
 out_b=$(barrier)
 chk_has "B12 waiting, requested and pending dev runs are waited for" "$out_b|$(cat "$WORK/barrier.log")" \
   "waiting for dev release runs created before 2026-10-01T12:00:05Z (3)"
 chk "B12 each poll asks for the five unfinished statuses only" \
-  "$(sed -n 's/.*runs?branch=dev&per_page=100&status=\([a-z_]*\) .*/\1/p' "$GH_LOG" | sort -u | tr '\n' ' ')" \
+  "$(sed -n 's/.*runs?branch=dev&status=\([a-z_]*\)&per_page=100&page=1$/\1/p' "$GH_LOG" | sort -u | tr '\n' ' ')" \
   "in_progress pending queued requested waiting "
-chk "B12 and never lists every dev run" "$(grep -c 'runs?branch=dev&per_page=100 ' "$GH_LOG" || true)" "0"
+chk "B12 and never lists every dev run" "$(grep -c 'runs?branch=dev&per_page=100&page=' "$GH_LOG" || true)" "0"
 chk "B12 in lifecycle order" \
-  "$(sed -n 's/.*runs?branch=dev&per_page=100&status=\([a-z_]*\) .*/\1/p' "$GH_LOG" | head -5 | tr '\n' ' ')" \
+  "$(sed -n 's/.*runs?branch=dev&status=\([a-z_]*\)&per_page=100&page=1$/\1/p' "$GH_LOG" | head -5 | tr '\n' ' ')" \
   "requested pending waiting queued in_progress "
 # Each status is its own read, so a live run can change status between two
 # reads of one poll: forward from pending to queued, or back into waiting.
@@ -2298,7 +2512,7 @@ GH_BUSY_CALLS=0
 DEVH=$(git -C "$O" commit-tree "$D3^{tree}" -p "$D3" -m "docs: dev's newest change")
 git -C "$O" update-ref refs/heads/dev "$DEVH"
 rebuilt() { grep -cF 'actions/workflows/release.yaml/dispatches -f ref=dev --jq' "$GH_LOG" || true; }
-head_asked() { grep -c "runs?branch=dev&per_page=100&head_sha=$DEVH " "$GH_LOG" || true; }
+head_asked() { grep -c "runs?branch=dev&head_sha=$DEVH&per_page=100&page=1$" "$GH_LOG" || true; }
 head_runs() { # <"id status conclusion event created_at" ...>; conclusion "null" while unfinished
   printf '%s\n' "$@" | jq -Rn '{workflow_runs: [inputs | split(" ") | {id: (.[0] | tonumber), status: .[1],
     conclusion: (if .[2] == "null" then null else .[2] end), event: .[3], created_at: .[4]}]}' >"$GH_DIR/head-runs.json"
@@ -2372,6 +2586,21 @@ head_runs "$CANCELLED" "64 completed success push 2026-10-01T12:02:00Z" "$RENUMB
 out_b=$(barrier)
 untag v1.1.0-dev.7
 chk "B23 a head whose push run succeeded needs no dispatch, tagged or not" "$out_b|$(dispatched)|$(rebuilt)|$(head_asked)" "|1|0|1"
+untag v1.2.0-dev.1
+make_hook success v1.2.0-dev.1
+head_runs "$CANCELLED" "$RENUMBER"
+printf '{"workflow_runs":[{"id":65,"status":"completed","conclusion":"success","event":"push","created_at":"2026-10-01T12:02:00Z"}]}\n' >"$GH_DIR/head-runs.json.p2"
+touch "$GH_DIR/link-unquoted"
+out_b=$(barrier)
+rm "$GH_DIR/head-runs.json.p2" "$GH_DIR/link-unquoted"
+chk "B23 a head whose successful push run is behind an unquoted next link needs no dispatch" \
+  "$out_b|$(dispatched)|$(rebuilt)|$(head_asked)" "|1|0|1"
+untag v1.2.0-dev.1
+make_hook success v1.2.0-dev.1
+printf '{"total_count":1000,"workflow_runs":[]}\n' >"$GH_DIR/head-runs.json"
+out_b=$(barrier)
+chk "B23 a head's run search at GitHub's 1,000-result ceiling holds the publish" "$out_b|$(rebuilt)" "EXIT=1|0"
+chk_has "B23 naming the ceiling" "$(cat "$WORK/barrier.log")" "runs reach the 1000-result search ceiling without an answer"
 head_runs "$CANCELLED" "$RENUMBER"
 untag v1.2.0-dev.1
 make_hook success v1.2.0-dev.1
@@ -2462,7 +2691,7 @@ untag v1.2.0-dev.1
 git -C "$O" update-ref refs/heads/dev "$DEVH"
 head_runs "$CANCELLED" "$RENUMBER"
 chk "B27 a dev release cancelled by a newer dev push settles on that push's run" "$out_b|$(dispatched)|$(rebuilt)" "|0|1"
-chk "B27 asking about the new head" "$(grep -c "runs?branch=dev&per_page=100&head_sha=$NEWH " "$GH_LOG" || true)" "2"
+chk "B27 asking about the new head" "$(grep -c "runs?branch=dev&head_sha=$NEWH&per_page=100&page=1$" "$GH_LOG" || true)" "2"
 {
   echo '#!/usr/bin/env bash'
   echo "git -C \"$O\" update-ref refs/heads/dev $NEWH"

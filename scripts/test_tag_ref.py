@@ -35,16 +35,23 @@ if args[:1] == ['api'] and args[1] == 'repos/o/app/git/ref/heads/dev':
     if state.get('head'):
         done(0, state['head'] + '\n')
     done(1, err='gh: Bad credentials (HTTP 401)\n')
-if args[:4] == ['api', '-X', 'POST', f'repos/o/app/statuses/{args[3].rsplit("/", 1)[-1]}']:
+if args[:3] == ['api', '-X', 'POST'] and args[3].startswith('repos/o/app/statuses/'):
     if state.get('status_fail'):
         done(1, err='gh: Server Error (HTTP 502)\n')
     fields = dict(a.split('=', 1) for a in args[4:] if '=' in a)
     state.setdefault('statuses', []).append(fields['context'])
     done(0, '{}\n')
-if args[:3] == ['api', '--paginate', f'repos/o/app/commits/{COMMIT}/statuses?per_page=100']:
+STATUSES = f'https://api.github.com/repos/o/app/commits/{COMMIT}/statuses?per_page=100'
+if args[:2] == ['api', '-i'] and args[2].startswith(STATUSES):
     if state.get('status_read_fail'):
         done(1, err='gh: Server Error (HTTP 502)\n')
-    done(0, ''.join(f'{c}\n' for c in state.get('statuses', [])))
+    # One status a page, each page linking the next unquoted (rel=next), which
+    # RFC 8288 allows and gh's own pager does not follow.
+    page = int(args[2].rsplit('&page=', 1)[1])
+    rows = state.get('statuses', [])
+    link = f'Link: <{STATUSES}&page={page + 1}>; rel=next\r\n' if page < len(rows) else ''
+    body = [{'context': c, 'state': 'success'} for c in rows[page - 1 : page]]
+    done(0, f'HTTP/2.0 200 OK\n{link}\r\n' + json.dumps(body))
 if args[:3] == ['api', '-X', 'DELETE'] and args[3].startswith('repos/o/app/git/refs/tags/'):
     if state.get('delete_fail'):
         done(1, err='gh: Resource not accessible by integration (HTTP 403)\n')
@@ -453,7 +460,7 @@ class ClaimCheck(unittest.TestCase):
         script = (
             'set -euo pipefail\n'
             f'. "{SCRIPTS}/retry.sh"\n'
-            f'. "{SCRIPTS}/tag-ref.sh"\n'
+            f'. "{SCRIPTS}/tag-unclaim.sh"\n'
             'rc=0\n'
             f'{call} {args} || rc=$?\n'
             'echo "rc=${rc}"\n'
@@ -518,6 +525,15 @@ class ClaimCheck(unittest.TestCase):
     def test_a_marked_claim_stays(self):
         stdout, _, tags, writes, _ = self.run_claim(
             'claim_unused', tags={'v1.2.0': COMMIT}, statuses=['release/claim/v1.2.0']
+        )
+        self.assertIn('a release run wrote under tag v1.2.0', stdout)
+        self.assertEqual((stdout[-5:], tags, writes), ('rc=0\n', {'v1.2.0': COMMIT}, []))
+
+    def test_a_mark_on_a_later_page_of_the_statuses_keeps_the_claim(self):
+        stdout, _, tags, writes, _ = self.run_claim(
+            'claim_unused',
+            tags={'v1.2.0': COMMIT},
+            statuses=['ci/build', 'release/handoff/v1.2.0', 'release/claim/v1.2.0'],
         )
         self.assertIn('a release run wrote under tag v1.2.0', stdout)
         self.assertEqual((stdout[-5:], tags, writes), ('rc=0\n', {'v1.2.0': COMMIT}, []))

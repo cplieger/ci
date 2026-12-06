@@ -74,26 +74,31 @@ cat >"$BIN/gh" <<'SH'
 printf '%s\n' "$*" >>"$GH_DIR/log"
 [ "${1:-}" = api ] || { echo "stub: unexpected gh $*" >&2; exit 22; }
 shift
-jqf="" ep="" method=GET ctx="" paginate=0
+jqf="" ep="" method=GET ctx="" paginate=0 inc=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --jq) jqf=$2; shift 2 ;;
     -X) method=$2; shift 2 ;;
     -f) case "$2" in context=*) ctx=${2#context=} ;; esac; shift 2 ;;
     --paginate) paginate=1; shift ;;
+    -i) inc=1; shift ;;
     -*) echo "stub: unexpected gh flag $1" >&2; exit 22 ;;
-    *) ep=$1; shift ;;
+    *) ep=${1#https://api.github.com/}; shift ;;
   esac
 done
 R=repos/o/app
 case "$method $ep" in
-  "GET $R/commits/"*"/statuses?per_page=100")
-    [ "$paginate" = 1 ] || { echo "stub: statuses read without --paginate" >&2; exit 22; }
+  # One page, read only through the walker: `-i` on page one of the absolute URL.
+  "GET $R/commits/"*"/statuses?per_page=100&page=1")
+    [ "$inc" = 1 ] && [ "$paginate" = 0 ] || { echo "stub: statuses read outside ghrest.py walk" >&2; exit 22; }
     sha=${ep#"$R"/commits/}
     f="$GH_DIR/statuses-${sha%%/*}.json"
     [ -f "$f" ] || echo '[]' >"$f"
-    if [ -n "$jqf" ]; then jq -r "$jqf" "$f"; else cat "$f"; fi ;;
-  "GET $R/pulls?state=closed&base="*"&sort=updated&direction=desc&per_page=100&page="*) echo '[]' ;;
+    printf 'HTTP/2.0 200 OK\n\r\n'
+    cat "$f" ;;
+  "GET $R/pulls?state=closed&base="*"&sort=updated&direction=desc&per_page=100"*)
+    [ "$inc" = 0 ] || printf 'HTTP/2.0 200 OK\n\r\n'
+    echo '[]' ;;
   "GET $R/releases/tags/"*)
     tag=${ep#"$R"/releases/tags/}
     [ -f "$GH_DIR/release-${tag//\//%}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -156,14 +161,18 @@ def gh_json(path):
     base, _, query = path.partition('?')
     args = urllib.parse.parse_qs(query)
     if base == 'repos/cplieger/app/actions/workflows/release.yaml/runs' and \
-            sorted(args) == ['branch', 'head_sha', 'per_page'] and args['branch'] == ['main']:
-        # release-busy-<sha>: that commit's release run is in progress; each such
-        # answer leaves release-polled-<sha> behind.
+            sorted(args) in (['branch', 'head_sha'], ['branch', 'head_sha', 'status']) and \
+            args['branch'] == ['main']:
+        # release-busy-<sha>: that commit's one release run is in progress; each such
+        # answer leaves release-polled-<sha> behind. A status filter lists the run
+        # only when its status matches.
         sha = args['head_sha'][0]
         busy = os.path.exists(os.path.join(os.environ['GH_DIR'], f'release-busy-{sha}'))
         if busy:
             open(os.path.join(os.environ['GH_DIR'], f'release-polled-{sha}'), 'w').close()
-        return {'workflow_runs': [{'status': 'in_progress' if busy else 'completed'}]}
+        run = {'id': 1, 'status': 'in_progress' if busy else 'completed'}
+        listed = [run] if args.get('status', [run['status']]) == [run['status']] else []
+        return {'total_count': len(listed), 'workflow_runs': listed}
     raise promote.GhError(f'fake GitHub: unexpected GET {path}')
 
 
@@ -186,7 +195,19 @@ def gh_send(method, path, body):
 
 
 promote.CLONE_URL = os.path.join(os.path.dirname(ORIGIN), '{repo}.git')
+# promote reads main's release runs through gh_runs, which hands ghrest the path
+# without pagination parameters; the stub answers one page, as the listing does.
+def gh_runs(path, stop=None):
+    out = []
+    for run in gh_json(path)['workflow_runs']:
+        out.append(run)
+        if stop is not None and stop(run):
+            break
+    return out
+
+
 promote.gh_json = gh_json
+promote.gh_runs = gh_runs
 promote.gh_send = gh_send
 promote.load_classify = lambda: types.SimpleNamespace(
     sync_owned_patterns=lambda: ['.editorconfig'], canonical_sources=lambda repo: {},

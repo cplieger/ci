@@ -110,6 +110,7 @@ FROM_LINE = re.compile(r'\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', re
 CHECKBOX = re.compile(r'^ - \[( |x)\] <!-- ([a-zA-Z]+)-branch=(\S+) -->(.*)$')
 PACKAGE_LIST = re.compile(r'\((`[^`]+`(?:, `[^`]+`)*)\)\s*$')
 REPO_NAME = re.compile(r'[A-Za-z0-9._-]+')
+COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 VERSION = re.compile(r'(\d+)(?:\.(\d+))?(?:\.(\d+))?')
 IN_FLIGHT_HEADINGS = frozenset({'Pending Status Checks', 'Other Branches', 'Open'})
 SHAPE_ERRORS = (KeyError, IndexError, TypeError, AttributeError, ValueError)
@@ -197,9 +198,30 @@ class Api:
                 raise GhError(str(err)) from None
 
     def pages(self, path: str, key: str | None = None, stop=None) -> list:
-        """Every item of a paged listing, read until a short page or until `stop(item)`
-        holds for an item; GhError when PAGE_CAP full pages did not reach the end."""
+        """Every item of a paged listing, read until its `Link` header ends the listing
+        or until `stop(item)` holds for an item; GhError when a page past PAGE_CAP is
+        needed."""
         return self._call(self.rest.pages, path, key, PER_PAGE, PAGE_CAP, stop)
+
+    def items(self, path: str, key: str):
+        """Each item of a keyed listing, a page read only when the consumer asks
+        for its first item, so one that stops early requests no later page; a
+        failed or malformed page before that point is a GhError."""
+        walk = self.rest.page_responses(path, PER_PAGE, PAGE_CAP)
+        while True:
+            try:
+                url, resp = next(walk)
+                batch = ghrest.page_batch(url, self.rest.json_of('GET', url, resp), key)
+            except StopIteration:
+                return
+            except ghrest.ApiError as err:
+                raise GhError(str(err), err.status) from None
+            yield from batch
+
+    def runs(self, path: str, stop=None) -> list[dict]:
+        """ghrest.Client.runs: the workflow runs at `path` up to the first `stop`
+        holds for; GhError at the run search's result ceiling."""
+        return self._call(self.rest.runs, path, stop, PER_PAGE)
 
     def command(self, args: list[str]) -> bytes:
         """gh_command through `run`; a paced `run` refusing to wait out a rate-limit
@@ -262,11 +284,14 @@ def labels_of(pr: dict) -> set[str]:
 
 def validate_green(api: Api, repo: str, sha: str) -> bool:
     """Whether every latest `ci / validate` check run from GitHub Actions at `sha`
-    concluded success; a run from any other app never counts."""
-    runs = api.get(
+    concluded success; a run from any other app never counts. The listing is read
+    to its end, since a run on a later page decides green as much as one on the
+    first."""
+    runs = api.pages(
         f'repos/{OWNER}/{repo}/commits/{sha}/check-runs'
-        f'?check_name={quote(VALIDATE_CHECK, safe="")}&filter=latest&per_page={PER_PAGE}'
-    )['check_runs']
+        f'?check_name={quote(VALIDATE_CHECK, safe="")}&filter=latest',
+        key='check_runs',
+    )
     ours = [r for r in runs if (r.get('app') or {}).get('id') == ACTIONS_APP_ID]
     return bool(ours) and all(
         r['status'] == 'completed' and r['conclusion'] == 'success' for r in ours
@@ -318,11 +343,20 @@ class Shipping:
 
     def __init__(self, api: Api, repo: str):
         self.api, self.repo = api, repo
-        runs = api.get(
-            f'repos/{OWNER}/{repo}/actions/workflows/release.yaml/runs'
-            '?branch=main&status=success&per_page=1'
-        )['workflow_runs']
+        runs = api.runs(
+            f'repos/{OWNER}/{repo}/actions/workflows/release.yaml/runs?branch=main&status=success',
+            stop=lambda _run: True,
+        )
         self.latest = runs[0] if runs else None
+        if self.latest:
+            try:
+                ts(self.latest['created_at'])
+                ts(self.latest['updated_at'])
+                head = self.latest['head_sha']
+            except KeyError, TypeError, ValueError:
+                head = None
+            if not (isinstance(head, str) and COMMIT_SHA.fullmatch(head)):
+                raise GhError(f'{repo}: the newest release run is malformed {self.latest!r:.200}')
 
     @property
     def since(self) -> dt.datetime | None:
@@ -413,14 +447,20 @@ class PullState:
 
 def read_scan(api: Api, repo: str) -> tuple[dict, dict] | None:
     """(the newest scan record of `main` from a scheduled or dispatched security.yml
-    run of this repository, that run), or None when there is none."""
-    listing = api.get(
-        f'repos/{OWNER}/{repo}/actions/artifacts?name={SCAN_ARTIFACT}&per_page={PER_PAGE}'
-    )['artifacts']
-    for art in listing:
+    run of this repository, that run), or None when there is none. The listing is
+    newest first and read up to the page holding that record, so a later page
+    is never requested; "no scan" is a fact about the whole listing, read to
+    its end."""
+    for art in api.items(
+        f'repos/{OWNER}/{repo}/actions/artifacts?name={SCAN_ARTIFACT}', 'artifacts'
+    ):
+        if not isinstance(art, dict):
+            raise GhError(f'{repo}: an artifact listing row is not an object {art!r:.200}')
         origin = art.get('workflow_run') or {}
         if art.get('expired') or origin.get('head_branch') != 'main':
             continue
+        if type(origin.get('id')) is not int or type(art.get('id')) is not int:
+            raise GhError(f'{repo}: an artifact of main names no run or artifact id {art!r:.200}')
         run = api.get(f'repos/{OWNER}/{repo}/actions/runs/{origin["id"]}')
         if (
             run.get('path') != SCAN_WORKFLOW
@@ -497,8 +537,22 @@ def parse_dashboard(body: str) -> dict[str, dict]:
 
 def read_dashboard(api: Api, repo: str) -> dict | None:
     """The open Dependency Dashboard Renovate authored; GhError when there are two,
-    since ticking either could be the one Renovate no longer reads."""
+    since ticking either could be the one Renovate no longer reads, and when a row
+    is not an issue of `repo` by its `repository_url`, since the tick edits
+    `repo`'s issue of that number."""
     issues = api.pages(f'repos/{OWNER}/{repo}/issues?state=open&labels=renovate')
+    home = f'{ghrest.api_base()}repos/{OWNER}/{repo}'.casefold()
+    for issue in issues:
+        url = issue.get('repository_url') if isinstance(issue, dict) else None
+        if (
+            not isinstance(url, str)
+            or url.casefold() != home
+            or type(issue.get('number')) is not int
+        ):
+            raise GhError(
+                f'the renovate issue listing of {OWNER}/{repo} holds a row that is not an issue'
+                f' of {OWNER}/{repo}: {issue!r:.200}'
+            )
     boards = [
         issue
         for issue in issues

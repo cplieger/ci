@@ -532,6 +532,10 @@ published_subpackages() { # <root tag> <commit> -> JSON array of subpackage dirs
   printf '%s\n' "$subs"
 }
 
+success_contexts() { # <repo> <commit> -> the context of each success status of the commit, every page read
+  python3 "$TOOLS/ghrest.py" walk "repos/${1}/commits/${2}/statuses" | jq -r 'select(.state == "success") | .context'
+}
+
 cmd_receipts() {
   local state="${STATE:?}" repo="${GITHUB_REPOSITORY:?}" repairs='[]' key tag commit kind contexts site subs shas floor rows prev repair_r
   rows=$(jq -r 'to_entries[] | select(.value.h_tag != "") | [.key, .value.h_tag, .value.h_commit, .value.repair_kind_note] | @tsv' <<<"$state") \
@@ -547,8 +551,7 @@ cmd_receipts() {
       fi
       die "${tag} is claimed at ${commit} with no Release, so its release run did not finish publishing it, and no repair can. Re-run all jobs of the release run of ${commit}, which publishes ${tag}, then rerun this run."
     fi
-    if ! contexts=$(gh api --paginate "repos/${repo}/commits/${commit}/statuses?per_page=100" \
-      --jq '.[] | select(.state == "success") | .context'); then
+    if ! contexts=$(success_contexts "$repo" "$commit"); then
       die "could not read the statuses of ${commit}, the commit of ${tag}, so its completion is not guessed"
     fi
     if grep -qxF "${COMPLETION_PREFIX}${tag}" <<<"$contexts"; then
@@ -608,28 +611,57 @@ notes_floor() { # <state> <repairs> -> epoch seconds, or nothing
 # A promotion's range reaches dev's own merges through R's second parent, and a
 # dev PR's squash commit is not the one its main twin made, so both bases count.
 security_shas() { # <floor epoch or ''> -> merge SHAs of merged Renovate security PRs into main or dev
-  local base shas=""
+  local base shas="" deadline=$((SECONDS + SECURITY_SCAN_SECONDS))
   for base in main dev; do
-    shas+=$(security_shas_into "$base" "$1") || return 1
+    shas+=$(security_shas_into "$base" "$1" "$deadline") || return 1
     shas+=$'\n'
   done
   awk 'NF && !seen[$0]++' <<<"$shas"
 }
 # Newest-updated first, stopping at a page that ends before the floor: a PR
 # merged after a range's base was updated no earlier, and the day of slack
-# absorbs skew between a merge and its commit's date.
-security_shas_into() { # <base> <floor epoch or ''>
-  local page=1 body n
-  while :; do
-    body=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=closed&base=${1}&sort=updated&direction=desc&per_page=100&page=${page}") || return 1
-    n=$(jq length <<<"$body") || return 1
-    jq -r '.[] | select(.merged_at != null and (.head.ref | startswith("renovate/")) and any(.labels[]; .name == "security")) | .merge_commit_sha' <<<"$body" || return 1
-    [ "$n" -eq 100 ] || return 0
-    if [ -n "$2" ] && jq -e --argjson f "$(($2 - 86400))" '.[-1].updated_at | fromdateiso8601 < $f' <<<"$body" >/dev/null; then
-      return 0
-    fi
-    page=$((page + 1))
-  done
+# absorbs skew between a merge and its commit's date. ghrest.py walk owns the
+# listing's end, its continuations, the page cap and the deadline, and prints
+# nothing unless the whole listing was read in time, so a prefix is never
+# published as the whole of it. One deadline covers both bases, so a slow main
+# cannot spend the dev read's budget and leave the job timeout to stop it.
+SECURITY_PAGE_CAP=${SECURITY_PAGE_CAP:-20}
+SECURITY_SCAN_SECONDS=${SECURITY_SCAN_SECONDS:-240}
+# Every field the selection and the date floor read, typed as GitHub documents
+# a pull request: https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+SECURITY_PULL='type == "object"
+  and (.merged_at == null or (.merged_at | type) == "string")
+  and (.head | type) == "object" and (.head.ref | type) == "string"
+  and (.labels | type) == "array" and all(.labels[]; type == "object" and (.name | type) == "string")
+  and (.updated_at | type) == "string" and (.updated_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+  and (.merge_commit_sha == null or (.merge_commit_sha | type == "string" and test("^[0-9a-f]{40}$")))'
+# GitHub leaves merge_commit_sha null until a merge commit exists, so a merged
+# row without one is an incomplete answer, and printing it would drop the mark.
+SECURITY_MERGE='.merged_at != null and (.head.ref | startswith("renovate/")) and any(.labels[]; .name == "security")'
+security_shas_into() { # <base> <floor epoch or ''> <deadline in SECONDS>
+  local rows err left=$(($3 - SECONDS)) stop=()
+  if [ "$left" -le 0 ]; then
+    gha_annotate error 'the closed pull requests of %s did not end within %ss' "$1" "$SECURITY_SCAN_SECONDS" >&2
+    return 1
+  fi
+  [ -z "$2" ] || stop=(--stop-before updated_at "$(($2 - 86400))")
+  err=$(mktemp) || return 1
+  if ! rows=$(python3 "$TOOLS/ghrest.py" walk "repos/${GITHUB_REPOSITORY}/pulls?state=closed&base=${1}&sort=updated&direction=desc" \
+    --cap "$SECURITY_PAGE_CAP" --deadline "$left" "${stop[@]}" 2>"$err"); then
+    gha_annotate error 'the closed pull requests of %s were not read whole: %s' "$1" "$(tr '\n' ' ' <"$err")" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  if ! jq -ne "[inputs] | all(.[]; ${SECURITY_PULL})" <<<"$rows" >/dev/null; then
+    gha_annotate error 'a closed pull request of %s is not the pull request object GitHub documents' "$1" >&2
+    return 1
+  fi
+  if ! jq -ne "[inputs] | all(.[] | select(${SECURITY_MERGE}); .merge_commit_sha != null)" <<<"$rows" >/dev/null; then
+    gha_annotate error 'a merged Renovate security pull request into %s has no merge commit SHA' "$1" >&2
+    return 1
+  fi
+  jq -r "select(${SECURITY_MERGE}) | .merge_commit_sha" <<<"$rows"
 }
 
 cmd_receipt() { # <tag> <commit>
@@ -649,7 +681,7 @@ answers() { # <label> <command...>: retry.sh's await_registry, then the verdict
     gha_say 'ok: %s' "${label}"
     return 0
   fi
-  gha_annotate error '%s does not answer' "${label}"
+  gha_annotate error '%s does not answer' "${label}" >&2
   return 1
 }
 fetch() { curl -fsSL --connect-timeout 10 --max-time 30 -o /dev/null "$1"; }
@@ -926,8 +958,7 @@ claims_proof() { # <key> -> 0 when the lane's tag is a claim that needs a proof
 tag_proven() { # <tag> <commit> -> 0 when the root tag's proof exists, 1 when not; dies when GitHub cannot tell
   local contexts state
   if [[ $1 =~ $(dev_re .) ]]; then
-    contexts=$(gh api --paginate "repos/${GITHUB_REPOSITORY:?}/commits/${2}/statuses?per_page=100" \
-      --jq '.[] | select(.state == "success") | .context') \
+    contexts=$(success_contexts "${GITHUB_REPOSITORY:?}" "$2") \
       || die "could not read the statuses of ${2}, so whether ${1} was published is not guessed"
     grep -qxF "${TAG_RECEIPT_PREFIX}${1}" <<<"$contexts"
   else
@@ -1123,7 +1154,10 @@ subs_lacking() { # <rows "<dir>\t<T>\t<V>"> [state] -> "<dir> <state> <change>" 
     printf '%s %s\n' "$dir" "$st"
   done <<<"$1"
 }
-runs_api() { echo "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs?branch=dev&per_page=100${1:-}"; }
+# A filtered run search serves at most 1,000 runs, so ghrest.py walk --runs
+# fails one that reaches that ceiling rather than answer its prefix:
+# https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
+runs_of() { python3 "$TOOLS/ghrest.py" walk --runs "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs?branch=dev${1:-}"; }
 # Every wait of one barrier draws on one read budget, and the dev-run wait
 # leaves RENUMBER_READS of it, so the renumber run the hold dispatches is
 # waited for past its three chained renumber jobs' timeout-minutes. BARRIER_SECONDS
@@ -1184,8 +1218,7 @@ dispatch_wait() { # <what> [input=value...]: dispatches WORKFLOW on dev, waits f
 }
 # shellcheck disable=SC2329 # invoked through poll
 head_unfinished() { # <commit> -> how many push release runs of the commit are unfinished
-  gh api --paginate "$(runs_api "&head_sha=$1")" \
-    --jq '.workflow_runs[] | select(.event == "push") | select(.status != "completed") | .id' | wc -l
+  runs_of "&head_sha=$1" | jq -r 'select(.event == "push") | select(.status != "completed") | .id' | wc -l
 }
 # A queued renumber run replaces the dev run pending in their concurrency group
 # and builds nothing, and a push run can still fail, so the hold releases only
@@ -1203,8 +1236,8 @@ settle_dev_head() {
     git fetch --quiet --force --tags origin '+refs/heads/dev:refs/remotes/origin/dev' || die "cannot fetch dev"
     head=$(git rev-parse refs/remotes/origin/dev)
     [ "$head" != "$settled" ] || return 0
-    runs=$(gh api --paginate "$(runs_api "&head_sha=${head}")" \
-      --jq '.workflow_runs[] | select(.event == "push") | if .status != "completed" then "live" elif .conclusion == "success" then "ok" else "failed" end') \
+    runs=$(runs_of "&head_sha=${head}" \
+      | jq -r 'select(.event == "push") | if .status != "completed" then "live" elif .conclusion == "success" then "ok" else "failed" end') \
       || die "could not list the dev release runs of ${head}. Rerun this run."
     if grep -qx ok <<<"$runs"; then return 0; fi
     dev_moved=1
@@ -1259,8 +1292,7 @@ cmd_barrier() {
     local s n=0 c sel=""
     [ -z "${1:-}" ] || sel=" | select(.created_at <= \"${1}\")"
     for s in requested pending waiting queued in_progress; do
-      c=$(gh api --paginate "$(runs_api "&status=${s}")" \
-        --jq ".workflow_runs[]${sel} | .id" | wc -l) || return 1
+      c=$(runs_of "&status=${s}" | jq -r ".${sel} | .id" | wc -l) || return 1
       n=$((n + c))
     done
     echo "$n"

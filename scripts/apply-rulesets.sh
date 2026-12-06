@@ -144,7 +144,18 @@ for file in "${files[@]}"; do
     echo "would apply ${OWNER}/${repo} ruleset ${name}: $(jq -c . "$file")"
     continue
   fi
-  id="$(gh api "repos/${OWNER}/${repo}/rulesets" --jq ".[] | select(.name == \"${name}\") | .id" | head -1)"
+  # The whole listing decides create or update, so a ruleset past its first
+  # page is updated rather than created a second time, and a listing that
+  # could not be read whole writes nothing.
+  if ! listing="$(python3 "$ROOT/scripts/ghrest.py" walk "repos/${OWNER}/${repo}/rulesets")"; then
+    echo "${OWNER}/${repo}: the ruleset listing could not be read whole; nothing written" >&2
+    exit 1
+  fi
+  id="$(jq -r --arg n "$name" 'select(.name == $n) | .id' <<<"$listing")"
+  if [[ $id == *$'\n'* ]]; then
+    echo "${OWNER}/${repo}: more than one ruleset is named ${name} (ids ${id//$'\n'/, }); nothing written" >&2
+    exit 1
+  fi
   if [ -n "$id" ]; then
     gh api -X PUT "repos/${OWNER}/${repo}/rulesets/${id}" --input "$file" >/dev/null
     echo "updated ${OWNER}/${repo} ruleset ${name} (id ${id})"

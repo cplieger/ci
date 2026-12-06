@@ -2988,9 +2988,13 @@ case "$*" in
       case "$a" in context=*) printf '%s\n' "${a#context=}" >>"$CL_REFS/.statuses-${4##*/}" ;; esac
     done
     echo '{}' ;;
-  "api --paginate $R/commits/"*"/statuses?per_page=100 --jq "*)
-    c=${3#"$R"/commits/}
-    cat "$CL_REFS/.statuses-${c%%/*}" 2>/dev/null || true ;;
+  # The unclaim job reads them through ghrest.py walk: one page, `-i` on its absolute URL.
+  "api -i https://api.github.com/$R/commits/"*"/statuses?per_page=100&page=1")
+    c=${3#https://api.github.com/"$R"/commits/}
+    printf 'HTTP/2.0 200 OK\n\r\n'
+    f="$CL_REFS/.statuses-${c%%/*}"
+    [ -f "$f" ] || f=/dev/null
+    jq -Rn '[inputs | {context: ., state: "success"}]' <"$f" ;;
   "api -X DELETE $R/git/refs/tags/"*)
     if [ -f "$CL_REFS/.refuse" ]; then echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; fi
     t=${4#"$R"/git/refs/tags/}

@@ -290,6 +290,49 @@ def gh_retry(path):
         return err, err.definitive
 
 
+def gh_json_page(path):
+    """One listing page under gh_retry's policy, as its Response; its
+    ghrest.ApiError when the read failed. For walk_pages: a listing that cannot
+    be read to its end grades nothing, so a page's failure is raised rather than
+    answered."""
+    r, _definitive = gh_retry(path)
+    if isinstance(r, ghrest.ApiError):
+        raise r
+    return r
+
+
+def page_list(url, resp, key=None):
+    """The items one listing page carries, as ghrest.page_batch reads them: with
+    `key`, the object envelope GitHub documents for that listing, else a bare
+    list. ghrest.ApiError for a body that is no JSON or not that shape."""
+    try:
+        body = json.loads(resp.body)
+    except ValueError:
+        raise ghrest.ApiError(resp.status, f'GET {url}: the page is not JSON') from None
+    return ghrest.page_batch(url, body, key)
+
+
+def gh_pages(path, key=None, per_page=100, cap=10, *, missing_ok=False):
+    """gh_json's answer for a paged listing read to the end its `Link` header
+    advertises: the items; None only for a 404 on its FIRST page when the caller
+    passed `missing_ok`, the one answer GitHub gives for "not there"; API_ERROR
+    for everything else that stops the walk: a 403 or 422, a transient failure,
+    a page that is not the listing's documented shape, an unusable continuation,
+    a listing that did not end within `cap` pages, or any failure of a page
+    after the first. A permission refusal graded as an empty set clears the
+    checks that set feeds."""
+    out, first = [], True
+    try:
+        for url, resp in ghrest.walk_pages(gh_json_page, path, per_page, cap):
+            out.extend(page_list(url, resp, key))
+            first = False
+    except ghrest.NotFoundError:
+        return None if first and missing_ok else API_ERROR
+    except ghrest.ApiError:
+        return API_ERROR
+    return out
+
+
 def gh_json(path):
     """Parsed JSON on success; None on definitive absence or a body that is not
     JSON; API_ERROR on a transient failure that survived retries."""
@@ -483,24 +526,41 @@ PROVENANCE_TAGS = 5
 RECEIPT_GRACE = timedelta(hours=2)
 
 
-def tag_page_fetcher(name, sha_by_tag):
-    """A page reader for release_channels.collect_all_tags that also records
-    each tag's commit; None from a page means the API failed after retries."""
+def tag_row(url, tg):
+    """(name, commit sha) of one tag row; the sha is '' when the row names no
+    commit sha, which provenance grading reports. ghrest.ApiError for a row
+    with no text name, or a commit or sha of another type: a row read as an
+    empty name drops out of lane grading instead of failing the read."""
+    name = tg.get('name') if isinstance(tg, dict) else None
+    commit = tg.get('commit') if isinstance(tg, dict) else None
+    sha = (commit or {}).get('sha') if isinstance(commit, dict | None) else None
+    if not (isinstance(name, str) and name) or not isinstance(commit, dict | None):
+        raise ghrest.ApiError(None, f'GET {url}: a tag row has no name or a malformed commit')
+    if not isinstance(sha, str | None):
+        raise ghrest.ApiError(None, f'GET {url}: tag {name!r} has a malformed commit sha')
+    return name, sha or ''
 
-    def fetch(page):
-        tags = gh_json(
-            f'repos/{OWNER}/{name}/tags?per_page={release_channels.TAG_PAGE_SIZE}&page={page}'
-        )
-        if tags is API_ERROR:
-            return None
-        names_ = []
-        for tg in tags if isinstance(tags, list) else []:
-            tag = tg.get('name') or ''
-            names_.append(tag)
-            sha_by_tag[tag] = ((tg.get('commit') or {}).get('sha')) or ''
-        return names_
 
-    return fetch
+def tag_pages(name, sha_by_tag):
+    """This repository's tag listing page by page, as tag-name lists for
+    release_channels.collect_tags, recording each tag's commit as the pages are
+    read. release_channels.TagListingTruncatedError when the walk hits its page
+    cap, which keeps the tag model free of the HTTP client. ghrest.ApiError when
+    a page could not be read or does not hold tag objects: a batch is checked
+    whole before any of it is counted, so a bad continuation cannot pass for the
+    end of the listing."""
+    try:
+        for url, resp in ghrest.walk_pages(
+            gh_json_page,
+            f'repos/{OWNER}/{name}/tags',
+            release_channels.TAG_PAGE_SIZE,
+            release_channels.TAG_PAGE_CAP,
+        ):
+            batch = [tag_row(url, tg) for tg in page_list(url, resp)]
+            sha_by_tag.update(batch)
+            yield [tag for tag, _sha in batch]
+    except ghrest.PageCapError as err:
+        raise release_channels.TagListingTruncatedError(str(err)) from None
 
 
 def grade_stable_tags(tags, release_of):
@@ -550,46 +610,69 @@ def commit_date(name, sha):
     return date if date.tzinfo else API_ERROR
 
 
-def workflow_runs(path):
-    """The rows of the workflow-runs listing at `path`; None on an HTTP 404
-    (a repo without the workflow file); API_ERROR on every other failure, a
-    success body that is not a listing (an object carrying an integer
-    `total_count` and a `workflow_runs` list) included."""
-    body = gh_json_strict(path)
-    if body is None or body is API_ERROR:
-        return body
-    if not isinstance(body, dict) or not isinstance(body.get('total_count'), int):
-        return API_ERROR
-    runs = body.get('workflow_runs')
-    return runs if isinstance(runs, list) else API_ERROR
+# A run can be re-run up to 30 days after it was created, and one attempt lasts
+# at most 35 days, so a run created longer ago than both together plus the
+# grace window can neither be running nor have ended within it:
+# https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+# https://docs.github.com/en/actions/reference/limits
+RUN_SETTLED_AFTER = timedelta(days=30 + 35) + RECEIPT_GRACE
+# Pages of release runs read back to that horizon before the answer is
+# inconclusive; the busiest repository needs about 12.
+RELEASE_RUN_PAGE_CAP = 30
+
+
+def run_rows(url, resp):
+    """The workflow runs one listing page carries: an object with an integer
+    `total_count` and a `workflow_runs` list of objects. ghrest.ApiError for
+    anything else."""
+    try:
+        body = json.loads(resp.body)
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or type(body.get('total_count')) is not int:
+        raise ghrest.ApiError(resp.status, f'GET {url}: the page is not a workflow-run listing')
+    runs = ghrest.page_batch(url, body, 'workflow_runs')
+    if not all(isinstance(r, dict) for r in runs):
+        raise ghrest.ApiError(resp.status, f'GET {url}: the page is not a workflow-run listing')
+    return runs
+
+
+def run_time(run, field):
+    when = datetime.fromisoformat(run[field])
+    if not when.tzinfo:
+        raise ValueError(f'{field} {run[field]!r} carries no time zone')
+    return when
 
 
 def release_in_flight(name, now):
-    """Whether a run of the repo's release.yaml is queued or in
-    progress, or ended within RECEIPT_GRACE; API_ERROR when a read failed. The
-    commit's age cannot show this: a renumbered dev build tags a commit made
-    long before, and a repaired stable tag gets its Release long after its
-    commit, so the receipt follows outside the grace window. Other workflows
-    are not read: the daily security dispatch puts a run inside the window in
-    every repo, and it says nothing about a tag. A 404 on the listing is a
-    repo without the workflow file: no run, graded."""
-    runs_path = f'repos/{OWNER}/{name}/actions/workflows/release.yaml/runs'
-    for status in ('in_progress', 'queued'):
-        runs = workflow_runs(f'{runs_path}?status={status}&per_page=1')
-        if runs is API_ERROR:
-            return API_ERROR
-        if runs:
-            return True
-    runs = workflow_runs(f'{runs_path}?per_page=1')
-    if runs is API_ERROR:
+    """Whether a run of the repo's release.yaml is unfinished, or ended within
+    RECEIPT_GRACE; False for a repo without the workflow (the listing's 404);
+    API_ERROR when a read failed or the runs back to RUN_SETTLED_AFTER did not
+    fit in RELEASE_RUN_PAGE_CAP pages. A re-run keeps its run's creation time,
+    so every run created within RUN_SETTLED_AFTER is read, not only the newest.
+    A commit's age cannot stand in: a renumbered dev build tags an old commit.
+    Other workflows are not read: the daily security dispatch says nothing about
+    a tag."""
+    path = f'repos/{OWNER}/{name}/actions/workflows/release.yaml/runs'
+    first = True
+    try:
+        for url, resp in ghrest.walk_pages(gh_json_page, path, 100, RELEASE_RUN_PAGE_CAP):
+            first = False
+            for run in run_rows(url, resp):
+                if not isinstance(run.get('status'), str):
+                    return API_ERROR
+                if run['status'] != 'completed':
+                    return True
+                if abs(now - run_time(run, 'updated_at')) < RECEIPT_GRACE:
+                    return True
+                if now - run_time(run, 'created_at') > RUN_SETTLED_AFTER:
+                    return False
+    except ghrest.NotFoundError:
+        return False if first else API_ERROR
+    except ghrest.ApiError:
         return API_ERROR
-    for run in runs or []:
-        try:
-            recent = abs(now - datetime.fromisoformat(run['updated_at'])) < RECEIPT_GRACE
-        except KeyError, TypeError, ValueError:
-            return API_ERROR
-        if recent:
-            return True
+    except KeyError, TypeError, ValueError:
+        return API_ERROR
     return False
 
 
@@ -604,11 +687,11 @@ def collect_version_tags(name, s, now=None):
         return
     sha_by_tag = {}
     try:
-        names_ = release_channels.collect_all_tags(tag_page_fetcher(name, sha_by_tag))
+        names_ = release_channels.collect_all_tags(tag_pages(name, sha_by_tag))
     except release_channels.TagListingTruncatedError as err:
         s['errors'].append(f'tags listing truncated ({err}); version tags not graded')
         return
-    if names_ is None:
+    except ghrest.ApiError:
         s['errors'].append('tags unreadable (API)')
         return
 
@@ -708,6 +791,31 @@ def collect_version_tags(name, s, now=None):
             )
 
 
+# How many of the most recently updated pull requests lend their head's check
+# names to the phantom-required-context check.
+PR_HEAD_SAMPLE = 3
+
+
+def newest_prs(name, n):
+    """The `n` most recently updated pull requests of the repository, fewer only
+    when it has fewer; API_ERROR when a page failed, is not a list of objects,
+    or the walk ran out of pages before `n`. GitHub may answer a page shorter
+    than it was asked for and still advertise the next."""
+    out = []
+    path = f'repos/{OWNER}/{name}/pulls?state=all&sort=updated&direction=desc'
+    try:
+        for url, resp in ghrest.walk_pages(gh_json_page, path, n, cap=n):
+            batch = page_list(url, resp)
+            if not all(isinstance(pr, dict) for pr in batch):
+                return API_ERROR
+            out.extend(batch)
+            if len(out) >= n:
+                return out[:n]
+    except ghrest.ApiError:
+        return API_ERROR
+    return out
+
+
 def collect_rulesets(name, s):
     """Every repository ruleset in full: the list endpoint returns only id, name
     and enforcement, and both the bypass actors (the stale-app rot class) and
@@ -717,7 +825,7 @@ def collect_rulesets(name, s):
     s['custom_rulesets'] = []
     s['ruleset_bypass_actors'] = []  # (ruleset_name, actor_type, actor_id, bypass_mode)
     s['rulesets_full'] = {}
-    rulesets = gh_json(f'repos/{OWNER}/{name}/rulesets')
+    rulesets = gh_pages(f'repos/{OWNER}/{name}/rulesets', missing_ok=True)
     if rulesets is API_ERROR:
         s['errors'].append('rulesets unreadable (API); rulesets not graded')
         s['custom_rulesets'] = s['ruleset_bypass_actors'] = s['rulesets_full'] = None
@@ -897,31 +1005,27 @@ def collect(meta):
 
         def check_names(ref):
             nonlocal complete
-            cr = gh_json(f'repos/{OWNER}/{name}/commits/{ref}/check-runs?per_page=100')
-            if cr is API_ERROR:
+            cr = gh_pages(f'repos/{OWNER}/{name}/commits/{ref}/check-runs', key='check_runs')
+            if not isinstance(cr, list):
                 complete = False
                 return set()
-            return {c.get('name') for c in (cr or {}).get('check_runs') or [] if c.get('name')}
+            return {c.get('name') for c in cr if c.get('name')}
 
         names |= check_names(branch)
         if not set(s['required_checks']) <= names:
-            prs = gh_json(
-                f'repos/{OWNER}/{name}/pulls?state=all&sort=updated&direction=desc&per_page=3'
-            )
+            prs = newest_prs(name, PR_HEAD_SAMPLE)
             if prs is API_ERROR:
                 complete = False
             else:
-                for pr in prs if isinstance(prs, list) else []:
+                for pr in prs:
                     sha = (pr.get('head') or {}).get('sha')
                     if sha:
                         names |= check_names(sha)
-            st = gh_json(f'repos/{OWNER}/{name}/commits/{branch}/status')
-            if st is API_ERROR:
+            st = gh_pages(f'repos/{OWNER}/{name}/commits/{branch}/status', key='statuses')
+            if not isinstance(st, list):
                 complete = False
             else:
-                names |= {
-                    c.get('context') for c in (st or {}).get('statuses') or [] if c.get('context')
-                }
+                names |= {c.get('context') for c in st if c.get('context')}
         s['observed_checks'] = sorted(names)
         s['observed_complete'] = complete
         if not complete and not set(s['required_checks']) <= names:
@@ -996,9 +1100,9 @@ def collect(meta):
     # GHCR-only exemption needs a skip here and a REGISTRIES arm in release.yaml.
     s['dockerhub_secrets'] = None
     if s.get('has_dockerfile'):
-        sec = gh_json(f'repos/{OWNER}/{name}/actions/secrets')
-        if isinstance(sec, dict) and 'secrets' in sec:
-            names_ = {x.get('name') for x in sec.get('secrets') or []}
+        sec = gh_pages(f'repos/{OWNER}/{name}/actions/secrets', key='secrets')
+        if isinstance(sec, list):
+            names_ = {x.get('name') for x in sec}
             s['dockerhub_secrets'] = {'DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN'} <= names_
         else:
             s['errors'].append('actions secrets unreadable (API)')
@@ -1065,7 +1169,7 @@ def collect(meta):
     s['webhook_readable'] = False
     s['webhooks'] = []
     if WEBHOOK_HOST:
-        hooks = gh_json(f'repos/{OWNER}/{name}/hooks')
+        hooks = gh_pages(f'repos/{OWNER}/{name}/hooks', missing_ok=True)
         if hooks is API_ERROR:
             hooks = None
             s['errors'].append('webhooks unreadable (API)')
@@ -1186,10 +1290,10 @@ def latest_stable_majors(repo):
     """{lane: latest stable major} from the repo's tag listing, the root lane
     being ''; a string naming the failure when the listing is unusable."""
     try:
-        tags = release_channels.collect_all_tags(tag_page_fetcher(repo, {}))
+        tags = release_channels.collect_all_tags(tag_pages(repo, {}))
     except release_channels.TagListingTruncatedError as err:
         return f'tags of {repo} truncated ({err})'
-    if tags is None:
+    except ghrest.ApiError:
         return f'tags of {repo} unreadable (API)'
     return {
         lane: release_channels.semver_key(stable[0].rsplit('/', 1)[-1])[0]

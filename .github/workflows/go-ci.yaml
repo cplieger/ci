@@ -237,8 +237,13 @@ jobs:
         continue-on-error: true
         run: ( govulncheck ./... ) || { echo "govulncheck" >> /tmp/_ci_failures; exit 1; }
 
+      # go mod verify asks whether the modules this go.mod names, as downloaded,
+      # match their hashes. It loads this module's own requirement graph whatever
+      # the workspace says, so under a sibling workspace it fetches the sibling
+      # version the workspace supersedes, which no release carries.
       - name: Verify modules
         id: verify-modules
+        if: ${{ inputs.workspace-dirs == '' }}
         continue-on-error: true
         run: ( go mod verify ) || { echo "go mod verify" >> /tmp/_ci_failures; exit 1; }
 
