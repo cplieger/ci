@@ -431,6 +431,11 @@ class RegeneratedTreeRipgrep(IntakeCase):
 
 
 class Sync(IntakeCase):
+    """`main` takes no sync head: a synced file reaches it from `dev` at the next
+    promotion. The cases named `retired` cover the unreachable content rule behind the
+    retained --sync-owned input, not live policy: no head answers `sync` any more, so each
+    of them names the kind by hand."""
+
     def setUp(self):
         super().setUp()
         scratch = tempfile.TemporaryDirectory()
@@ -440,34 +445,47 @@ class Sync(IntakeCase):
         owned.write_text('# synced\n.editorconfig\n.github/workflows/*.yaml\n')
         self.owned = str(owned)
 
-    def test_sync_owned_paths_only_are_allowed(self):
+    def run_retired_sync(self, head, **extra):
+        """One run of the retired sync check, reached by naming the kind the live
+        main_intake_kind no longer answers."""
+        with unittest.mock.patch.object(
+            intake.release_channels, 'main_intake_kind', lambda _head: 'sync'
+        ):
+            return self.fx.run('repo-sync/ci/main', head, **extra)
+
+    def test_a_sync_head_into_main_is_refused(self):
+        head = self.fx.change({'.editorconfig': 'root = true\n'})
+        self.assert_refused(
+            self.fx.run('repo-sync/ci/main', head),
+            "'repo-sync/ci/main' is not a branch main takes",
+        )
+
+    def test_the_retired_check_allows_sync_owned_paths_only(self):
         head = self.fx.change(
             {'.editorconfig': 'root = true\n', '.github/workflows/ci.yaml': 'x\n'}
         )
-        self.assert_allowed(self.fx.run('repo-sync/ci/main', head, sync_owned=self.owned))
+        self.assert_allowed(self.run_retired_sync(head, sync_owned=self.owned))
 
-    def test_any_other_path_is_refused(self):
+    def test_the_retired_check_refuses_any_other_path(self):
         head = self.fx.change(
             {'.editorconfig': 'x\n', 'go.mod': GO_MOD.replace('v1.4.0', 'v1.4.1')}
         )
         self.assert_refused(
-            self.fx.run('repo-sync/ci/main', head, sync_owned=self.owned),
+            self.run_retired_sync(head, sync_owned=self.owned),
             'go.mod: not a sync-owned path',
         )
 
-    def test_the_published_set_is_read_from_classify_repos(self):
+    def test_the_retired_checks_published_set_is_read_from_classify_repos(self):
         (self.scratch / 'classify-repos.py').write_text(
             "def sync_owned_patterns():\n    return ['.editorconfig']\n"
         )
         allowed = self.fx.change({'.editorconfig': 'x\n'})
         refused = self.fx.change({'cliff.toml': 'x\n'})
         with unittest.mock.patch.object(intake, 'SCRIPTS', self.scratch):
-            self.assert_allowed(self.fx.run('repo-sync/ci/main', allowed))
-            self.assert_refused(
-                self.fx.run('repo-sync/ci/main', refused), 'cliff.toml: not a sync-owned path'
-            )
+            self.assert_allowed(self.run_retired_sync(allowed))
+            self.assert_refused(self.run_retired_sync(refused), 'cliff.toml: not a sync-owned path')
 
-    def test_no_published_set_fails_closed(self):
+    def test_the_retired_check_fails_closed_without_a_published_set(self):
         head = self.fx.change({'.editorconfig': 'x\n'})
         for source in ('', 'SYNC = 1\n', 'def sync_owned_patterns():\n    return []\n'):
             if source:
@@ -476,7 +494,7 @@ class Sync(IntakeCase):
                 self.subTest(source=source),
                 unittest.mock.patch.object(intake, 'SCRIPTS', self.scratch),
             ):
-                code, out = self.fx.run('repo-sync/ci/main', head)
+                code, out = self.run_retired_sync(head)
                 self.assertEqual(code, 2)
                 self.assertIn('sync-owned set', out)
 

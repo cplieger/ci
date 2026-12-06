@@ -40,8 +40,10 @@ on:
         required: true
       details:
         description: >-
-          Optional multi-line list of failed steps the caller collected itself
-          (the private carriers' marker file); appended to the jobs-API list.
+          Optional multi-line list the caller collected itself, appended to the
+          jobs-API list: the failed steps a private carrier's marker file holds,
+          or what else the run found red (sync.yaml passes each stuck pull
+          request).
         type: string
         required: false
         default: ""
@@ -233,7 +235,7 @@ jobs:
             printf 'Run: %s\n\nContext: %s\n\nJobs that did not succeed:\n\n%s\n' \
               "$RUN_URL" "$context" "$red"
             if [ -n "$DETAILS" ]; then
-              printf '\nFailed steps reported by the caller:\n\n%s\n' "$DETAILS"
+              printf '\nReported by the caller:\n\n%s\n' "$DETAILS"
             fi
           } >"$body"
           {

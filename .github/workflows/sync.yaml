@@ -3,8 +3,8 @@ name: Sync shared files
 # Propagates the canonical configs and workflow templates here to consumer
 # repos as auto-merging chore(sync) PRs (scripts/sync-files.py owns the
 # branch names): repo-sync/ci/default for a main-default repo, and
-# repo-sync/ci/dev plus repo-sync/ci/main for a dev-default one, which also
-# receives the two-branch renovate.json.
+# repo-sync/ci/dev for a dev-default one, whose main takes the same files
+# whole from dev at its next promotion.
 #
 # Authenticates as the tribble-trouble GitHub App, installed on every repo of
 # the account: secrets SYNC_APP_ID (the App ID) and SYNC_APP_PRIVATE_KEY. Its
@@ -46,6 +46,9 @@ jobs:
   sync:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    outputs:
+      # Each stuck PR the sweep named, for notify's issue body.
+      stuck: ${{ steps.sweep.outputs.stuck }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,12 +106,17 @@ jobs:
         timeout-minutes: 15
 
       - name: Enable auto-merge on sync PRs
+        id: sweep
         # Sync PRs auto-merge once the consumer's required checks pass (at
         # once with none). always() plus a fresh REST sweep, rather than the
         # sync step's output, so a partial sync failure does not strand the
-        # PRs it did open without auto-merge. Fails when a found two-branch
-        # sync PR into main was left open, or when the repo list the fork skip
-        # needs is unreadable; a failed PR lookup only warns.
+        # PRs it did open without auto-merge. Fails when a swept PR past the
+        # engine's stale window is one the engine can act on, naming each in
+        # the `stuck` output notify files, or when the repo list the fork skip
+        # needs is unreadable; one waiting on its own repo's red or running
+        # required check, a PR this run could not arm, and a failed PR lookup
+        # only warn, so a failure refusing every arm at once takes until the
+        # oldest PR crosses the window to go red.
         if: always()
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -126,3 +134,4 @@ jobs:
     with:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      details: ${{ needs.sync.outputs.stuck }}

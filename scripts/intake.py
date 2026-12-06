@@ -3,9 +3,8 @@
 
   intake  whether a pull request into `main` holds only what its machine head
           may carry: a Renovate head only inventory surfaces with no breaking
-          record, plus regular files of a tree its moved pin regenerates; the
-          sync head only sync-owned paths; a rebuild head exactly one commit
-          that changes no file
+          record, plus regular files of a tree its moved pin regenerates; a
+          rebuild head exactly one commit that changes no file
   title   whether the title (env PR_TITLE) is a conventional-commit header
 
 Reads git objects and files as data; nothing in the repository is executed.
@@ -223,9 +222,7 @@ def check_rebuild(repo: inventory.Repo, base: str, head: str) -> list[str]:
 def check_intake(args) -> list[str]:
     kind = release_channels.main_intake_kind(args.head_ref)
     if kind is None:
-        return [
-            f'{args.head_ref!r} is not a branch main takes: only Renovate, sync and rebuild heads'
-        ]
+        return [f'{args.head_ref!r} is not a branch main takes: only Renovate and rebuild heads']
     if args.head_repo != args.repository:
         return [f'{args.head_ref!r} comes from {args.head_repo!r}, not from {args.repository!r}']
     repo = inventory.Repo(args.git_dir)
@@ -234,6 +231,9 @@ def check_intake(args) -> list[str]:
     if kind == 'renovate':
         return check_renovate(repo, base, head)
     if kind == 'sync':
+        # Unreachable: main_intake_kind answers no `sync`, main taking a synced file from
+        # dev at its next promotion. Kept with the --sync-owned input of actions/intake,
+        # whose removal is a major.
         return check_sync(repo, base, head, load_sync_owned(args.sync_owned))
     return check_rebuild(repo, base, head)
 

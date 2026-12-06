@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import datetime as dt
 import importlib.util
 import io
 import json
@@ -84,7 +85,11 @@ def reply(status, body=None):
         sys.stderr.write(f"gh: {(body or {}).get('message', '')} (HTTP {status})\n")
     sys.exit(0 if status < 300 else 1)
 if args[:2] == ['pr', 'merge']:
-    sys.exit(1 if fx.get('merge_fails', {}).get('auto' if '--auto' in args else 'direct') else 0)
+    why = fx.get('merge_fails', {}).get('auto' if '--auto' in args else 'direct')
+    if why:
+        sys.stderr.write(why if isinstance(why, str) else '')
+        sys.exit(1)
+    sys.exit(0)
 if args[0] != 'api':
     sys.exit(f'gh stub: unexpected {args}')
 method, path, include, i = 'GET', None, False, 1
@@ -200,10 +205,16 @@ def group(repos, files, base=None):
     return out
 
 
-def listed(repo, number, head, base='main', head_repo=None):
+def opened(hours_ago):
+    """A `created_at` stamp `hours_ago` hours old, in GitHub's shape."""
+    return (dt.datetime.now(dt.UTC) - dt.timedelta(hours=hours_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def listed(repo, number, head, base='main', head_repo=None, hours_open=1):
     """One row of the open-pulls listing of cplieger/`repo`."""
     return {
         'number': number,
+        'created_at': opened(hours_open),
         'head': {'ref': head, 'repo': {'full_name': head_repo or f'cplieger/{repo}'}},
         'base': {'ref': base},
     }
@@ -262,22 +273,20 @@ PR_BODY = (
     '- `.editorconfig`'
 )
 RENOVATE = {'source': 'configs/renovate-two-branch.json', 'dest': 'renovate.json'}
+# edge: a dev diff and no PR; rim: in sync with a leftover dev PR to close.
 TWO_BRANCH_MANIFEST = {
     'group': [
         group(['a'], FILES),
-        group(['edge'], ['.editorconfig', RENOVATE], base='dev'),
-        group(['edge'], ['.editorconfig', RENOVATE], base='main'),
+        group(['edge', 'rim'], ['.editorconfig', RENOVATE], base='dev'),
     ]
 }
 TWO_BRANCH_FIXTURE = {
-    'repos': ['a', 'edge'],
+    'repos': ['a', 'edge', 'rim'],
     'diff': {'cplieger/a@default': ['.editorconfig'], 'cplieger/edge@dev': ['renovate.json']},
-    # A stale PR on main, and a default-head PR into dev the base lookups must not see.
+    # edge's default-head PR into dev is one the dev lookup must not see.
     'pulls': {
-        'cplieger/edge': [
-            listed('edge', 4, 'repo-sync/ci/main', 'main'),
-            listed('edge', 3, 'repo-sync/ci/default', 'dev'),
-        ]
+        'cplieger/edge': [listed('edge', 3, 'repo-sync/ci/default', 'dev')],
+        'cplieger/rim': [listed('rim', 4, 'repo-sync/ci/dev', 'dev')],
     },
 }
 
@@ -442,12 +451,12 @@ class TwoBranch(unittest.TestCase):
     def git_calls(self, verb):
         return [c[1] for c in self.got['git'] if verb in c[1]]
 
-    def test_each_base_is_cloned_and_branched_on_its_own(self):
+    def test_a_two_branch_target_is_cloned_and_branched_on_dev_alone(self):
         clones = [c for c in self.git_calls('clone') if 'cplieger/edge' in c[-2]]
-        self.assertEqual([c[c.index('--branch') + 1] for c in clones], ['dev', 'main'])
+        self.assertEqual([c[c.index('--branch') + 1] for c in clones], ['dev'])
         self.assertEqual(
             [c[-1] for c in self.git_calls('checkout')],
-            ['repo-sync/ci/default', 'repo-sync/ci/dev', 'repo-sync/ci/main'],
+            ['repo-sync/ci/default', 'repo-sync/ci/dev', 'repo-sync/ci/dev'],
         )
         self.assertEqual(
             [c[-1] for c in self.git_calls('push')],
@@ -467,54 +476,50 @@ class TwoBranch(unittest.TestCase):
                 ('POST', 'repos/cplieger/edge/pulls'),
                 ('GET', 'repos/cplieger/edge/labels/dependencies'),
                 ('POST', 'repos/cplieger/edge/issues/99/labels'),
-                lookup('edge', 'main')[:2],
-                ('POST', 'repos/cplieger/edge/issues/4/comments'),
-                ('PATCH', 'repos/cplieger/edge/pulls/4'),
-                ('DELETE', 'repos/cplieger/edge/git/refs/heads/repo-sync/ci/main'),
             ],
         )
-        self.assertEqual((edge[1][2]['head'], edge[1][2]['base']), ('repo-sync/ci/dev', 'dev'))
+        self.assertEqual(
+            (edge[0][2], edge[1][2]['head'], edge[1][2]['base']), (None, 'repo-sync/ci/dev', 'dev')
+        )
+
+    def test_a_clean_base_target_closes_its_leftover_dev_pull_request(self):
+        self.assertEqual(
+            [c[:2] for c in api_calls(self.got['gh'], 'rim')],
+            [
+                lookup('rim', 'dev')[:2],
+                ('POST', 'repos/cplieger/rim/issues/4/comments'),
+                ('PATCH', 'repos/cplieger/rim/pulls/4'),
+                ('DELETE', 'repos/cplieger/rim/git/refs/heads/repo-sync/ci/dev'),
+            ],
+        )
 
     def test_a_fork_pull_request_with_the_sync_head_is_neither_reused_nor_closed(self):
         fixture = {
             **TWO_BRANCH_FIXTURE,
             'pulls': {
-                'cplieger/edge': [
-                    listed('edge', 21, 'repo-sync/ci/dev', 'dev', 'someone/edge'),
-                    listed('edge', 22, 'repo-sync/ci/main', 'main', 'someone/edge'),
-                ]
+                'cplieger/edge': [listed('edge', 21, 'repo-sync/ci/dev', 'dev', 'someone/edge')],
+                'cplieger/rim': [listed('rim', 22, 'repo-sync/ci/dev', 'dev', 'someone/rim')],
             },
         }
         got = run_sync(SCRIPTS / 'sync-files.py', TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(got['rc'], 0, got['stdout'] + got['stderr'])
         edge = [c[:2] for c in api_calls(got['gh'], 'edge') if '/labels' not in c[1]]
-        self.assertEqual(
-            edge,
-            [
-                lookup('edge', 'dev')[:2],
-                ('POST', 'repos/cplieger/edge/pulls'),
-                lookup('edge', 'main')[:2],
-            ],
-        )
+        self.assertEqual(edge, [lookup('edge', 'dev')[:2], ('POST', 'repos/cplieger/edge/pulls')])
+        self.assertEqual([c[:2] for c in api_calls(got['gh'], 'rim')], [lookup('rim', 'dev')[:2]])
 
     def test_the_summary_counts_targets(self):
         self.assertIn('::group::cplieger/edge (base: dev)', self.got['stdout'])
         self.assertIn('\n- 3 target(s): 2 synced · 1 already in sync', self.got['stdout'])
-
-    def test_the_main_head_is_the_one_the_intake_accepts(self):
-        import release_channels
-
-        self.assertEqual(load_sync().branch_for('main'), release_channels.MAIN_SYNC_HEAD)
-        self.assertEqual(release_channels.main_intake_kind(load_sync().branch_for('main')), 'sync')
 
     def test_an_unknown_base_writes_nothing(self):
         manifest = {'group': [group(['edge'], FILES, base='feature')]}
         got = run_sync(SCRIPTS / 'sync-files.py', manifest, TWO_BRANCH_FIXTURE)
         self.assertEqual(got['rc'], 1)
         self.assertIn("unknown base 'feature'", got['stderr'])
+        self.assertIn("want one of ['dev']", got['stderr'])
         self.assertEqual((got['git'], got['gh']), ([], []))
 
-    def test_only_keeps_both_bases_of_a_repo(self):
+    def test_only_keeps_the_dev_target_of_a_repo(self):
         got = run_sync(
             SCRIPTS / 'sync-files.py',
             TWO_BRANCH_MANIFEST,
@@ -523,8 +528,8 @@ class TwoBranch(unittest.TestCase):
             'edge',
             '--dry-run',
         )
-        self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), 2)
-        self.assertIn('2 target(s)', got['stdout'])
+        self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), 1)
+        self.assertIn('1 target(s)', got['stdout'])
 
 
 class Mapping(unittest.TestCase):
@@ -537,7 +542,7 @@ class Mapping(unittest.TestCase):
             path.write_text(yaml.safe_dump(manifest, sort_keys=False))
             return self.sync.load_mapping(path)
 
-    def test_a_duplicate_dest_keeps_the_last_group_of_its_base(self):
+    def test_a_duplicate_dest_keeps_the_last_group_of_its_target(self):
         mapping = self.load(
             {
                 'group': [
@@ -552,9 +557,7 @@ class Mapping(unittest.TestCase):
                         'dev',
                     ),
                     group(
-                        ['edge'],
-                        [{'source': 'configs/cliff-stable.toml', 'dest': 'cliff.toml'}],
-                        'main',
+                        ['edge'], [{'source': 'configs/cliff-stable.toml', 'dest': 'cliff.toml'}]
                     ),
                 ]
             }
@@ -563,8 +566,14 @@ class Mapping(unittest.TestCase):
             mapping['cplieger/edge', 'dev'], {'cliff.toml': 'configs/cliff-alpha.toml'}
         )
         self.assertEqual(
-            mapping['cplieger/edge', 'main'], {'cliff.toml': 'configs/cliff-stable.toml'}
+            mapping['cplieger/edge', None], {'cliff.toml': 'configs/cliff-stable.toml'}
         )
+
+    def test_main_is_not_a_sync_base(self):
+        with self.assertRaises(self.sync.ManifestError) as caught:
+            self.load({'group': [group(['edge'], FILES, 'main')]})
+        self.assertIn("unknown base 'main'", str(caught.exception))
+        self.assertEqual(self.sync.BASES, frozenset({'dev'}))
 
 
 class SweepLookups(unittest.TestCase):
@@ -584,7 +593,7 @@ class SweepLookups(unittest.TestCase):
                     listed('edge', 3, 'repo-sync/ci/default', 'dev'),
                 ],
             },
-            'api': pulls({11: 'dev', 12: 'main'}),
+            'api': pulls({11: 'dev'}),
         }
         proc, calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -593,26 +602,25 @@ class SweepLookups(unittest.TestCase):
             [
                 '- Enabling auto-merge on cplieger/a#8',
                 '- Enabling auto-merge on cplieger/edge#11',
-                '- Enabling auto-merge on cplieger/edge#12',
             ],
         )
         self.assertEqual(
             [api_call(c) for c in calls if '/pulls?' in c[-1]],
-            [lookup('a'), lookup('edge', 'dev'), lookup('edge', 'main')],
+            [lookup('a'), lookup('edge', 'dev'), lookup('rim', 'dev')],
         )
 
     def test_a_failed_lookup_is_a_warning_and_skips_only_that_target(self):
         fixture = {
             'repos': [],
-            'pulls': {'cplieger/edge': [listed('edge', 12, 'repo-sync/ci/main', 'main')]},
-            'api': pulls({12: 'main'}),
+            'pulls': {'cplieger/edge': [listed('edge', 11, 'repo-sync/ci/dev', 'dev')]},
+            'api': pulls({11: 'dev'}),
             'fail': {'GET repos/cplieger/a/pulls': 403},
         }
         proc, _calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('::warning::cplieger/a: the open sync PR lookup failed: GET ', proc.stdout)
         enabling = [line for line in proc.stdout.splitlines() if line.startswith('- Enabling')]
-        self.assertEqual(enabling, ['- Enabling auto-merge on cplieger/edge#12'])
+        self.assertEqual(enabling, ['- Enabling auto-merge on cplieger/edge#11'])
 
 
 class Concurrent(unittest.TestCase):
@@ -711,7 +719,7 @@ class Overlap:
                 self.same_repo.append(repo)
             self.active[repo] += 1
             mine = self.entered[repo, base]
-            sibling = self.entered[repo, 'main' if base == 'dev' else 'dev']
+            sibling = self.entered[repo, None if base == 'dev' else 'dev']
         mine.set()
         try:
             if base == 'dev':
@@ -727,17 +735,19 @@ class Overlap:
                 self.active[repo] -= 1
 
 
+# A hand-passed manifest can give one repo two targets, which is what by_repo guards:
+# classify-repos.py gives a repo either the default target or the dev one.
 TWO_REPOS_MANIFEST = {
     'group': [
+        group(['alpha', 'beta'], FILES),
         group(['alpha', 'beta'], FILES, base='dev'),
-        group(['alpha', 'beta'], FILES, base='main'),
     ]
 }
 TWO_REPOS_PRS = {
-    ('cplieger/alpha', 'dev'): 1,
-    ('cplieger/alpha', 'main'): 2,
-    ('cplieger/beta', 'dev'): 3,
-    ('cplieger/beta', 'main'): 4,
+    ('cplieger/alpha', None): 1,
+    ('cplieger/alpha', 'dev'): 2,
+    ('cplieger/beta', None): 3,
+    ('cplieger/beta', 'dev'): 4,
 }
 
 
@@ -760,14 +770,16 @@ class OneRepoAtATime(unittest.TestCase):
             self.assertEqual(exited, code, out.getvalue())
             return out.getvalue()
 
-    def sweep(self, sync, arm, code=0):
+    def sweep(self, sync, arm, code=0, hours_open=1):
         import release_maintenance
 
+        def open_pulls(repo, base):
+            return [{'number': TWO_REPOS_PRS[repo, base], 'created_at': opened(hours_open)}]
+
         with (
-            unittest.mock.patch.object(
-                sync, 'open_pulls', lambda repo, base: [{'number': TWO_REPOS_PRS[repo, base]}]
-            ),
+            unittest.mock.patch.object(sync, 'open_pulls', open_pulls),
             unittest.mock.patch.object(sync, 'arm', arm),
+            unittest.mock.patch.object(sync, 'fresh', lambda _repo, _number: {'state': 'open'}),
             unittest.mock.patch.object(release_maintenance, 'Api'),
         ):
             return self.run_main(sync, '--arm-open-prs', code=code)
@@ -786,10 +798,10 @@ class OneRepoAtATime(unittest.TestCase):
         self.assertEqual(
             [line for line in out.splitlines() if line.startswith('::group::')],
             [
+                '::group::cplieger/alpha',
                 '::group::cplieger/alpha (base: dev)',
-                '::group::cplieger/alpha (base: main)',
+                '::group::cplieger/beta',
                 '::group::cplieger/beta (base: dev)',
-                '::group::cplieger/beta (base: main)',
             ],
         )
         self.assertIn('4 target(s): 0 synced · 4 already in sync', out)
@@ -798,10 +810,9 @@ class OneRepoAtATime(unittest.TestCase):
         sync, seen = load_sync(), Overlap()
 
         def arm(pr, _merge_checked):
-            repo, base, number = pr
+            repo, base, number, _created = pr
             print(f'armed {repo}#{number}')
             seen.call(repo, base)
-            return True
 
         out = self.sweep(sync, arm)
         self.assertEqual(seen.same_repo, [])
@@ -821,8 +832,8 @@ class OneRepoAtATime(unittest.TestCase):
         with unittest.mock.patch.object(sync, 'sync_repo', sync_repo):
             out = self.run_main(sync, code=1)
         self.assertEqual(
-            sorted(synced),
-            [(f'cplieger/{r}', b) for r in ('alpha', 'beta') for b in ('dev', 'main')],
+            sorted(synced, key=lambda t: (t[0], t[1] or '')),
+            [(f'cplieger/{r}', b) for r in ('alpha', 'beta') for b in (None, 'dev')],
         )
         self.assertIn(
             '::warning::cplieger/alpha (base: dev): sync failed — ! [remote rejected]', out
@@ -833,16 +844,124 @@ class OneRepoAtATime(unittest.TestCase):
             out,
         )
 
-    def test_a_main_pull_request_left_open_fails_the_sweep_and_spares_the_rest(self):
+    def test_a_pull_request_open_past_the_stale_window_fails_the_sweep_and_spares_the_rest(self):
         sync, armed = load_sync(), []
 
         def arm(pr, _merge_checked):
-            armed.append(pr)
-            return pr != ('cplieger/alpha', 'main', 2)
+            armed.append(pr[:3])
 
-        out = self.sweep(sync, arm, code=1)
-        self.assertEqual(sorted(armed), sorted((*t, n) for t, n in TWO_REPOS_PRS.items()))
-        self.assertIn('::error::a sync pull request into main was left open', out)
+        out = self.sweep(sync, arm, code=1, hours_open=72)
+        self.assertEqual(
+            sorted(armed, key=str),
+            sorted(((repo, base, n) for (repo, base), n in TWO_REPOS_PRS.items()), key=str),
+        )
+        self.assertIn('::error::sync pull request(s) stuck past 48h', out)
+        for repo, number in (('alpha', 1), ('alpha', 2), ('beta', 3), ('beta', 4)):
+            self.assertIn(f'cplieger/{repo}#{number} (72h, not armed)', out)
+
+
+class Stale(unittest.TestCase):
+    """graded() grades the listing read before the arms, so it re-reads each candidate,
+    and splits it by who can act on it: this engine, or the repository whose own check is
+    red or still running."""
+
+    def graded(self, prs, rows=None, error=None, state='green'):
+        """((stuck, waiting), the paths it re-read) over `prs`, each pull-request read
+        answered from `rows` or failed with `error`, with `state` as the required check's
+        state at the head."""
+        sync, read = load_sync(), []
+
+        def get(path):
+            read.append(path)
+            if error:
+                raise error
+            return rows[path]
+
+        with unittest.mock.patch.object(sync.REST, 'get', get):
+            got = sync.graded(
+                prs, dt.datetime.now(dt.UTC), lambda _repo, _sha: state, 'ci / validate'
+            )
+        return got, read
+
+    def test_a_pull_request_this_sweep_merged_is_not_reported(self):
+        prs = [('cplieger/a', 'dev', 7, opened(72)), ('cplieger/b', 'dev', 8, opened(72))]
+        rows = {
+            'repos/cplieger/a/pulls/7': {'state': 'closed', 'merged_at': '2026-12-06T05:44:00Z'},
+            'repos/cplieger/b/pulls/8': {'state': 'open'},
+        }
+        (stuck, waiting), read = self.graded(prs, rows)
+        self.assertEqual((stuck, waiting), (['cplieger/b#8 (72h, not armed)'], []))
+        self.assertEqual(read, list(rows))
+
+    def test_a_pull_request_inside_the_window_is_neither_read_nor_reported(self):
+        got, read = self.graded([('cplieger/a', 'dev', 7, opened(47))])
+        self.assertEqual((got, read), (([], []), []))
+
+    def test_a_candidate_whose_reread_fails_is_the_engines_to_look_at(self):
+        import ghrest
+
+        prs = [('cplieger/a', 'dev', 7, opened(72))]
+        (stuck, waiting), _read = self.graded(prs, error=ghrest.ApiError(403, 'held'))
+        self.assertEqual((stuck, waiting), (['cplieger/a#7 (72h, could not be read)'], []))
+
+    def test_a_draft_names_what_no_run_can_arm(self):
+        prs = [('cplieger/a', 'dev', 7, opened(72))]
+        rows = {'repos/cplieger/a/pulls/7': {'state': 'open', 'draft': True}}
+        (stuck, waiting), _read = self.graded(prs, rows)
+        self.assertEqual(
+            (stuck, waiting), (['cplieger/a#7 (72h, a draft, which no run can arm)'], [])
+        )
+
+    def test_one_armed_and_waiting_on_its_own_check_is_not_the_engines(self):
+        prs = [('cplieger/a', 'dev', 7, opened(72))]
+        rows = {
+            'repos/cplieger/a/pulls/7': {
+                'state': 'open',
+                'auto_merge': {'enabled_by': {'login': 'tribble-trouble[bot]'}},
+                'head': {'sha': 'headsha'},
+            }
+        }
+        for state, reason in (
+            ('red', 'armed, waiting on its own red `ci / validate`'),
+            ('pending', 'armed, and its own `ci / validate` is still running'),
+        ):
+            with self.subTest(state=state):
+                (stuck, waiting), _read = self.graded(prs, rows, state=state)
+                self.assertEqual((stuck, waiting), ([], [f'cplieger/a#7 (72h, {reason})']))
+
+    def test_an_armed_pull_request_no_check_run_answers_is_the_engines(self):
+        """A head with no `ci / validate` run at all waits on a check that will never
+        arrive, and the workflow that would answer it is a file this engine syncs."""
+        prs = [('cplieger/a', 'dev', 7, opened(72))]
+        rows = {
+            'repos/cplieger/a/pulls/7': {
+                'state': 'open',
+                'auto_merge': {'enabled_by': {'login': 'tribble-trouble[bot]'}},
+                'head': {'sha': 'headsha'},
+            }
+        }
+        (stuck, waiting), _read = self.graded(prs, rows, state='absent')
+        self.assertEqual(
+            (stuck, waiting),
+            (['cplieger/a#7 (72h, armed, and no `ci / validate` run exists at its head)'], []),
+        )
+
+    def test_an_armed_pull_request_over_a_green_check_is_the_engines(self):
+        prs = [('cplieger/a', 'dev', 7, opened(72))]
+        rows = {
+            'repos/cplieger/a/pulls/7': {
+                'state': 'open',
+                'auto_merge': {'enabled_by': {'login': 'tribble-trouble[bot]'}},
+                'head': {'sha': 'headsha'},
+            }
+        }
+        for state, reason in (
+            ('green', 'armed with `ci / validate` green, and GitHub has not merged it'),
+            (None, 'armed, and its `ci / validate` could not be read'),
+        ):
+            with self.subTest(state=state):
+                (stuck, waiting), _read = self.graded(prs, rows, state=state)
+                self.assertEqual((stuck, waiting), ([f'cplieger/a#7 (72h, {reason})'], []))
 
 
 class ArmDefault(unittest.TestCase):
@@ -868,7 +987,7 @@ class ArmDefault(unittest.TestCase):
             ) as get,
             contextlib.redirect_stdout(out),
         ):
-            self.assertTrue(sync.arm(('cplieger/a', None, 7), None))
+            self.assertIsNone(sync.arm(('cplieger/a', None, 7, opened(1)), None))
         self.reads = [c.args for c in get.call_args_list]
         return [c.args[:2] for c in send.call_args_list], out.getvalue()
 
@@ -998,12 +1117,15 @@ def sweep_body():
     return step['run']
 
 
-def run_sweep(manifest, fixture, workers=1, extra=()):
+def run_sweep(manifest, fixture, workers=1, extra=(), outputs=None):
     """(process, gh calls) of sync.yaml's sweep step, run as written plus --workers so
-    one worker keeps the serial call order, and plus `extra`."""
+    one worker keeps the serial call order, and plus `extra`. `outputs` is the
+    $GITHUB_OUTPUT file the step writes its `stuck` output to."""
     with tempfile.TemporaryDirectory() as name:
         tmp = pathlib.Path(name)
         env = install_stubs(tmp, fixture)
+        if outputs:
+            env['GITHUB_OUTPUT'] = str(outputs)
         (tmp / '.github').mkdir()
         text = manifest if isinstance(manifest, str) else yaml.safe_dump(manifest, sort_keys=False)
         (tmp / '.github' / 'sync.yml').write_text(text)
@@ -1020,11 +1142,13 @@ def run_sweep(manifest, fixture, workers=1, extra=()):
         return proc, read_log(tmp / 'gh.log')
 
 
-def pulls(heads):
-    """`gh api` answers for each own sync pull request, {number: base}, at `headsha`."""
+def pulls(heads, armed=False):
+    """`gh api` answers for each own sync pull request, {number: base}, at `headsha`;
+    `armed` is the auto-merge GitHub records once the sweep's arm took."""
     return {
         f'repos/cplieger/edge/pulls/{n}': {
             'state': 'open',
+            'auto_merge': {'enabled_by': {'login': 'tribble-trouble[bot]'}} if armed else None,
             'base': {'ref': base},
             'head': {
                 'sha': 'headsha',
@@ -1033,6 +1157,23 @@ def pulls(heads):
             },
         }
         for n, base in heads.items()
+    }
+
+
+def checks(*runs, sha='headsha'):
+    """The `gh api` answer for the required check's latest runs at `sha`, each run an
+    (app id, status, conclusion)."""
+    path = (
+        f'repos/cplieger/edge/commits/{sha}/check-runs'
+        '?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1'
+    )
+    return {
+        path: {
+            'check_runs': [
+                {'app': {'id': app}, 'status': status, 'conclusion': conclusion}
+                for app, status, conclusion in runs
+            ]
+        }
     }
 
 
@@ -1076,7 +1217,7 @@ class Sweep(unittest.TestCase):
             ],
         )
 
-    def test_a_two_branch_repo_is_swept_on_both_heads_scoped_to_their_base(self):
+    def test_a_two_branch_repo_is_swept_on_its_dev_head_scoped_to_dev(self):
         fixture = {
             'repos': [],
             'pulls': {
@@ -1086,35 +1227,91 @@ class Sweep(unittest.TestCase):
                     listed('edge', 3, 'repo-sync/ci/default', 'dev'),
                 ]
             },
-            'api': pulls({11: 'dev', 12: 'main'}),
+            'api': pulls({11: 'dev'}),
         }
         proc, calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         edge = [c for c in calls if any('cplieger/edge' in a for a in c)]
-        self.assertEqual(
-            [api_call(c) for c in edge if '/pulls?' in c[-1]],
-            [lookup('edge', 'dev'), lookup('edge', 'main')],
-        )
-        self.assertEqual([c[2] for c in edge if c[:2] == ['pr', 'merge']], ['11', '12'])
+        self.assertEqual([api_call(c) for c in edge if '/pulls?' in c[-1]], [lookup('edge', 'dev')])
+        self.assertEqual([c[2] for c in edge if c[:2] == ['pr', 'merge']], ['11'])
 
-    def test_a_base_target_is_armed_only_after_a_fresh_read_pinned_to_that_head(self):
-        for base in ('dev', 'main'):
-            with self.subTest(base=base):
+    def test_a_sync_pull_request_open_past_the_stale_window_fails_the_sweep(self):
+        green = (15368, 'completed', 'success')
+        for hours, code in ((47, 0), (72, 1)):
+            with self.subTest(hours=hours):
                 fixture = {
                     'repos': [],
-                    'pulls': {'cplieger/edge': [listed('edge', 12, f'repo-sync/ci/{base}', base)]},
-                    'api': pulls({12: base}),
+                    'pulls': {
+                        'cplieger/edge': [
+                            listed('edge', 11, 'repo-sync/ci/dev', 'dev', hours_open=hours)
+                        ]
+                    },
+                    'api': pulls({11: 'dev'}, armed=True) | checks(green),
                 }
-                manifest = {'group': [group(['edge'], FILES, base=base)]}
-                proc, calls = run_sweep(manifest, fixture)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                armed = [
-                    'pr', 'merge', '12', '-R', 'cplieger/edge', '--squash', '--delete-branch',
-                    '--auto', '--match-head-commit', 'headsha',
-                ]  # fmt: skip
-                self.assertEqual(merges(calls), [armed])
-                read = calls.index(['api', '-i', 'repos/cplieger/edge/pulls/12'])
-                self.assertLess(read, calls.index(armed))
+                proc, _calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+                self.assertIn('cplieger/edge#11: armed', proc.stdout)
+                stuck = (
+                    '::error::sync pull request(s) stuck past 48h: cplieger/edge#11 '
+                    '(72h, armed with `ci / validate` green, and GitHub has not merged it)'
+                )
+                self.assertEqual(stuck in proc.stdout, code == 1, proc.stdout)
+
+    def test_each_stuck_pull_request_reaches_the_tracker_issue_through_the_steps_output(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        green = (15368, 'completed', 'success')
+        stuck = (
+            '- cplieger/edge#11 (72h, armed with `ci / validate` green, '
+            'and GitHub has not merged it)'
+        )
+        for hours, want in ((1, []), (72, [stuck])):
+            with self.subTest(hours=hours):
+                fixture = {
+                    'repos': [],
+                    'pulls': {
+                        'cplieger/edge': [
+                            listed('edge', 11, 'repo-sync/ci/dev', 'dev', hours_open=hours)
+                        ]
+                    },
+                    'api': pulls({11: 'dev'}, armed=True) | checks(green),
+                }
+                out = tmp / f'output-{hours}'
+                out.write_text('')
+                proc, _calls = run_sweep(TWO_BRANCH_MANIFEST, fixture, outputs=out)
+                self.assertEqual(proc.returncode, 1 if want else 0, proc.stdout + proc.stderr)
+                lines = out.read_text().splitlines()
+                if not want:
+                    self.assertEqual(lines, [])
+                    continue
+                self.assertTrue(lines[0].startswith('stuck<<ghadelimiter_'), lines)
+                self.assertEqual(lines[1:], [*want, lines[0].removeprefix('stuck<<')])
+        doc = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())
+        (sweep,) = [s for s in doc['jobs']['sync']['steps'] if s.get('id') == 'sweep']
+        self.assertEqual(sweep['name'], 'Enable auto-merge on sync PRs')
+        self.assertEqual(
+            doc['jobs']['sync']['outputs'], {'stuck': '${{ steps.sweep.outputs.stuck }}'}
+        )
+        self.assertEqual(
+            doc['jobs']['notify']['with']['details'], '${{ needs.sync.outputs.stuck }}'
+        )
+
+    def test_a_base_target_is_armed_only_after_a_fresh_read_pinned_to_that_head(self):
+        fixture = {
+            'repos': [],
+            'pulls': {'cplieger/edge': [listed('edge', 12, 'repo-sync/ci/dev', 'dev')]},
+            'api': pulls({12: 'dev'}),
+        }
+        manifest = {'group': [group(['edge'], FILES, base='dev')]}
+        proc, calls = run_sweep(manifest, fixture)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        armed = [
+            'pr', 'merge', '12', '-R', 'cplieger/edge', '--squash', '--delete-branch',
+            '--auto', '--match-head-commit', 'headsha',
+        ]  # fmt: skip
+        self.assertEqual(merges(calls), [armed])
+        read = calls.index(['api', '-i', 'repos/cplieger/edge/pulls/12'])
+        self.assertLess(read, calls.index(armed))
 
     def test_a_main_default_refusal_falls_back_to_the_rest_direct_merge(self):
         manifest = {'group': [group(['a'], FILES)]}
@@ -1188,15 +1385,32 @@ class Sweep(unittest.TestCase):
                 )
 
     def fallback(
-        self, runs, fails=None, head=None, head_repo='cplieger/edge', base='main', now_base=None
+        self,
+        runs,
+        fails=None,
+        head=None,
+        head_repo='cplieger/edge',
+        base='dev',
+        now_base=None,
+        hours_open=1,
+        armed=False,
+        draft=False,
     ):
         fixture = {
             'repos': [],
-            'pulls': {'cplieger/edge': [listed('edge', 12, f'repo-sync/ci/{base}', base)]},
+            'pulls': {
+                'cplieger/edge': [
+                    listed('edge', 12, f'repo-sync/ci/{base}', base, hours_open=hours_open)
+                ]
+            },
             'merge_fails': {'auto': True} if fails is None else fails,
             'api': {
                 'repos/cplieger/edge/pulls/12': {
                     'state': 'open',
+                    'draft': draft,
+                    'auto_merge': {'enabled_by': {'login': 'tribble-trouble[bot]'}}
+                    if armed
+                    else None,
                     'base': {'ref': now_base or base},
                     'head': {
                         'sha': 'headsha',
@@ -1217,40 +1431,113 @@ class Sweep(unittest.TestCase):
         proc, calls = run_sweep(manifest, fixture)
         return proc, merges(calls)
 
-    def main_fallback(self, runs, fails=None, head='repo-sync/ci/main', head_repo='cplieger/edge'):
-        return self.fallback(runs, fails, head, head_repo)
-
     def test_devs_direct_merge_rereads_the_base_and_only_warns_when_it_is_refused(self):
-        dev = ('PUT', 'repos/cplieger/edge/pulls/12/merge', DIRECT[2])
-        proc, got = self.fallback([(15368, 'completed', 'success')], base='dev')
-        self.assertEqual((proc.returncode, got[1:]), (0, [dev]), proc.stderr)
+        proc, got = self.fallback([(15368, 'completed', 'success')])
+        self.assertEqual((proc.returncode, got[1:]), (0, [DIRECT]), proc.stderr)
         self.assertNotIn('WARN', proc.stdout)
-        proc, got = self.fallback([(15368, 'completed', 'failure')], base='dev')
+        proc, got = self.fallback([(15368, 'completed', 'failure')])
         self.assertEqual((proc.returncode, len(got)), (0, 1))
         self.assertIn('`ci / validate` is not green at headsha', proc.stdout)
         self.assertIn('WARN: failed to merge cplieger/edge#12', proc.stdout)
 
     def test_a_sync_pull_request_retargeted_after_the_listing_is_never_armed_or_merged(self):
-        for base, now_base in (('dev', 'main'), ('main', 'dev')):
-            for fails in ({}, {'auto': True}):
-                with self.subTest(base=base, now_base=now_base, fails=fails):
-                    proc, got = self.fallback(
-                        [(15368, 'completed', 'success')], fails, base=base, now_base=now_base
-                    )
-                    self.assertEqual(got, [])
+        for fails in ({}, {'auto': True}):
+            with self.subTest(fails=fails):
+                proc, got = self.fallback([(15368, 'completed', 'success')], fails, now_base='main')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(got, [])
+                self.assertIn(
+                    'not merged: the pull request is not repo-sync/ci/dev of '
+                    'cplieger/edge into dev',
+                    proc.stdout,
+                )
+
+    def test_a_draft_sync_pull_request_only_warns_until_it_is_stuck(self):
+        # GitHub's own refusal: the enablePullRequestAutoMerge mutation rejects a draft,
+        # which is what held sync.yaml red for five days once six sync pull requests
+        # were drafted by hand.
+        draft = 'GraphQL: Pull request Pull request is a draft (enablePullRequestAutoMerge)'
+        for hours, code in ((1, 0), (72, 1)):
+            with self.subTest(hours=hours):
+                proc, got = self.fallback(
+                    [(15368, 'completed', 'failure')],
+                    {'auto': draft},
+                    hours_open=hours,
+                    draft=True,
+                )
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+                self.assertEqual(len(got), 1, 'the refused arm: no merge without a green validate')
+                self.assertIn('Pull request is a draft', proc.stdout)
+                self.assertIn('`ci / validate` is not green at headsha', proc.stdout)
+                self.assertIn('WARN: failed to merge cplieger/edge#12', proc.stdout)
+                self.assertEqual('::error::' in proc.stdout, code == 1, proc.stdout)
+                if code:
                     self.assertIn(
-                        f'not merged: the pull request is not repo-sync/ci/{base} of '
-                        f'cplieger/edge into {base}',
-                        proc.stdout,
+                        'cplieger/edge#12 (72h, a draft, which no run can arm)', proc.stdout
                     )
-                    self.assertEqual(proc.returncode, 1 if base == 'main' else 0)
 
-    def test_mains_direct_merge_needs_a_green_validate_at_the_head_it_pins(self):
-        proc, got = self.main_fallback([(15368, 'completed', 'success')])
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(got[1], DIRECT)
+    def test_one_armed_and_waiting_on_its_own_check_warns_and_keeps_the_sweep_green(self):
+        """A consumer whose own `ci / validate` is red or still running is the consumer's
+        to fix: nothing here can clear it, so the wave stays green and names the pull
+        request."""
+        cases = (
+            (
+                'red',
+                [(15368, 'completed', 'failure')],
+                'armed, waiting on its own red `ci / validate`',
+            ),
+            (
+                'still running',
+                [(15368, 'in_progress', None)],
+                'armed, and its own `ci / validate` is still running',
+            ),
+        )
+        for name, runs, reason in cases:
+            with self.subTest(name):
+                proc, _got = self.fallback(runs, {}, hours_open=72, armed=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertNotIn('::error::', proc.stdout)
+                self.assertIn(
+                    '::warning::sync pull request(s) past 48h on their own checks: '
+                    f'cplieger/edge#12 (72h, {reason})',
+                    proc.stdout,
+                )
 
-    def test_mains_pr_stays_open_and_fails_the_step_without_a_green_validate(self):
+    def test_an_armed_pull_request_no_check_run_answers_fails_the_sweep(self):
+        """GitHub holding no run of the required check is this engine's to look at: the
+        workflow that would answer it is a file this engine syncs, and no waiting brings
+        a run that was never created."""
+        for name, runs in (('none at all', []), ('only another app', [(99, 'queued', None)])):
+            with self.subTest(name):
+                proc, _got = self.fallback(runs, {}, hours_open=72, armed=True)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(
+                    '::error::sync pull request(s) stuck past 48h: cplieger/edge#12 '
+                    '(72h, armed, and no `ci / validate` run exists at its head)',
+                    proc.stdout,
+                )
+
+    def test_an_arm_the_run_could_not_take_is_stuck_past_the_window(self):
+        refusal = 'GraphQL: Auto-merge is not allowed for this repository'
+        proc, _got = self.fallback(
+            [(15368, 'completed', 'failure')], {'auto': refusal}, hours_open=72
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(
+            '::error::sync pull request(s) stuck past 48h: cplieger/edge#12 (72h, not armed)',
+            proc.stdout,
+        )
+
+    def test_an_arm_that_never_took_over_a_green_check_fails_the_sweep(self):
+        proc, _got = self.fallback([(15368, 'completed', 'success')], {}, hours_open=72, armed=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(
+            '::error::sync pull request(s) stuck past 48h: cplieger/edge#12 '
+            '(72h, armed with `ci / validate` green, and GitHub has not merged it)',
+            proc.stdout,
+        )
+
+    def test_a_dev_pull_request_without_a_green_validate_stays_open_with_a_warning(self):
         cases = {
             'pending': [(15368, 'in_progress', None)],
             'missing': [],
@@ -1259,30 +1546,28 @@ class Sweep(unittest.TestCase):
         }
         for name, runs in cases.items():
             with self.subTest(name):
-                proc, got = self.main_fallback(runs)
-                self.assertEqual(proc.returncode, 1)
+                proc, got = self.fallback(runs)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(len(got), 1)
                 self.assertIn('`ci / validate` is not green at headsha', proc.stdout)
-                self.assertIn('a sync pull request into main was left open', proc.stdout)
-        proc, got = self.main_fallback(
-            [(15368, 'completed', 'success')], {'auto': True, 'direct': True}
-        )
+                self.assertNotIn('::error::', proc.stdout)
+        proc, got = self.fallback([(15368, 'completed', 'success')], {'auto': True, 'direct': True})
         self.assertEqual(
-            (proc.returncode, len(got)), (1, 3), 'the arm, the direct merge and its one retry'
+            (proc.returncode, len(got)), (0, 3), 'the arm, the direct merge and its one retry'
         )
 
-    def test_mains_direct_merge_refuses_a_pull_request_that_is_not_the_sync_head(self):
+    def test_a_direct_merge_refuses_a_pull_request_that_is_not_the_sync_head(self):
         for head, head_repo in (
-            ('repo-sync/ci/dev', 'cplieger/edge'),
-            ('repo-sync/ci/main', 'someone/edge'),
+            ('repo-sync/ci/default', 'cplieger/edge'),
+            ('repo-sync/ci/dev', 'someone/edge'),
         ):
             with self.subTest(head=head, repo=head_repo):
-                proc, got = self.main_fallback(
+                proc, got = self.fallback(
                     [(15368, 'completed', 'success')], head=head, head_repo=head_repo
                 )
-                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(got, [])
-                self.assertIn('not merged: the pull request is not repo-sync/ci/main', proc.stdout)
+                self.assertIn('not merged: the pull request is not repo-sync/ci/dev', proc.stdout)
 
     def test_a_fork_pull_request_with_the_sync_head_is_never_armed(self):
         fork = listed('edge', 21, 'repo-sync/ci/dev', 'dev', 'someone/edge')
@@ -1364,18 +1649,9 @@ class Sweep(unittest.TestCase):
             'repos': [],
             'pulls': {
                 'cplieger/a': [listed('a', 7, 'repo-sync/ci/default')],
-                'cplieger/edge': [
-                    listed('edge', 11, 'repo-sync/ci/dev', 'dev'),
-                    listed('edge', 12, 'repo-sync/ci/main', 'main'),
-                ],
+                'cplieger/edge': [listed('edge', 11, 'repo-sync/ci/dev', 'dev', hours_open=72)],
             },
-            'api': {
-                **pulls({11: 'dev', 12: 'main'}),
-                'repos/cplieger/edge/pulls/12': {
-                    **pulls({12: 'main'})['repos/cplieger/edge/pulls/12'],
-                    'base': {'ref': 'dev'},
-                },
-            },
+            'api': pulls({11: 'dev'}, armed=True) | checks((15368, 'completed', 'success')),
         }
         serial, serial_calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
         parallel, parallel_calls = run_sweep(TWO_BRANCH_MANIFEST, fixture, workers=4)
@@ -1383,7 +1659,11 @@ class Sweep(unittest.TestCase):
         self.assertEqual(parallel.returncode, 1)
         self.assertEqual(parallel.stdout, serial.stdout)
         self.assertIn('cplieger/edge#11: armed', parallel.stdout)
-        self.assertIn('a sync pull request into main was left open', parallel.stdout)
+        self.assertIn(
+            'cplieger/edge#11 (72h, armed with `ci / validate` green, '
+            'and GitHub has not merged it)',
+            parallel.stdout,
+        )
         key = json.dumps
         self.assertEqual(sorted(parallel_calls, key=key), sorted(serial_calls, key=key))
 
