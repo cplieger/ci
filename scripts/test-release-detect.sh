@@ -2746,7 +2746,9 @@ rm -f "$CURL_DIR/manifest-sha-$RI" "$CURL_DIR/runner-manifest-base-sha-$RI" "$CU
 UF=$(commit_in "$W" "fix: a built dev fix" main.go=v3)
 cp "$ROOT/configs/cliff-stable.toml" "$W/cliff.toml"
 git -C "$W" tag v1.1.0-dev.3 "$UF"
-UB=$(commit_in "$W" "feat!: an unbuilt break" main.go=v4)
+# A v2 release needs the module path to say v2, so the breaking commit moves it: compute.sh
+# refuses a major the declared path cannot carry.
+UB=$(commit_in "$W" "feat!: an unbuilt break" main.go=v4 go.mod='module example.com/u/v2')
 dev_compute() { # -> the dev version compute.sh selects at W's HEAD
   : >"$WORK/cout"
   (cd "$W" && CHANNEL=dev GO_LANES_JSON='["yamlenv"]' REPO_TYPE=go CLIFF_BIN="$CLIFF" \
