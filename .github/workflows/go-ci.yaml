@@ -32,6 +32,14 @@ on:
           one requires; empty builds against the versions this module's go.mod names.
         type: string
         default: ''
+      install-gitleaks:
+        description: >-
+          Whether to put the gitleaks CLI on PATH for the tests, at the one version
+          this repository pins for its own secret scan, for a module whose tests run
+          gitleaks and skip without it. False, the default, downloads nothing and
+          adds no step to the job.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -129,6 +137,35 @@ jobs:
           # renovate: datasource=go depName=golang.org/x/vuln
           GOVULNCHECK_VERSION=v1.10.0
           go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      # A module whose tests run the gitleaks CLI skips them without one on
+      # PATH, so the caller asks for the binary and only then is it downloaded.
+      # The pin is the version ci.yaml's own secret scan downloads, held to one
+      # value across this repository by scripts/test_go_gitleaks.py.
+      - name: Install gitleaks
+        if: ${{ inputs.install-gitleaks }}
+        run: |
+          set -euo pipefail
+          # Version + tarball sha256 pinned as a pair; sha256sum -c refuses a
+          # tarball that does not match, and the custom.gitleaks datasource
+          # moves both literals together.
+          # renovate: datasource=custom.gitleaks depName=gitleaks/gitleaks
+          LEAKS_VERSION=v8.30.1
+          LEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --connect-timeout 10 --max-time 30 \
+            --retry 7 --retry-max-time 150 --retry-all-errors \
+            -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/${LEAKS_VERSION}/gitleaks_${LEAKS_VERSION#v}_linux_x64.tar.gz"
+          echo "${LEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$bin" gitleaks
+          # The golangci-lint step above already put this directory on the path.
+          case ":$PATH:" in
+            *":$bin:"*) ;;
+            *) echo "$bin" >> "$GITHUB_PATH" ;;
+          esac
+          "$bin/gitleaks" version
 
       # Soft-gate block: each step below runs to completion (continue-on-error)
       # and the final "Check results" step fails the job on any step's failed

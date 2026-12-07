@@ -118,6 +118,8 @@ def fixture(tool: str, version: str) -> tuple[str, bytes]:
             return f'shellcheck-{version}.linux.x86_64.tar.gz', tgz(member, tool)
         case 'shfmt':
             return f'shfmt_{version}_linux_amd64', fake_tool(tool)
+        case 'gitleaks':
+            return f'gitleaks_{version[1:]}_linux_x64.tar.gz', tgz('gitleaks', tool)
         case 'golangci-lint':
             return 'install.sh', GOLANGCI_INSTALLER.encode()
         case 'markdownlint-cli2':
@@ -134,11 +136,39 @@ INSTALLS = (
     ('shell-ci.yaml', 'validate', 'shellcheck'),
     ('shell-ci.yaml', 'validate', 'shfmt'),
     ('go-ci.yaml', 'validate', 'golangci-lint'),
+    ('go-ci.yaml', 'validate', 'gitleaks'),
     ('ci.yaml', 'markdown', 'markdownlint-cli2'),
 )
 NO_DOWNLOAD = ('golangci-lint', 'markdownlint-cli2')
+# A pinned version, and the digest literal a replay rewrites to its fixture's.
+PIN_VERSION = re.compile(r'^\s*[A-Z_]*VERSION=(\S+)$', re.MULTILINE)
+PIN_DIGEST = re.compile(r'^(\s*[A-Z_]*SHA256=)[a-f0-9]{64}$', re.MULTILINE)
 NPM_GLOBAL = re.compile(r'^.*\bnpm (?:install|i)\b.*(?:\s-g\b|--global\b).*$', re.MULTILINE)
 SETUP_NODE = 'actions/setup-node@'
+
+
+def fetch(case: unittest.TestCase, url: str, dest: Path) -> None:
+    """Download url, skipping the calling test where the network is unreachable."""
+    got = subprocess.run(
+        [
+            'curl',
+            '-fsSL',
+            '--retry',
+            '7',
+            '--retry-max-time',
+            '150',
+            '--retry-all-errors',
+            '-o',
+            str(dest),
+            url,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if got.returncode != 0:
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            case.fail(f'{url}: {got.stderr}')
+        case.skipTest(f'{url} is unreachable here: {got.stderr.strip()}')
 
 
 class NoRootInstalls(unittest.TestCase):
@@ -178,10 +208,19 @@ class NoRootInstalls(unittest.TestCase):
                         self.assertIsNone(ROOT_ONLY.search(path.read_text()))
 
 
-class InstallSteps(unittest.TestCase):
-    def run_install(self, workflow: str, job: str, tool: str) -> tuple[Path, Path, str]:
+class Replay:
+    """Runs an install step's body against stubbed curl, npm and sudo."""
+
+    def replay(self, workflow: str, job: str, tool: str, digest: str | None) -> tuple:
+        """Replay a step; `digest` stands in for the digest literal it pins.
+
+        A step that checks its download pins the digest of a published asset,
+        which no fixture can carry: None takes the fixture's own sha256, and a
+        value of the caller's choosing stands in for a tarball the pin must
+        refuse.
+        """
         body = step(workflow, job, f'Install {tool}')['run']
-        version = re.search(r'^\s*VERSION=(\S+)$', body, re.MULTILINE).group(1)
+        version = PIN_VERSION.search(body).group(1)
         tmp = Path(tempfile.mkdtemp(prefix='root-free-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         stubs, fixtures, runner_temp = tmp / 'stubs', tmp / 'fixtures', tmp / 'runner'
@@ -193,6 +232,9 @@ class InstallSteps(unittest.TestCase):
         asset, data = fixture(tool, version)
         if asset:
             (fixtures / asset).write_bytes(data)
+        if PIN_DIGEST.search(body):
+            pinned = hashlib.sha256(data).hexdigest() if digest is None else digest
+            body = PIN_DIGEST.sub(lambda m: m.group(1) + pinned, body)
         script = tmp / 'step.sh'
         script.write_text(body)
         env = {
@@ -207,11 +249,17 @@ class InstallSteps(unittest.TestCase):
         proc = subprocess.run(
             ['bash', '-e', str(script)], cwd=tmp, env=env, capture_output=True, text=True
         )
+        return proc, runner_temp / 'bin', tmp
+
+    def run_install(self, workflow: str, job: str, tool: str) -> tuple[Path, Path, str]:
+        proc, bindir, tmp = self.replay(workflow, job, tool, None)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         log = (tmp / 'log').read_text()
         self.assertNotIn('sudo', log)
-        return runner_temp / 'bin', tmp / 'github_path', log
+        return bindir, tmp / 'github_path', log
 
+
+class InstallSteps(Replay, unittest.TestCase):
     def test_each_install_lands_in_the_job_temp_bin_on_the_path(self):
         for workflow, job, tool in INSTALLS:
             with self.subTest(workflow=workflow, job=job, tool=tool):
@@ -329,28 +377,6 @@ class CosignInstall(unittest.TestCase):
             names.index('Install cosign'), names.index('Probe the release-channel scripts')
         )
 
-    def fetch(self, url: str, dest: Path) -> None:
-        got = subprocess.run(
-            [
-                'curl',
-                '-fsSL',
-                '--retry',
-                '7',
-                '--retry-max-time',
-                '150',
-                '--retry-all-errors',
-                '-o',
-                str(dest),
-                url,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if got.returncode != 0:
-            if os.environ.get('GITHUB_ACTIONS') == 'true':
-                self.fail(f'{url}: {got.stderr}')
-            self.skipTest(f'{url} is unreachable here: {got.stderr.strip()}')
-
     def test_the_pinned_digest_is_the_published_asset_s_and_its_signature_verifies(self):
         # The digest cannot catch a swapped release asset, since Renovate reads
         # it from the same release; the keyless signature can. self-ci installs
@@ -364,10 +390,10 @@ class CosignInstall(unittest.TestCase):
         url = f'https://github.com/sigstore/cosign/releases/download/{version}/cosign-linux-amd64'
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='cosign-pin-')))
         binary, bundle = tmp / 'cosign', tmp / 'cosign.sigstore.json'
-        self.fetch(url, binary)
+        fetch(self, url, binary)
         got_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         self.assertEqual(got_digest, digest, 'update COSIGN_SHA256 with the version')
-        self.fetch(f'{url}.sigstore.json', bundle)
+        fetch(self, f'{url}.sigstore.json', bundle)
         cosign = shutil.which('cosign')
         if cosign is None:
             if os.environ.get('GITHUB_ACTIONS') == 'true':
@@ -409,6 +435,54 @@ class CosignInstall(unittest.TestCase):
                 proc, _, tmp = self.run_body(body, {'COSIGN_SHA256': sha}, fake_tool('cosign'))
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse((tmp / 'github_path').exists())
+
+
+# Every step that downloads a gitleaks release, by the job it runs in.
+GITLEAKS_SITES = (
+    ('ci.yaml', 'repo', 'Scan for secrets (gitleaks)'),
+    ('security-scan.yaml', 'gitleaks-history', 'Scan full git history (gitleaks, advisory)'),
+    ('go-ci.yaml', 'validate', 'Install gitleaks'),
+)
+# The block shape of the custom.gitleaks manager in cplieger/.github's
+# default.json, which moves LEAKS_VERSION and LEAKS_SHA256 in one pull request;
+# keep the two in sync. scripts/test_go_gitleaks.py reads every site through it.
+GITLEAKS_PIN = re.compile(
+    r'#\s*renovate:\s*datasource=custom\.gitleaks\s+depName=gitleaks/gitleaks\s*\n'
+    r'\s*LEAKS_VERSION=(v\S+)\s*\n'
+    r'\s*LEAKS_SHA256=([a-f0-9]{64})\s*\n'
+)
+
+
+class GitleaksInstall(Replay, unittest.TestCase):
+    """Each gitleaks download checks the tarball against the digest it pins."""
+
+    def test_every_site_pins_the_pair_and_checks_the_tarball(self):
+        pins = set()
+        for workflow, job, name in GITLEAKS_SITES:
+            with self.subTest(workflow=workflow, job=job):
+                body = step(workflow, job, name)['run']
+                found = GITLEAKS_PIN.findall(body)
+                self.assertEqual(len(found), 1, 'one renovate, LEAKS_VERSION, LEAKS_SHA256 block')
+                self.assertIn('| sha256sum -c -', body)
+                pins.add(found[0])
+        self.assertEqual(len(pins), 1, f'the gitleaks sites pin different releases: {pins}')
+
+    def test_a_mismatched_tarball_installs_nothing(self):
+        proc, bindir, tmp = self.replay('go-ci.yaml', 'validate', 'gitleaks', '0' * 64)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(bindir.exists() and any(bindir.iterdir()))
+        self.assertFalse((tmp / 'github_path').exists())
+
+    def test_the_pinned_digest_is_the_published_asset_s(self):
+        body = step('go-ci.yaml', 'validate', 'Install gitleaks')['run']
+        ((version, digest),) = GITLEAKS_PIN.findall(body)
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='gitleaks-pin-')))
+        asset = f'gitleaks_{version[1:]}_linux_x64.tar.gz'
+        tarball = tmp / asset
+        url = f'https://github.com/gitleaks/gitleaks/releases/download/{version}/{asset}'
+        fetch(self, url, tarball)
+        got = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        self.assertEqual(got, digest, 'move LEAKS_SHA256 with LEAKS_VERSION')
 
 
 if __name__ == '__main__':

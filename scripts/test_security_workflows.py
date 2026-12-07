@@ -1,6 +1,8 @@
 """security-scan.yaml: a repository whose default branch is main runs HEAD's steps and
 calls (testdata/security-scan/head.json, generated from HEAD before the published mode
-existed), and a two-branch repository's main scans its published image.
+existed, and carrying a later deliberate edit to a job it holds, so the comparison still
+proves the published mode left that job alone), and a two-branch repository's main scans
+its published image.
 daily-security.yaml: the workflow dispatches through scripts/dispatch_scans.py."""
 
 from __future__ import annotations

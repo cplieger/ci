@@ -78,6 +78,12 @@ The jobs that move install their tools into `$RUNNER_TEMP/bin` with no `sudo`, a
 
 `ci.yaml` passes it to the root module's job, each nested module's and each Windows or macOS leg. The synced `ci.yml` passes the repository's `GO_TEST_TIMEOUT` variable, so setting that variable raises the timeout and deleting it restores the default. Keep it below the job's 30-minute limit, so a hung test still fails with its stack traces.
 
+`ci.yaml` and `go-ci.yaml` take an `install-gitleaks` input, false by default. True adds one step to each Go job, which downloads the gitleaks CLI onto `$GITHUB_PATH` at the single gitleaks version this repository pins, the one its own working-tree secret scan runs. Set it for a module whose tests run that CLI and skip without it, such as a library checking its secret-scanning rules against gitleaks itself. A caller that leaves the input alone keeps the step's condition false, so its jobs download nothing and spend no time on it.
+
+Every gitleaks download in this repository, this step and the two secret scans alike, pins the release tarball's sha256 beside the version and refuses a tarball that does not match. Renovate moves the two literals in one pull request through the `custom.gitleaks` datasource, and a digest that changes without a version bump is held for review rather than merged. `scripts/test_go_gitleaks.py` fails a gitleaks download added without that pair, or a second version anywhere in the workflows and composite actions.
+
+`ci.yaml` passes it to the root module's job and to each nested module's, not to the Windows and macOS legs, whose `go-os-ci.yaml` installs no Linux binary. The synced `ci.yml` does not pass it yet: a caller template passes only the inputs its pinned callee declares, so the pass-through follows the tag that carries this input.
+
 `noui` is the one build tag for an app built without its web UI, which leaves the API alone. When the tag changes which files of the module build, `go-ci.yaml` runs `go vet`, golangci-lint and `go test` again with `-tags noui`. A module the tag does not change skips that step, and the step needs no input or repository variable.
 
 The step compares the files `go list` leaves out with and without the tag, so a constraint on any Go, C or assembly source file counts. That covers `//go:build noui`, `!noui`, an expression holding the tag and an old `// +build` line. The step runs without `-race`, because a second race run can put a large module past the job's 30-minute limit. So files only the `noui` build compiles are in no race run.
