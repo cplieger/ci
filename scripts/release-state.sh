@@ -1050,31 +1050,10 @@ built_past() { # <key> <T> -> 0 when dev's history holds a proven dev build of t
 
 # A dev tag whose commit no branch reaches is an artefact of a rewritten history, not dropped work:
 # no stable tag can contain a commit no line of development has either. Judged against every branch
-# ref the checkout holds, not dev alone, because what makes the tag an artefact is that NOTHING
-# carries its commit. True only of a checkout given every head, which the guard below demands.
+# ref held, not dev alone: what makes the tag an artefact is that NOTHING carries its commit, and a
+# commit some branch carries is live work. A non-zero status is git failing, so the caller refuses.
 reaching_branch() { # <commit> -> prints one branch ref reaching <commit>, in a single walk
-  git for-each-ref --contains "$1" --count=1 --format='%(refname)' refs/heads refs/remotes 2>/dev/null
-}
-
-# "I cannot see the dev branch" must never read as "the tag is orphaned": that is the fail-open this
-# gate exists to prevent, and a non-empty ref list proves refs exist, not that they answer the
-# question. The evidence is the fetch refspec, which a complete fetch leaves over every head and a
-# single-branch or shallow clone narrows: local, so no network and no race with a new branch.
-uncovered_branch_refs() { # -> prints what this checkout cannot show, empty when it can show them all
-  local spec covered=''
-  if git remote get-url origin >/dev/null 2>&1; then
-    while IFS= read -r spec; do
-      case ${spec#+} in
-        refs/heads/\*:* | refs/\*:*) covered=yes ;;
-      esac
-    done <<<"$(git config --get-all remote.origin.fetch)"
-    if [ -z "$covered" ]; then
-      printf 'a remote.origin.fetch refspec over every head, +refs/heads/*:refs/remotes/origin/*, which a fetch-depth 0 checkout leaves and a single-branch clone narrows to one branch'
-      return 0
-    fi
-  fi
-  [ -n "$(git for-each-ref --count=1 --format=x refs/heads refs/remotes)" ] \
-    || printf 'any branch ref under refs/heads or refs/remotes'
+  git for-each-ref --contains "$1" --count=1 --format='%(refname)' refs/heads refs/remotes
 }
 
 # Semver ranks v2.0.0 above every v2.0.0-dev.N, so a stable tag whose commit does not contain the
@@ -1086,7 +1065,7 @@ uncovered_branch_refs() { # -> prints what this checkout cannot show, empty when
 # gate" states the property, the fixtures it rests on and why it is not the API check. A shallow
 # checkout is refused: dev tags it never fetched read the same as a base with no prereleases.
 stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, naming what it drops
-  local lane=$1 tag=$2 sha=$3 dev re uncovered covered='' dropped='' orphaned='' lost own=.
+  local lane=$1 tag=$2 sha=$3 dev re reaching ref='' compared=0 dropped='' orphaned='' excluded='' lost own=.
   [[ $tag != */* ]] || own=${tag%/*}
   [ "$lane" = "$own" ] || die "lane ${lane} was asked about ${tag}, which belongs to lane ${own}: a lane is told about its own dev line only, so nothing is published, tagged or receipted for it"
   [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || die "lane ${lane} cannot be told whether ${tag} at ${sha} drops its dev line, because this checkout is shallow, so the gate needs a fetch-depth 0 checkout and nothing is published, tagged or receipted for it"
@@ -1095,13 +1074,20 @@ stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, nam
     [ -n "$dev" ] || continue
     [[ $dev =~ $re ]] || continue
     if ! git merge-base --is-ancestor "$dev" "$sha" 2>/dev/null; then
-      if [ -z "$(reaching_branch "$dev")" ]; then
+      reaching=$(reaching_branch "$dev") \
+        || die "lane ${lane} cannot be told whether ${dev} sits off the repository's branches, because git cannot walk this checkout's branch refs for its commit, so nothing is published, tagged or receipted for it"
+      if [ -z "$reaching" ]; then
         # Asked here rather than up front, and once: a base whose dev tags are all contained, and
         # a flagged tag some branch still carries, are answered without any view of the branches.
-        if [ -z "$covered" ]; then
-          uncovered=$(uncovered_branch_refs)
-          [ -z "$uncovered" ] || die "lane ${lane} cannot be told whether ${tag} at ${sha} would drop the work of ${dev} or whether ${dev} sits off the repository's branches, because this checkout lacks ${uncovered}, so the gate needs a fetch-depth 0 checkout of every branch and nothing is published, tagged or receipted for it"
-          covered=yes
+        if [ -z "$ref" ]; then
+          # The reference needed present is the dev branch's own, which has_dev_above and built_past
+          # already reason from: the line being judged is the dev line, and a ref is a property of
+          # this checkout where a remote's refspec is a property of a future fetch. With no origin
+          # the checkout IS the repository, so refs/heads/dev is that reference there.
+          ref=refs/remotes/origin/dev
+          git remote get-url origin >/dev/null 2>&1 || ref=refs/heads/dev
+          git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null \
+            || die "lane ${lane} cannot be told whether ${tag} at ${sha} would drop the work of ${dev} or whether ${dev} sits off the repository's branches, because this checkout holds no ${ref}, so the gate needs a fetch-depth 0 checkout carrying the dev branch and nothing is published, tagged or receipted for it"
         fi
         orphaned="${orphaned:+${orphaned}, }${dev}"
         continue
@@ -1110,8 +1096,10 @@ stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, nam
         || die "lane ${lane} cannot be told whether ${tag} at ${sha} would drop the work of ${dev}, because git cannot walk between them, so nothing is published, tagged or receipted for it"
       dropped="${dropped}${dev} (not in ${sha}):"$'\n'"${lost}"$'\n'
     fi
+    compared=$((compared + 1))
   done <<<"$(git tag --list "${tag}-dev.*")"
-  [ -z "$orphaned" ] || note "lane ${lane}: ${tag} at ${sha} is compared without ${orphaned}, which no branch ref of this checkout reaches, a rewritten history being the usual cause. A commit no branch carries cannot be inside any stable tag, so no stable tag is behind those."
+  [ -z "$orphaned" ] || excluded=" Excluded from it: ${orphaned}, because no branch ref of this checkout reaches them, a rewritten history being the usual cause. A commit no branch carries cannot be inside any stable tag, so no stable tag is behind those."
+  note "lane ${lane}: ${tag} at ${sha} was tested against the dev tags of its own base (compared: ${compared}).${excluded}"
   [ -z "$dropped" ] && return 0
   gha_annotate error '%s' "lane ${lane}: ${tag} would be cut from ${sha}, which does not contain every dev tag of ${tag}, so it would publish older behaviour under a higher version that Renovate and go get both read as an upgrade. It drops:"$'\n'"${dropped}" >&2
   die "lane ${lane} would publish ${tag} without the work its own dev line already carries, so nothing is published, tagged or receipted for it"
