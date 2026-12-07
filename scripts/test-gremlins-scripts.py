@@ -11534,28 +11534,34 @@ def test_smoke_pins_the_releases_per_mutant_line_against_the_shard_pattern(tmp: 
     killed = 'calc.go:Over:CONDITIONALS_BOUNDARY#1'
     cases = (
         (
-            "v0.8.0's own line, status padded and the mutant id appended",
-            f'       KILLED       CONDITIONALS_BOUNDARY at calc.go:3:31 [{killed}]\n',
+            "v0.8.0's own line, the mutant id appended",
+            f'{mutant_line("KILLED", "CONDITIONALS_BOUNDARY", "calc.go", "3:31", decl="Over")}\n',
             True,
         ),
         (
             "v0.7.0's line, the same without an id tail",
-            '  KILLED CONDITIONALS_BOUNDARY at calc.go:3:31\n',
+            mutant_line(
+                'KILLED', 'CONDITIONALS_BOUNDARY', 'calc.go', '3:31', decl='Over', with_id=False
+            )
+            + '\n',
             True,
         ),
         (
             'a status the release renamed',
-            f'       DESTROYED    CONDITIONALS_BOUNDARY at calc.go:3:31 [{killed}]\n',
+            f'{mutant_line("DESTROYED", "CONDITIONALS_BOUNDARY", "calc.go", "3:31", decl="Over")}\n',
             False,
         ),
         (
             'a line whose position moved behind the id',
-            f'       KILLED       CONDITIONALS_BOUNDARY at calc.go [{killed}] 3:31\n',
+            mutant_line(
+                'KILLED', 'CONDITIONALS_BOUNDARY', 'calc.go', '3:31', decl='Over', with_id=False
+            ).replace(':3:31', f' [{killed}] 3:31')
+            + '\n',
             False,
         ),
         (
             'a per-mutant line for another file only',
-            '       KILLED       ARITHMETIC_BASE at lib/add.go:5:11 [lib/add.go:Add:ARITHMETIC_BASE#1]\n',
+            f'{mutant_line("KILLED", "ARITHMETIC_BASE", "lib/add.go", "5:11", decl="Add")}\n',
             False,
         ),
         ('a pass that printed no per-mutant line at all', 'Gathering coverage... done\n', False),
@@ -15373,8 +15379,9 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
                 'SMOKE_IN_PACKAGE': in_package,
                 # The in-package pass's own console line, which the format assertion
                 # reads before either cross-package assertion runs.
-                'SMOKE_COMPLETION': '       KILLED       CONDITIONALS_BOUNDARY at calc.go:3:31 '
-                '[calc.go:Over:CONDITIONALS_BOUNDARY#1]',
+                'SMOKE_COMPLETION': mutant_line(
+                    'KILLED', 'CONDITIONALS_BOUNDARY', 'calc.go', '3:31', decl='Over'
+                ),
                 'SMOKE_PROFILE': profile,
                 'SMOKE_CROSS': document,
             },
