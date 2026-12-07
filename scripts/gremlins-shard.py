@@ -189,7 +189,7 @@ def dry_report(dry: object) -> dict[str, list[tuple[str, str]]]:
     Raises UnsizedError unless DRY is a gremlins dry report whose every file names
     well-formed mutants of its own. A nonempty file list is no inventory: an
     exit-zero report naming a file with an empty mutation list priced its module at
-    zero work, and v0.7.0 writes no report at all for a module with no mutant, so an
+    zero work, and v0.8.0 writes no report at all for a module with no mutant, so an
     empty inventory is a lost measurement. A module whose every mutant is NOT
     COVERED keeps its inventory, which is a repository state and not a failure.
     """
@@ -342,7 +342,7 @@ def size_module(plan_dir: Path) -> dict:
         'files': {},
     }
     dry_path = plan_dir / 'dry-run.json'
-    # gremlins v0.7.0 writes no report for an empty mutant list, and an absent or
+    # gremlins v0.8.0 writes no report for an empty mutant list, and an absent or
     # empty one is just as likely a lost report, so neither prices the module at
     # zero: it runs whole and unmeasured in its own shard.
     try:

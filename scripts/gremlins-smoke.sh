@@ -217,9 +217,11 @@ add_position() {
 
 # assert_cross_package_lived DOC FIXTURE: the pinned release reports the
 # ARITHMETIC_BASE mutant at FIXTURE's own position in lib/add.go as LIVED and kills
-# nothing, because whole-module coverage admits it and the executor runs its own
-# package alone
-# (https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L237-L260).
+# nothing, because whole-module coverage admits it while the executor runs its own
+# package alone: packages() returns a mutant's dependents only when a
+# DependentFinder was given, and --cross-package, which builds one, defaults to
+# false while this script passes no such flag
+# (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L359-L367).
 # Every weekly score of a repository whose tests live beside the code rests on it.
 assert_cross_package_lived() {
   local doc at counts lived listed in_lib killed

@@ -971,7 +971,11 @@ def test_inconsistent_input_is_fatal(tmp: Path) -> None:
 
 
 def test_missing_module_output_is_unmeasured_not_zero(tmp: Path) -> None:
-    """gremlins v0.7.0 writes no file for a module with no mutant, and none for a lost one."""
+    """gremlins v0.8.0 writes no file for a module with no mutant, and none for a lost one.
+
+    internal/report/report.go:84-87 newReport returns no report for an empty mutant
+    list, and Do (369-380) logs instead of writing.
+    """
     root = result(
         'github.com/cplieger/thing/v2',
         [
@@ -1670,9 +1674,14 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
-# The keys gremlins v0.7.0 reads (internal/configuration/configuration.go and
-# MutantTypeEnabledKey). Its published JSON Schema cannot gate this: it sets no
-# additionalProperties, and it omits exclude-files, workers and invert-logical.
+# The keys gremlins v0.8.0 lets a config file set: internal/configuration/
+# unknownkeys.go knownKeys, which is configuration.go's key constants less
+# UnleashMutantKey, plus MutantTypeEnabledKey per mutator.Types. unleash.mutant is
+# a flag only, so a config file setting it is refused and it stays out of this
+# table. v0.8.0 refuses a config file with an unknown key itself (Init ->
+# checkConfigFile) and its published schema sets additionalProperties false, so
+# this table is no longer the only gate, only the one that fails in CI rather than
+# in a weekly run.
 GREMLINS_LAYOUT = {
     'silent': None,
     'unleash': {
@@ -1691,6 +1700,14 @@ GREMLINS_LAYOUT = {
         'coverage-profile': None,
         'coverage-elapsed': None,
         'output-diff-statuses': None,
+        'ci-output': None,
+        'coverage-profile-out': None,
+        'cross-package': None,
+        'fail-on': None,
+        'map-workers': None,
+        'test-memory-limit': None,
+        'test-selection': None,
+        'timeout-max': None,
         'threshold': {'efficacy': None, 'mutant-coverage': None},
     },
     'mutants': {name: {'enabled': None} for name in gremlins_aggregate.GREMLINS_MUTATORS},
@@ -1715,7 +1732,7 @@ def test_central_config_keys_are_read(tmp: Path) -> None:
     pinned = re.search(r'^\s*GREMLINS_VERSION: (\S+)$', REPO_WORKFLOW.read_text(), re.MULTILINE)
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=bool(pinned) and pinned.group(1) == 'v0.7.0',
+        ok=bool(pinned) and pinned.group(1) == 'v0.8.0',
         detail=f'workflow pins {pinned and pinned.group(1)}: re-check GREMLINS_LAYOUT and '
         'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
     )
@@ -4010,8 +4027,9 @@ def test_runner_stamps_each_output_line(tmp: Path) -> None:
 def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
     """gremlins writes on both handles, and both carry the measured repository's text.
 
-    v0.7.0 runs the target's `go mod download` on its own stdout and stderr on every
-    pass, profile reuse included (internal/coverage/coverage.go downloadModules), and
+    v0.8.0 runs the target's `go mod download` on its own stdout and stderr on every
+    pass, profile reuse included (internal/coverage/coverage.go:189 Run and :254
+    runFromProfile both call downloadModules at :316), and
     log.Init(color.Output, color.Error) (cmd/gremlins/main.go) gives the error logger
     stderr, where a mutant position and the repository's own //nomutant text land.
     """
@@ -8529,8 +8547,9 @@ def test_shard_prices_a_probe_under_its_tick_as_unknown(tmp: Path) -> None:
 
 
 def test_shard_leaves_a_module_with_no_dry_report_unsized(tmp: Path) -> None:
-    """gremlins v0.7.0 writes no dry report for an empty mutant list, nor for a lost one.
+    """gremlins v0.8.0 writes no dry report for an empty mutant list, nor for a lost one.
 
+    internal/report/report.go:84-87 newReport gates fileReport, a dry run included.
     So an absent or zero-byte dry-run.json prices nothing: the module is unsized
     and assign runs it whole and unmeasured in a shard of its own.
     """
@@ -10742,9 +10761,10 @@ def plan_block() -> str:
 def test_runner_records_a_pass_without_a_report_as_unmeasured(tmp: Path) -> None:
     """A pass that wrote no report is unmeasured, whatever its stream says.
 
-    gremlins v0.7.0's only sign of a pass with no mutant is a log line on the
-    stream the measured suite shares, so a child printing that line must not
-    certify a zero for a report that went missing.
+    gremlins v0.8.0's only sign of a pass with no mutant is a log line on the
+    stream the measured suite shares (internal/report/report.go:377 "No mutants in
+    scope: nothing was tested." and :384-386 "No mutant was tested."), so a child
+    printing that line must not certify a zero for a report that went missing.
     """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check('zero evidence: unleash_mutants and its manifest writers extracted', ok=all(srcs))
@@ -11264,7 +11284,7 @@ def test_smoke_asserts_a_killed_mutation_in_its_fixture(tmp: Path) -> None:
                 '--noprofile',
                 '-c',
                 (
-                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.7.0\n'
+                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
                     f'CONSUMER_IMAGE=golang:1.26\n{src.group(0)}\nassert_killed "$1"'
                 ),
                 'bash',
@@ -11286,7 +11306,7 @@ def test_smoke_asserts_a_killed_mutation_in_its_fixture(tmp: Path) -> None:
             '--noprofile',
             '-c',
             (
-                f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.7.0\n'
+                f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
                 f'CONSUMER_IMAGE=golang:1.26\n{src.group(0)}\nassert_killed "$1"'
             ),
             'bash',
@@ -11316,7 +11336,7 @@ def test_smoke_asserts_a_killed_mutation_in_its_fixture(tmp: Path) -> None:
             '--noprofile',
             '-c',
             (
-                f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.7.0\n'
+                f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
                 f'CONSUMER_IMAGE=golang:1.26\n{src.group(0)}\nassert_killed "$1"'
             ),
             'bash',
@@ -13433,9 +13453,10 @@ def test_shard_blobmap_prices_no_symlink_and_refuses_a_failed_listing(tmp: Path)
     """A .go symlink is a blob whose id is its LINK TEXT, so the map names it unpriced.
 
     gremlins analyses the file the link names
-    (https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/engine.go#L104-L115),
+    (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/engine.go#L157-L176),
     while the link's own id stays the same when that file changes, so a cost keyed to it
-    would be charged to bytes nobody measured.
+    would be charged to bytes nobody measured. v0.8.0's walk also skips testdata and
+    vendor directories (isSkippedDir), neither of which covers this root-level symlink.
     """
     shard = load_script('gremlins_shard', SHARD)
     src = tmp / 'src'
@@ -14779,13 +14800,16 @@ def cross_fixture(tmp: Path, smoke: str) -> tuple[Path, str]:
 def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path) -> None:
     """CI pins the verdict the release gives a mutant only another package's test covers.
 
-    Whole-module coverage admits it and the executor runs its own package alone
-    (internal/engine/executor.go:237-260 at v0.7.0), so the pinned release reports
-    LIVED where the module's suite kills it; the reproducer is
-    upstream/h3-package-selection-false-lived. Every weekly score of a repository
-    shaped that way rests on the verdict, so the smoke asserts it and a release that
-    fixes the defect turns red at the Renovate bump. The pairing itself needs a
-    Docker daemon and stays on verification.md's deferred-to-CI list: this is shape.
+    Whole-module coverage admits it and the executor runs its own package alone:
+    v0.8.0 returns a mutant's dependents only when a DependentFinder was given
+    (internal/engine/executor.go:359-367 packages), cmd/unleash.go:515 defaults
+    unleash.cross-package to false and scripts/gremlins-run.sh passes no such flag,
+    so the pinned release reports LIVED where the module's suite kills it; the
+    reproducer is upstream/h3-package-selection-false-lived. Every weekly score of a
+    repository shaped that way rests on the verdict, so the smoke asserts it and a
+    release that fixes the defect turns red at the Renovate bump. The pairing itself
+    needs a Docker daemon and stays on verification.md's deferred-to-CI list: this is
+    shape.
     """
     smoke = (HERE / 'gremlins-smoke.sh').read_text()
     check(
@@ -14795,7 +14819,7 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
         and 'lib/add.go' in smoke
         and 'app/sum_test.go' in smoke
         and 'func TestSum' in smoke
-        and 'executor.go#L237-L260' in smoke,
+        and 'executor.go#L359-L367' in smoke,
         detail=str([line for line in smoke.splitlines() if 'executor.go' in line]),
     )
     runs = re.findall(r'^consumer_pass "\$\{(\w+)\}"', smoke, re.MULTILINE)
@@ -14900,7 +14924,7 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
                 '--noprofile',
                 '-c',
                 (
-                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.7.0\n'
+                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
                     f'CONSUMER_IMAGE=golang:1.26\n{src.group(0)}\n'
                     'assert_cross_package_lived "$1" "$2"'
                 ),
@@ -14928,7 +14952,7 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
             '--noprofile',
             '-c',
             (
-                f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.7.0\n'
+                f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
                 f'CONSUMER_IMAGE=golang:1.26\n{src.group(0)}\n'
                 'assert_cross_package_lived "$1" "$2"'
             ),
@@ -14956,7 +14980,7 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     needs a daemon and stays on the deferred-to-CI list. Three legs discriminate:
     a cross-package profile with a KILLED lib/add.go mutant must FAIL the verdict
     assertion (which is what proves the assertion can see its subject), the same
-    profile with v0.7.0's LIVED must pass, and a profile without cross-package
+    profile with v0.8.0's LIVED must pass, and a profile without cross-package
     coverage - what the script produced before -coverpkg ./... - must fail the input
     assertion naming the missing block rather than report a moved verdict.
     """
@@ -15035,7 +15059,7 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
             'admits no mutant of lib/add.go',
         ),
         (
-            "the same profile and v0.7.0's own LIVED at the fixture position: both assertions pass",
+            "the same profile and v0.8.0's own LIVED at the fixture position: both assertions pass",
             f'mode: set\n{lib_row}{app_row}',
             cross('LIVED', 0),
             0,
@@ -15063,7 +15087,7 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
             env={
                 'PATH': stub_tools(tmp / f'leg-{n}-bin', {'docker': stub}),
                 'TMPDIR': str(tmp),
-                'GREMLINS_VERSION': 'v0.7.0',
+                'GREMLINS_VERSION': 'v0.8.0',
                 'GREMLINS_BUILD_GO_VERSION': '1.99',
                 'SMOKE_IN_PACKAGE': in_package,
                 'SMOKE_PROFILE': profile,
@@ -15115,7 +15139,7 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
                 '--noprofile',
                 '-c',
                 (
-                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.7.0\n'
+                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
                     f'CONSUMER_IMAGE=golang:1.26\n{admitted.group(0)}\n'
                     'assert_cross_package_admitted "$1"'
                 ),
@@ -15676,7 +15700,7 @@ def test_shard_requires_a_mutant_inventory_not_a_file_list(tmp: Path) -> None:
     module at zero work, and in integration mode a priced zero beside a keyed zero
     agreed with itself. A module whose every mutant is NOT COVERED is a real
     repository state and stays sized, which is what tells it from the empty report
-    v0.7.0 never writes.
+    v0.8.0 never writes.
     """
     integration = {'workers': '4', 'mode': 'integration', 'setup_secs': '10', 'suite_secs': '5'}
     per_package = {'workers': '4', 'mode': 'per-package', 'setup_secs': '10', 'suite_secs': '5'}
@@ -15754,7 +15778,7 @@ def test_shard_requires_a_mutant_inventory_not_a_file_list(tmp: Path) -> None:
 def test_shard_refuses_a_dry_report_with_no_mutant_in_either_mode(tmp: Path) -> None:
     """A dry report that numbers no mutant leaves its module unsized in both modes.
 
-    gremlins v0.7.0 writes no report at all for an empty mutant list, so a report
+    gremlins v0.8.0 writes no report at all for an empty mutant list, so a report
     with no file, or one keying fewer mutants than the module priced, is a lost
     measurement and not a module with no work to do.
     """

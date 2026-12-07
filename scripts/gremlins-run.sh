@@ -127,10 +127,11 @@ deadline_rc() {
 }
 
 # gremlins budgets each mutant at the test time of the coverage pass it belongs
-# to, times this coefficient (default 3:
-# https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L101).
+# to, times this coefficient (default 5:
+# https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L42-L44).
 # A mutant gets about 1/workers of the CPUs those tests had, so a CPU-bound
-# survivor would time out at the stock 3 and drop out of efficacy.
+# survivor would time out at the stock default and drop out of efficacy; 3 x
+# workers is our own policy, passed with --timeout-coefficient.
 timeout_coefficient() {
   printf '%s\n' "$((3 * $1))"
 }
@@ -140,8 +141,9 @@ timeout_coefficient() {
 # compiles and links before it runs. An integration mutant is bounded by the
 # whole suite's own product instead, so that mode passes no floor and keeps
 # gremlins' default of none (unleash.timeout-min defaults to 0 and
-# https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L105
-# raises a timeout only when it is under the floor).
+# https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L155-L161
+# raises a timeout only when it is under the floor; the --timeout-max ceiling
+# v0.8.0 adds stays unset, so nothing caps our budget).
 MUTANT_TIMEOUT_MIN=60s
 
 # gremlins builds what unleash.tags and unleash.coverpkg select, so discovery,
@@ -154,7 +156,7 @@ BUILD_TAGS="${GREMLINS_TAGS:-}"
 COVER_PKG="${GREMLINS_COVERPKG:-}"
 # ./... credits a block only another package's tests reach, which would otherwise
 # stay NOT COVERED and never run
-# (https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/coverage/coverage.go#L150).
+# (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/coverage/coverage.go#L330-L355).
 : "${COVER_PKG:=./...}"
 tag_flags=()
 [ -z "${BUILD_TAGS}" ] || tag_flags=(-tags "${BUILD_TAGS}")
@@ -837,7 +839,7 @@ worker_baseline() {
 # returns 124 at RUN_DEADLINE like unleash_mutants. gremlins bounds every mutant of
 # a pass at that pass's time x the coefficient, so a pass per package times a mutant
 # by its own package (https://github.com/go-gremlins/gremlins/issues/261, open at
-# v0.7.0); --integration makes that one pass over the module. Either way ONE
+# v0.8.0); --integration makes that one pass over the module. Either way ONE
 # `go test ./...` collects it, which is what credits a package whose tests live
 # elsewhere, and `-p 1` keeps it sequential: two packages tested at once each
 # measure the other's load.
@@ -938,7 +940,7 @@ write_manifest() {
 }
 
 # pass_outcome DOC prints `report` when DOC is a non-empty regular file and
-# `unknown` otherwise. gremlins v0.7.0 writes no document for a pass with no
+# `unknown` otherwise. gremlins v0.8.0 writes no document for a pass with no
 # mutant, and its only other sign of one is a log line on the stream the measured
 # suite shares, so a pass without a document is unmeasured, never zero.
 pass_outcome() {

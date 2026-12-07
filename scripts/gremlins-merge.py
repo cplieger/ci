@@ -135,7 +135,7 @@ ABSENT_POLICY = 'suite-product'
 
 # What became of one mutation pass, as scripts/gremlins-run.sh records it: its
 # report is on disk, it exited 0 without one, or it has not run. Only `report` is
-# a measurement: gremlins v0.7.0 has no machine-readable sign of a pass with no
+# a measurement: gremlins v0.8.0 has no machine-readable sign of a pass with no
 # mutant, so neither of the other two may publish a zero.
 OUTCOMES = ('report', 'unknown', 'pending')
 
@@ -148,7 +148,7 @@ TIMES_NAME = 'gremlins-out.json.times'
 INVENTORY_NAME = 'gremlins-inventory.json'
 
 # A mutant gremlins applied and ran a test process against. The other statuses
-# are reported without one (internal/engine/executor.go:187-191 at v0.7.0).
+# are reported without one (internal/engine/executor.go:245-255 at v0.8.0).
 EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED_OUT', 'NOT_VIABLE'})
 
 # Identities a refusal names before counting the rest: enough to find the file.
