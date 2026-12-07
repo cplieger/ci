@@ -509,7 +509,7 @@ tree="${PWD}/work/${slot}"
 # a dry run in a copy of it would count a different mutant set.
 seed="${PWD}/seed/${slot}"
 # The run's own scratch: the coverage profiles and the pass inventory live here
-# instead of under the /tmp every worker copy and measured test shares.
+# instead of under the /tmp every worker and measured test shares.
 scratch="${PWD}/scratch/${slot}"
 module_tree() {
   # shellcheck disable=SC2016 # the child shell expands its own positional parameters

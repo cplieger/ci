@@ -8306,7 +8306,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
     shard = load_script('gremlins_shard', SHARD)
     check(
         'host paths: the phase reader allows exactly the phases the runner writes',
-        ok=len(written) == 8 and written == set(shard.PHASES),
+        ok=len(written) == 7 and written == set(shard.PHASES),
         detail=f'{sorted(written)} vs {sorted(shard.PHASES)}',
     )
 
@@ -14369,7 +14369,7 @@ def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
     A coverage test that regenerates tracked source changes the live tree, so a
     phase copying that tree baselines, probes and prices bytes the pinned commit
     never carried. The seed is mounted read-only, each copy is taken from it, and
-    the pass inventory is read before the baseline runs the suite again.
+    the pass inventory is read before any later phase can write the file again.
     """
     seed = tmp / 'pin'
     (seed / 'pkg').mkdir(parents=True)
@@ -14407,8 +14407,7 @@ def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
         f'COVER_DIR={shlex.quote(str(cover))}\nmode=per-package\n'
         'cover_passes() { printf "%s\\t%s\\n" cover.profile 1s >"$1"; }\n'
         'register_inventory() { printf "registered=%s\\n" "${passes[0]}"; }\n'
-        'test_witness() { :; }\n'
-        f'worker_baseline() {{ printf "%s\\t%s\\n" helper.profile 9s >{shlex.quote(str(cover / "passes.tsv"))}; }}\n'
+        f'test_witness() {{ printf "%s\\t%s\\n" helper.profile 9s >{shlex.quote(str(cover / "passes.tsv"))}; }}\n'
         'unleash_mutants() { printf "ran=%s\\n" "${passes[*]}"; }\n'
         f'{sequence}\nunleash_mutants\n'
     )
@@ -14583,66 +14582,51 @@ def test_runner_measures_a_genuinely_uncovered_module(tmp: Path) -> None:
         )
 
 
-BASELINE_FUNCS = (
-    'limit_to_deadline',
-    'deadline_go',
-    'mark_phase',
-    'worker_layout',
-    'worker_baseline',
-)
+def probe_module(tmp: Path, name: str, seed: Path, rel: str = '.') -> subprocess.CompletedProcess:
+    """choose_workers over the real module at REL inside SEED, with the real toolchain.
 
-
-def run_worker_baseline(
-    tmp: Path, mod: Path, rel: str = '.', extra_env: dict[str, str] | None = None
-) -> tuple[subprocess.CompletedProcess, list[str]]:
-    """gremlins-run.sh's own worker_baseline over the real module in mod, with the `go` argvs.
-
-    The control is the FROZEN seed, so SEED_ROOT is the tree rel names mod inside, and
-    the worker copies live in this run's own SCRATCH, never the /tmp a worker shares.
+    Every phase copies the whole seed and runs at REL inside its copy, so what the
+    probe decides is the suite's doing. `gremlins --dry-run` is stubbed to fail,
+    which the probe reports and keeps its workers over.
     """
-    bin_dir = tmp / 'bin'
+    bin_dir = tmp / f'{name}-bin'
     bin_dir.mkdir(parents=True, exist_ok=True)
-    (bin_dir / 'go').write_text(f'{GO_WRAPPER}{shutil.which("go")} "$@"\n')
-    (bin_dir / 'go').chmod(0o755)
-    log = tmp / 'go.log'
-    scratch = tmp / 'scratch'
-    scratch.mkdir(parents=True, exist_ok=True)
-    body = (
-        f'set -euo pipefail\n{GHA_LOG}{deadline_src()}'
-        f'MODULE_REL={shlex.quote(rel)}\n{tag_resolver()}\n'
-        + '\n'.join(shell_function(fn) for fn in BASELINE_FUNCS)
-        + '\nworker_baseline'
-    )
-    proc = subprocess.run(
-        ['bash', '--norc', '--noprofile', '-c', body],
+    (bin_dir / 'gremlins').write_text('#!/bin/sh\nexit 1\n')
+    (bin_dir / 'gremlins').chmod(0o755)
+    return subprocess.run(
+        [
+            'bash',
+            '--norc',
+            '--noprofile',
+            '-c',
+            (
+                f'set -euo pipefail\n{GHA_LOG}{probe_src()}\nchoose_workers\n'
+                'printf "workers=%s\\n" "${workers}"'
+            ),
+        ],
         capture_output=True,
         text=True,
         check=False,
-        cwd=mod,
+        cwd=seed / rel,
         env={
             **os.environ,
             'PATH': f'{bin_dir}:{os.environ["PATH"]}',
-            'GO_LOG': str(log),
-            'OUT': str(tmp / 'out.json'),
-            'SEED_ROOT': str(mod if rel == '.' else mod.parent),
-            'SCRATCH': str(scratch),
+            'WORKERS_MAX': '4',
+            'GOMEM_MAX_MB': '3000',
+            'GOMEM_SOLO_MB': '12000',
+            'PROBE_TIMEOUT': '120',
+            'SEED_ROOT': str(seed),
+            'MODULE_REL': rel,
+            'GREMLINS_WORKERS': '',
             'GOFLAGS': '',
             'GOTOOLCHAIN': 'local',
             'GOCACHE': str(tmp / 'gocache'),
-            **(extra_env or {}),
         },
     )
-    return proc, (log.read_text().splitlines() if log.exists() else [])
-
-
-def phase_marked(out: Path) -> str:
-    """The phase mark_phase left beside OUT, empty when the run marked none."""
-    rec = out.with_suffix('.phase')
-    return rec.read_text().strip() if rec.exists() else ''
 
 
 def passes_in_place(mod: Path, tmp: Path) -> subprocess.CompletedProcess:
-    """`go test` over mod where it stands, the premise every worker-layout case rests on."""
+    """`go test` over mod where it stands, the premise every probe case rests on."""
     return subprocess.run(
         [shutil.which('go') or 'go', 'test', '-count=1', './...'],
         capture_output=True,
@@ -14677,105 +14661,8 @@ def symlinked_fixture_module(mod: Path) -> None:
     )
 
 
-def test_runner_refuses_a_module_whose_baseline_fails_in_the_worker_layout(tmp: Path) -> None:
-    """A suite that passes in place and fails in a worker's copy is refused, never measured.
-
-    gremlins builds each worker by copying the module root with directories and
-    regular files only (internal/engine/workdir/workdir.go:124-155 at v0.7.0), so a
-    test reading a symlinked testdata fixture fails there, and a worker's exit 1 is
-    read as the mutant having been killed (internal/engine/executor.go:300-308): the
-    module's score comes back higher than it is. The reproducer of the upstream
-    defect is upstream/h2-worker-copy-false-killed beside this run's records.
-    """
-    check(
-        'worker baseline: the copier and the baseline extracted from gremlins-run.sh',
-        ok=bool(shell_function('worker_layout')) and bool(shell_function('worker_baseline')),
-    )
-    mod = tmp / 'mod'
-    symlinked_fixture_module(mod)
-    in_place = passes_in_place(mod, tmp)
-    check(
-        'worker baseline: the fixture suite passes where it stands, which is half the condition',
-        ok=in_place.returncode == 0,
-        detail=f'rc={in_place.returncode} {in_place.stdout[-300:]} {in_place.stderr[-300:]}',
-    )
-    if in_place.returncode != 0:
-        return
-    proc, argvs = run_worker_baseline(tmp / 'run', mod)
-    check(
-        'worker baseline: the module is refused, and the reason names the layout',
-        ok=proc.returncode == 1
-        and '::error::' in proc.stdout
-        and 'fails in verdict 1 of the layout a gremlins worker gets' in proc.stdout,
-        detail=f'rc={proc.returncode} {proc.stdout[-400:]} {proc.stderr[-200:]}',
-    )
-    check(
-        "worker baseline: the measured suite's own diagnostic reaches the record as text",
-        ok='testdata/value.txt' in proc.stdout and not forged_lines(proc.stdout)[1],
-        detail=f'{proc.stdout[-400:]}',
-    )
-    check(
-        'worker baseline: the phase the module stopped in is the one the shard reader allows',
-        ok=phase_marked(tmp / 'run' / 'out.json') == 'worker baseline'
-        and 'worker baseline' in load_script('gremlins_shard', SHARD).PHASES,
-        detail=f'{phase_marked(tmp / "run" / "out.json")!r} '
-        f'{[a for a in argvs if a[:4] == "test"]}',
-    )
-    check(
-        'worker baseline: the copy it measured in is given up',
-        ok=not (tmp / 'run' / 'scratch' / 'worker').exists(),
-        detail=str(sorted(p.name for p in (tmp / 'run' / 'scratch').glob('*'))),
-    )
-
-
-def test_runner_measures_a_module_whose_worker_baseline_passes(tmp: Path) -> None:
-    """The control: an ordinary module is still measured, at one suite run of added cost.
-
-    The refusal is one-sided by construction, so the case that must stay cheap and
-    green is the ordinary one: a module whose layout a worker can represent runs its
-    unmutated suite once more and nothing else.
-    """
-    mod = tmp / 'mod'
-    mod.mkdir()
-    (mod / 'go.mod').write_text('module example.com/ok\n\ngo 1.26\n')
-    (mod / 'add.go').write_text('package ok\n\nfunc Add(a, b int) int { return a + b }\n')
-    (mod / 'add_test.go').write_text(
-        'package ok\n\nimport "testing"\n\n'
-        'func TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("bad")\n\t}\n}\n'
-    )
-    proc, argvs = run_worker_baseline(tmp / 'run', mod)
-    tests = [a for a in argvs if a.startswith('test')]
-    check(
-        'worker baseline control: the module passes its baseline and is measured',
-        ok=proc.returncode == 0 and '::error::' not in proc.stdout,
-        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
-    )
-    check(
-        'worker baseline control: the added cost is the two verdicts the reused worker directory '
-        'is judged over, each the suite as the executor runs it, with no coverage collection',
-        ok=tests == ['test -count=1 -failfast ./...'] * 2
-        and len([a for a in argvs if a.startswith('mod download')]) == 0,
-        detail=f'{argvs}',
-    )
-    check(
-        'worker baseline control: the phase is marked and the copy given up',
-        ok=phase_marked(tmp / 'run' / 'out.json') == 'worker baseline'
-        and not (tmp / 'run' / 'scratch' / 'worker').exists(),
-        detail=f'{phase_marked(tmp / "run" / "out.json")!r}',
-    )
-
-
-def test_runner_refuses_a_nested_module_whose_replace_target_the_worker_layout_loses(
-    tmp: Path,
-) -> None:
-    """A nested module reaching a sibling through `replace ../lib` is refused too.
-
-    The worker copy is the module root alone, so the sibling the replace names is
-    not in it and `go test` fails at setup, which the executor reads as a kill just
-    the same. One detector covers both shapes because it reads the condition, not
-    the layout that caused it.
-    """
-    root = tmp / 'tree'
+def replace_sibling_tree(root: Path) -> Path:
+    """A nested module under root/app reaching root/lib through `replace ../lib`."""
     (root / 'lib').mkdir(parents=True)
     (root / 'app').mkdir()
     (root / 'lib' / 'go.mod').write_text('module example.com/lib\n\ngo 1.26\n')
@@ -14792,22 +14679,67 @@ def test_runner_refuses_a_nested_module_whose_replace_target_the_worker_layout_l
         'package app\n\nimport "testing"\n\n'
         'func TestTwice(t *testing.T) {\n\tif Twice(3) < 0 {\n\t\tt.Fatal("negative")\n\t}\n}\n'
     )
-    in_place = passes_in_place(root / 'app', tmp)
+    return root / 'app'
+
+
+def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
+    """The unmutated suite is judged where the mutation run runs it, and nowhere else.
+
+    v0.8.0 copies no module: a worker is handed an empty directory, the mutant's
+    files are written there and `go test -overlay` lays them over the module, whose
+    root is the cmd.Dir of every worker (internal/engine/workdir/workdir.go
+    CachedDealer, internal/engine/executor.go:264-293). A layout of our own would
+    refuse modules the release measures correctly, so the controls that decide are
+    choose_workers' solo and paired suite probes and cover_passes' own `go test`.
+    """
+    runner = RUNNER.read_text()
+    shard = load_script('gremlins_shard', SHARD)
     check(
-        'worker baseline replace: the nested suite passes where it stands',
-        ok=in_place.returncode == 0,
-        detail=f'rc={in_place.returncode} {in_place.stdout[-300:]} {in_place.stderr[-300:]}',
+        'in-place controls: no copy-layout phase is left, in the runner or in the phase reader',
+        ok=shell_function('worker_layout') == ''
+        and shell_function('worker_baseline') == ''
+        and 'worker baseline' not in runner
+        and '--hard-dereference' not in runner
+        and 'worker baseline' not in shard.PHASES,
+        detail=str([line for line in runner.splitlines() if 'worker baseline' in line]),
     )
-    if in_place.returncode != 0:
-        return
-    proc, _ = run_worker_baseline(tmp / 'run', root / 'app', rel='app')
     check(
-        'worker baseline replace: the module is refused by its own name, and go names the '
-        'directory the copy lost',
-        ok=proc.returncode == 1
-        and 'module app' in proc.stdout
-        and 'replacement directory ../lib does not exist' in proc.stdout,
-        detail=f'rc={proc.returncode} {proc.stdout[-400:]} {proc.stderr[-200:]}',
+        'in-place controls: the probes and the coverage pass run the unmutated suite, both '
+        'before the mutation run reads its inventory',
+        ok=bool(probe_src())
+        and 'deadline_go test' in shell_function('cover_passes')
+        and runner.index('\nchoose_workers\n')
+        < runner.index('cover_passes "${COVER_DIR}/passes.tsv"')
+        < runner.index('mapfile -t passes')
+        < runner.index('\nunleash_mutants\n'),
+        detail=str([line for line in runner.splitlines() if line == 'choose_workers']),
+    )
+    mod = tmp / 'symlinked'
+    symlinked_fixture_module(mod)
+    in_place = passes_in_place(mod, tmp)
+    proc = probe_module(tmp, 'symlinked', mod)
+    check(
+        'in-place controls: a module whose fixture is reached through an in-tree symlink is '
+        'measured at every worker, where the copy layout refused it',
+        ok=in_place.returncode == 0
+        and proc.returncode == 0
+        and proc.stdout.endswith('workers=4\n')
+        and 'forcing --workers 1' not in proc.stdout,
+        detail=f'in-place={in_place.returncode} rc={proc.returncode} {proc.stdout[-400:]} '
+        f'{proc.stderr[-200:]}',
+    )
+    app = replace_sibling_tree(tmp / 'tree')
+    in_place = passes_in_place(app, tmp)
+    proc = probe_module(tmp, 'nested', tmp / 'tree', rel='app')
+    check(
+        'in-place controls: a nested module reaching its sibling through `replace ../lib` is '
+        'measured too, because every phase copies the whole seed and runs at MODULE_REL in it',
+        ok=in_place.returncode == 0
+        and proc.returncode == 0
+        and proc.stdout.endswith('workers=4\n')
+        and 'forcing --workers 1' not in proc.stdout,
+        detail=f'in-place={in_place.returncode} rc={proc.returncode} {proc.stdout[-400:]} '
+        f'{proc.stderr[-200:]}',
     )
 
 
@@ -16695,153 +16627,43 @@ def test_container_keeps_the_last_reap_of_every_launch(tmp: Path) -> None:
     )
 
 
-def worker_fixture(mod: Path, body: str, extra: dict[str, str] | None = None) -> None:
-    """A one-package module whose only test is BODY, plus EXTRA's files."""
-    mod.mkdir(parents=True, exist_ok=True)
-    (mod / 'go.mod').write_text('module example.com/w\n\ngo 1.26\n')
-    (mod / 'w.go').write_text('package w\n\nfunc Add(a, b int) int { return a + b }\n')
-    (mod / 'w_test.go').write_text(body)
-    for name, text in (extra or {}).items():
-        (mod / name).parent.mkdir(parents=True, exist_ok=True)
-        (mod / name).write_text(text)
+def test_runner_leaves_the_worker_layout_to_the_release(tmp: Path) -> None:
+    """The release builds its own worker layout, and the readers take its document as it comes.
 
-
-def preserving_copy(mod: Path, dest: Path, tmp: Path) -> subprocess.CompletedProcess:
-    """`go test` in a copy that keeps mtimes and hard links, as the hand-built layout did.
-
-    The pre-fix worker_layout reproduced the entries gremlins keeps and nothing
-    else, so this is the control each case below has to pass to be about the
-    CONSTRUCTOR rather than about the module.
+    v0.8.0 hands a worker an empty directory, writes the mutant's files into it and
+    lays them over the module with `go test -overlay`
+    (internal/engine/executor.go:264-293, getTestArgs :436-465), so exit 1 is a kill
+    only where a test binary ran and failed (getTestFailedStatus :520-538). H2, a
+    worker's own copy of the module failing and being read as a mutant killed, is
+    fixed there by that rewrite; the reproducer under
+    upstream/h2-worker-copy-false-killed records what was fixed. The overlay brought
+    report fields with it, and the readers reconstruct the document rather than
+    validating its key set, so none of them needs to know them.
     """
-    dest.mkdir(parents=True, exist_ok=True)
-    with subprocess.Popen(
-        ['tar', '-cf', '-', '-C', str(mod), '.'], stdout=subprocess.PIPE
-    ) as packer:
-        subprocess.run(['tar', '-xf', '-', '-C', str(dest)], stdin=packer.stdout, check=True)
-    return subprocess.run(
-        [shutil.which('go') or 'go', 'test', '-count=1', '-failfast', './...'],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=dest,
-        env={
-            **os.environ,
-            'GOFLAGS': '',
-            'GOTOOLCHAIN': 'local',
-            'GOCACHE': str(tmp / 'gocache'),
-        },
-    )
-
-
-def test_runner_baseline_runs_the_control_through_the_pinned_worker_constructor(tmp: Path) -> None:
-    """The control is built the way v0.7.0 builds a worker, not the way tar would.
-
-    workdir.go:130-173 walks the module root and copies each regular file on its own,
-    so the copy carries fresh modification times and no hard link survives it, and
-    the dealer CACHES the directory per worker, which is reused between verdicts. A
-    hand-built layout that preserved either could pass a module whose mutants the
-    real worker then reports KILLED for its own copy's reason, which is the direction
-    that hides a gap. H2 stays an upstream defect of v0.7.0 with its reproducer under
-    upstream/h2-worker-copy-false-killed; nothing was filed.
-    """
-    old = time.time() - 2 * 24 * 3600
-    stale = tmp / 'stale'
-    worker_fixture(
-        stale,
-        'package w\n\nimport (\n\t"os"\n\t"testing"\n\t"time"\n)\n\n'
-        'func TestFixturePredatesTheRun(t *testing.T) {\n'
-        '\tfi, err := os.Stat("testdata/value.txt")\n'
-        '\tif err != nil {\n\t\tt.Fatalf("fixture unreadable: %v", err)\n\t}\n'
-        '\tif time.Since(fi.ModTime()) < time.Hour {\n'
-        '\t\tt.Fatalf("the fixture was rewritten by the copy: mtime %s", fi.ModTime())\n\t}\n}\n',
-        {'testdata/value.txt': '3\n'},
-    )
-    os.utime(stale / 'testdata' / 'value.txt', (old, old))
-    control = preserving_copy(stale, tmp / 'stale-copy', tmp)
-    proc, _ = run_worker_baseline(tmp / 'stale-run', stale)
+    runner = RUNNER.read_text()
     check(
-        'worker constructor: a module needing its fixture to predate the run passes the layout a '
-        'preserving copy builds and is REFUSED by the pinned constructor, which copies the bytes',
-        ok=control.returncode == 0
-        and proc.returncode == 1
-        and 'rewritten by the copy' in proc.stdout
-        and 'fails in verdict 1 of the layout a gremlins worker gets' in proc.stdout,
-        detail=f'control={control.returncode} rc={proc.returncode} {proc.stdout[-300:]}',
+        'worker layout: the runner builds no worker directory and judges nothing inside one',
+        ok='GOTMPDIR' not in runner and 'mktemp' not in runner and 'hard-dereference' not in runner,
+        detail=str(
+            [line for line in runner.splitlines() if 'GOTMPDIR' in line or 'mktemp' in line]
+        ),
     )
-    linked = tmp / 'linked'
-    worker_fixture(
-        linked,
-        'package w\n\nimport (\n\t"os"\n\t"testing"\n)\n\n'
-        'func TestFixturesShareOneInode(t *testing.T) {\n'
-        '\ta, err := os.Stat("testdata/a.txt")\n'
-        '\tif err != nil {\n\t\tt.Fatalf("a unreadable: %v", err)\n\t}\n'
-        '\tb, err := os.Stat("testdata/b.txt")\n'
-        '\tif err != nil {\n\t\tt.Fatalf("b unreadable: %v", err)\n\t}\n'
-        '\tif !os.SameFile(a, b) {\n\t\tt.Fatal("the copy broke the hard link between the fixtures")\n\t}\n}\n',
-        {'testdata/a.txt': 'one\n'},
+    doc = result(
+        'example.com/m',
+        [('a.go', [('KILLED', 'ARITHMETIC_BASE'), ('LIVED', 'CONDITIONALS_BOUNDARY')])],
     )
-    os.link(linked / 'testdata' / 'a.txt', linked / 'testdata' / 'b.txt')
-    control = preserving_copy(linked, tmp / 'linked-copy', tmp)
-    proc, _ = run_worker_baseline(tmp / 'linked-run', linked)
+    doc['baseline_verified'] = False
+    for n, mutation in enumerate(doc['files'][0]['mutations']):
+        mutation['id'] = f'mutant-{n}'
+        mutation['end_line'] = mutation['line']
+        mutation['end_column'] = mutation['column'] + 3
+    proc, merged = merge_passes(tmp, manifest(tmp, '.', [doc]))
+    counters = (merged['mutants_killed'], merged['mutants_lived']) if merged else ()
     check(
-        'worker constructor: a module whose two fixtures are one inode passes the preserving copy '
-        'and is REFUSED by the constructor, which copies each regular file separately',
-        ok=control.returncode == 0
-        and proc.returncode == 1
-        and 'broke the hard link' in proc.stdout,
-        detail=f'control={control.returncode} rc={proc.returncode} {proc.stdout[-300:]}',
-    )
-    reused = tmp / 'reused'
-    worker_fixture(
-        reused,
-        'package w\n\nimport (\n\t"os"\n\t"testing"\n)\n\n'
-        'func TestNoEarlierVerdictRanHere(t *testing.T) {\n'
-        '\tif _, err := os.Stat("ran.marker"); err == nil {\n'
-        '\t\tt.Fatal("an earlier verdict already ran in this worker directory")\n\t}\n'
-        '\tif err := os.WriteFile("ran.marker", []byte("x"), 0o644); err != nil {\n'
-        '\t\tt.Fatalf("marker unwritable: %v", err)\n\t}\n}\n',
-    )
-    control = preserving_copy(reused, tmp / 'reused-copy', tmp)
-    proc, _ = run_worker_baseline(tmp / 'reused-run', reused)
-    check(
-        'worker constructor: the two verdicts share the ONE directory the dealer caches per '
-        'worker, so state the first left refuses the module at the second',
-        ok=control.returncode == 0
-        and proc.returncode == 1
-        and 'an earlier verdict already ran' in proc.stdout
-        and 'fails in verdict 2 of the layout a gremlins worker gets' in proc.stdout,
-        detail=f'control={control.returncode} rc={proc.returncode} {proc.stdout[-300:]}',
-    )
-    ok_mod = tmp / 'plain'
-    worker_fixture(
-        ok_mod,
-        'package w\n\nimport "testing"\n\n'
-        'func TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("bad")\n\t}\n}\n',
-    )
-    bin_dir = tmp / 'where-bin'
-    bin_dir.mkdir()
-    where = tmp / 'where.log'
-    (bin_dir / 'go').write_text(
-        f'#!/bin/sh\nprintf \'%s\\t%s\\n\' "$(pwd)" "${{GOTMPDIR-}}" >>"{where}"\n'
-        f'exec {shutil.which("go")} "$@"\n'
-    )
-    (bin_dir / 'go').chmod(0o755)
-    proc, _ = run_worker_baseline(
-        tmp / 'plain-run', ok_mod, extra_env={'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
-    )
-    rows = [r.split('\t') for r in where.read_text().splitlines()] if where.exists() else []
-    dirs = {r[0] for r in rows}
-    scratch = tmp / 'plain-run' / 'scratch' / 'worker'
-    check(
-        "worker constructor: both verdicts run in the one wd-* directory under this run's own "
-        'scratch, never the module root, with GOTMPDIR the parent the executor gives a worker',
-        ok=proc.returncode == 0
-        and len(rows) == 2
-        and len(dirs) == 1
-        and str(ok_mod) not in dirs
-        and all(re.fullmatch(rf'{re.escape(str(scratch))}/wd-\w+', d) for d in dirs)
-        and {r[1] for r in rows} == {str(scratch)},
-        detail=f'rc={proc.returncode} {rows}',
+        'worker layout: a document carrying the fields the overlay added merges as it stands, '
+        'baseline_verified among them, which is why no reader asserts one of them',
+        ok=proc.returncode == 0 and counters == (1, 1),
+        detail=f'rc={proc.returncode} {counters} {proc.stderr[-300:]}',
     )
 
 
@@ -17155,9 +16977,7 @@ def main() -> int:
         test_shard_requires_a_mutant_inventory_not_a_file_list,
         test_aggregate_distinguishes_two_policy_mixtures_with_equal_marginals,
         test_aggregate_claims_a_killed_verdict_only_when_it_saw_one,
-        test_runner_refuses_a_module_whose_baseline_fails_in_the_worker_layout,
-        test_runner_measures_a_module_whose_worker_baseline_passes,
-        test_runner_refuses_a_nested_module_whose_replace_target_the_worker_layout_loses,
+        test_runner_decides_a_module_from_its_in_place_controls,
         test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary,
         test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict,
         test_container_mounts_its_private_tree_and_a_read_only_config,
@@ -17297,7 +17117,7 @@ def main() -> int:
         test_aggregate_policy_mixture_round_trips_the_tracker,
         test_module_names_keep_their_identity_across_the_boundary,
         test_container_keeps_the_last_reap_of_every_launch,
-        test_runner_baseline_runs_the_control_through_the_pinned_worker_constructor,
+        test_runner_leaves_the_worker_layout_to_the_release,
         test_container_enforces_its_slot_limits_and_stops_on_failed_reclamation,
         test_prepare_bounds_its_whole_process_group_and_reads_the_tree_once,
         test_runner_tells_timer_expiry_from_an_unrecorded_phase,

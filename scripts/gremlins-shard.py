@@ -65,7 +65,6 @@ PHASES = frozenset(
         'probe suite',
         'probe pair',
         'probe dry-run',
-        'worker baseline',
         'coverage',
         'inventory',
         'mutating',

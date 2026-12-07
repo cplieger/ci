@@ -29,7 +29,7 @@ MODULE_REL="${MODULE_REL:-.}"
 # mounts it read-only, so no measured phase can change the bytes a later phase
 # baselines, mutates or prices. A run with no seed of its own measures nothing.
 : "${SEED_ROOT:?}"
-# This run's own scratch, outside the /tmp every worker copy and measured test
+# This run's own scratch, outside the /tmp every worker and measured test
 # shares: the coverage profiles and the pass inventory are written here.
 : "${SCRATCH:?}"
 
@@ -391,34 +391,21 @@ fresh_tree() {
   rm -rf "$1" && mkdir -p "$1" && copy_tree "$1"
 }
 
-# Each gremlins worker gets its own COPY of the module tree, but an absolute
-# path does not move with the copy and every worker shares this container's
-# /tmp. A test bound to a fixed global path therefore collides with a sibling
-# worker running a copy of that same test, and the damage is not a lost mutant
-# but a FALSE one: measured on docker-rsync-scheduler, whose three tests create
-# health.DefaultPath = /tmp/.healthy, one worker's cleanup deleted the marker
-# another was polling for. All three of its live mutants are provably
-# equivalent, yet each of three attempts named a DIFFERENT single survivor and
-# called the other two KILLED — six of nine verdicts false, and its 100.0%
-# weeks (2026-07-20, 07-27, 08-10) were measurement failures, because
-# equivalent mutants cannot all be killed.
-#
-# The condition is DETECTABLE, so it is detected instead of listed: run the
-# suite alone, then run two copies at once, and if it only fails the second way
-# this suite cannot share a filesystem with itself and gets --workers 1. Why not
-# a per-repo opt-out list — the obvious shape: a list keyed on "this repo's
-# tests currently bind /tmp/.healthy" keeps halving throughput long after the
-# test is fixed and silently misses the next repo that grows the same habit
-# (this repo has been bitten by exactly that kind of carve-out before). The
-# probe graduates itself: fix the test, and the next run goes back to full
-# workers with no edit here. It also catches what grepping the repo cannot —
-# the offending path is a const in a DEPENDENCY (cplieger/health), not a
-# literal in the repo under test.
-#
-# Detection is one-sided. A narrow race can pass the probe and still fake a
-# verdict, which is why gremlins-aggregate.py separately flags attempts that
-# disagree about which mutants survived. Cost is one extra suite run against a
-# mutation run that executes the suite once per mutant.
+# A test bound to a fixed global path collides with a sibling worker running
+# that same test, and the damage is a FALSE verdict rather than a lost mutant:
+# on docker-rsync-scheduler (three tests on health.DefaultPath = /tmp/.healthy)
+# three attempts each named a different single survivor among three provably
+# equivalent mutants, so its 100.0% weeks (2026-07-20, 07-27, 08-10) measured
+# nothing. v0.8.0 runs every worker's `go test` in the module root itself
+# (internal/engine/executor.go:264-293), so the tree is shared as well as /tmp.
+
+# The condition is detected, not listed: the suite runs alone, then as two
+# copies at once, and a suite that only fails the second way gets --workers 1.
+# A per-repo opt-out list keyed on today's offending test keeps halving
+# throughput long after the test is fixed, and cannot see a path that is a const
+# in a dependency (cplieger/health) rather than a literal in the repo under
+# test. Detection is one-sided, so gremlins-aggregate.py separately flags
+# attempts that disagree about which mutants survived.
 choose_workers() {
   workers="${WORKERS_MAX}"
   export GOMEMLIMIT="${GOMEM_MAX_MB}MiB"
@@ -453,17 +440,15 @@ choose_workers() {
     gha_annotate warning 'go mod download failed before the concurrency probe; letting gremlins report it'
   fi
 
-  # Probe in COPIES of the module tree, the way gremlins runs workers, for three
-  # reasons. First, the probe must not leave debris in the tree gremlins is
-  # about to mutate: a test that writes inside its own package directory would
-  # otherwise dirty /work/<module> before the run, and gremlins copies that tree
-  # to every worker. Second, two runs in ONE tree can collide over an in-tree
-  # path that would never collide under gremlins, where each worker has its own
-  # copy. Third, a phase that finds a sibling phase's leftovers in its copy fails
-  # on them and the probe reads that as interference, so every phase gets a
-  # PRISTINE copy and gives it up afterwards. What the copies deliberately keep
-  # sharing is /tmp, because that is the actual hazard.
-  #
+  # Probe in COPIES, for the two reasons that hold where the run mutates the
+  # tree in PLACE: the probe must leave no debris in that tree, and each phase
+  # needs a pristine copy, or a sibling phase's leftovers read as interference.
+  # An in-tree collision between workers is a real hazard and not a probe
+  # artefact, since every worker's `go test` runs in the module root
+  # (internal/engine/executor.go:264-293), and gremlins guards that one itself
+  # by dropping to a single mutant at a time when the unmutated runs wrote into
+  # the module (cmd/unleash.go:308-321 guardWorkers). /tmp stays shared.
+
   # Each copy takes the whole seed, not the module directory, and the run is at
   # MODULE_REL inside it: a `replace` leaving the module's own directory (a
   # generator built against its live parent) resolves in the copy exactly as it
@@ -489,16 +474,14 @@ choose_workers() {
   fi
   if [ "${solo_rc}" -eq 0 ]; then
     suite_secs=$(($(date +%s) - suite_start))
-    # Stagger the second run by a second. This is what makes the probe work:
+    # Stagger the second run by a second, which is what makes the probe work:
     # the failure mode is one process's CLEANUP landing inside another's poll or
     # read, and two suites started together stay in near-lockstep, so their
-    # write/read/cleanup phases align instead of interleaving. Measured on two
-    # fixtures modelled on docker-rsync-scheduler (three tests creating,
-    # polling and removing a fixed /tmp marker): simultaneous starts detected
-    # the collision in 1 and 2 of 5 runs, a 1-second offset in 5 of 5 for both.
-    # Under gremlins the same rare window gets hit anyway, because it runs the
-    # suite once per mutant — hundreds of times, from workers that are never in
-    # step. The probe only gets one shot, so it has to buy its sensitivity.
+    # phases align instead of interleaving. Measured on two fixtures modelled on
+    # docker-rsync-scheduler (three tests creating, polling and removing a fixed
+    # /tmp marker): simultaneous starts detected the collision in 1 and 2 of 5
+    # runs, a 1-second offset in 5 of 5 for both. The probe gets one shot where
+    # the run hits the window once per mutant, so it has to buy its sensitivity.
     probe_bound pair || return 124
     mark_phase 'probe pair'
     fresh_tree "${tree_a}"
@@ -772,69 +755,6 @@ cover_state() {
   ' "$1"
 }
 
-# worker_layout SRC DEST reproduces the tree the PINNED worker is given, not only
-# the entries it keeps: v0.7.0 copies each directory and regular file of SRC on
-# its own (internal/engine/workdir/workdir.go:130-173), so --hard-dereference and
-# -m are what those separate copies do to hard links and modification times, and
-# `find` chooses the entries because tar handed a directory walks back into the
-# links it must drop.
-worker_layout() {
-  local rc=0 log=/tmp/worker-layout.log
-  : >"${log}"
-  (cd "$1" && find . -mindepth 1 \( -type d -o -type f \) -print0 2>>"${log}" \
-    | tar --no-recursion --null -T - --hard-dereference -cf - 2>>"${log}") \
-    | tar -xf - -m -C "$2" 2>>"${log}" || rc=$?
-  gha_say_lines <"${log}"
-  return "${rc}"
-}
-
-# worker_baseline refuses this module when its unmutated suite fails the way the
-# pinned worker runs it: a worker's exit 1 maps to KILLED
-# (internal/engine/executor.go:300-308 at v0.7.0), so every verdict would be its
-# own copy failing. The control runs on the frozen seed's module root, from the
-# worker's own parent with the executor's GOTMPDIR, twice in the ONE directory
-# the dealer caches. Detected, never enumerated: a repository that drops the
-# layout graduates itself at its next run, which no opt-out list does.
-worker_baseline() {
-  local root="${SCRATCH}/worker" dir log=/tmp/worker-baseline.log rc=0 n=1
-  mark_phase 'worker baseline'
-  rm -rf "${root}"
-  mkdir -p "${root}"
-  if ! dir=$(mktemp -d "${root}/wd-XXXXXX"); then
-    gha_annotate error 'the worker-layout baseline of module %s has no directory of its own, so it is unmeasured' \
-      "${MODULE_REL}"
-    return "${INFRA_RC}"
-  fi
-  for n in 1 2; do
-    if ! worker_layout "${SEED_ROOT}/${MODULE_REL}" "${dir}"; then
-      gha_annotate error 'the pinned seed of module %s cannot be copied into the layout a gremlins worker gets, so it is unmeasured' \
-        "${MODULE_REL}"
-      rm -rf "${root}"
-      return 1
-    fi
-    rc=0
-    (cd "${dir}" && export GOTMPDIR="${root}" \
-      && deadline_go test "${tag_flags[@]}" -count=1 -failfast ./...) >"${log}" 2>&1 || rc=$?
-    [ "${rc}" -eq 0 ] || break
-  done
-  rm -rf "${root}"
-  if [ "${rc}" -eq 124 ]; then
-    gha_annotate error 'the run deadline passed during the worker-layout baseline, so no mutant ran'
-    return 124
-  fi
-  if [ "${rc}" -eq "${INFRA_RC}" ]; then
-    gha_annotate error 'nothing recorded how the worker-layout baseline of module %s ended, so it is unmeasured' \
-      "${MODULE_REL}"
-    return "${INFRA_RC}"
-  fi
-  if [ "${rc}" -ne 0 ]; then
-    tail --lines=20 "${log}" | gha_say_lines
-    gha_annotate error 'the unmutated suite of module %s passes in place and fails in verdict %s of the layout a gremlins worker gets (exit %s), so its mutants would be reported killed by that copy: refused' \
-      "${MODULE_REL}" "${n}" "${rc}"
-    return 1
-  fi
-}
-
 # cover_passes FILE writes "<profile>\t<test time>" per mutation pass to FILE, and
 # returns 124 at RUN_DEADLINE like unleash_mutants. gremlins bounds every mutant of
 # a pass at that pass's time x the coefficient, so a pass per package times a mutant
@@ -1105,15 +1025,12 @@ gha_say 'workers=%s timeout-coefficient=%s timeout-min=%s policy=%s tags=%s cove
   "${workers}" "${coefficient}" "${timeout_min}" "${POLICY}" "${BUILD_TAGS:-none}" "${COVER_PKG}" \
   "${GOMEMLIMIT}" "${GOFLAGS}" "$(pwd)"
 cover_passes "${COVER_DIR}/passes.tsv"
-# The inventory the run executes is read before any later phase runs: the baseline
-# below runs the suite, and a helper it leaves behind must not be able to change
-# which passes, profiles and times the mutation run then takes.
+# The inventory the run executes is read before any later phase runs: a phase
+# rewriting this file must not be able to change which passes, profiles and
+# times the mutation run then takes.
 mapfile -t passes <"${COVER_DIR}/passes.tsv"
-# After cover_passes: the suite passing in place is half of what worker_baseline
-# refuses on, and cover_passes is where that half is measured.
-worker_baseline
 printf 'mode=%s passes=%s\n' "${mode}" "${#passes[@]}"
-# After worker_baseline, whose own `go test` is no mutant's: the inventory every
+# After cover_passes, whose own `go test` is no mutant's: the inventory every
 # pass answers to, and the witness counting the processes its verdicts rest on.
 register_inventory
 test_witness
