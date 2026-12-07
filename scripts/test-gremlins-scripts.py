@@ -6226,7 +6226,7 @@ def test_runner_probes_a_module_that_only_builds_in_place(tmp: Path) -> None:
     check(
         'runner in-place module: the probe runs at the module path inside each copy, one per phase',
         ok=proc.returncode == 0
-        and copies == {f'/tmp/probe-tree-{half}/{rel}' for half in ('solo', 'a', 'b', 'dry')},
+        and copies == {f'/tmp/probe-tree-{half}/{rel}' for half in ('solo', 'pair', 'dry')},
         detail=f'rc={proc.returncode} ran={ran} err={proc.stderr[-200:]}',
     )
     check(
@@ -11504,6 +11504,103 @@ def test_smoke_asserts_a_killed_mutation_in_its_fixture(tmp: Path) -> None:
     )
 
 
+def test_smoke_pins_the_releases_per_mutant_line_against_the_shard_pattern(tmp: Path) -> None:
+    """The pinned release's own console line is read with gremlins-shard.py COMPLETION.
+
+    Every per-mutant time the cost model prices is read through that pattern, and every
+    other assertion about it in this repository is made against a fixture this suite
+    composes, so a release that renames a status or moves the position past the pattern
+    zeroes the model with nothing turning red. The smoke job runs the pinned binary with a
+    daemon, which makes its log the one place a real line can be matched.
+    """
+    text = (HERE / 'gremlins-smoke.sh').read_text()
+    srcs = [
+        re.search(rf'^{fn}\(\) \{{\n.*?^\}}$', text, re.MULTILINE | re.DOTALL)
+        for fn in ('emit_completion_probe', 'assert_completion_line')
+    ]
+    check(
+        'smoke format: emit_completion_probe and assert_completion_line extracted from '
+        'gremlins-smoke.sh',
+        ok=all(srcs),
+    )
+    check(
+        'smoke format: the in-package pass of the smoke run is what the pattern is read against',
+        ok='assert_completion_line "${work}/unleash.log" || exit 1' in text,
+        detail=str([line for line in text.splitlines() if 'assert_completion_line' in line]),
+    )
+    if not all(srcs):
+        return
+    body = '\n'.join(m.group(0) for m in srcs)
+    killed = 'calc.go:Over:CONDITIONALS_BOUNDARY#1'
+    cases = (
+        (
+            "v0.8.0's own line, status padded and the mutant id appended",
+            f'       KILLED       CONDITIONALS_BOUNDARY at calc.go:3:31 [{killed}]\n',
+            True,
+        ),
+        (
+            "v0.7.0's line, the same without an id tail",
+            '  KILLED CONDITIONALS_BOUNDARY at calc.go:3:31\n',
+            True,
+        ),
+        (
+            'a status the release renamed',
+            f'       DESTROYED    CONDITIONALS_BOUNDARY at calc.go:3:31 [{killed}]\n',
+            False,
+        ),
+        (
+            'a line whose position moved behind the id',
+            f'       KILLED       CONDITIONALS_BOUNDARY at calc.go [{killed}] 3:31\n',
+            False,
+        ),
+        (
+            'a per-mutant line for another file only',
+            '       KILLED       ARITHMETIC_BASE at lib/add.go:5:11 [lib/add.go:Add:ARITHMETIC_BASE#1]\n',
+            False,
+        ),
+        ('a pass that printed no per-mutant line at all', 'Gathering coverage... done\n', False),
+    )
+    for n, (label, log, want) in enumerate(cases):
+        path = tmp / f'unleash-{n}.log'
+        path.write_text(log)
+        proc = subprocess.run(
+            [
+                'bash',
+                '--norc',
+                '--noprofile',
+                '-c',
+                (
+                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
+                    f'SCRIPTS_DIR={shlex.quote(str(HERE))}\n{body}\nassert_completion_line "$1"'
+                ),
+                'bash',
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        check(
+            f'smoke format: {label} is {"accepted" if want else "refused"}',
+            ok=(proc.returncode == 0) == want
+            and (want or 'do not match scripts/gremlins-shard.py COMPLETION' in proc.stdout),
+            detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
+        )
+    job = (workflow_jobs(HERE.parent / '.github' / 'workflows' / 'self-ci.yaml') or {}).get(
+        'gremlins-smoke'
+    ) or {}
+    pythons = [
+        (st.get('with') or {}).get('python-version')
+        for st in (job.get('steps') or [])
+        if str(st.get('uses') or '').startswith('actions/setup-python@')
+    ]
+    check(
+        'smoke format: the smoke job sets up the interpreter the pattern owner runs under',
+        ok=pythons == ['3.15'],
+        detail=str(pythons),
+    )
+
+
 def test_runner_classifies_an_expiry_by_the_clock(tmp: Path) -> None:
     """Which bound a phase is given is the clock's to choose; whether its timer fired is not.
 
@@ -14285,8 +14382,8 @@ def test_runner_probe_keeps_a_demonstrated_pair_failure_over_an_inconclusive_hal
 
     A half its own bound killed measured nothing, and used to suppress the other half's
     observed failure, leaving the run at full concurrency on a suite that had just failed
-    beside a copy of itself. KILL_GRACE is shortened to 1 s so the real escalation lands
-    inside the test.
+    beside a second run of itself. KILL_GRACE is shortened to 1 s so the real escalation
+    lands inside the test.
     """
     src = ''.join([deadline_src(), *(shell_function(fn) for fn in PROBE_FUNCS)])
     src = src.replace('KILL_GRACE=60\n', 'KILL_GRACE=1\n', 1)
@@ -14294,20 +14391,24 @@ def test_runner_probe_keeps_a_demonstrated_pair_failure_over_an_inconclusive_hal
         'runner probe precedence: KILL_GRACE found in the deadline helpers',
         ok='KILL_GRACE=1\n' in src,
     )
-    # The solo run passes; paired A fails on its own and paired B outlives its bound.
+    # Both halves run in the one pair copy, so they are told apart by the order the
+    # stagger gives them: the first fails on its own, the second outlives its bound.
+    count = tmp / 'pair-calls'
     path = stub_tools(
         tmp / 'bin',
         {
             'go': (
                 '[ "$1" = test ] || exit 0\n'
                 'case "$PWD" in\n'
-                '  *probe-tree-a*) exit 3 ;;\n'
-                '  *probe-tree-b*)\n'
-                '    trap "" TERM\n'
-                '    i=0\n'
-                '    while [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done\n'
-                '    ;;\n'
+                '  *probe-tree-pair*) ;;\n'
+                '  *) exit 0 ;;\n'
                 'esac\n'
+                f'n=$(cat "{count}" 2>/dev/null || echo 0)\n'
+                f'echo $((n + 1)) >"{count}"\n'
+                '[ "$n" -ge 1 ] || exit 3\n'
+                'trap "" TERM\n'
+                'i=0\n'
+                'while [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done\n'
                 'exit 0'
             ),
             'gremlins': 'exit 1',
@@ -14352,22 +14453,30 @@ def test_runner_probe_keeps_a_demonstrated_pair_failure_over_an_inconclusive_hal
     )
 
 
-def test_runner_probe_gives_every_half_a_pristine_copy(tmp: Path) -> None:
-    """Every probe phase starts from the tree the commit holds, not from a sibling's leftovers.
+def test_runner_probe_gives_every_phase_a_pristine_copy(tmp: Path) -> None:
+    """Every probe phase starts from the tree the commit holds, not from an earlier phase's leftovers.
 
-    The solo run and paired A shared one copy, so a test that creates a package-local marker
-    and expects it absent passed alone and failed beside its sibling, and the probe called
-    that interference and halved the run's workers.
+    The solo run and the pair shared one copy, so a test that creates a package-local marker
+    and expects it absent passed alone and failed in the pair, and the probe called that
+    interference and halved the run's workers.
     """
     src = probe_src()
     check('runner pristine copies: choose_workers extracted', ok=bool(src))
     if not src:
         return
-    # A suite that asserts its own marker is absent, as the fixture M7 names does.
+    # A suite that asserts its own marker is absent, as the fixture M7 names does. It
+    # leaves the marker behind in the solo copy, which only a fresh pair copy survives.
     path = stub_tools(
         tmp / 'bin',
         {
-            'go': '[ "$1" = test ] || exit 0\n[ ! -e marker ] || exit 7\n: >marker\nexit 0',
+            'go': (
+                '[ "$1" = test ] || exit 0\n'
+                '[ ! -e marker ] || exit 7\n'
+                'case "$PWD" in\n'
+                '  *probe-tree-solo*) : >marker ;;\n'
+                'esac\n'
+                'exit 0'
+            ),
             'gremlins': 'exit 1',
         },
     )
@@ -14400,8 +14509,8 @@ def test_runner_probe_gives_every_half_a_pristine_copy(tmp: Path) -> None:
         check=False,
     )
     check(
-        'runner pristine copies: the solo run and both pair halves each start from a copy no '
-        'other phase wrote in, so the probe keeps every worker',
+        'runner pristine copies: the pair starts from a copy the solo run never wrote in, so '
+        'the probe keeps every worker',
         ok=proc.returncode == 0
         and proc.stdout.endswith('workers=4\n')
         and 'forcing --workers 1' not in proc.stdout,
@@ -14411,6 +14520,90 @@ def test_runner_probe_gives_every_half_a_pristine_copy(tmp: Path) -> None:
         'runner pristine copies: no copy is left behind, and the module tree itself is untouched',
         ok=not list(Path('/tmp').glob('probe-tree-*')) and not (tmp / 'mod' / 'marker').exists(),
         detail=str(sorted(p.name for p in Path('/tmp').glob('probe-tree-*'))),
+    )
+
+
+def test_runner_probe_runs_both_pair_halves_in_one_copy(tmp: Path) -> None:
+    """The pair runs where v0.8.0 runs its workers: both halves inside ONE module copy.
+
+    Every worker's `go test` gets a cmd.Dir inside the module root
+    (internal/engine/executor.go:264-293), and gremlins' own guardWorkers cannot fire on a
+    reused coverage profile, so a suite writing a file of its own beside its source collides
+    between workers. Halves in two copies sharing only /tmp read that suite as healthy. The
+    module the pair fails for is serialised, never refused: a refused module is unmeasured.
+    """
+    src = probe_src()
+    check('runner one copy: choose_workers extracted', ok=bool(src))
+    if not src:
+        return
+    seen = tmp / 'cwd.log'
+    # A suite writing a file named for its own process and asserting it is alone, which
+    # is the in-tree shape two workers in one module root collide on. The sleep spans
+    # the pair's 1-second stagger, so both halves are inside it at once.
+    path = stub_tools(
+        tmp / 'bin',
+        {
+            'go': (
+                '[ "$1" = test ] || exit 0\n'
+                f'printf "%s\\n" "$(pwd)" >>"{seen}"\n'
+                ': >"out.$$"\n'
+                'sleep 3\n'
+                'set -- out.*\n'
+                '[ "$#" -eq 1 ] || exit 7\n'
+                'exit 0'
+            ),
+            'gremlins': 'exit 1',
+        },
+    )
+    (tmp / 'mod').mkdir()
+    proc = subprocess.run(
+        [
+            'bash',
+            '--norc',
+            '--noprofile',
+            '-c',
+            (
+                f'set -euo pipefail\n{GHA_LOG}{src}\nchoose_workers\n'
+                'printf "workers=%s\\n" "${workers}"'
+            ),
+        ],
+        cwd=tmp / 'mod',
+        env={
+            'PATH': path,
+            'HOME': str(tmp),
+            'WORKERS_MAX': '4',
+            'GOMEM_MAX_MB': '3000',
+            'GOMEM_SOLO_MB': '12000',
+            'PROBE_TIMEOUT': '60',
+            'SEED_ROOT': '.',
+            'MODULE_REL': '.',
+            'GREMLINS_WORKERS': '',
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    ran = seen.read_text().splitlines() if seen.exists() else []
+    check(
+        "runner one copy: the two pair halves run in the same copy, which is not the solo run's",
+        ok=ran.count('/tmp/probe-tree-pair') == 2 and ran.count('/tmp/probe-tree-solo') == 1,
+        detail=f'ran={ran}',
+    )
+    check(
+        'runner one copy: a suite that collides with itself in one module root is measured at '
+        'one worker rather than refused',
+        ok=proc.returncode == 0
+        and proc.stdout.endswith('workers=1\n')
+        and 'forcing --workers 1' in proc.stdout,
+        detail=f'rc={proc.returncode} {proc.stdout[-400:]!r} {proc.stderr[-200:]!r}',
+    )
+    runner = RUNNER.read_text()
+    pair_dirs = re.findall(r'probe_phase /tmp/probe-[ab]\.rec (\S+)', runner)
+    check(
+        'runner one copy: the runner gives both halves the one pair copy, so a second tree is '
+        'a red test',
+        ok=pair_dirs == ['"${tree_pair}/${MODULE_REL}"'] * 2,
+        detail=str(pair_dirs),
     )
 
 
@@ -15121,6 +15314,7 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
         '[ -n "${src}" ] || exit 0\n'
         'if [ -f "${src}/calc.go" ]; then\n'
         '  printf \'%s\' "${SMOKE_IN_PACKAGE}" >"${src}/out.json"\n'
+        '  printf \'%s\\n\' "${SMOKE_COMPLETION}"\n'
         '  exit 0\n'
         'fi\n'
         '[ -z "${SMOKE_PROFILE}" ] || printf \'%s\' "${SMOKE_PROFILE}" >"${src}/cover.profile"\n'
@@ -15162,17 +15356,25 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
         ),
     )
     for n, (label, profile, document, rc, wanted, unwanted) in enumerate(legs):
+        bin_dir = tmp / f'leg-{n}-bin'
+        stub_tools(bin_dir, {'docker': stub})
         proc = subprocess.run(
             ['bash', '--norc', '--noprofile', str(smoke)],
             capture_output=True,
             text=True,
             check=False,
             env={
-                'PATH': stub_tools(tmp / f'leg-{n}-bin', {'docker': stub}),
+                # The format assertion runs the pattern owner, which needs the
+                # interpreter this suite runs under rather than whatever /usr/bin holds.
+                'PATH': f'{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin',
                 'TMPDIR': str(tmp),
                 'GREMLINS_VERSION': 'v0.8.0',
                 'GREMLINS_BUILD_GO_VERSION': '1.99',
                 'SMOKE_IN_PACKAGE': in_package,
+                # The in-package pass's own console line, which the format assertion
+                # reads before either cross-package assertion runs.
+                'SMOKE_COMPLETION': '       KILLED       CONDITIONALS_BOUNDARY at calc.go:3:31 '
+                '[calc.go:Over:CONDITIONALS_BOUNDARY#1]',
                 'SMOKE_PROFILE': profile,
                 'SMOKE_CROSS': document,
             },
@@ -17064,7 +17266,8 @@ def main() -> int:
         test_workflow_sizes_no_later_module_after_one_cannot_be_confirmed_dead,
         test_runner_classifies_a_phase_from_the_timer_that_fired,
         test_runner_probe_keeps_a_demonstrated_pair_failure_over_an_inconclusive_half,
-        test_runner_probe_gives_every_half_a_pristine_copy,
+        test_runner_probe_gives_every_phase_a_pristine_copy,
+        test_runner_probe_runs_both_pair_halves_in_one_copy,
         test_runner_refuses_a_missing_coverage_profile,
         test_runner_refuses_a_malformed_coverage_profile,
         test_runner_copies_every_phase_from_the_immutable_seed,
@@ -17155,6 +17358,7 @@ def main() -> int:
         test_merge_names_a_policy_mixture_by_its_mapping,
         test_shard_records_a_build_only_cost_record,
         test_smoke_asserts_a_killed_mutation_in_its_fixture,
+        test_smoke_pins_the_releases_per_mutant_line_against_the_shard_pattern,
         test_runner_classifies_an_expiry_by_the_clock,
         test_container_bounds_its_whole_invocation_and_kills_what_it_launched,
         test_runner_escapes_and_stops_on_a_sizing_io_failure,

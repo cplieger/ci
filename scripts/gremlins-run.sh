@@ -409,8 +409,8 @@ fresh_tree() {
 # nothing. v0.8.0 runs every worker's `go test` in the module root itself
 # (internal/engine/executor.go:264-293), so the tree is shared as well as /tmp.
 
-# The condition is detected, not listed: the suite runs alone, then as two
-# copies at once, and a suite that only fails the second way gets --workers 1.
+# The condition is detected, not listed: the suite runs alone, then twice at
+# once in one copy, and a suite that only fails the second way gets --workers 1.
 # A per-repo opt-out list keyed on today's offending test keeps halving
 # throughput long after the test is fixed, and cannot see a path that is a const
 # in a dependency (cplieger/health) rather than a literal in the repo under
@@ -450,22 +450,21 @@ choose_workers() {
     gha_annotate warning 'go mod download failed before the concurrency probe; letting gremlins report it'
   fi
 
-  # Probe in COPIES, for the two reasons that hold where the run mutates the
-  # tree in PLACE: the probe must leave no debris in that tree, and each phase
-  # needs a pristine copy, or a sibling phase's leftovers read as interference.
-  # An in-tree collision between workers is a real hazard and not a probe
-  # artefact, since every worker's `go test` runs in the module root
-  # (internal/engine/executor.go:264-293), and gremlins guards that one itself
-  # by dropping to a single mutant at a time when the unmutated runs wrote into
-  # the module (cmd/unleash.go:308-324 guardWorkers). /tmp stays shared.
+  # Probe in COPIES: the probe leaves no debris in the tree the run mutates in
+  # place, and each phase starts pristine, or a sibling's leftovers read as
+  # interference. The PAIR shares ONE copy, the module root v0.8.0 runs every
+  # worker's `go test` in (internal/engine/executor.go:264-293), so a collision
+  # on a file the tests own shows up here; nothing upstream catches it, because
+  # guardWorkers (cmd/unleash.go:308-324) reads what an unmutated run wrote and
+  # coverage.Run returns runFromProfile for the profile every pass reuses.
+  # /tmp stays shared.
 
   # Each copy takes the whole seed, not the module directory, and the run is at
   # MODULE_REL inside it: a `replace` leaving the module's own directory (a
   # generator built against its live parent) resolves in the copy exactly as it
   # does in place.
   tree_solo=/tmp/probe-tree-solo
-  tree_a=/tmp/probe-tree-a
-  tree_b=/tmp/probe-tree-b
+  tree_pair=/tmp/probe-tree-pair
   tree_dry=/tmp/probe-tree-dry
 
   probe_bound suite || return 124
@@ -494,10 +493,9 @@ choose_workers() {
     # the run hits the window once per mutant, so it has to buy its sensitivity.
     probe_bound pair || return 124
     mark_phase 'probe pair'
-    fresh_tree "${tree_a}"
-    fresh_tree "${tree_b}"
+    fresh_tree "${tree_pair}"
     was_a="${BOUND_WAS}"
-    probe_phase /tmp/probe-a.rec "${tree_a}/${MODULE_REL}" /tmp/probe-a.log \
+    probe_phase /tmp/probe-a.rec "${tree_pair}/${MODULE_REL}" /tmp/probe-a.log \
       go test "${tag_flags[@]}" -count=1 ./... &
     pa=$!
     sleep 1
@@ -505,14 +503,14 @@ choose_workers() {
     # computed before the stagger would outlive the deadline by that second.
     probe_bound pair || return 124
     was_b="${BOUND_WAS}"
-    probe_phase /tmp/probe-b.rec "${tree_b}/${MODULE_REL}" /tmp/probe-b.log \
+    probe_phase /tmp/probe-b.rec "${tree_pair}/${MODULE_REL}" /tmp/probe-b.log \
       go test "${tag_flags[@]}" -count=1 ./... &
     pb=$!
     ra=0
     wait "${pa}" || ra=$?
     rb=0
     wait "${pb}" || rb=$?
-    rm -rf "${tree_a}" "${tree_b}"
+    rm -rf "${tree_pair}"
     probe_recorded /tmp/probe-a.rec "${ra}" || return $?
     probe_recorded /tmp/probe-b.rec "${rb}" || return $?
 
@@ -523,10 +521,11 @@ choose_workers() {
       # A half that failed on its own measured the pair failing, and a sibling
       # the bound killed measured nothing: the demonstrated failure is what the
       # probe has, so an inconclusive half no longer buries it under a timeout.
+      # Serialised, never refused: a refused module is an unmeasured one.
       workers=1
       export GOMEMLIMIT="${GOMEM_SOLO_MB}MiB"
-      gha_annotate warning 'suite passes in one tree copy but fails when two copies run at once (exit %s/%s)' "${ra}" "${rb}"
-      echo "::warning::forcing --workers 1: two copies of this suite interfere, so a mutant's verdict here would be its neighbour's doing"
+      gha_annotate warning 'suite passes alone but fails when a second run of it shares its directory (exit %s/%s)' "${ra}" "${rb}"
+      echo "::warning::forcing --workers 1: two runs of this suite in one module root interfere, so a mutant's verdict here would be its neighbour's doing"
       grep -hE "FAIL|panic:" /tmp/probe-a.log /tmp/probe-b.log | head -20 | gha_say_lines || true
     elif probe_soft_capped /tmp/probe-a.rec "${was_a}" "${ra}" || probe_soft_capped /tmp/probe-b.rec "${was_b}" "${rb}"; then
       # Unverified beats throttled: a suite too slow to probe is also a suite
