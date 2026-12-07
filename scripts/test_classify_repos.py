@@ -1,5 +1,5 @@
-"""classify-repos.py: the manifest per base, and the sync-owned set the main
-intake and the promotion read, driven by a stub `gh` over fixture repos."""
+"""classify-repos.py: the manifest, and the sync-owned set the main intake and the
+promotion read, driven by a stub `gh` over fixture repos."""
 
 from __future__ import annotations
 
@@ -145,7 +145,6 @@ def two_branch_fixture():
     fx['trees'].update(
         {
             'edgeapp@dev': ['go.mod', 'Dockerfile', 'main.go', 'tests/image-smoke.conf'],
-            'edgeapp@main': ['go.mod', 'Dockerfile', 'main.go'],
             'edgelib@dev': ['jsr.json', 'package.json'],
         }
     )
@@ -280,7 +279,7 @@ class MainDefault(unittest.TestCase):
         self.assertEqual(calls_by_repo(calls[1:]), calls_by_repo(want[1:]))
         self.assertEqual(len(calls), len(want))
 
-    def test_one_tree_read_per_repo_and_base(self):
+    def test_one_tree_read_per_repo(self):
         _rc, _out, _err, calls = run_classify(SCRIPTS / 'classify-repos.py', two_branch_fixture())
         trees = [c[-1] for c in calls if '/git/trees/' in c[-1]]
         self.assertEqual(len(trees), len(set(trees)), trees)
@@ -296,7 +295,7 @@ class MainDefault(unittest.TestCase):
             if 'classified:' in line
         ]
         self.assertEqual(names, sorted(names))
-        self.assertEqual(names.count('edgeapp'), 2)
+        self.assertEqual(names.count('edgeapp'), 1)
 
     def test_a_failed_two_branch_tags_read_aborts_with_the_repo_named(self):
         fx = two_branch_fixture()
@@ -421,7 +420,7 @@ class EslintBaseDest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         groups = [g for g in yaml.safe_load(out)['group'] if 'lanes' in g['repos']]
         want = ['alpha/web/eslint.config.base.mjs', 'gamma/web/eslint.config.base.mjs']
-        self.assertEqual(self.half_dests(groups), {'lanes': want + want})
+        self.assertEqual(self.half_dests(groups), {'lanes': want})
         lanes = next(g for g in groups if 'alpha/web/eslint.config.base.mjs' in str(g['files']))
         self.assertIn(
             {'source': 'configs/prettier.json', 'dest': '.prettierrc.json'}, lanes['files']
@@ -646,31 +645,28 @@ class TwoBranch(unittest.TestCase):
             if base is not None:
                 self.assertNotIn('tool-catalog', names)
 
-    def test_each_base_is_classified_from_its_own_tree(self):
+    def test_a_two_branch_repo_is_classified_only_from_dev(self):
         smoke = 'Image-smoke harness (repos with a tests/image-smoke.conf opt-in)'
         self.assertEqual(self.groups[f'{smoke} (base: dev)', 'dev'], ['edgeapp'])
-        self.assertNotIn((f'{smoke} (base: main)', 'main'), self.groups)
         ci = 'Unified CI (auto-detects go/ts/web/shell surfaces)'
         self.assertEqual(self.groups[f'{ci} (base: dev)', 'dev'], ['edgeapp', 'edgelib'])
-        self.assertEqual(self.groups[f'{ci} (base: main)', 'main'], ['edgeapp'])
-        refs = {
+        self.assertEqual({base for _comment, base in self.groups if base}, {'dev'})
+        refs = [
             c[-1].split('/git/trees/')[1].split('?')[0]
             for c in self.calls
             if '/edgeapp/git/trees/' in c[-1]
-        }
-        self.assertEqual(refs, {'dev', 'main'})
+        ]
+        self.assertEqual(refs, ['dev'], 'main takes these files by promotion, not by a sync')
 
-    def test_the_tags_are_read_once_and_set_both_bases_tier(self):
+    def test_the_tags_are_read_once_and_set_the_cliff_tier(self):
         reads = [c for c in self.calls if '/edgeapp/tags' in c[-1]]
         self.assertEqual(len(reads), 1)
         stable = 'Cliff config (stable — v1.x+)'
-        for base in ('dev', 'main'):
-            self.assertIn('edgeapp', self.groups[f'{stable} (base: {base})', base])
+        self.assertIn('edgeapp', self.groups[f'{stable} (base: dev)', 'dev'])
 
-    def test_every_readable_base_gets_the_two_branch_renovate_file(self):
+    def test_a_two_branch_repo_gets_the_two_branch_renovate_file_on_dev(self):
         renovate = 'Two-branch Renovate delta (repos whose default branch is dev)'
         self.assertEqual(self.groups[f'{renovate} (base: dev)', 'dev'], ['edgeapp', 'edgelib'])
-        self.assertEqual(self.groups[f'{renovate} (base: main)', 'main'], ['edgeapp'])
         doc = yaml.safe_load(self.out)
         files = [g['files'] for g in doc['group'] if g.get('base') and 'edgelib' in g['repos']]
         self.assertIn(
@@ -681,7 +677,7 @@ class TwoBranch(unittest.TestCase):
             '{ "extends": ["github>cplieger/.github:two-branch"] }\n',
         )
 
-    def test_the_sync_engine_reads_one_target_per_base(self):
+    def test_the_sync_engine_reads_one_dev_target_per_two_branch_repo(self):
         spec = importlib.util.spec_from_file_location('sync_files', SCRIPTS / 'sync-files.py')
         sync = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync)
@@ -690,12 +686,10 @@ class TwoBranch(unittest.TestCase):
             manifest.write_text(self.out)
             mapping = sync.load_mapping(manifest)
         dev = mapping['cplieger/edgeapp', 'dev']
-        main = mapping['cplieger/edgeapp', 'main']
         self.assertEqual(dev['tests/image-smoke.sh'], 'configs/image-smoke.sh')
-        self.assertNotIn('tests/image-smoke.sh', main)
-        self.assertEqual(main['renovate.json'], 'configs/renovate-two-branch.json')
+        self.assertEqual(dev['renovate.json'], 'configs/renovate-two-branch.json')
+        self.assertEqual({base for _repo, base in mapping if base}, {'dev'})
         self.assertNotIn(('cplieger/edgeapp', None), mapping)
-        self.assertNotIn(('cplieger/edgelib', 'main'), mapping)
         self.assertIn(('cplieger/goapp', None), mapping)
 
 
@@ -727,11 +721,11 @@ WEB_HALF = ['alpha/web', 'alpha/web/package.json', 'alpha/web/jsr.json', 'alpha/
 
 
 def rootless_fixture(trees, branch='dev', name='lanes'):
-    """MAIN_FIXTURE plus one repo whose bases (or HEAD) hold `trees`."""
+    """MAIN_FIXTURE plus one repo whose dev base (or HEAD) holds `trees`."""
     fx = copy.deepcopy(MAIN_FIXTURE)
     fx['repos'].append(repo(name, branch))
-    refs = ('dev', 'main') if branch == 'dev' else ('HEAD',)
-    fx['trees'].update({f'{name}@{ref}': trees for ref in refs})
+    ref = 'dev' if branch == 'dev' else 'HEAD'
+    fx['trees'][f'{name}@{ref}'] = trees
     fx['tags'][name] = ['alpha/v1.1.0', 'alpha/v1.2.0-dev.1']
     return fx
 
@@ -764,17 +758,15 @@ class RootLessGo(unittest.TestCase):
         groups, err = self.classify(rootless_fixture(ROOTLESS_LANES + WEB_HALF))
         ts = f'{self.TS} (npm project in alpha/web)'
         want = sorted([self.CI, self.GOLANGCI, ts, self.RELEASE, self.CLIFF, self.RENOVATE])
-        self.assertEqual(groups, {'dev': want, 'main': want})
-        for base in ('dev', 'main'):
-            self.assertRegex(
-                err,
-                rf'classified: lanes +lang=go +web=true +cliff=stable +release=true base={base}',
-            )
+        self.assertEqual(groups, {'dev': want})
+        self.assertRegex(
+            err, r'classified: lanes +lang=go +web=true +cliff=stable +release=true base=dev'
+        )
 
     def test_without_a_web_half_no_ts_configs_sync(self):
         groups, _err = self.classify(rootless_fixture(ROOTLESS_LANES))
         want = sorted([self.CI, self.GOLANGCI, self.RELEASE, self.CLIFF, self.RENOVATE])
-        self.assertEqual(groups, {'dev': want, 'main': want})
+        self.assertEqual(groups, {'dev': want})
 
     def test_vendored_testdata_and_sentinel_modules_do_not_count(self):
         trees = [
@@ -788,7 +780,7 @@ class RootLessGo(unittest.TestCase):
             *WEB_HALF,
         ]
         groups, err = self.classify(rootless_fixture(trees))
-        self.assertEqual(groups, {'dev': [self.RENOVATE], 'main': [self.RENOVATE]})
+        self.assertEqual(groups, {'dev': [self.RENOVATE]})
         self.assertRegex(
             err, r'classified: lanes +lang=none +web=false +cliff=stable +release=false'
         )
@@ -802,7 +794,7 @@ class RootLessGo(unittest.TestCase):
         trees = ['go.mod', 'main.go', 'sub/go.mod', 'sub/sub.go']
         groups, _err = self.classify(rootless_fixture(trees))
         want = sorted([self.CI, self.GOLANGCI, self.RELEASE, self.CLIFF, self.RENOVATE])
-        self.assertEqual(groups, {'dev': want, 'main': want})
+        self.assertEqual(groups, {'dev': want})
 
 
 class WrongShapeTags(unittest.TestCase):
@@ -1045,14 +1037,14 @@ class LocalTree(unittest.TestCase):
             if row['name'] == 'ci' or row['archived'] or row['fork']:
                 continue
             releasing = self.classify.release_channels.is_two_branch(row)
-            for base in self.classify.BASES if releasing else (None,):
+            for base in (self.classify.SYNC_BASE,) if releasing else (None,):
                 key = (row['name'], base)
                 tree = fx['trees'].get(f'{row["name"]}@{base or "HEAD"}', [])
                 got = self.dests(tree, releasing)
                 self.assertEqual(got, sorted(want.get(key, ())), key)
                 seen.add(key)
         self.assertEqual(set(want) - seen, set())
-        self.assertIn(('edgeapp', 'main'), seen)
+        self.assertIn(('edgeapp', 'dev'), seen)
         self.assertIn(('tool-catalog', None), seen)
 
 

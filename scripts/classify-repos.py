@@ -2,8 +2,8 @@
 """Auto-discover and profile every cplieger repo, printing the sync manifest.
 
 The manifest (.github/sync.yml) goes to stdout, per-repo diagnostics to stderr.
-A two-branch repo (release_channels.is_two_branch) is classified once per base
-from that base's tree and its groups carry `base:`; every other repo from HEAD.
+A two-branch repo (release_channels.is_two_branch) is classified from its `dev`
+tree and its groups carry `base: dev`; every other repo from HEAD.
 
 Importable: `sync_owned_patterns()` is every path the sync can write, as globs,
 `canonical_sources(repo)` maps each of `repo`'s paths to its source here, and
@@ -11,7 +11,7 @@ Importable: `sync_owned_patterns()` is every path the sync can write, as globs,
 tree's profile and the paths the sync writes into it, reading no API.
 
 Failure model: the repo listing aborts on an error, a timeout or the page cap;
-an unreadable tree drops that repo (or base) from every group; a failed
+an unreadable tree drops that repo from every group; a failed
 tags read of a two-branch repo aborts, because a guessed cliff tier auto-merges
 the wrong cliff.toml. Every other repo gets no release pipeline, so its tags
 are never read. Repos are read concurrently (fanout.py); the output keeps the
@@ -34,8 +34,10 @@ PACER = ghrest.Pacer()
 REST = ghrest.Client(
     run=ghrest.paced(ghrest.run_process, PACER), timeout=TIMEOUT, pause=PACER.pause
 )
-# A two-branch repo's groups follow every other group, one block per base in this order.
-BASES = ('dev', 'main')
+# The one base a two-branch repo is synced on: `main` takes the same files whole
+# from `dev` at its next promotion (scripts/promote.py), so a second target would
+# only land them again a few minutes later. Its groups follow every other group.
+SYNC_BASE = 'dev'
 
 
 class Group(NamedTuple):
@@ -591,17 +593,15 @@ def print_group(comment, repos, group, *, lead_blank=True, base=None):
 
 
 def profile_repo(repo):
-    """[(base, profile)] of one discovered repo: one row per base, each carrying
-    its cliff tier, for a two-branch repo; else one row with base None and no
+    """[(base, profile)] of one discovered repo: one row carrying its cliff tier
+    and base SYNC_BASE for a two-branch repo; else one row with base None and no
     tier. ClassifyError when a two-branch repo's tier cannot be read."""
     name = repo['name']
     if not release_channels.is_two_branch(repo):
         return [(None, classify(name))]
-    found = [(base, classify(name, base, releasing=True)) for base in BASES]
-    tier = cliff_tier(name)
-    for _base, profile in found:
-        profile['cliff_tier'] = tier
-    return found
+    profile = classify(name, SYNC_BASE, releasing=True)
+    profile['cliff_tier'] = cliff_tier(name)
+    return [(SYNC_BASE, profile)]
 
 
 def main():
@@ -610,7 +610,7 @@ def main():
 
     single = []
     profiles = {}
-    per_base = {base: {} for base in BASES}
+    two_branch = {}
     try:
         for repo, found in fanout.ordered(repos, profile_repo):
             name = repo['name']
@@ -620,17 +620,16 @@ def main():
                     single.append(name)
                     profiles[name] = profile
                 elif profile['readable']:
-                    per_base[base][name] = profile
+                    two_branch[name] = profile
     except ClassifyError as err:
         sys.exit(f'classify-repos: {err}')
 
     print(HEADER)
     emit_block(assign(single, profiles, releasing=False), profiles)
-    for base in BASES:
-        names = sorted(per_base[base])
-        groups = assign(names, per_base[base], releasing=True)
-        groups['two_branch_renovate'] = names
-        emit_block(groups, per_base[base], base=base)
+    names = sorted(two_branch)
+    groups = assign(names, two_branch, releasing=True)
+    groups['two_branch_renovate'] = names
+    emit_block(groups, two_branch, base=SYNC_BASE)
 
 
 if __name__ == '__main__':

@@ -282,17 +282,23 @@ def labels_of(pr: dict) -> set[str]:
     return {label['name'] for label in pr.get('labels') or []}
 
 
-def validate_green(api: Api, repo: str, sha: str) -> bool:
-    """Whether every latest `ci / validate` check run from GitHub Actions at `sha`
-    concluded success; a run from any other app never counts. The listing is read
-    to its end, since a run on a later page decides green as much as one on the
-    first."""
+def validate_runs(api: Api, repo: str, sha: str) -> list[dict]:
+    """The latest `ci / validate` check runs from GitHub Actions at `sha`; a run from any
+    other app never counts, and an empty list is GitHub holding no run of it at all. The
+    listing is read to its end, since a run on a later page decides green as much as one
+    on the first."""
     runs = api.pages(
         f'repos/{OWNER}/{repo}/commits/{sha}/check-runs'
         f'?check_name={quote(VALIDATE_CHECK, safe="")}&filter=latest',
         key='check_runs',
     )
-    ours = [r for r in runs if (r.get('app') or {}).get('id') == ACTIONS_APP_ID]
+    return [r for r in runs if (r.get('app') or {}).get('id') == ACTIONS_APP_ID]
+
+
+def validate_green(api: Api, repo: str, sha: str) -> bool:
+    """Whether every latest `ci / validate` check run from GitHub Actions at `sha`
+    concluded success."""
+    ours = validate_runs(api, repo, sha)
     return bool(ours) and all(
         r['status'] == 'completed' and r['conclusion'] == 'success' for r in ours
     )
