@@ -3010,7 +3010,7 @@ def test_aggregate_marks_a_mode_switch(tmp: Path) -> None:
     )
     check(
         'mode switch: control row records per-package with no switch mark',
-        ok='| per-package | all | suite-product | 0 | <!-- run:4 -->' in proc.stdout,
+        ok='| per-package | all | suite-product | 0 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:900],
     )
 
@@ -3019,7 +3019,7 @@ def test_aggregate_marks_a_mode_switch(tmp: Path) -> None:
     check(
         'mode switch: the row marks the switch and the expected jump',
         ok='| integration (switched from per-package; score jump expected) | all | suite-product '
-        '| 0 | <!-- run:4 -->' in proc.stdout,
+        '| 0 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:900],
     )
     check('mode switch: the switch week does not raise the label', ok=flag == 'false', detail=flag)
@@ -3034,7 +3034,7 @@ def test_aggregate_marks_a_mode_switch(tmp: Path) -> None:
     check(
         'mode switch: a re-aggregate of the switch run keeps the mark',
         ok='(switched from per-package; score jump expected) | all | suite-product | 0 '
-        '| <!-- run:4 -->'
+        '| 0 | <!-- run:4 -->'
         in rerun.stdout
         and rerun.stdout.count('<!-- run:4 -->') == 1
         and flag == 'false',
@@ -3044,7 +3044,7 @@ def test_aggregate_marks_a_mode_switch(tmp: Path) -> None:
     after, flag = aggregate_week(tmp, 'after', 'integration', half, proc.stdout, '5')
     check(
         'mode switch: the next week in the new mode is unmarked',
-        ok='| integration | all | suite-product | 0 | <!-- run:5 -->' in after.stdout,
+        ok='| integration | all | suite-product | 0 | 0 | <!-- run:5 -->' in after.stdout,
         detail=after.stdout[:900],
     )
     check(
@@ -3088,7 +3088,7 @@ def test_aggregate_starts_a_baseline_when_the_mutators_change(tmp: Path) -> None
     )
     check(
         'mutator switch: control row records the default set unmarked',
-        ok='| per-package | default | suite-product | 0 | <!-- run:4 -->' in proc.stdout,
+        ok='| per-package | default | suite-product | 0 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:900],
     )
 
@@ -3101,7 +3101,7 @@ def test_aggregate_starts_a_baseline_when_the_mutators_change(tmp: Path) -> None
     check(
         'mutator switch: the row marks the switch',
         ok='| per-package | all (switched from default; score shift expected) | suite-product '
-        '| 0 | <!-- run:4 -->' in proc.stdout,
+        '| 0 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:900],
     )
     check(
@@ -3119,7 +3119,7 @@ def test_aggregate_starts_a_baseline_when_the_mutators_change(tmp: Path) -> None
     rerun, flag = aggregate_week(tmp, 'm-rerun', 'per-package', half, proc.stdout, '4')
     check(
         'mutator switch: a re-aggregate of the switch run keeps the mark',
-        ok='all (switched from default; score shift expected) | suite-product | 0 | <!-- run:4 -->'
+        ok='all (switched from default; score shift expected) | suite-product | 0 | 0 | <!-- run:4 -->'
         in rerun.stdout
         and rerun.stdout.count('<!-- run:4 -->') == 1
         and flag == 'false',
@@ -3140,7 +3140,7 @@ def test_aggregate_starts_a_baseline_when_the_mutators_change(tmp: Path) -> None
     after, flag = aggregate_week(tmp, 'm-after', 'per-package', worse, proc.stdout, '5')
     check(
         'mutator switch: the next week on all mutators is unmarked',
-        ok='| per-package | all | suite-product | 0 | <!-- run:5 -->' in after.stdout,
+        ok='| per-package | all | suite-product | 0 | 0 | <!-- run:5 -->' in after.stdout,
         detail=after.stdout[:900],
     )
     check(
@@ -3193,7 +3193,7 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     )
     check(
         'timeout policy: control row records the suite product unmarked, with its timed-out count',
-        ok='| per-package | all | suite-product | 3 | <!-- run:4 -->' in proc.stdout,
+        ok='| per-package | all | suite-product | 3 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:1200],
     )
 
@@ -3208,7 +3208,7 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     check(
         'timeout policy: the row marks the switch and counts the mutants it could not judge',
         ok='| per-package | all | min60-coef3 (switched from suite-product; score shift expected) '
-        '| 3 | <!-- run:4 -->' in proc.stdout,
+        '| 3 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:1200],
     )
     check(
@@ -3227,7 +3227,7 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     )
     check(
         'timeout policy: a re-aggregate of the switch run keeps the mark',
-        ok='min60-coef3 (switched from suite-product; score shift expected) | 3 | <!-- run:4 -->'
+        ok='min60-coef3 (switched from suite-product; score shift expected) | 3 | 0 | <!-- run:4 -->'
         in rerun.stdout
         and rerun.stdout.count('<!-- run:4 -->') == 1
         and flag == 'false',
@@ -3242,7 +3242,7 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     )
     check(
         'timeout policy: the next week under the new budget is unmarked and keeps the new baseline',
-        ok='| per-package | all | min60-coef3 | 0 | <!-- run:5 -->' in after.stdout
+        ok='| per-package | all | min60-coef3 | 0 | 0 | <!-- run:5 -->' in after.stdout
         and flag == 'false',
         detail=f'{flag} {after.stdout[:1200]}',
     )
@@ -3251,6 +3251,60 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
         'indexes it',
         ok='Last week reported 2 live mutant(s)' in after.stdout,
         detail=after.stdout[:1200],
+    )
+
+
+def test_aggregate_counts_the_mutants_it_could_not_judge(tmp: Path) -> None:
+    """v0.8.0's ERRORED is a verdict the week never got, so the row says so beside the score."""
+    killed = [('KILLED', 'ARITHMETIC_BASE')] * 5
+    lived = [('LIVED', 'INVERT_LOGICAL')] * 2
+    errored = [('ERRORED', 'CONDITIONALS_BOUNDARY')] * 2
+    week = [('a.go', killed + lived + errored)]
+
+    proc, _ = aggregate_week(tmp, 'e-count', 'per-package', week, POLICY_HISTORY, '4')
+    check(
+        'errored: the week carries the mutants gremlins could not judge in their own column, '
+        'which the header names and the legend reads',
+        ok=proc.returncode == 0
+        and '| per-package | all | suite-product | 0 | 2 | <!-- run:4 -->' in proc.stdout
+        and '| Timed out | Errored |' in proc.stdout
+        and 'week measured before this column existed, not a week without them.' in proc.stdout,
+        detail=f'rc={proc.returncode} {proc.stdout[:1400]}',
+    )
+    # POLICY_HISTORY's rows were written before the column: a 0 there would
+    # assert that week counted none, which nothing measured.
+    older = [r for r in proc.stdout.splitlines() if '<!-- run:3 -->' in r]
+    cells = [c.strip() for c in older[0].split('|') if c.strip()] if older else []
+    check(
+        'errored: a row written before the column reads as absent and gains no measured zero',
+        ok=len(older) == 1
+        and cells[-1] == '<!-- run:3 -->'
+        and gremlins_aggregate.row_cell(cells, 10, 'absent') == 'absent',
+        detail=str(cells),
+    )
+
+    timed_out = [('TIMED OUT', 'CONDITIONALS_BOUNDARY')] * 3
+    solo, _ = aggregate_week(
+        tmp, 'e-solo', 'per-package', [('a.go', killed + errored)], POLICY_HISTORY, '4'
+    )
+    both, _ = aggregate_week(
+        tmp, 'e-both', 'per-package', [('a.go', killed + timed_out + errored)], POLICY_HISTORY, '4'
+    )
+    check(
+        'errored: a week with no survivor names the mutants that reached no verdict instead of '
+        'claiming the suite killed every one',
+        ok='every mutant killed by the test suite this week' not in solo.stdout
+        and 'None lived, and 2 mutant(s) errored in at least one attempt, so the suite was '
+        'never shown to catch those.'
+        in solo.stdout,
+        detail=solo.stdout[:1400],
+    )
+    check(
+        'errored: a week that both timed out and errored names each count, so neither hides '
+        'behind the other',
+        ok='None lived, and 3 mutant(s) timed out and 2 mutant(s) errored in at least one '
+        'attempt, so the suite was never shown to catch those.' in both.stdout,
+        detail=both.stdout[:1400],
     )
 
 
@@ -17108,6 +17162,7 @@ def main() -> int:
         test_workflow_keeps_the_host_in_charge_of_its_own_paths,
         test_merge_takes_only_the_reports_the_run_recorded,
         test_aggregate_starts_a_baseline_when_the_timeout_policy_changes,
+        test_aggregate_counts_the_mutants_it_could_not_judge,
         test_self_ci_smokes_the_mounted_binary,
         test_shard_pins_a_one_shard_attempt_to_the_planned_commit,
         test_shard_pins_a_fallback_row_to_the_prepared_commit,

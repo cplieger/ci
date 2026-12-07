@@ -10,9 +10,9 @@ Last update: 2026-09-14 22:30
 
 ## Rolling 12-week history
 <!-- gremlins-data -->
-| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out |
-|---|---|---|---|---|---|---|---|---|---|
-| 2026-09-14 22:30 | 90.2% | ±0.9% | 88.9% | 15 | +1.2% | per-package | all (switched from default; score shift expected) | suite-product | 5 | <!-- run:34900000001 -->
+| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out | Errored |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-09-14 22:30 | 90.2% | ±0.9% | 88.9% | 15 | +1.2% | per-package | all (switched from default; score shift expected) | suite-product | 5 | 0 | <!-- run:34900000001 -->
 | 2026-09-07 08:51 | 89.0% | ±0.0% | 88.9% | 15 | -0.4% | <!-- run:34067440955 -->
 | 2026-08-31 07:56 | 89.4% | ±0.0% | 90.4% | 12 | -0.1% | <!-- run:33344173658 -->
 | 2026-08-24 05:00 | 89.5% | ±0.0% | 90.5% | 12 | +10.8% | <!-- run:32670569584 -->
@@ -95,6 +95,11 @@ Last update: 2026-09-14 22:30
 - **Timed out**: mutants that ran out of time in at least one attempt. gremlins
   counts them in neither side of the efficacy fraction, so the score says
   nothing about them and a rise here is a budget problem, not a suite one.
+- **Errored**: mutants gremlins could not judge in at least one attempt, either
+  because it failed to apply the mutation or because the test run reached no
+  verdict. It counts them in neither side of the efficacy fraction either, so a
+  rise here is a measurement fault rather than a suite one. An empty cell is a
+  week measured before this column existed, not a week without them.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
 mutant LIVED in** (N = attempts that week, normally 3):
