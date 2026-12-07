@@ -4,6 +4,12 @@
 # weekly-gremlins.yaml calls it once per public repository, and a repository
 # calls it for itself; docs/workflows.md "The scheduled runs" documents the
 # contract.
+# The caller's own job grants these jobs their token: `actions: read`, which the
+# shard job's cost-history read needs, and `contents: read`.
+# The caps below bound one call's jobs. Nothing here bounds two runs of one
+# caller against each other, because a called workflow cannot declare the
+# caller's `concurrency` group: the caller declares it, as weekly-gremlins.yaml
+# declares its own.
 name: Gremlins one repository
 
 on:
@@ -33,9 +39,11 @@ on:
     secrets:
       CI_SCHEDULE:
         description: >-
-          Pushes the badge and writes the tracker issue; only the badge and aggregate
-          jobs see it. A call for the calling repository passes its own run token, and
-          a one-target call needs none.
+          Pushes the badge to the measured repository's `badges` branch (contents
+          write) and writes its tracker issue (issues write); only the badge and
+          aggregate jobs see it. A call for the calling repository passes its own
+          run token, carrying both. A whole-repository call without it is refused
+          by the setup job, before any measurement; a one-target call needs none.
         required: false
 
 permissions:
@@ -70,6 +78,19 @@ jobs:
       run_timeout_minutes: "350"
       plan_timeout_minutes: "90"
     steps:
+      # The badge and tracker jobs hold the token, and they run after a
+      # measurement that takes hours, so a whole-repository call that passed
+      # none is refused here instead of there.
+      - name: Require the CI_SCHEDULE secret
+        if: ${{ inputs.module == '' }}
+        env:
+          TOKEN: ${{ secrets.CI_SCHEDULE }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::a whole-repository call publishes the badge and writes the tracker issue, so the caller must pass CI_SCHEDULE"
+            exit 1
+          fi
+
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,6 +323,7 @@ jobs:
       # With no history every file is priced from its probe, so a fetch that
       # fails or runs out of time costs only the prices it did not reach.
       - name: Fetch the cost history
+        id: history
         timeout-minutes: 4
         continue-on-error: true
         env:
@@ -309,6 +331,14 @@ jobs:
           KEY: ${{ needs.setup.outputs.key }}
           REF: ${{ github.ref_name }}
         run: bash scripts/mutation-history.sh "gremlinscosts-${KEY}" "${REF}" history costs.json
+
+      # A run whose plan is priced from probes alone reads like a measured one
+      # unless it says so, and a caller whose own job grants the token no
+      # `actions: read` reaches this on every run.
+      - name: Say that no cost history was read
+        if: ${{ steps.history.outcome != 'success' }}
+        run: |
+          echo "::warning::no cost history was read, so every file is priced from its probe. The calling job's own token needs actions: read"
 
       - name: Build the run matrix
         id: matrix
@@ -781,15 +811,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Require the CI_SCHEDULE secret
-        env:
-          TOKEN: ${{ secrets.CI_SCHEDULE }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::a whole-repository call publishes the badge, so the caller must pass CI_SCHEDULE"
-            exit 1
-          fi
-
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -870,15 +891,6 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
     steps:
-      - name: Require the CI_SCHEDULE secret
-        env:
-          TOKEN: ${{ secrets.CI_SCHEDULE }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::a whole-repository call writes the tracker issue, so the caller must pass CI_SCHEDULE"
-            exit 1
-          fi
-
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

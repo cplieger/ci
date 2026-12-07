@@ -57,6 +57,7 @@ NO_TARGET_CODE = {
     ('mutation-stryker-repo.yaml', 'aggregate'),
     ('weekly-gremlins.yaml', 'fanout'),
     ('weekly-gremlins.yaml', 'repo'),
+    ('mutation-gremlins-repo.yaml', 'setup'),
     ('mutation-gremlins-repo.yaml', 'shard'),
     ('mutation-gremlins-repo.yaml', 'badge'),
     ('mutation-gremlins-repo.yaml', 'aggregate'),
@@ -102,15 +103,19 @@ class TokenScope(unittest.TestCase):
         # actions/checkout persists github.token in .git/config by default, where
         # the target code this job then runs could read it. No step text names
         # that token, so the secret check above cannot see it.
-        checkouts = 0
         for name, job_name in sorted(TARGET_CODE_JOBS):
-            for s in load(name)['jobs'][job_name].get('steps', []):
-                if not s.get('uses', '').startswith('actions/checkout@'):
-                    continue
-                checkouts += 1
-                with self.subTest(f'{name}:{job_name}', step=s.get('name')):
-                    self.assertEqual((s.get('with') or {}).get('persist-credentials'), False)
-        self.assertGreaterEqual(checkouts, len(TARGET_CODE_JOBS))
+            with self.subTest(f'{name}:{job_name}'):
+                checkouts = [
+                    s
+                    for s in load(name)['jobs'][job_name].get('steps', [])
+                    if s.get('uses', '').startswith('actions/checkout@')
+                ]
+                # Per job, not in total: a job that loses its checkout step, or
+                # takes its tree another way, passes the loop below vacuously.
+                self.assertTrue(checkouts)
+                for s in checkouts:
+                    with self.subTest(step=s.get('name')):
+                        self.assertEqual((s.get('with') or {}).get('persist-credentials'), False)
 
     def test_every_scheduled_job_referencing_a_secret_runs_no_target_code(self):
         found = set()
@@ -331,6 +336,12 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
     def test_the_gremlins_fanout_emits_public_repositories(self):
         outputs = self.fanout('weekly-gremlins.yaml')
         self.assertEqual(json.loads(outputs['repos']), PUBLIC)
+
+    def test_the_gremlins_fanout_refuses_a_listing_row_with_no_name(self):
+        # An empty row would call mutation-gremlins-repo.yaml with no
+        # `repository`, which measures the calling repository, cplieger/ci, and
+        # publishes its badge and tracker issue.
+        self.fanout('weekly-gremlins.yaml', extra=('',), rc=1)
 
     def test_the_gremlins_fanout_keeps_a_repo_of_nested_modules_through_go_units(self):
         outputs = self.fanout(

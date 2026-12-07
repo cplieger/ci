@@ -59,8 +59,14 @@ jobs:
           # mutation score measures someone else's suite and its tracker issue
           # would be unactionable. Public only: this repository's run logs and
           # artifacts are world-readable (CONTRIBUTING.md).
+          # A nameless row is refused rather than dropped: it would reach
+          # mutation-gremlins-repo.yaml as an empty `repository`, which measures
+          # the calling repository, cplieger/ci, and publishes its badge and
+          # tracker issue.
           repos=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public") | .name
+            .[] | select(.archived == false and .fork == false and .visibility == "public")
+                | .name
+                | if . == null or . == "" then error("a repository in the listing has no name") else . end
           ')
 
           # Optional manual filter: the workflow_dispatch 'only' input limits the

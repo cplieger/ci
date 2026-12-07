@@ -1350,6 +1350,21 @@ def test_prepare_measures_the_callers_own_checkout(tmp: Path) -> None:
         and not outputs,
         detail=f'rc={missing.returncode} {outputs!r} {missing.stdout[-300:]}',
     )
+    subprocess.run(['git', 'clone', '-q', str(work), str(tmp / 'source')], check=True)
+    subprocess.run(
+        ['git', '-C', str(tmp / 'source'), 'remote', 'remove', 'origin'],
+        check=True,
+        capture_output=True,
+    )
+    head, outputs = prepare(tmp, 'knell', extra_env={'SOURCE_READY': '1'})
+    check(
+        "prepare source: with no commit pinned, the checkout's own HEAD is the commit measured, "
+        'which is the arm the plan job takes',
+        ok=head.returncode == 0
+        and outputs.get('sha') == sha
+        and outputs.get('modules') == '. keyenc',
+        detail=f'rc={head.returncode} {outputs!r} {head.stdout[-300:]} {head.stderr[-300:]}',
+    )
 
 
 def test_prepare_scopes_root_run_off_nested_module(tmp: Path) -> None:
@@ -9356,8 +9371,9 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
     called = workflow_jobs()
     holders = sorted(j for j, d in called.items() if 'CI_SCHEDULE' in json.dumps(d))
     check(
-        'workflow fan-out: inside the call only the badge and aggregate jobs see CI_SCHEDULE',
-        ok=holders == ['aggregate', 'badge'],
+        'workflow fan-out: inside the call the publishers see CI_SCHEDULE, and the setup gate that '
+        'refuses a whole-repository call without it before any module is measured',
+        ok=holders == ['aggregate', 'badge', 'setup'],
         detail=str(holders),
     )
 

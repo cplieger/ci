@@ -4,6 +4,10 @@
 # the public repositories centrally; a repository its listing leaves out, a private
 # one, calls this from its own CI. docs/workflows.md "The scheduled runs"
 # documents both.
+# The cap below bounds one call's shards. Nothing here bounds two runs of one
+# caller against each other, because a called workflow cannot declare the
+# caller's `concurrency` group: the caller declares it, as weekly-fuzz.yaml
+# declares its own.
 name: Fuzz one repository
 
 on:
@@ -86,9 +90,11 @@ jobs:
     if: ${{ needs.plan.outputs.shard_matrix != '[]' }}
     strategy:
       fail-fast: false
-      # One call's own cap, which bounds it whichever pool `runner` names: the
-      # weekly run gives one repository's shards the same 6, so a call spends at
-      # most what that repository's leg of the central run does.
+      # One call's own cap, which bounds it whichever pool `runner` names. The
+      # weekly run holds every repository's shards to 6 together, so this is the
+      # whole central run's shard budget and not one repository's share of it: a
+      # hosted call spends 6 of the account's 20 outside that run's cap, which is
+      # why a caller names its own pool in `runner`.
       max-parallel: 6
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.shard_matrix) }}
