@@ -53,7 +53,7 @@ Each release gets a `vX.Y.Z` tag, and the `vX` and `vX.Y` tags move to it. A bre
 
 The release workflow publishes only from a public, non-fork repository whose default branch is `dev`, and for any other caller it fails in its first job, before anything is built or published. Such a repository follows the [two-branch release model](docs/workflows.md#the-two-branch-release-model).
 
-In that model, a push to `dev` publishes a pre-release with no GitHub Release, and `main` publishes patches. A promotion from `dev`, started by hand, moves `main` to a tested `dev` commit. The root and each nested Go module then publish only when a file they ship changed since their last stable tag. An image also publishes for a rebuild merged into `main`. Each publishes its next minor or major when a promotion changed that file, and its next patch when only `main` did.
+In that model, a push to `dev` publishes a pre-release with no GitHub Release, and `main` publishes patches. A promotion, started by hand, moves `main` to a chosen commit on `dev`'s first-parent history, which need not be the head of `dev` ([Promoting a dev commit](docs/workflows.md#promoting-a-dev-commit)). The root and each nested Go module then publish only when a file they ship changed since their last stable tag. An image also publishes for a rebuild merged into `main`. Each publishes its next minor or major when a promotion changed that file, and its next patch when only `main` did.
 
 Merge the repository's pull requests by squash, so each pull request title becomes one line in its release notes.
 
