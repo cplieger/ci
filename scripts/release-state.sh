@@ -1087,7 +1087,7 @@ stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, nam
           ref=refs/remotes/origin/dev
           git remote get-url origin >/dev/null 2>&1 || ref=refs/heads/dev
           git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null \
-            || die "lane ${lane} cannot be told whether ${tag} at ${sha} would drop the work of ${dev} or whether ${dev} sits off the repository's branches, because this checkout holds no ${ref}, so the gate needs a fetch-depth 0 checkout carrying the dev branch and nothing is published, tagged or receipted for it"
+            || die "lane ${lane} cannot be told whether ${tag} at ${sha} would drop the work of ${dev} or whether ${dev} sits off the repository's branches, because this checkout holds no ${ref}, so either this checkout was not given the dev branch, which a fetch-depth 0 checkout carries, or the repository has no dev branch at all and nothing is left to judge these prereleases against, and nothing is published, tagged or receipted for it"
         fi
         orphaned="${orphaned:+${orphaned}, }${dev}"
         continue
