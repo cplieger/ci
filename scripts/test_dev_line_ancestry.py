@@ -3,7 +3,10 @@
 A stable tag must be cut from a commit containing every dev tag of its own base. Semver ranks
 v2.0.0 above every v2.0.0-dev.N, so a tag that is not a descendant publishes older behaviour under
 a higher version, which Renovate and `go get` both read as an upgrade. The cases are the tags this
-shipped on in cplieger/go, and the near misses in plexapi, arrapi and langtag that must pass."""
+shipped on in cplieger/go, the near misses in plexapi, arrapi and langtag that must pass, the two
+mis-cuts measured outside cplieger/go in seadex-scout and docker-renovate-scheduler, and the
+orphaned dev lines in subflux and seadex-scout that a history rewrite left off every branch and
+that must pass with a notice."""
 
 from __future__ import annotations
 
@@ -215,6 +218,181 @@ class DevLineAncestry(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('shallow', run.stderr)
         self.assertIn('fetch-depth 0', run.stderr)
+
+    def test_a_dev_tag_a_rewrite_left_off_every_branch_is_excluded_and_noticed(self):
+        """subflux/v0.9.0, whose base carries 56 orphaned dev tags (measured live-and-dropped 0),
+        and seadex-scout/v2.21.0, which carries 5 of the same kind. A rebuild rewrote the dev line,
+        so those prereleases sit on commits no branch reaches any more. No stable tag can contain a
+        commit that no line of development has either, so "the stable does not contain it" is
+        expected there and is not dropped work: the tag is excluded from the comparison and named in
+        a notice, because nobody may silently rely on an orphaned prerelease. The first half is the
+        same fixture with the pre-rewrite branch still present, where the comparison refuses, so the
+        pass below is an answer about reachability rather than a vacuous one."""
+        self.commit('feat: base')
+        self.git('checkout', '-q', '-b', 'old-dev')
+        pre = self.commit('feat: the pre-rewrite dev line')
+        self.git('tag', 'v0.9.0-dev.1', pre)
+        self.git('tag', 'v0.9.0-dev.56', pre)
+        self.git('checkout', '-q', 'main')
+        head = self.commit('refactor: rebuild the line')
+        refused = self.dev_line('.', 'v0.9.0', head)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn('v0.9.0-dev.1', refused.stderr)
+        self.assertIn('feat: the pre-rewrite dev line', refused.stderr)
+        # The rewrite itself: nothing but the tags reaches those commits now.
+        self.git('branch', '-D', 'old-dev')
+        self.assertEqual(
+            self.git(
+                'for-each-ref',
+                '--contains',
+                'v0.9.0-dev.1',
+                '--format=%(refname)',
+                'refs/heads',
+                'refs/remotes',
+            ),
+            '',
+        )
+        run = self.dev_line('.', 'v0.9.0', head)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('::notice::', run.stderr)
+        self.assertIn('no branch ref of this checkout reaches', run.stderr)
+        # Named one by one, since a base like subflux's excludes 56 of them in the one notice.
+        self.assertIn('v0.9.0-dev.1, v0.9.0-dev.56', run.stderr)
+
+    def test_a_checkout_with_no_branch_ref_is_refused_rather_than_read_as_an_orphaned_line(self):
+        """The exclusion above asks whether any branch ref reaches the dev tag's commit, so a
+        checkout holding none answers "nothing does" for every dev tag alike: the whole dev line
+        would be excluded and every dropped commit would pass unseen. That is the fail-open this
+        gate exists to prevent, so the reference being absent is refused exactly as a shallow
+        checkout is, naming the refs it needed. A tag-only fetch is not shallow, so the shallow
+        guard does not already cover this."""
+        base = self.commit('feat: base')
+        self.git('checkout', '-q', '-b', 'side')
+        self.git('tag', 'v2.0.0-dev.2', self.commit('sec: refuse a blank KEY_FILE'))
+        self.git('checkout', '-q', 'main')
+        self.git('tag', 'v2.0.0', base)
+        norefs = self.temp / 'norefs'
+        norefs.mkdir()
+        self.git_in(norefs, 'init', '-q', '-b', 'main')
+        self.git_in(
+            norefs, 'fetch', '-q', '--no-tags', f'file://{self.repo}', 'refs/tags/*:refs/tags/*'
+        )
+        # The premise the case rests on, asserted so a fetch that changed shape cannot pass it.
+        self.assertEqual(self.git_in(norefs, 'rev-parse', '--is-shallow-repository'), 'false')
+        self.assertEqual(
+            self.git_in(
+                norefs, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'
+            ),
+            '',
+        )
+        self.assertIn('v2.0.0-dev.2', self.git_in(norefs, 'tag', '--list'))
+        run = self.dev_line('.', 'v2.0.0', base, cwd=norefs)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('lacks any branch ref', run.stderr)
+        self.assertIn('refs/heads', run.stderr)
+
+    def test_a_single_branch_clone_is_refused_rather_than_reading_the_dev_line_as_orphaned(self):
+        """The shape a single-branch clone leaves, and the one the fail-open hides in: not shallow,
+        every tag fetched, the dropped commit's object present, and no ref for the dev line. Every
+        commit the stable tag drops is then reachable from no held ref and reads exactly like an
+        artefact, so a guard that only tested the ref list for emptiness would exclude a genuinely
+        mis-cut tag's whole dev line and pass it. What the guard tests instead is evidence that this
+        checkout was given every head: remote.origin.fetch, which a complete fetch leaves over
+        refs/heads/* and a single-branch clone narrows to its one branch. The full clone of the same
+        fixture is the other half, so the refusal below is about the clone's shape and not about a
+        fixture that cannot answer at all."""
+        base = self.commit('feat: base')
+        self.git('checkout', '-q', '-b', 'dev')
+        dropped = self.commit('sec: refuse a blank KEY_FILE')
+        self.git('tag', 'v2.0.0-dev.2', dropped)
+        self.git('checkout', '-q', 'main')
+        self.git('tag', 'v2.0.0', base)
+        full = self.temp / 'full'
+        self.git_in(self.temp, 'clone', '-q', str(self.repo), str(full))
+        self.assertEqual(
+            self.git_in(full, 'config', '--get-all', 'remote.origin.fetch'),
+            '+refs/heads/*:refs/remotes/origin/*',
+        )
+        refused = self.dev_line('.', 'v2.0.0', base, cwd=full)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn('sec: refuse a blank KEY_FILE', refused.stderr)
+        single = self.temp / 'single'
+        self.git_in(
+            self.temp,
+            'clone',
+            '-q',
+            '--single-branch',
+            '--branch',
+            'main',
+            '--no-tags',
+            str(self.repo),
+            str(single),
+        )
+        self.git_in(single, 'fetch', '-q', 'origin', 'refs/tags/*:refs/tags/*')
+        # The premises: not shallow, the dropped commit present, the tag present, no ref reaching
+        # it, and a refspec over one branch, so the exclusion is exactly what would fire here.
+        self.assertEqual(self.git_in(single, 'rev-parse', '--is-shallow-repository'), 'false')
+        self.git_in(single, 'cat-file', '-e', f'{dropped}^{{commit}}')
+        self.assertIn('v2.0.0-dev.2', self.git_in(single, 'tag', '--list'))
+        self.assertEqual(
+            self.git_in(
+                single,
+                'for-each-ref',
+                '--contains',
+                'v2.0.0-dev.2',
+                '--format=%(refname)',
+                'refs/heads',
+                'refs/remotes',
+            ),
+            '',
+        )
+        self.assertEqual(
+            self.git_in(single, 'config', '--get-all', 'remote.origin.fetch'),
+            '+refs/heads/main:refs/remotes/origin/main',
+        )
+        run = self.dev_line('.', 'v2.0.0', base, cwd=single)
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('lacks a remote.origin.fetch refspec over every head', run.stderr)
+        self.assertNotIn('::notice::', run.stderr)
+
+    def test_the_genuine_mis_cuts_outside_the_go_module_repository_still_refuse(self):
+        """seadex-scout/v2.17.0 and docker-renovate-scheduler/v4.1.0, the two mis-cut stable tags
+        measured outside cplieger/go: the dev tags they drop are on origin/dev, so they are live
+        work and refuse. Every other fixture here came from one repository, which is how the orphan
+        false positive reached a release, so both of these lanes carry their own case."""
+        base = self.commit('feat: base')
+        for branch, stable, devs, subjects in (
+            (
+                'seadex-dev',
+                'v2.17.0',
+                ('v2.17.0-dev.13', 'v2.17.0-dev.14'),
+                (
+                    "refactor: remove the dashboard's Upgrades tab and the feed-poll alert",
+                    'fix(deps): update module github.com/cplieger/keyenc to v1.1.0-dev.1',
+                ),
+            ),
+            (
+                'drs-dev',
+                'v4.1.0',
+                ('v4.1.0-dev.20', 'v4.1.0-dev.21'),
+                (
+                    'chore(deps): update renovate/renovate docker tag to v44.243.1',
+                    'chore(deps): update renovate/renovate docker tag to v44.244.2',
+                ),
+            ),
+        ):
+            self.git('checkout', '-q', '-b', branch, base)
+            for dev, subject in zip(devs, subjects, strict=True):
+                self.git('tag', dev, self.commit(subject))
+            self.git('checkout', '-q', 'main')
+            run = self.dev_line('.', stable, base)
+            self.assertNotEqual(run.returncode, 0, f'{stable}: {run.stdout + run.stderr}')
+            for dev in devs:
+                self.assertIn(dev, run.stderr)
+            for subject in subjects:
+                self.assertIn(subject, run.stderr)
+            # The branch still carries them, so they are read as live work and not as orphans.
+            self.assertNotIn('no branch ref of this checkout reaches', run.stderr)
 
     def test_a_base_with_no_prereleases_of_its_own_passes_though_dev_is_ahead(self):
         """plexapi/v3.0.0, arrapi/v3.1.2 and langtag/v3.2.0: two-branch libraries whose module
