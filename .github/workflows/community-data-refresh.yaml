@@ -10,8 +10,9 @@ name: Community data refresh
 
 on:
   schedule:
-    # The 3rd of each month, three hours after the repositories' own refresh
-    # at 05:17 UTC, which takes at most 20 minutes.
+    # The 3rd of each month, after every repository's own refresh early that
+    # day. Each repository's own workflow holds its time and must finish
+    # before this slot; a refresh takes at most 20 minutes.
     - cron: "17 8 3 * *"
   workflow_dispatch:
     inputs:

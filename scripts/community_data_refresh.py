@@ -38,6 +38,14 @@ REPOS = {
             'webauthn/testdata/aaguid.json',
         ),
     },
+    'go': {
+        'branch': 'dev',
+        'paths': (
+            'secretscan/rules_gen.go',
+            'secretscan/internal/gen/pinned/gitleaks.toml.gz',
+            'secretscan/testdata/golden.json',
+        ),
+    },
     'langtag': {
         'branch': 'dev',
         'paths': (
