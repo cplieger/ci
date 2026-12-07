@@ -940,15 +940,10 @@ class HistoryFetch(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertFalse(out.exists())
                 self.assertIn('::warning::gremlinscosts-x', proc.stdout)
-
-    def test_a_refused_artifact_list_names_the_permission_the_token_lacks(self):
-        # The 403 a caller's job token without `actions: read` gets is this path,
-        # and it is the only one the permission explains: a failed download has
-        # already read the list.
-        proc, _ = self.fetch([artifact(3, 'main', '2026-11-08T00:00:00Z')], 'list-fails')
-        self.assertIn('actions: read', proc.stdout)
-        proc, _ = self.fetch([artifact(3, 'main', '2026-11-08T00:00:00Z')], 'zip-fails')
-        self.assertNotIn('actions: read', proc.stdout)
+                # A caller that grants no `actions: read` is refused at the
+                # reading job, which declares it, so no failure here is that
+                # permission's and no warning may blame it.
+                self.assertNotIn('actions: read', proc.stdout)
 
     def test_an_artifact_a_fork_s_run_uploaded_is_not_history(self):
         proc, out = self.fetch(

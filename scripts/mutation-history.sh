@@ -27,9 +27,11 @@ list() {
     --jq '.artifacts[]' >"${work}/list.jsonl"
 }
 if ! retry list; then
-  # The one failure a caller causes: a job token with no `actions: read` gets 403
-  # here, so this is where the permission is named rather than guessed at later.
-  gha_annotate warning '%s: the artifact list could not be read, so this run has no history. The reading job needs a token with actions: read' "${name}"
+  # Every failure reachable here is the API's: an error, an exhausted rate limit
+  # or a timeout. A caller that grants no `actions: read` never runs the script,
+  # because GitHub refuses the reading job, which declares that permission, before
+  # its first step; naming the permission here would explain none of the rest.
+  gha_annotate warning '%s: the artifact list could not be read, so this run has no history' "${name}"
   exit 0
 fi
 id=$(jq -rs --arg ref "${ref}" '

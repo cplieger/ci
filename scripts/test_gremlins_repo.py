@@ -196,8 +196,7 @@ class GremlinsRepo(unittest.TestCase):
         step = next(
             s for s in job('shard')['steps'] if s['name'] == 'Say that no cost history was read'
         )
-        # mutation-history.sh exits 0 whenever it cannot read a history, the 403 a
-        # token without `actions: read` gets on the artifact list included, so the
+        # mutation-history.sh exits 0 whenever it cannot read a history, so the
         # step keys on the file that fetch was to write and not on its outcome.
         self.assertNotIn('if', step)
         self.assertIn('::warning::no cost history was read', self.no_history_warning(history=False))

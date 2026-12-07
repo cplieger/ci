@@ -5,7 +5,9 @@
 # calls it for itself; docs/workflows.md "The scheduled runs" documents the
 # contract.
 # The caller's own job grants these jobs their token: `actions: read`, which the
-# shard job's cost-history read needs, and `contents: read`.
+# shard job's cost-history read needs, and `contents: read`. A call that grants
+# less is refused at the job asking for more, before its first step, because a
+# called workflow cannot elevate past its caller's grant.
 # The caps below bound one call's jobs. Nothing here bounds two runs of one
 # caller against each other, because a called workflow cannot declare the
 # caller's `concurrency` group: the caller declares it, as weekly-gremlins.yaml
@@ -336,8 +338,9 @@ jobs:
       # A run whose plan is priced from probes alone reads like a measured one
       # unless it says so. The file the fetch was to write, not the step's
       # outcome, is what says none was read: mutation-history.sh exits 0 on every
-      # lookup it cannot complete, the 403 a token without `actions: read` gets
-      # on the artifact list included, and names the cause in its own warning.
+      # lookup it cannot complete, and names the cause in its own warning. A
+      # caller that grants no `actions: read` never reaches this step: GitHub
+      # refuses this job, which declares that permission, before its first one.
       - name: Say that no cost history was read
         run: |
           if [ -f history/costs.json ]; then exit 0; fi
