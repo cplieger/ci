@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Clone cplieger/REPO into ./source, which no container mounts, and write for the
-# module at index SLOT of `modules` prep/images.tsv's `SLOT<TAB>go version` row,
-# prep/config/SLOT/.gremlins.yaml and prep/blobs/SLOT.json, every module input read
-# out of git at the pinned commit. A shard passes its run PLAN and SHARD, and
-# PLANNED_SHA pins a commit without one; GREMLINS_MODULE measures that one module.
-# Writes sha, modules, untested, refused, tags and coverpkg to GITHUB_OUTPUT; the
-# clone is anonymous (public repositories) and PREPARE_DEADLINE bounds each git call.
-# Usage: gremlins-prepare.sh REPO [PLAN SHARD]
+# Clone cplieger/REPO into ./source, which no container mounts, and write for the module
+# at index SLOT of `modules` prep/images.tsv's `SLOT<TAB>go version` row,
+# prep/config/SLOT/.gremlins.yaml and prep/blobs/SLOT.json, every module input read out of
+# git at the pinned commit. A shard passes its run PLAN and SHARD, PLANNED_SHA pins a
+# commit without one, GREMLINS_MODULE measures that one module, and sha, modules, untested,
+# refused, tags and coverpkg go to GITHUB_OUTPUT. The clone is anonymous (public
+# repositories), SOURCE_READY takes the caller's own checkout at ./source instead, and
+# PREPARE_DEADLINE bounds each git call. Usage: gremlins-prepare.sh REPO [PLAN SHARD]
 set -euo pipefail
 
 repo="${1:?repo}"
@@ -93,12 +93,17 @@ git_refused() {
 
 # git over HTTPS draws no API quota, so a rate-limited run still clones.
 # --no-checkout leaves source/ without a working tree, so no attribute, smudge
-# filter or LFS driver of the default branch converts a byte before the
-# attributes below are in place: every read below is of the pinned commit's tree,
-# and `git archive` builds the trees the containers measure.
-rc=0
-git_said clone --depth 1 --no-checkout "https://github.com/cplieger/${repo}.git" source || rc=$?
-[ "${rc}" -eq 0 ] || git_refused cloning "${rc}"
+# filter or LFS driver of the default branch converts a byte before the attributes
+# below are in place: every read below is of the pinned commit's tree, which is
+# also why a caller's own checkout can stand in for the clone.
+if [ -z "${SOURCE_READY:-}" ]; then
+  rc=0
+  git_said clone --depth 1 --no-checkout "https://github.com/cplieger/${repo}.git" source || rc=$?
+  [ "${rc}" -eq 0 ] || git_refused cloning "${rc}"
+elif [ ! -e source/.git ]; then
+  gha_annotate error 'SOURCE_READY is set and source/ holds no checkout, so no module was prepared'
+  exit 2
+fi
 
 # `git archive` applies the archived commit's own .gitattributes, so a measured
 # repository could drop a file (export-ignore), rewrite one (export-subst, ident),
@@ -127,13 +132,17 @@ if [ -n "${sha}" ]; then
     gha_annotate error 'PLANNED_SHA %s is not a 40-hex commit' "${sha}"
     exit 2
   fi
-  rc=0
-  git_said -C source fetch --quiet --depth 1 origin "${sha}" || rc=$?
-  [ "${rc}" -eq 0 ] || git_refused 'fetching the pinned commit of' "${rc}"
+  # A caller's own checkout is already at the pinned commit, and it kept no
+  # credential to fetch its repository with.
+  if [ -z "${SOURCE_READY:-}" ]; then
+    rc=0
+    git_said -C source fetch --quiet --depth 1 origin "${sha}" || rc=$?
+    [ "${rc}" -eq 0 ] || git_refused 'fetching the pinned commit of' "${rc}"
+  fi
 fi
-# No checkout follows: the pin is resolved as an object and every read below
-# names it, so source/ holds no file of the measured repository and its index
-# stays empty, which is why nothing here reads `git ls-files`.
+# No checkout of the pinned commit follows: it is resolved as an object and every
+# read below names it, so nothing here reads a working tree or an index, which a
+# caller's own checkout brings and the clone above leaves empty.
 git_bound || {
   gha_annotate error 'the deadline passed before the pinned commit of %s was resolved' "${repo}"
   exit 124

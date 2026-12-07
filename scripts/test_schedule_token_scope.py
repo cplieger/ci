@@ -42,6 +42,7 @@ TARGET_CODE_JOBS = {
     ('mutation-stryker-repo.yaml', 'run'),
     ('mutation-gremlins-repo.yaml', 'plan'),
     ('mutation-gremlins-repo.yaml', 'run'),
+    ('fuzz-repo.yaml', 'fuzz'),
     ('weekly-fuzz.yaml', 'fuzz'),
     ('weekly-bench.yaml', 'smoke'),
     ('weekly-bench.yaml', 'run'),
@@ -59,6 +60,7 @@ NO_TARGET_CODE = {
     ('mutation-gremlins-repo.yaml', 'shard'),
     ('mutation-gremlins-repo.yaml', 'badge'),
     ('mutation-gremlins-repo.yaml', 'aggregate'),
+    ('fuzz-repo.yaml', 'report'),
     ('weekly-fuzz.yaml', 'fanout'),
     ('weekly-fuzz.yaml', 'report'),
     ('weekly-bench.yaml', 'fanout'),
@@ -74,7 +76,9 @@ LISTING_WORKFLOWS = [
     'weekly-gremlins.yaml',
     'weekly-stryker.yaml',
 ]
-SCHEDULED = ('weekly-*.yaml', 'mutation-*-repo.yaml')
+# Every weekly workflow and every per-repository entry a repository can call for
+# itself: the rule binds the jobs that run a repository's code wherever they run.
+SCHEDULED = ('weekly-*.yaml', '*-repo.yaml')
 TOOLCHAIN = ('actions/setup-go@', 'actions/setup-node@')
 
 
@@ -93,6 +97,20 @@ class TokenScope(unittest.TestCase):
                 workflow = load(name)
                 self.assertFalse(references_secret(workflow.get('env', {})))
                 self.assertFalse(references_secret(workflow['jobs'][job_name]))
+
+    def test_a_target_code_job_leaves_no_checkout_credential_on_its_runner(self):
+        # actions/checkout persists github.token in .git/config by default, where
+        # the target code this job then runs could read it. No step text names
+        # that token, so the secret check above cannot see it.
+        checkouts = 0
+        for name, job_name in sorted(TARGET_CODE_JOBS):
+            for s in load(name)['jobs'][job_name].get('steps', []):
+                if not s.get('uses', '').startswith('actions/checkout@'):
+                    continue
+                checkouts += 1
+                with self.subTest(f'{name}:{job_name}', step=s.get('name')):
+                    self.assertEqual((s.get('with') or {}).get('persist-credentials'), False)
+        self.assertGreaterEqual(checkouts, len(TARGET_CODE_JOBS))
 
     def test_every_scheduled_job_referencing_a_secret_runs_no_target_code(self):
         found = set()
@@ -367,7 +385,15 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
         self.assertEqual(
             json.loads(outputs['shard_matrix']),
             [
-                {'repo': r, 'sha': SHA, 'dir': '.', 'slug': 'root', 'shard': 0, 'shards': 1}
+                {
+                    'repo': r,
+                    'sha': SHA,
+                    'dir': '.',
+                    'slug': 'root',
+                    'shard': 0,
+                    'shards': 1,
+                    'time': 120,
+                }
                 for r in PUBLIC
             ],
         )
@@ -849,6 +875,13 @@ ARTIFACT_READERS = (
     ),
 )
 GLOB_CHARACTERS = re.compile(r'[*?\[\]{}()!+@,]')
+# Where each per-repository workflow resolves the name of the repository it
+# measures: gremlins also takes a call for the calling repository, whose name its
+# setup job reads off the run, so every later job takes the one resolution.
+REPO_NAME = {
+    'mutation-stryker-repo.yaml': '${{ inputs.repository }}',
+    'mutation-gremlins-repo.yaml': '${{ needs.setup.outputs.repo }}',
+}
 
 
 def expand(pattern: str) -> set[str]:
@@ -948,12 +981,12 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
                 self.assertIn(
                     'discover-artifact-repos.sh --allow "$REPO" artifacts', reads[0]['run']
                 )
-                self.assertEqual(reads[0]['env']['REPO'], '${{ inputs.repository }}')
+                self.assertEqual(reads[0]['env']['REPO'], REPO_NAME[name])
         record = load('mutation-gremlins-repo.yaml')['jobs']['record']
         costs = next(s for s in record['steps'] if 'gremlins-shard.py history' in s.get('run', ''))
         # gremlins-shard.py history binds each cost record by its meta.json.
         self.assertIn('--repo "$REPO" --artifacts-dir artifacts', costs['run'])
-        self.assertEqual(costs['env']['REPO'], '${{ inputs.repository }}')
+        self.assertEqual(costs['env']['REPO'], REPO_NAME['mutation-gremlins-repo.yaml'])
 
     def test_the_stryker_readers_download_exactly_each_entry_s_upload_names(self):
         body = stryker_step('shard', 'Build the run and merge matrices')['run']
@@ -1005,7 +1038,7 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
         sha = 'b' * 40
         needs = {
             'plan': {'result': 'success', 'outputs': {'sha': sha}},
-            'setup': {'result': 'success', 'outputs': {'key': 'a'}},
+            'setup': {'result': 'success', 'outputs': {'key': 'a', 'repo': 'a'}},
         }
         matrix = [r for r in GREMLINS_MATRIX if r['repo'] == 'a']
         rc, result, log = replay_job(
@@ -1099,6 +1132,8 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
                 'outputs': {
                     'merge': '[{"key": "a~"}]',
                     'artifacts': 'x',
+                    # The repository the call measures, named once by its setup job.
+                    'repo': 'a',
                     # The plan job's own module set and refusal list, which both
                     # publishers read before they score the whole repository.
                     'modules': '.',
@@ -1434,9 +1469,18 @@ class FuzzPerModule(unittest.TestCase):
         (tmp / 'cwd' / 'target' / 'm' / 'inner' / 'testdata' / 'fuzz' / 'FuzzM' / 'abc').write_text(
             'x'
         )
-        matrix = {'repo': 'go', 'sha': 'f00d', 'dir': 'm', 'slug': 'm', 'shard': 0, 'shards': 1}
+        matrix = {
+            'repo': 'go',
+            'sha': 'f00d',
+            'dir': 'm',
+            'slug': 'm',
+            'shard': 0,
+            'shards': 1,
+            'time': 120,
+        }
         (tmp / 'cwd' / '_ci' / 'scripts').mkdir(parents=True)
-        (tmp / 'cwd' / '_ci' / 'scripts' / 'gha-log.sh').symlink_to(SCRIPTS / 'gha-log.sh')
+        for name in ('fuzz-run.sh', 'gha-log.sh'):
+            (tmp / 'cwd' / '_ci' / 'scripts' / name).symlink_to(SCRIPTS / name)
         skip = ['--skip', 'Checkout ci (for gha-log.sh)']
         skip += ['--skip', 'Clone target repo at pinned SHA', '--skip', 'Set up Go']
         skip += ['--skip', 'Upload shard findings']
@@ -1489,7 +1533,7 @@ class FuzzPerModule(unittest.TestCase):
         )
         ci = tmp / 'cwd' / 'ci' / 'scripts'
         ci.mkdir(parents=True)
-        for name in ('go-units.sh', 'gha-log.sh'):
+        for name in ('fuzz-report.sh', 'go-units.sh', 'gha-log.sh'):
             (ci / name).symlink_to(SCRIPTS / name)
         (ci / 'open.tsv').write_text(''.join(f'1\t{t}\n' for t in open_titles))
         (ci / 'tracker_issue.py').write_text(

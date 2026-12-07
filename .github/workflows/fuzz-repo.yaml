@@ -1,0 +1,199 @@
+# Fuzzes the calling repository's own `func Fuzz` targets, one unit per Go module,
+# from the committed seed corpus only, with the budget, sharding and per-finding
+# issues of the weekly run and on the pool `runner` names. weekly-fuzz.yaml covers
+# the public repositories centrally; a repository its listing leaves out, a private
+# one, calls this from its own CI. docs/workflows.md "The scheduled runs"
+# documents both.
+name: Fuzz one repository
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: >-
+          The runner label for every job, such as a self-hosted pool's; empty runs
+          them on ubuntu-26.04. The cap below bounds one call's own shards whichever
+          pool they take.
+        required: false
+        type: string
+        default: ""
+    secrets:
+      CI_SCHEDULE:
+        description: >-
+          Opens, comments on and closes this repository's fuzz-finding issues; only
+          the report job, which runs no target code, sees it. A call passes its own
+          run token, with issues write.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Sizes this repository's own tree: scripts/fuzz-plan.sh owns the per-target
+  # budget and the shard arithmetic, so a module is sized here exactly as the
+  # weekly run sizes it.
+  plan:
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      artifacts: ${{ steps.plan.outputs.artifacts }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The module discovery below walks the workspace, so the ci source cannot
+      # stay in it: its own Go modules would read as this repository's.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Plan this repository's fuzz shards
+        id: plan
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rows=$(bash "$RUNNER_TEMP/cplieger-ci/scripts/fuzz-plan.sh" . "$REPO")
+          # The report job downloads exactly the names this run's shards upload
+          # (a brace list for several), so no other run's artifact reaches it.
+          artifacts=$(jq -r 'map("fuzz-findings-\(.slug)-shard\(.shard)")
+            | if length == 1 then .[0] else "{\(join(","))}" end' <<<"$rows")
+          {
+            echo "shard_matrix=${rows}"
+            echo "artifacts=${artifacts}"
+          } >>"$GITHUB_OUTPUT"
+          echo "shards: $(jq 'length' <<<"$rows")"
+
+  fuzz:
+    name: fuzz (${{ matrix.slug }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
+    needs: plan
+    if: ${{ needs.plan.outputs.shard_matrix != '[]' }}
+    strategy:
+      fail-fast: false
+      # One call's own cap, which bounds it whichever pool `runner` names: the
+      # weekly run gives one repository's shards the same 6, so a call spends at
+      # most what that repository's leg of the central run does.
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shard_matrix) }}
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    # 4h fuzz budget per shard + build/baseline overhead, under the 6h cap.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      # This job runs this repository's own code, so it holds no secret, and its
+      # checkout leaves no credential for that code to read.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # `go list ./...` of a root module would reach the ci source otherwise.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.dir }}/go.mod
+          cache: false
+
+      # GOWORK=off: a module builds against the versions its own go.mod pins,
+      # as ci.yaml's go-nested lanes do, whatever go.work a repo commits.
+      - name: Run this shard's fuzz targets
+        working-directory: ${{ matrix.dir }}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+          MODULE: ${{ matrix.dir }}
+          # The per-target budget this shard was sized from (scripts/fuzz-plan.sh).
+          FUZZ_TIME_SECONDS: ${{ matrix.time }}
+          SOURCE_ROOT: ${{ github.workspace }}
+          FUZZ_OUT_DIR: ${{ runner.temp }}
+          GOWORK: "off"
+        run: bash "$RUNNER_TEMP/cplieger-ci/scripts/fuzz-run.sh"
+
+      - name: Upload shard findings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings-${{ matrix.slug }}-shard${{ matrix.shard }}
+          path: ${{ runner.temp }}/findings.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Runs no target code, so this is the job that holds the token: it reads the
+  # findings the shards uploaded and this repository's own tree.
+  report:
+    needs: [plan, fuzz]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.shard_matrix != '[]' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download this run's shard findings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/shard-findings
+          pattern: ${{ needs.plan.outputs.artifacts }}
+
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The seed search below walks the workspace, so the ci source leaves it.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      - name: Open / update issues and auto-close committed seeds
+        env:
+          SHARD_FINDINGS: ${{ runner.temp }}/shard-findings
+        run: bash "$RUNNER_TEMP/cplieger-ci/scripts/fuzz-report.sh"

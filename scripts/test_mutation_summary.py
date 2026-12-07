@@ -517,7 +517,7 @@ class Calls(unittest.TestCase):
     @staticmethod
     def gremlins_needs(found: dict | None = None, legs: list | None = None, **results: str) -> dict:
         needs = {j: {'result': 'success', 'outputs': {}} for j in GREMLINS_JOBS}
-        needs['setup']['outputs'] = {'key': 'a'}
+        needs['setup']['outputs'] = {'key': 'a', 'repo': 'a'}
         # Every call's plan job exports the commit it prepared, which the record
         # checks each artifact's own meta.sha against.
         needs['plan']['outputs'] = (
