@@ -589,8 +589,12 @@ jobs:
 
       - name: Scan full git history (gitleaks, advisory)
         run: |
-          # renovate: datasource=github-releases depName=gitleaks/gitleaks
-          VERSION=v8.30.1
+          # Version + tarball sha256 pinned as a pair; sha256sum -c refuses a
+          # tarball that does not match, and the custom.gitleaks datasource
+          # moves both literals together.
+          # renovate: datasource=custom.gitleaks depName=gitleaks/gitleaks
+          LEAKS_VERSION=v8.30.1
+          LEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
           # File first, then extract: plain `--retry` does not cover a
           # mid-transfer receive failure (curl exit 56), and the flag that does
           # (`--retry-all-errors`) is unsafe on a pipe, because curl resets a
@@ -598,7 +602,8 @@ jobs:
           curl -fsSL --connect-timeout 10 --max-time 30 \
             --retry 7 --retry-max-time 150 --retry-all-errors \
             -o "$RUNNER_TEMP/gitleaks.tgz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/${VERSION}/gitleaks_${VERSION#v}_linux_x64.tar.gz"
+            "https://github.com/gitleaks/gitleaks/releases/download/${LEAKS_VERSION}/gitleaks_${LEAKS_VERSION#v}_linux_x64.tar.gz"
+          echo "${LEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C /tmp gitleaks
           /tmp/gitleaks git . --no-banner --redact --exit-code 0 \
             --report-format sarif --report-path gitleaks-history.sarif

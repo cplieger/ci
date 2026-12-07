@@ -21,6 +21,13 @@ on:
           default; empty keeps that default of 10 minutes per test binary.
         type: string
         default: ''
+      install-gitleaks:
+        description: >-
+          Whether the Go jobs put the gitleaks CLI on PATH, at the one version this
+          repository pins for its own secret scan, for a module whose tests run
+          gitleaks and skip without it. False, the default, downloads nothing.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -554,6 +561,7 @@ jobs:
     with:
       runner: ${{ inputs.runner }}
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      install-gitleaks: ${{ inputs.install-gitleaks }}
       workspace-dirs: ${{ fromJSON(needs.detect.outputs.go_sibling_heads)['.'] || '' }}
 
   # Nested Go modules (independent release lanes — see release.yaml's
@@ -573,6 +581,7 @@ jobs:
       go-version-file: ${{ matrix.dir }}/go.mod
       runner: ${{ inputs.runner }}
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      install-gitleaks: ${{ inputs.install-gitleaks }}
       workspace-dirs: ${{ fromJSON(needs.detect.outputs.go_sibling_heads)[matrix.dir] || '' }}
 
   # Builds every module's head against the others' heads, so a change that breaks
@@ -1143,12 +1152,17 @@ jobs:
         continue-on-error: true
         run: |
           (
-            # renovate: datasource=github-releases depName=gitleaks/gitleaks
-            VERSION=v8.30.1
+            # Version + tarball sha256 pinned as a pair; sha256sum -c refuses a
+            # tarball that does not match, and the custom.gitleaks datasource
+            # moves both literals together.
+            # renovate: datasource=custom.gitleaks depName=gitleaks/gitleaks
+            LEAKS_VERSION=v8.30.1
+            LEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
             curl -fsSL --connect-timeout 10 --max-time 30 \
               --retry 7 --retry-max-time 150 --retry-all-errors \
               -o "$RUNNER_TEMP/gitleaks.tgz" \
-              "https://github.com/gitleaks/gitleaks/releases/download/${VERSION}/gitleaks_${VERSION#v}_linux_x64.tar.gz"
+              "https://github.com/gitleaks/gitleaks/releases/download/${LEAKS_VERSION}/gitleaks_${LEAKS_VERSION#v}_linux_x64.tar.gz"
+            echo "${LEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
             tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C /tmp gitleaks
             /tmp/gitleaks dir . --no-banner --redact --exit-code 1
           ) || { echo "Scan for secrets (gitleaks)" >> /tmp/_ci_failures; exit 1; }
