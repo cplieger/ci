@@ -109,6 +109,8 @@ TYPE_TO_STAT_KEY = {
 # Statuses a mutant inside a nested module may legitimately carry in an OUTER
 # module's run that missed the scope exclusion. An uncovered mutant is never
 # executed, so it cannot come back killed, lived, timed out or not viable.
+# ERRORED stays out: v0.8.0 gives it to a mutant it tried to judge and could not,
+# so one in a nested module is a lost verdict to name, not a copy to drop.
 DROPPABLE_STATUSES = {'NOT_COVERED', 'SKIPPED'}
 
 # How much a pass's verdict on one mutant is worth when its passes are folded.
@@ -116,6 +118,8 @@ DROPPABLE_STATUSES = {'NOT_COVERED', 'SKIPPED'}
 # mutant of the module comes back NOT COVERED from it; a mutant no pass executed
 # keeps the strongest status any pass gave it, SKIPPED over NOT COVERED, which is
 # the order a single run reports (internal/engine/engine.go mutationStatus).
+# An ERRORED status is in neither rank and falls to EXECUTED_RANK: that pass did
+# reach the mutant, so two passes that both reach one still read as overlapping.
 PASS_RANK = {'NOT_COVERED': 0, 'SKIPPED': 1}
 EXECUTED_RANK = 2
 
@@ -149,6 +153,9 @@ INVENTORY_NAME = 'gremlins-inventory.json'
 
 # A mutant gremlins applied and ran a test process against. The other statuses
 # are reported without one (internal/engine/executor.go:245-255 at v0.8.0).
+# ERRORED stays out: that mutant reached no verdict, so counting it as executed
+# would let a pass claim more verdicts than the ledger counted test processes
+# for, and let gremlins-shard.COMPLETED price a mutant that produced no measure.
 EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED_OUT', 'NOT_VIABLE'})
 
 # Identities a refusal names before counting the rest: enough to find the file.
@@ -360,8 +367,8 @@ def counts_from_files(files: list[dict]) -> dict:
     """Tally gremlins' counters from per-mutation statuses.
 
     Mirrors internal/report.reportMutationStatus + fileReport: `mutants_total`
-    is killed+lived+not_viable only, so TIMED OUT and SKIPPED mutants appear in
-    `files[]` but in no counter.
+    is killed+lived+not_viable only, so TIMED OUT, SKIPPED and ERRORED mutants
+    appear in `files[]` but in no counter.
     """
     c = {
         'killed': 0,
@@ -371,6 +378,7 @@ def counts_from_files(files: list[dict]) -> dict:
         'timed_out': 0,
         'skipped': 0,
         'runnable': 0,
+        'errored': 0,
     }
     stats: dict[str, int] = {}
     for fe in files:
@@ -384,6 +392,7 @@ def counts_from_files(files: list[dict]) -> dict:
                 'TIMED_OUT': 'timed_out',
                 'SKIPPED': 'skipped',
                 'RUNNABLE': 'runnable',
+                'ERRORED': 'errored',
             }.get(status)
             if key is None:
                 raise SystemExit(
@@ -637,10 +646,12 @@ def fold_passes(mod: Module) -> tuple[dict, list[str]]:
     suite. Every pass reports every mutant of the module, so each one is held to
     the whole inventory the run registered before its first test, and the
     verdicts are bounded by the test processes the ledger counted:
-    gremlins v0.7.0 drops a mutant whose Apply failed without reporting it and
-    reports a mutant whose test process never started as LIVED
-    (internal/engine/executor.go:193-196,263-266,300-308), and neither is a
-    verdict. Each pass is self-checked, and named by the id the manifest gave it.
+    gremlins v0.8.0 reports a mutant whose Apply failed as ERRORED
+    (internal/engine/executor.go:272-278) and one whose test command reached no
+    verdict as ERRORED too (:321, :353 and getTestFailedStatus :527-538), so
+    neither is silent and neither is a verdict. The inventory digest and the
+    test-process count stay the host's own record of what ran.
+    Each pass is self-checked, and named by the id the manifest gave it.
     """
     dir_, passes = mod.dir, mod.passes
     problems: list[str] = []
@@ -754,6 +765,7 @@ def merge(modules: list[Module], skipped: list[str] = ()) -> dict:
                 'mutants_not_covered': c['not_covered'],
                 'mutants_not_viable': c['not_viable'],
                 'mutants_timed_out': c['timed_out'],
+                'mutants_errored': c['errored'],
                 'dropped_nested_mutations': dropped,
                 'mode': mode,
                 'timeout_policy': policy,
@@ -771,6 +783,7 @@ def merge(modules: list[Module], skipped: list[str] = ()) -> dict:
         workflow_commands.say(
             t'[{dir_}] module={data.get("go_module") or "?"} killed={c["killed"]} lived={c["lived"]} '
             t'not_covered={c["not_covered"]} not_viable={c["not_viable"]} timed_out={c["timed_out"]} '
+            t'errored={c["errored"]} '
             t'efficacy={efficacy(c):.1f}% coverage={mutant_coverage(c):.1f}% '
             t'dropped_nested={dropped} mode={mode} timeout_policy={policy}',
             file=sys.stderr,
@@ -839,6 +852,7 @@ def policy_identifier(per_module: list[dict]) -> str:
 
 def result_doc(go_module: str, files: list[dict], per_module: list[dict]) -> dict:
     module_modes = {m['mode'] for m in per_module}
+    counts = counts_from_files(files)['counts']
     return {
         **gremlins_doc(go_module, files),
         # Not part of gremlins' schema (readers ignore unknown keys).
@@ -847,7 +861,9 @@ def result_doc(go_module: str, files: list[dict], per_module: list[dict]) -> dic
         'timeout_policy': policy_identifier(per_module),
         # gremlins counts a TIMED OUT mutant in no counter of its own schema, so
         # the number a reader needs to see beside the score is published here.
-        'mutants_timed_out': counts_from_files(files)['counts']['timed_out'],
+        # v0.8.0's ERRORED, a mutant it could not judge, is in no counter either.
+        'mutants_timed_out': counts['timed_out'],
+        'mutants_errored': counts['errored'],
     }
 
 
@@ -858,6 +874,7 @@ MODULE_COUNTERS = (
     'mutants_not_covered',
     'mutants_not_viable',
     'mutants_timed_out',
+    'mutants_errored',
     'dropped_nested_mutations',
 )
 

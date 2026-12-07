@@ -35,7 +35,7 @@ REGRESSION_THRESHOLD_PCT = 5.0  # mean drops > 5% below rolling-mean → flag
 HISTORY_SENTINEL = 'gremlins-data'
 CENTRAL_CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'gremlins.yaml'
 
-# Every gremlins v0.7.0 mutator type and whether it runs when the config leaves
+# Every gremlins v0.8.0 mutator type and whether it runs when the config leaves
 # it out (internal/configuration/mutantenabled.go).
 GREMLINS_MUTATORS = {
     'arithmetic-base': True,
@@ -321,9 +321,8 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
     # Per-run figures come straight from gremlins' own top-level fields, so the
     # rolling history matches what gremlins reports. Note what those fields do
     # NOT include: gremlins counts `mutants_total` as killed+lived+not_viable and
-    # computes efficacy as killed/(killed+lived), so a TIMED OUT mutant appears
-    # in `files[]` but in neither the numerator nor the denominator — it is
-    # excluded, not folded into killed (gremlins internal/report).
+    # computes efficacy as killed/(killed+lived), so a TIMED OUT or ERRORED mutant
+    # is in `files[]` but in neither side of the fraction (gremlins internal/report).
     per_attempt = []
     for s in summaries:
         per_attempt.append(
@@ -447,7 +446,7 @@ LIVE_DETAILS_TPL = """<details>
 
 LEGEND = """## How to read
 
-- **Mean efficacy**: % of KILLED over KILLED + LIVED mutants, averaged across the N runs; TIMED OUT mutants count in neither
+- **Mean efficacy**: % of KILLED over KILLED + LIVED mutants, averaged across the N runs; TIMED OUT and ERRORED mutants count in neither
 - **Stddev**: variance across runs — high stddev (>3%) signals flaky tests
 - **Mutant coverage**: % of mutants reached by the test suite (test depth)
 - **Mode**: `per-package` runs each mutant against its own package's tests;
@@ -833,9 +832,9 @@ def build_body(
 
     if not live_block_inner:
         # A week with no survivor still owes the mutants no attempt judged: a
-        # TIMED OUT mutant sits in neither side of gremlins' fraction, and a week
-        # the header refused never ran part of the repository, so "every mutant
-        # killed" would claim a verdict the week never got.
+        # TIMED OUT or ERRORED mutant sits in neither side of gremlins' fraction,
+        # and a week the header refused never ran part of the repository, so
+        # "every mutant killed" would claim a verdict the week never got.
         inner = 'None — every mutant killed by the test suite this week. 🎉'
         if reasons:
             inner = (

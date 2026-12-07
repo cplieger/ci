@@ -71,8 +71,8 @@ def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
     files: [(file_name, [(status, mutator_type), ...]), ...]
 
     The counters and percentages follow internal/report: mutants_total is
-    killed+lived+not_viable (TIMED OUT / SKIPPED are in no counter), efficacy is
-    killed/(killed+lived) and 0 when nothing was killed, coverage is
+    killed+lived+not_viable (TIMED OUT / SKIPPED / ERRORED are in no counter),
+    efficacy is killed/(killed+lived) and 0 when nothing was killed, coverage is
     (killed+lived)/(killed+lived+not_covered).
     """
     counts = {
@@ -82,6 +82,7 @@ def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
         'NOT VIABLE': 0,
         'TIMED OUT': 0,
         'SKIPPED': 0,
+        'ERRORED': 0,
     }
     stats: dict[str, int] = {}
     out_files = []
@@ -4690,6 +4691,49 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
         ok=rec.get('files') == {'slow.go': {'3:4 INVERT_LOGICAL': [1.0]}}
         and rec.get('setup_secs') == 0.0
         and rec.get('timeout_policy') == 'min60-coef3',
+        detail=f'{doc} {proc.stderr[-300:]}',
+    )
+    # v0.8.0 prints an ERRORED line for a mutant it tried to judge and could not,
+    # which is one of the lines REPORTED matches and none of COMPLETION's.
+    errored = tmp / 'errored.times'
+    errored.write_text(
+        '#start\t1000.0\n'
+        '1000.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
+        '1010.0\t       ERRORED ARITHMETIC_BASE at a.go:1:2\n'
+        '1012.0\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
+        '#end\t1013.0\n'
+    )
+    out = tmp / 'errored-costs.json'
+    proc = run_shard(
+        'costs', *cost_argv([('.', errored)], workers=1, launch='1000.0'), '--out', str(out)
+    )
+    doc = json.loads(out.read_text()) if proc.returncode == 0 else {}
+    rec = doc.get('modules', {}).get('.', {})
+    check(
+        'shard costs: an ERRORED line is where its pass stopped analysing, so the 10 s before '
+        'it is setup and the mutant judged after it keeps its own 2 s, while the errored mutant '
+        'is priced by no measure',
+        ok=rec.get('files') == {'a.go': {'3:4 ARITHMETIC_BASE': [2.0]}}
+        and rec.get('setup_secs') == 10.0,
+        detail=f'{doc} {proc.stderr[-300:]}',
+    )
+    only = tmp / 'errored-only.times'
+    only.write_text(
+        '#start\t2000.0\n'
+        '2000.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
+        '2010.0\t       ERRORED ARITHMETIC_BASE at a.go:1:2\n'
+        '#end\t2040.0\n'
+    )
+    out = tmp / 'errored-only-costs.json'
+    proc = run_shard(
+        'costs', *cost_argv([('.', only)], workers=1, launch='2000.0'), '--out', str(out)
+    )
+    doc = json.loads(out.read_text()) if proc.returncode == 0 else {}
+    rec = doc.get('modules', {}).get('.', {})
+    check(
+        'shard costs: the 30 s a pass spent on the mutant that errored is charged to that pass '
+        'and not to the setup every job pays, and prices nothing',
+        ok=rec.get('files') == {} and rec.get('setup_secs') == 10.0,
         detail=f'{doc} {proc.stderr[-300:]}',
     )
 
@@ -16233,11 +16277,12 @@ def test_every_publisher_refuses_an_unmeasured_week(tmp: Path) -> None:
 def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path) -> None:
     """A pass answers to the inventory the run registered and to the processes it launched.
 
-    gremlins v0.7.0 drops a mutant whose Apply failed without reporting it and
-    reports a mutant whose test process never started as LIVED
-    (internal/engine/executor.go:193-196,263-266,300-308), and its own document
-    cannot distinguish either from honest work. The inventory's digest and the
-    test-process count are the host's, so the merge refuses rather than folding.
+    gremlins v0.8.0 reports a mutant whose Apply failed as ERRORED
+    (internal/engine/executor.go:272-278) and a test command that reached no
+    verdict as ERRORED too (:321, :353 and getTestFailedStatus :527-538), so
+    neither event is silent any more and neither is a verdict. The inventory's
+    digest and the test-process count are the host's, so the merge refuses
+    rather than folding a document whose mutants answer to nothing.
     """
     killed = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
     lived = result('example.com/m', [('a.go', [('LIVED', 'ARITHMETIC_BASE')])])
@@ -16284,6 +16329,95 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
         and merged is None
         and 'changed after the inventory was registered' in proc.stderr,
         detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
+    )
+
+
+def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
+    """gremlins v0.8.0's ERRORED is a mutant it tried to judge and could not.
+
+    It gives that status to an Apply failure (internal/engine/executor.go:272-278)
+    and to a test command that reached no verdict (:321, :353 and
+    getTestFailedStatus :527-538), and counts it in no counter of its own output
+    schema (report.go:110 and :257). So the merge publishes the number beside the
+    score, keeps it out of every verdict it reconciles, and still names one that
+    came back from inside a nested module.
+    """
+    mixed = result(
+        'example.com/m',
+        [('a.go', [('KILLED', 'ARITHMETIC_BASE'), ('ERRORED', 'CONDITIONALS_BOUNDARY')])],
+    )
+    where = tmp / 'errored'
+    proc, merged = merge_passes(
+        where, manifest(where, '.', [mixed], tests=1), out_name='errored.json'
+    )
+    check(
+        'errored: a pass carrying an ERRORED mutant merges, and the count is published beside '
+        "the score and in the module's own row",
+        ok=proc.returncode == 0
+        and merged is not None
+        and merged['mutants_errored'] == 1
+        and merged['modules'][0]['mutants_errored'] == 1,
+        detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
+    )
+    statuses = sorted(
+        m['status'] for fe in (merged or {}).get('files') or [] for m in fe['mutations']
+    )
+    check(
+        'errored: the mutant counts in neither side of the efficacy fraction and not in '
+        'mutants_total, and keeps its place in files[] so a reader can name it',
+        ok=merged is not None
+        and (merged['mutants_total'], merged['mutants_killed'], merged['mutants_lived'])
+        == (1, 1, 0)
+        and abs(merged['test_efficacy'] - 100.0) < 0.001
+        and statuses == ['ERRORED', 'KILLED'],
+        detail=str(
+            merged and ({k: merged[k] for k in ('mutants_total', 'test_efficacy')}, statuses)
+        ),
+    )
+    where = tmp / 'errored-alone'
+    alone = result('example.com/m', [('a.go', [('ERRORED', 'ARITHMETIC_BASE')])])
+    proc, merged = merge_passes(
+        where, manifest(where, '.', [alone], tests=0), out_name='alone.json'
+    )
+    check(
+        'errored: a mutant that reached no verdict is not an executed one, so a pass of nothing '
+        'but ERRORED answers to the ledger that counted no test process',
+        ok=proc.returncode == 0 and merged is not None and merged['mutants_errored'] == 1,
+        detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
+    )
+    where = tmp / 'errored-unwitnessed'
+    proc, merged = merge_passes(
+        where, manifest(where, '.', [mixed], tests=0), out_name='unwitnessed.json'
+    )
+    check(
+        'errored: the test-process reconciliation still refuses the one verdict beside it, and '
+        'counts that verdict alone',
+        ok=proc.returncode != 0
+        and merged is None
+        and 'judge 1 executed mutant(s)' in proc.stderr
+        and 'rest on no test run at all' in proc.stderr,
+        detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
+    )
+    root = result(
+        'github.com/cplieger/envx/v2',
+        [
+            ('envx.go', [('KILLED', 'ARITHMETIC_BASE')]),
+            ('yamlenv/yamlenv.go', [('ERRORED', 'ARITHMETIC_BASE')]),
+        ],
+    )
+    nested = result(
+        'github.com/cplieger/envx/yamlenv/v2',
+        [('yamlenv.go', [('KILLED', 'ARITHMETIC_BASE')])],
+    )
+    proc, _ = run_merge(tmp, [('.', root), ('yamlenv', nested)], out_name='nested-errored.json')
+    check(
+        'errored: a mutant that errored inside a nested module is a lost verdict the merge '
+        'names, not an uncovered copy it drops',
+        ok=proc.returncode != 0
+        and 'yamlenv/yamlenv.go' in proc.stderr
+        and 'ERRORED' in proc.stderr
+        and 'gremlins-scope.py' in proc.stderr,
+        detail=proc.stderr[-400:],
     )
 
 
@@ -17131,6 +17265,7 @@ def main() -> int:
         test_history_measures_the_runner_slowdown_on_identical_work,
         test_prepare_seeds_the_root_only_when_it_has_a_go_mod,
         test_merge_takes_a_repo_of_nested_modules_with_no_root,
+        test_merge_takes_an_errored_mutant_as_no_verdict,
         test_shard_history_measures_prior_priced_work_per_shard,
         test_shard_prices_only_history_at_the_current_blob,
         test_shard_gives_each_unsized_module_a_shard_of_its_own,

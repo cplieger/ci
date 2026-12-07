@@ -80,15 +80,17 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/-]+')
 JOB_OVERHEAD_SECS = 120
 # gremlins prints one of these per mutant it ran, as it finishes; NOT COVERED
 # lines cost nothing. The position is read from the right, because a Go filename
-# may hold spaces and its own coverage parser preserves them.
+# may hold spaces and its own coverage parser preserves them. v0.8.0's ERRORED
+# is out: that mutant reached no verdict, so its seconds price nothing.
 COMPLETION = re.compile(
     r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(?P<type>\S+) at (?P<file>.+):(?P<line>\d+):(?P<col>\d+)\s*$'
 )
-# Every line gremlins prints per mutant, whatever became of it. It prints
-# nothing between the coverage profile it reuses and the first of them, so the
-# first one is where a pass stopped analysing and started dispatching work.
+# Every line gremlins prints per mutant, whatever became of it, ERRORED included:
+# it prints nothing between the coverage profile it reuses and the first of them,
+# so the first one is where a pass stopped analysing and started dispatching, and
+# an ERRORED line left out would charge that mutant's wall time to setup.
 REPORTED = re.compile(
-    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE)\s+\S+ at .+:\d+:\d+\s*$'
+    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE|ERRORED)\s+\S+ at .+:\d+:\d+\s*$'
 )
 # A record from before the runner opened each pass with its own '#start' row:
 # its one pass began where gremlins reported the coverage it had gathered.

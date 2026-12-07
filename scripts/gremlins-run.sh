@@ -978,9 +978,9 @@ sha256_of() {
 
 # register_inventory seals the mutants this run undertakes to judge on the
 # supervisor channel, analysed once over the first pass's profile: every pass
-# reports every mutant of the module, and v0.7.0 drops one whose Apply failed
-# without reporting it (internal/engine/executor.go:193-196), which is then a
-# lost verdict rather than a module with less work. A dry run runs no test.
+# reports every mutant of the module, and v0.8.0 reports one whose Apply failed
+# as ERRORED (internal/engine/executor.go:272-278), the tool's own word for a
+# lost verdict and not this host-side record. A dry run runs no test.
 register_inventory() {
   local rc=0 profile secs
   mark_phase inventory
@@ -1011,9 +1011,9 @@ EOF
 }
 
 # test_witness records every `go test` the mutation phases launch on the
-# supervisor channel: v0.7.0 reports a mutant whose test process never started as
-# LIVED (internal/engine/executor.go:263-266,300-308), which its own document
-# cannot distinguish from a survivor. fd 9 survives their redirections of 1 and 2.
+# supervisor channel: v0.8.0 reports a test command that reached no verdict as
+# ERRORED, not as a survivor (internal/engine/executor.go:321,353,527-538), but
+# the count is the host's own. fd 9 survives their redirections of 1 and 2.
 test_witness() {
   local real
   real=$(command -v go) || return 1
