@@ -1,10 +1,14 @@
 # Promote a two-branch repository's dev commit to its main; scripts/promote.py holds
 # every check, this file the boundaries. apply acts only on snapshot's T and M.
-# preview may run the repository's cliff config, so it holds no token, and nothing
-# in this workflow reads its output; whoever dispatched the run reads its
-# `release-plan:` log line. apply re-checks with this repository's code and creates
-# R, a commit no ref names. tag gives the dev image `promoted-<R>`, which retention never
-# deletes, before move re-reads R and the tag and moves main.
+# preview holds no token and nothing in this workflow reads its output; whoever
+# dispatched the run reads its `release-plan:` log line. apply re-checks with this
+# repository's code and plans R; create writes R, a commit no ref names. Both
+# preview and apply run the promoted repository's cliff config, whose format can
+# itself run commands, so neither job holds a credential that writes: apply hands
+# create the plan it checked, create derives every value R is made of again, and
+# create alone creates R. tag gives the dev image
+# `promoted-<R>`, which retention never deletes, before move re-reads R and the
+# tag and moves main.
 # PACKAGES_PAT reaches tag only; PROMOTE_PAT reaches create and move only.
 name: Promote
 run-name: Promote ${{ inputs.repo }}${{ inputs.dry_run && ' (dry run)' || '' }}
@@ -124,12 +128,13 @@ jobs:
     needs: [snapshot, preview]
     if: ${{ !cancelled() && needs.snapshot.result == 'success' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    # A hang detector, not a budget, measured rather than guessed: the longest apply on record ran
+    # 1.1 minutes, and the plan computation check 6 adds measures 1.4 to 1.7 minutes over
+    # cplieger/go's 26 lanes, the widest repository the promotion serves. 30 minutes carries both
+    # on a slow runner with a cold Trivy database and an image scan larger than any promoted yet.
+    timeout-minutes: 30
     permissions:
       contents: read
-    outputs:
-      r: ${{ steps.create.outputs.r }}
-      digest: ${{ steps.create.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,6 +150,20 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
+
+      # Check 6 reads the release plan the stable run would compute, which is git-cliff's.
+      - name: Install git-cliff
+        run: |
+          set -euo pipefail
+          # Version + tarball sha256 pinned as a pair; Renovate maintains both
+          # via the custom.git-cliff datasource (GitHub release-asset digest).
+          # renovate: datasource=custom.git-cliff depName=orhun/git-cliff
+          CLIFF_VERSION=v2.14.2
+          CLIFF_SHA256=24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
+          curl -fsSL --connect-timeout 10 --max-time 120 --retry 7 --retry-max-time 150 --retry-all-errors -o "$RUNNER_TEMP/git-cliff.tgz" \
+            "https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}/git-cliff-${CLIFF_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${CLIFF_SHA256}  ${RUNNER_TEMP}/git-cliff.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/git-cliff.tgz" -C /usr/local/bin --strip-components=1 "git-cliff-${CLIFF_VERSION#v}/git-cliff"
 
       # One binary and one database snapshot for both images of check 4.
       - name: Install Trivy and its database
@@ -180,21 +199,73 @@ jobs:
           args+=(--accept-vulnerabilities "$ACCEPT_VULNERABILITIES")
           python3 scripts/promote.py --work-dir "$RUNNER_TEMP/promote" check "${args[@]}"
 
+      # The plan create writes R from, handed to a job that runs no git-cliff.
+      - name: Upload the plan
+        if: ${{ !inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promotion-plan
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job that creates R, and it runs none of the promoted repository's
+  # configuration: it reads the plan apply checked against snapshot's own
+  # repository and commits, resolves the promoted digest itself, and nothing
+  # else. promote-digest.sh reads that repository's tree and the registry, so
+  # the digest is derived here rather than taken from the plan file.
+  create:
+    needs: [snapshot, apply]
+    if: ${{ !cancelled() && needs.apply.result == 'success' && !inputs.dry_run }}
+    runs-on: ubuntu-26.04
+    # A hang guard over the clone, the registry reads and cosign's verifications.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      r: ${{ steps.create.outputs.r }}
+      digest: ${{ steps.create.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # release-state.sh reads the dev image's signature and SBOM attestation,
+      # which is what makes a digest a complete build this job may promote.
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: promotion-plan
+          path: ${{ runner.temp }}
+
       - name: Create R
         id: create
-        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.PROMOTE_PAT }}
+          REPO: ${{ needs.snapshot.outputs.repo }}
+          MAIN: ${{ needs.snapshot.outputs.main }}
+          TARGET: ${{ needs.snapshot.outputs.target }}
         run: |
           set -euo pipefail
-          python3 scripts/promote.py create --plan-file "$RUNNER_TEMP/plan.json"
+          python3 scripts/promote.py --work-dir "$RUNNER_TEMP/promote" create --repo "$REPO" --main "$MAIN" --target "$TARGET" --plan-file "$RUNNER_TEMP/plan.json"
 
   tag:
-    needs: [snapshot, apply]
+    needs: [snapshot, create]
     # A failed preview is an ancestor too, so the implicit success() must not apply.
     if: >-
-      ${{ !cancelled() && needs.apply.result == 'success'
-      && needs.apply.outputs.r != '' && needs.apply.outputs.digest != '' }}
+      ${{ !cancelled() && needs.create.result == 'success'
+      && needs.create.outputs.r != '' && needs.create.outputs.digest != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -214,19 +285,19 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.PACKAGES_PAT }}
           REPO: ${{ needs.snapshot.outputs.repo }}
-          DIGEST: ${{ needs.apply.outputs.digest }}
-          R: ${{ needs.apply.outputs.r }}
+          DIGEST: ${{ needs.create.outputs.digest }}
+          R: ${{ needs.create.outputs.r }}
         run: |
           set -euo pipefail
           python3 scripts/promote.py tag --repo "$REPO" --digest "$DIGEST" --r "$R"
 
   # An image lane moves main only after its tag job succeeded.
   move:
-    needs: [snapshot, apply, tag]
+    needs: [snapshot, create, tag]
     if: >-
-      ${{ !cancelled() && needs.apply.result == 'success' && needs.apply.outputs.r != ''
+      ${{ !cancelled() && needs.create.result == 'success' && needs.create.outputs.r != ''
       && (needs.tag.result == 'success'
-      || (needs.tag.result == 'skipped' && needs.apply.outputs.digest == '')) }}
+      || (needs.tag.result == 'skipped' && needs.create.outputs.digest == '')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -249,15 +320,15 @@ jobs:
           REPO: ${{ needs.snapshot.outputs.repo }}
           MAIN: ${{ needs.snapshot.outputs.main }}
           TARGET: ${{ needs.snapshot.outputs.target }}
-          DIGEST: ${{ needs.apply.outputs.digest }}
-          R: ${{ needs.apply.outputs.r }}
+          DIGEST: ${{ needs.create.outputs.digest }}
+          R: ${{ needs.create.outputs.r }}
         run: |
           set -euo pipefail
           python3 scripts/promote.py move --repo "$REPO" --main "$MAIN" --target "$TARGET" --digest "$DIGEST" --r "$R"
 
   # `needs:` must list every other job in this workflow.
   notify:
-    needs: [snapshot, preview, apply, tag, move]
+    needs: [snapshot, preview, apply, create, tag, move]
     if: always()
     # Runs that create, update or close the shared tracker issue serialize here;
     # ':' keeps this group distinct from every per-repository promotion group.

@@ -1697,44 +1697,13 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/go-module-path.sh"
           # The root module's path must be exactly github.com/<owner>/<repo>,
-          # plus /vN for major >= 2 (Go semantic import versioning). Both halves
-          # are invisible until a consumer runs `go get`, and neither is fixable
-          # afterwards — a published module version is immutable — so both are
-          # asserted before the tag is cut. The base-path rule holds at EVERY
-          # version: a path naming another repository is unfetchable whatever
-          # the major says, which is why there is no early exit here.
-          modpath=$(awk '$1=="module"{print $2; exit}' go.mod)
-          if [ -z "$modpath" ]; then
-            echo "::error::no module directive found in go.mod"
-            exit 1
-          fi
+          # plus /vN for major >= 2. scripts/go-module-path.sh owns both halves
+          # of the rule and the sentence each refusal carries, which the
+          # promotion's own check prints for the same condition.
           ver="${VERSION#v}"
-          major="${ver%%.*}"
-          base="github.com/${GITHUB_REPOSITORY}"
-          expected="$base"
-          case "$major" in
-            '' | *[!0-9]*)
-              gha_annotate notice "'%s' has no numeric major, so only the base-path rule applies" "$VERSION" ;;
-            *)
-              if [ "$major" -ge 2 ]; then
-                expected="${base}/v${major}"
-                # A path that names this repo but carries the wrong major suffix
-                # is the semantic-import-versioning mistake, and its fix moves
-                # every internal import too, so it keeps its own message.
-                case "$modpath" in
-                  "$expected") : ;;
-                  "$base" | "$base"/v[0-9]*)
-                    gha_annotate error "go.mod module path '%s' must end in /v%s to release %s (Go semantic import versioning). Add the /v%s suffix to the module directive and rewrite internal imports, then re-release." "$modpath" "$major" "$VERSION" "$major"
-                    exit 1 ;;
-                esac
-              fi ;;
-          esac
-          if [ "$modpath" != "$expected" ]; then
-            gha_annotate error "go.mod module path '%s' must be '%s' to release %s. A module path must name its own repository or Go tooling cannot fetch it. Fix the module directive (and internal imports for a /vN major), then re-release." "$modpath" "$expected" "$VERSION"
-            exit 1
-          fi
-          echo "ok: module path '$modpath' matches '$expected' ($VERSION)"
+          verify_module_path go.mod "github.com/${GITHUB_REPOSITORY}" "$VERSION" "${ver%%.*}"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -2111,6 +2080,20 @@ jobs:
           set -euo pipefail
           mv .cplieger-ci "$RUNNER_TEMP/cplieger-ci"
 
+      # A hybrid root publishes the same vX.Y.Z tag Go resolves against its
+      # module path, so the rule binds it as it binds a go-typed root.
+      - name: Verify root module path
+        if: ${{ hashFiles('go.mod') != '' }}
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/go-module-path.sh"
+          ver="${VERSION#v}"
+          verify_module_path go.mod "github.com/${GITHUB_REPOSITORY}" "$VERSION" "${ver%%.*}"
+
       # npm keeps every version it is given, so the claim job's tag is verified
       # before the first write (tag-ref.sh claim_held).
       - name: Verify the claim
@@ -2468,32 +2451,13 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/go-module-path.sh"
           # The nested module's path must be exactly
-          # github.com/<owner>/<repo>/<dir> (+ /vN for major >= 2, Go semantic
-          # import versioning — the root job's check, extended with the exact
-          # path assertion: a copy-pasted module directive would mint a tag
-          # the Go proxy can never serve for this import path.
-          modpath=$(awk '$1=="module"{print $2; exit}' "$DIR/go.mod")
-          if [ -z "$modpath" ]; then
-            gha_annotate error 'no module directive found in %s/go.mod' "${DIR}"
-            exit 1
-          fi
+          # github.com/<owner>/<repo>/<dir>, plus /vN for major >= 2. Same rule
+          # and same owner as the root's step above, so a reader meets one
+          # sentence wherever the disagreement is caught.
           ver="${VERSION#"$DIR"/v}"
-          major="${ver%%.*}"
-          expected="github.com/${GITHUB_REPOSITORY}/${DIR}"
-          case "$major" in
-            '' | *[!0-9]*)
-              gha_annotate notice "'%s' has no numeric major, so only the base-path rule applies" "$VERSION" ;;
-            *)
-              if [ "$major" -ge 2 ]; then
-                expected="${expected}/v${major}"
-              fi ;;
-          esac
-          if [ "$modpath" != "$expected" ]; then
-            gha_annotate error "%s/go.mod module path '%s' must be '%s' to release %s (nested Go module lane). Fix the module directive (and internal imports for a /vN major), then re-release." "${DIR}" "$modpath" "$expected" "${VERSION}"
-            exit 1
-          fi
-          echo "ok: module path '$modpath' matches lane ${DIR} ($VERSION)"
+          verify_module_path "$DIR/go.mod" "github.com/${GITHUB_REPOSITORY}/${DIR}" "$VERSION" "${ver%%.*}"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

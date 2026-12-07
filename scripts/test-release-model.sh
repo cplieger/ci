@@ -334,12 +334,14 @@ lane_notes() { head -n1 "$RUN.lane-$1.notes"; }
 # ── A promotion: promote.yaml's jobs ─────────────────────────────────────────
 # env: TARGET, DRY_RUN=true, TAMPER=1 (apply sees forged preview outputs),
 # PREVIEW_FAILS=1, BETWEEN (command run after preview, before apply),
-# BEFORE_WRITE (command run before move's Promote step), IMAGE_DIGEST (apply
+# BEFORE_WRITE (command run before move's Promote step), IMAGE_DIGEST (create
 # outputs it as an image lane would; tag's GHCR write is skipped and move stops
 # before Promote). Prints "promoted <R>", "dry run", "move reached Promote",
 # "not moved: move skipped" or "refused: <check output>".
+# apply and create share one runner.temp, which is how the plan apply uploads
+# reaches create: the artifact steps are skipped and the file stays put.
 run_promote() { # <label>
-  local P="$WORK/promote-$1" snap preview_res forged preview_hook=()
+  local P="$WORK/promote-$1" snap preview_res forged preview_hook=() create
   jq -n --arg target "${TARGET:-}" --argjson dry "${DRY_RUN:-false}" '{
     github: {token: "", workflow: "Promote", server_url: "https://gh", repository: "cplieger/ci", run_id: "7"},
     inputs: {repo: "app", target: $target, dry_run: $dry}, secrets: {PROMOTE_PAT: "pat", PACKAGES_PAT: "packages"}, needs: {}, matrix: {}}' >"$P.ctx"
@@ -361,19 +363,31 @@ run_promote() { # <label>
   jq --argjson snap "$snap" --arg pr "$preview_res" --argjson forged "$forged" \
     '.needs = {snapshot: $snap, preview: {result: $pr, outputs: $forged}}' "$P.ctx" >"$P.apply.ctx"
   if [ -n "${BETWEEN:-}" ]; then eval "$BETWEEN" >/dev/null; fi
+  mkdir -p "$P.runner-temp"
   if ! "$REAL_PY" "$REPLAY" --workflow "$PROMOTE_YAML" --job apply --context "$P.apply.ctx" --cwd "$ROOT" --out "$P.apply.json" \
-    --skip "Install Cosign" --skip "Install Trivy and its database" 2>"$P.err"; then
+    --runner-temp "$P.runner-temp" --skip "Install Cosign" --skip "Install Trivy and its database" \
+    --skip "Upload the plan" 2>"$P.err"; then
     echo "refused: $(grep -oE '::error::.*' "$P.err" | tr '\n' ' ')"
     return 0
   fi
-  if jq -e '.ran | index("Create R (if false)")' "$P.apply.json" >/dev/null; then
+  jq --argjson snap "$snap" --arg pr "$preview_res" \
+    '.needs = {snapshot: $snap, preview: {result: $pr, outputs: {}}, apply: {result: "success", outputs: {}}}' \
+    "$P.ctx" >"$P.create.ctx"
+  if ! "$REAL_PY" "$REPLAY" --workflow "$PROMOTE_YAML" --job create --context "$P.create.ctx" --cwd "$ROOT" \
+    --out "$P.create.json" --runner-temp "$P.runner-temp" --skip "Install Cosign" \
+    --skip "Download the plan" 2>"$P.err"; then
+    echo "refused: $(grep -oE '::error::.*' "$P.err" | tr '\n' ' ')"
+    return 0
+  fi
+  if jq -e '.skipped' "$P.create.json" >/dev/null; then
     echo "dry run"
     return 0
   fi
-  local apply hook=() tag_res tag_args=() move_args=()
-  apply=$(jq -c --arg d "${IMAGE_DIGEST:-}" '{result: "success", outputs: (.outputs + (if $d == "" then {} else {digest: $d} end))}' "$P.apply.json")
-  jq --argjson snap "$snap" --arg pr "$preview_res" --argjson apply "$apply" \
-    '.needs = {snapshot: $snap, preview: {result: $pr, outputs: {}}, apply: $apply}' "$P.ctx" >"$P.tag.ctx"
+  local hook=() tag_res tag_args=() move_args=()
+  create=$(jq -c --arg d "${IMAGE_DIGEST:-}" '{result: "success", outputs: (.outputs + (if $d == "" then {} else {digest: $d} end))}' "$P.create.json")
+  jq --argjson snap "$snap" --arg pr "$preview_res" --argjson create "$create" \
+    '.needs = {snapshot: $snap, preview: {result: $pr, outputs: {}}, apply: {result: "success", outputs: {}}, create: $create}' \
+    "$P.ctx" >"$P.tag.ctx"
   if [ -n "${IMAGE_DIGEST:-}" ]; then
     tag_args=(--skip "Tag the promoted image")
     move_args=(--stop-before Promote)

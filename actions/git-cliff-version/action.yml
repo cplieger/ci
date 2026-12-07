@@ -96,6 +96,18 @@ outputs:
   change_level:
     description: Major, minor, patch or none over that range.
     value: ${{ steps.compute.outputs.change_level }}
+  declared_refusal:
+    description: >-
+      Why `base` lands outside the major its module path can carry; empty when
+      it does not, which is every lane that may publish.
+    value: ${{ steps.compute.outputs.declared_refusal }}
+  unnumberable:
+    description: >-
+      Why no version was computed at all: the lane's `go.mod` declares no
+      module path the rule can read. Set only when the step fails, for a
+      caller that reads the outputs of a failed run (scripts/promote.py);
+      empty on every run that computed a version.
+    value: ${{ steps.compute.outputs.unnumberable }}
   script:
     description: >-
       Path to compute.sh, for `bash <script> pending-version <commit> [lane]`

@@ -32,7 +32,7 @@ fail() {
 # regex below mirrors cplieger/.github default.json's custom.git-cliff manager
 # (a broken annotation or depName freezes that site). Pin files are
 # discovered, so a new site in a new file cannot hide.
-EXPECTED_SITES=6
+EXPECTED_SITES=8
 mapfile -t PIN_FILES < <(
   grep -rlE 'CLIFF_VERSION[=:]' "$ROOT/.github" "$ROOT/actions" | sort
 )
@@ -98,6 +98,13 @@ render() { (cd "$1" && "$CLIFF" --config "$CFG" --unreleased --strip header 2>/d
 assert_eq() { # actual expected label
   [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"
   echo "ok: $3 -> $1"
+}
+
+assert_log() { # needle label: the last compute.sh run's own log, stdout and stderr
+  case "$(cat "$WORK/compute.log")" in
+    *"$1"*) echo "ok: $2" ;;
+    *) fail "$2: compute.sh logged no '$1'" ;;
+  esac
 }
 
 R="$WORK/repo"
@@ -373,7 +380,7 @@ compute() { # <repo> <channel> [lane] [go-lanes]: nothing pending
 read_outputs() { # <GITHUB_OUTPUT file> -> OUT_* variables
   local line
   OUT_BASE="" OUT_DEV="" OUT_LATEST="" OUT_ANCHOR="" OUT_RELEASE=""
-  OUT_H_TAG="" OUT_FROM="" OUT_LEVEL=""
+  OUT_H_TAG="" OUT_FROM="" OUT_LEVEL="" OUT_REFUSAL=""
   while IFS= read -r line; do
     case "$line" in
       base=*) OUT_BASE="${line#base=}" ;;
@@ -384,6 +391,7 @@ read_outputs() { # <GITHUB_OUTPUT file> -> OUT_* variables
       h_tag=*) OUT_H_TAG="${line#h_tag=}" ;;
       range_from=*) OUT_FROM="${line#range_from=}" ;;
       change_level=*) OUT_LEVEL="${line#change_level=}" ;;
+      declared_refusal=*) OUT_REFUSAL="${line#declared_refusal=}" ;;
     esac
   done <"$1"
 }
@@ -405,6 +413,29 @@ fc() { # <repo> <path> <message>
 # refs/remotes/origin/main stands in for the remote-tracking ref a fetch-depth 0
 # checkout carries, which a dev run needs.
 publish_main() { git -C "$1" update-ref refs/remotes/origin/main refs/heads/main; }
+promote() { # <repo> <dev commit T> -> R: tree T, parents [main, T], main fast-forwarded to it
+  local r
+  r=$(git -C "$1" commit-tree "$2^{tree}" -p "$(git -C "$1" rev-parse main)" -p "$2" -m "release: promote dev into main")
+  git -C "$1" checkout -q main
+  git -C "$1" merge -q --ff-only "$r"
+  publish_main "$1"
+  printf '%s\n' "$r"
+}
+refused() { # <label> <expected message fragment> <repo> <compute.sh args and env...>
+  local label="$1" want="$2" repo="$3" rc=0
+  shift 3
+  : >"$WORK/refused.out"
+  (cd "$repo" && env GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$CLIFF" GITHUB_OUTPUT="$WORK/refused.out" \
+    "$@" >"$WORK/refused.log" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "$label: compute.sh accepted it"
+  grep -qF -- "$want" "$WORK/refused.log" || fail "$label: refusal does not say '$want': $(cat "$WORK/refused.log")"
+  echo "ok: $label -> refused (rc $rc)"
+}
+assert_refused_output() { # <expected output line> <label>: the last refused run's $GITHUB_OUTPUT
+  grep -qxF -- "$1" "$WORK/refused.out" \
+    || fail "$2: the aborted run's outputs carry no '$1': $(cat "$WORK/refused.out")"
+  echo "ok: $2 -> $1"
+}
 
 # ── State ZM: the major the module path declares decides the version's major ─
 # A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so
@@ -431,6 +462,159 @@ compute "$ZM" stable envx '["httpserver","envx"]'
 assert_eq "$OUT_BASE" "envx/v2.0.0" "ZM4: the second lane of the same run is numbered the same way"
 compute "$ZM" dev httpserver '["httpserver","envx"]'
 assert_eq "$OUT_DEV" "httpserver/v2.0.0-dev.1" "ZM5: the dev build is numbered inside the declared major too"
+assert_eq "$OUT_REFUSAL" "" "ZM6: a version the declared path can carry is no refusal"
+# The clamp is the rule's other half and binds every root: a root declaring /vN whose stable tags
+# are all below it releases inside it. An app's root is exempt from the refusal alone, so the
+# exemption cannot stop the clamp from raising such a root into the major its own path declares.
+ZMR=$(mkfixture chan-zm-root)
+printf 'module github.com/cplieger/app/v2\n\ngo 1.25\n' >"$ZMR/go.mod"
+fc "$ZMR" main.go "feat: initial"
+git -C "$ZMR" tag v1.5.0
+fc "$ZMR" cmd.go "feat!: rename the flag"
+publish_main "$ZMR"
+compute "$ZMR" stable "" '[]'
+assert_eq "$OUT_BASE" "v2.0.0" "ZM7: a go root declaring /v2 above its stable tags releases inside it"
+assert_eq "$OUT_REFUSAL" "" "ZM8: and the clamp refuses nothing, the version being inside the declared major"
+REPO_TYPE=docker compute "$ZMR" stable "" '[]'
+assert_eq "$OUT_BASE" "v2.0.0" "ZM9: an app's root is clamped the same way, its exemption covering the refusal alone"
+assert_eq "$OUT_REFUSAL" "" "ZM10: and nothing is refused there either"
+
+# ── State ZN: a version outside the declared major is refused, not renumbered ─
+# Once a lane's stable tag already sits inside the declared /vN, a major-level range computes
+# vN+1, which that path cannot carry. Both alternatives publish a lie: numbering the break inside
+# vN calls it a minor, and tagging vN+1 on a /vN path is a tag `go get` refuses on sight. So the
+# version stands and the condition travels as its own output, for each channel's caller to refuse.
+ZN=$(mkfixture chan-zn)
+mkdir -p "$ZN/envx"
+printf 'module github.com/cplieger/go/envx/v2\n\ngo 1.25\n' >"$ZN/envx/go.mod"
+fc "$ZN" envx/a.go "feat: initial"
+git -C "$ZN" tag envx/v2.0.0
+publish_main "$ZN"
+git -C "$ZN" branch dev
+git -C "$ZN" checkout -q dev
+fc "$ZN" envx/b.go "feat!: drop the old loader"
+ZN_REFUSAL="envx/go.mod module path 'github.com/cplieger/go/envx/v2' must end in /v3 to release envx/v3.0.0 (Go semantic import versioning). Add the /v3 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
+# A prerelease numbered on that same base is outside the declared path too, so the dev channel
+# carries the refusal rather than leaving it for the promotion to discover. A lane whose stable
+# tag is still below the declared major hides it (ZM5), which is why the stable channel alone
+# would have missed this.
+compute_tb "$ZN" dev "" false "" envx '["envx"]'
+assert_eq "$OUT_DEV" "envx/v3.0.0-dev.1" "ZN1: the dev build is numbered on the v3 base"
+assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" "ZN2: and the dev channel carries the refusal"
+assert_log "::warning::${ZN_REFUSAL}" "ZN3: the dev run annotates it, so its author reads it in the run"
+ZNR=$(promote "$ZN" "$(git -C "$ZN" rev-parse dev)")
+[ -n "$ZNR" ] || fail "ZN: the promotion built no R"
+compute_tb "$ZN" stable "" true "" envx '["envx"]'
+assert_eq "$OUT_LEVEL" "major" "ZN4: the promoted range's change level is major"
+assert_eq "$OUT_BASE" "envx/v3.0.0" "ZN5: the computed version stands, since clamping it into /v2 would publish a break as a minor"
+assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" \
+  "ZN6: the refusal names the file, the declared path, the major it must end in, the import rewrite, and that a marker scoped to another module raises this version too"
+assert_log "::warning::${ZN_REFUSAL}" "ZN7: the stable run annotates it too, rather than leaving the log silent until the tag step"
+
+# ── State ZQ: a module path with no suffix carries v0 and v1 alone ──────────
+# The same rule read the other way round. Go resolves a path with no /vN suffix at v0 and v1 tags
+# only, so a library lane already tagged v1 whose range computes v2 is outside its own path for
+# the same reason a /v2 lane computing v3 is. An app keeps the plain repository path at every
+# major (docker-release.yaml's root check), so a `docker` root is the rule's one exemption and
+# every other root type is bound as a lane is, whichever job cuts its vX.Y.Z tag.
+ZQ=$(mkfixture chan-zq)
+printf 'module github.com/cplieger/app\n\ngo 1.25\n' >"$ZQ/go.mod"
+mkdir -p "$ZQ/chartdata"
+printf 'module github.com/cplieger/app/chartdata\n\ngo 1.25\n' >"$ZQ/chartdata/go.mod"
+fc "$ZQ" main.go "feat: initial"
+fc "$ZQ" chartdata/a.go "feat: initial lane"
+git -C "$ZQ" tag v1.0.0
+git -C "$ZQ" tag chartdata/v1.0.0
+publish_main "$ZQ"
+git -C "$ZQ" branch dev
+git -C "$ZQ" checkout -q dev
+fc "$ZQ" chartdata/b.go "feat!: drop the old series type"
+fc "$ZQ" main.go "feat!: rename the flag"
+ZQ_LANE_REFUSAL="chartdata/go.mod module path 'github.com/cplieger/app/chartdata' must end in /v2 to release chartdata/v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
+ZQ_ROOT_REFUSAL="go.mod module path 'github.com/cplieger/app' must end in /v2 to release v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
+compute_tb "$ZQ" dev "" false "" chartdata '["chartdata"]'
+assert_eq "$OUT_DEV" "chartdata/v2.0.0-dev.1" "ZQ1: the dev build is numbered on the v2 base"
+assert_eq "$OUT_REFUSAL" "$ZQ_LANE_REFUSAL" "ZQ2: and the dev channel carries the refusal the plain path earns"
+ZQR=$(promote "$ZQ" "$(git -C "$ZQ" rev-parse dev)")
+[ -n "$ZQR" ] || fail "ZQ: the promotion built no R"
+compute_tb "$ZQ" stable "" true "" chartdata '["chartdata"]'
+assert_eq "$OUT_BASE" "chartdata/v2.0.0" "ZQ3: the computed version stands, as it does for a declared /vN"
+assert_eq "$OUT_REFUSAL" "$ZQ_LANE_REFUSAL" "ZQ4: and the refusal names the /v2 suffix the path lacks"
+compute_tb "$ZQ" stable "" true "" "" '["chartdata"]'
+assert_eq "$OUT_BASE" "v2.0.0" "ZQ5: the root's own range computes v2.0.0 too"
+assert_eq "$OUT_REFUSAL" "$ZQ_ROOT_REFUSAL" "ZQ6: a go root on a plain path is refused like a lane, with no lane prefix"
+REPO_TYPE=docker compute_tb "$ZQ" stable "" true "" "" '["chartdata"]'
+assert_eq "$OUT_REFUSAL" "" "ZQ7: an app's root keeps the plain path at every major, so nothing is refused"
+REPO_TYPE=ts compute_tb "$ZQ" stable "" true "" "" '["chartdata"]'
+assert_eq "$OUT_REFUSAL" "$ZQ_ROOT_REFUSAL" \
+  "ZQ8: a ts root carrying a go.mod is refused too, since its release cuts the same vX.Y.Z tag Go resolves against that path"
+
+# ── State ZR: a go.mod whose module path cannot be read stops the run ───────
+# The rule reads the declared major out of the module directive, so a go.mod without one leaves
+# it unknown. That is not a lane holding no module: continuing would number the release as if
+# nothing were declared, and name an empty path in the refusal.
+ZR=$(mkfixture chan-zr)
+mkdir -p "$ZR/nomodule"
+printf 'go 1.25\n' >"$ZR/nomodule/go.mod"
+fc "$ZR" nomodule/a.go "feat: initial"
+git -C "$ZR" tag nomodule/v1.0.0
+fc "$ZR" nomodule/b.go "feat!: drop the old entry point"
+publish_main "$ZR"
+refused "ZR1: a go.mod with no module directive stops the run, rather than passing as no module" \
+  "nomodule/go.mod at HEAD declares no module path the rule can read" "$ZR" \
+  CHANNEL=stable LANE=nomodule GO_LANES_JSON='["nomodule"]' bash "$ACTION"
+# The promotion reads this output of the failed step (scripts/promote.py's run_tool), so one lane
+# whose manifest it cannot number is held with its condition rendered and every other lane keeps
+# its priced plan, rather than the preview printing nothing at all.
+assert_refused_output \
+  "unnumberable=nomodule/go.mod at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it carries no module directive. Add a 'module <path>' line naming the import path of this module, then re-release." \
+  "ZR2: and the aborted run writes that condition as its unnumberable output, the lane's own result"
+
+# ── State ZS: the factored `module ( path )` block declares the same path ───
+# go.mod's grammar allows the factored form, so the parser reads the path on its own line rather
+# than the `(` the directive line ends with. Taking that `(` as the path reads the declared major
+# as 0, which both refuses a module whose path is correct and quotes `(` at its author.
+zs_fixture() { # <name> <module directive text> -> path: a /v2-tagged lane promoting a break
+  local d
+  d=$(mkfixture "$1")
+  mkdir -p "$d/envx"
+  printf '%s\n\ngo 1.25\n' "$2" >"$d/envx/go.mod"
+  fc "$d" envx/a.go "feat: initial"
+  git -C "$d" tag envx/v2.0.0
+  publish_main "$d"
+  git -C "$d" branch dev
+  git -C "$d" checkout -q dev
+  fc "$d" envx/b.go "feat!: drop the old loader"
+  promote "$d" "$(git -C "$d" rev-parse dev)" >/dev/null
+  printf '%s\n' "$d"
+}
+ZS=$(zs_fixture chan-zs "$(printf 'module (\n\tgithub.com/cplieger/go/envx/v2\n)')")
+compute_tb "$ZS" stable "" true "" envx '["envx"]'
+assert_eq "$OUT_BASE" "envx/v3.0.0" "ZS1: a factored block is numbered like any other declaration"
+assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" "ZS2: and its refusal quotes the path it declares, not the block's '('"
+ZSV=$(zs_fixture chan-zs-v3 "$(printf 'module (\n\t"github.com/cplieger/go/envx/v3"\n)')")
+compute_tb "$ZSV" stable "" true "" envx '["envx"]'
+assert_eq "$OUT_BASE" "envx/v3.0.0" "ZS3: a quoted factored path carries the v3 release"
+assert_eq "$OUT_REFUSAL" "" "ZS4: and nothing is refused, where a parser reading '(' would have refused it"
+ZSC=$(zs_fixture chan-zs-comment "$(printf 'module ( // the path moved to /v2 in 2026\n\tgithub.com/cplieger/go/envx/v2\n)')")
+compute_tb "$ZSC" stable "" true "" envx '["envx"]'
+assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" \
+  "ZS5: a comment on the block's own line is no directive, so the path is read past it rather than quoted as '//'"
+ZSU=$(zs_fixture chan-zs-unterminated "$(printf 'module (')")
+refused "ZS6: a block that never closes declares no path, so the run stops instead of reading the next directive as one" \
+  "envx/go.mod at HEAD declares no module path the rule can read" "$ZSU" \
+  CHANNEL=stable LANE=envx GO_LANES_JSON='["envx"]' bash "$ACTION"
+assert_refused_output \
+  "unnumberable=envx/go.mod at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it opens a factored 'module (' block it never closes, which go rejects as a syntax error. Close the block with ')' on its own line, then re-release." \
+  "ZS7: and that condition is this lane's own output too, with the shape that left the path unreadable and the edit it asks for"
+# A manifest an editor ends lines with CRLF is one go reads the path out of, and lane discovery
+# keeps such a lane, so the rule has to read the same path: a carriage return left on it reads as
+# a path carrying no major, which refuses a correct v3 release by asking its author for the /v3
+# suffix the path already has.
+ZSR=$(zs_fixture chan-zs-crlf "$(printf 'module github.com/cplieger/go/envx/v3\r')")
+compute_tb "$ZSR" stable "" true "" envx '["envx"]'
+assert_eq "$OUT_BASE" "envx/v3.0.0" "ZS8: a CRLF manifest numbers the release the path on its module line carries"
+assert_eq "$OUT_REFUSAL" "" "ZS9: and nothing is refused, a carriage return being no part of the path"
 
 # ── State ZO: inside the declared major, the change level still decides ──────
 ZO=$(mkfixture chan-zo)
@@ -443,6 +627,7 @@ publish_main "$ZO"
 compute "$ZO" stable httpserver '["httpserver"]'
 assert_eq "$OUT_BASE" "httpserver/v2.1.1" \
   "ZO1: inside the declared major the channel's own arithmetic stands, a patch above the stable tag"
+assert_eq "$OUT_REFUSAL" "" "ZO2: and nothing is refused, since the version sits inside the declared path"
 
 # ── State ZP: a root with no go.mod is numbered as before ───────────────────
 ZP=$(mkfixture chan-zp)
@@ -528,30 +713,16 @@ pending_of() { # <repo> <commit> [lane] [go-lanes] -> the pending promotion's ve
       bash "$ACTION" pending-version "$2" ${3:+"$3"} 2>"$WORK/pending.log"
   ) || fail "compute.sh pending-version $2 failed in $1: $(cat "$WORK/pending.log")"
 }
-refused() { # <label> <expected message fragment> <repo> <compute.sh args and env...>
-  local label="$1" want="$2" repo="$3" rc=0
-  shift 3
-  (cd "$repo" && env GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$CLIFF" GITHUB_OUTPUT="$WORK/refused.out" \
-    "$@" >"$WORK/refused.log" 2>&1) || rc=$?
-  [ "$rc" -ne 0 ] || fail "$label: compute.sh accepted it"
-  grep -qF -- "$want" "$WORK/refused.log" || fail "$label: refusal does not say '$want': $(cat "$WORK/refused.log")"
-  echo "ok: $label -> refused (rc $rc)"
-}
 tb_fixture() { # <name> -> path; main holds "feat: initial" at v1.2.0, dev branches there
   local d
   d=$(mkfixture "$1")
+  # The states below commit a dependency bump to go.mod; a go.mod declares a module path, which
+  # the declared-major rule reads, so the fixture's own is seeded here rather than left junk.
+  printf 'module example.com/%s\n\ngo 1.26\n' "$1" >"$d/go.mod"
   fc "$d" src/main.go "feat: initial"
   git -C "$d" tag v1.2.0
   git -C "$d" branch dev
   printf '%s\n' "$d"
-}
-promote() { # <repo> <dev commit T> -> R: tree T, parents [main, T], main fast-forwarded to it
-  local r
-  r=$(git -C "$1" commit-tree "$2^{tree}" -p "$(git -C "$1" rev-parse main)" -p "$2" -m "release: promote dev into main")
-  git -C "$1" checkout -q main
-  git -C "$1" merge -q --ff-only "$r"
-  publish_main "$1"
-  printf '%s\n' "$r"
 }
 commit_of() { git -C "$1" rev-list -n1 "$2"; }
 
@@ -804,6 +975,7 @@ assert_eq "$OUT_BASE|$OUT_H_TAG|$OUT_RELEASE|$OUT_FROM" "v1.0.0||true|" "S13d: a
 CFG_STABLE="$CFG"
 CFG="$ROOT/configs/cliff-alpha.toml"
 A14=$(mkfixture tb-alpha)
+printf 'module example.com/tb-alpha\n\ngo 1.26\n' >"$A14/go.mod"
 fc "$A14" src/main.go "feat: initial"
 git -C "$A14" tag v0.3.0
 git -C "$A14" branch dev

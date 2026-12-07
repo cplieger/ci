@@ -10,6 +10,8 @@ set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/../../scripts/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/gha-log.sh"
+# shellcheck source=SCRIPTDIR/../../scripts/go-module-path.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/go-module-path.sh"
 
 PENDING_OF=""
 case "${1:-}" in
@@ -271,16 +273,22 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
     LEVEL="$(level_between "$prev" "$ver")"
   fi
 }
-# Go resolves a module path ending in /vN at the tags vN.* alone, so the major the module declares
-# is the major its next version sits in, whatever change level the range carries:
-# https://go.dev/ref/mod#major-version-suffixes. A path with no suffix declares v0 or v1.
-declared_major() { # -> /vN's N, 0 for a module path with no suffix, empty when the lane is no module
-  local file=go.mod path major
+# Which versions a module path can publish: scripts/go-module-path.sh owns the rule and its
+# parser. A path with no suffix declares v0 or v1.
+declared_major() { # -> "<N> <module path>", N being 0 for a path with no suffix; nothing when the lane is no module; status 1 after writing the `unnumberable` output when a go.mod is there and declares no readable path
+  local file=go.mod path major unreadable
   [ -z "$PREFIX" ] || file="${PREFIX%/}/go.mod"
   git cat-file -e "HEAD:${file}" 2>/dev/null || return 0
-  path="$(git show "HEAD:${file}" | sed -n 's/^module[[:space:]][[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*/\1/p' | head -n1)" || {
-    gha_annotate error '%s at HEAD cannot be read, so the major its module declares is unknown' "${file}" >&2
-    exit 1
+  # A go.mod no module path can be read out of is not a module the rule can judge, and the release
+  # path asserts the same path with the same parser (scripts/go-module-path.sh), whose stdout on a
+  # refusal is why: the shape the file carries and the edit that repairs it.
+  path="$(git show "HEAD:${file}" | go_module_path)" || {
+    unreadable="$(printf '%s at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it %s' "${file}" "${path}")"
+    gha_annotate error '%s' "${unreadable}" >&2
+    # Written before the abort, so a caller reading this step's outputs after it failed names
+    # this one lane's condition instead of losing every lane's result with the status.
+    printf 'unnumberable=%s\n' "${unreadable}" >>"$GITHUB_OUTPUT"
+    return 1
   }
   major=0
   case "$path" in
@@ -289,39 +297,50 @@ declared_major() { # -> /vN's N, 0 for a module path with no suffix, empty when 
       [[ $major =~ ^[0-9]+$ ]] || major=0
       ;;
   esac
-  printf '%s' "$major"
+  printf '%s %s' "$major" "$path"
 }
 
 # The declared major decides which major the version sits in and the change level decides within
-# it. A major-level range the declared path cannot carry is refused with both values, rather than
-# numbered inside the old major: the alternative is a tag `go get` refuses on sight, or a silent
-# patch for a breaking change.
-inside_declared_major() { # <version> -> that version, or the first release of the declared major
-  local version="$1" declared computed
-  declared="$(declared_major)"
+# it. A computed major the declared path cannot carry is a refusal and not a clamp: clamping ships
+# a break as a minor of the old major.
+# The refusal is a result and not an exit, because this step computes the root's candidate before
+# anything decides which lanes publish, and because what it costs differs per caller: promote.py
+# refuses the promotion for the root and holds the lane for a lane. Two results from one decision
+# are set rather than printed, a command substitution losing the refusal with the subshell, and it
+# is annotated too, since a release run reads this step's log and not its outputs.
+inside_declared_major() { # <version> -> VERSION_IN_DECLARED_MAJOR, DECLARED_REFUSAL
+  local version="$1" declared="" path="" computed carries fields
+  VERSION_IN_DECLARED_MAJOR="$version"
+  DECLARED_REFUSAL=""
+  # Assigned before the read: a command substitution's status is the read's, so an unreadable
+  # go.mod would otherwise pass as a lane holding no module.
+  fields="$(declared_major)" || exit 1
+  read -r declared path <<<"$fields"
   read -r computed _ _ <<<"$(semver "$version")"
   # A lane that publishes no Go module has no major to declare, and its versions are nobody's
   # import path: the rule binds a module path alone.
-  if [ -z "$declared" ] || [ "$declared" -eq 0 ]; then
-    printf '%s' "$version"
-    return 0
+  [ -n "$declared" ] || return 0
+  # A path with no suffix resolves at v0 and v1 alone, so it carries a major of 1 at most.
+  carries="$declared"
+  if [ "$declared" -eq 0 ]; then
+    carries=1
   fi
   if [ "$computed" -lt "$declared" ]; then
     gha_annotate notice 'the module path declares /v%s and no stable v%s exists, so the first release inside it is numbered %sv%s.0.0 rather than %s' \
       "${declared}" "${declared}" "${PREFIX}" "${declared}" "${version}" >&2
-    printf '%sv%s.0.0' "$PREFIX" "$declared"
+    VERSION_IN_DECLARED_MAJOR="${PREFIX}v${declared}.0.0"
     return 0
   fi
-  # A computed major above the declared one is not refused here. This step computes a candidate;
-  # whether the lane publishes anything is decided after it, so a breaking commit to a path no
-  # lane ships would be killed rather than ignored. The refusal belongs at the tag, where
-  # release.yaml's `Verify lane module path` already compares the path with the version it is
-  # about to publish.
-  if [ "$computed" -gt "$declared" ]; then
-    gha_annotate notice 'the arithmetic asks for %sv%s.0.0 while the module path declares /v%s, so this lane publishes nothing until the path is raised to /v%s' \
-      "${PREFIX}" "${computed}" "${declared}" "${computed}" >&2
-  fi
-  printf '%s' "$version"
+  [ "$computed" -gt "$carries" ] || return 0
+  # An app's root module is the one nobody imports: it keeps the plain repository path at every
+  # major, so a version above what that path carries is right there and docker-release.yaml's
+  # root check refuses a /vN suffix instead. The exemption binds this arm alone, the clamp above
+  # still raising such a root into a major its path declares. Every other root cuts the vX.Y.Z
+  # tag Go resolves against its module path, and release.yaml's go and ts jobs both assert it
+  # before they tag; a `none` root computes no version at all.
+  [ -n "$LANE" ] || [ "$REPO_TYPE" != docker ] || return 0
+  DECLARED_REFUSAL="$(module_major_refusal "${PREFIX}go.mod" "$path" "$computed" "$version")"
+  gha_annotate warning '%s' "${DECLARED_REFUSAL}" >&2
 }
 
 promotion_version() { # <H> <level> -> the next major for a breaking range, else the next minor
@@ -490,6 +509,7 @@ if [ "$CHANNEL" = dev ] && [ -n "$PENDING_VERSION" ] && { [ -z "$H" ] || version
   H="$PENDING_VERSION"
 fi
 
+DECLARED_REFUSAL=""
 # A stable run at a tagged commit is the repair of that release: same version.
 if [ "$CHANNEL" = stable ] && [ -n "$HEAD_TAG" ]; then
   RANGE_FROM=""
@@ -513,7 +533,8 @@ else
   fi
   # Last, over whatever the arithmetic produced: the number a lane publishes is the module's to
   # decide, and a repair of an existing tag (above) is left alone, since that version is published.
-  BASE="$(inside_declared_major "$BASE")" || exit 1
+  inside_declared_major "$BASE"
+  BASE="$VERSION_IN_DECLARED_MAJOR"
 fi
 LATEST="$H_TAG"
 case "$BASE" in
@@ -568,5 +589,6 @@ fi
   echo "h_tag=${H_TAG}"
   echo "range_from=${RANGE_FROM}"
   echo "change_level=${LEVEL}"
+  echo "declared_refusal=${DECLARED_REFUSAL}"
 } >>"$GITHUB_OUTPUT"
 echo "Computed version: ${BASE} (dev: ${DEV_VERSION}; H: ${H:-<none>}; highest stable tag: ${H_TAG:-<none>}; range: ${RANGE_FROM:-<root>}..HEAD; level: ${LEVEL}; channel: ${CHANNEL})"

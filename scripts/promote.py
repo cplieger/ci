@@ -10,9 +10,13 @@ configuration and the credential that moves `main` never share a step:
     preview   renders each lane's stable version or `no release`, and its notes,
               for a promotion of T; runs the repository's cliff config and holds
               no token.
-    check     runs the five promotion checks over exactly T and M with this
-              repository's code and plans R in --plan-file; reads only.
-    create    creates R on GitHub, a commit no ref names yet (PROMOTE_PAT).
+    check     runs the six promotion checks over exactly T and M with this
+              repository's code and plans R in --plan-file; reads only. The
+              declared-major check reads the plan preview renders, so it runs
+              the repository's cliff config too, token-free as preview does.
+    create    creates R on GitHub, a commit no ref names yet, from the plan it
+              checks against the snapshot's own values and against the image
+              digest it resolves itself (PROMOTE_PAT).
     tag       tags the promoted dev digest `promoted-<R>` on GHCR (PACKAGES_PAT).
     move      re-reads R and its tag, then moves main to R (force=false, PROMOTE_PAT).
 """
@@ -91,6 +95,11 @@ class GhError(Exception):
 
 class RegistryNotFoundError(GhError):
     """A registry read answered HTTP 404."""
+
+
+class ModuleUnnumberableError(GhError):
+    """A lane compute.sh computed no version for at all, its `go.mod` declaring no module path the
+    rule can read; the message is the condition compute.sh named (its `unnumberable` output)."""
 
 
 class RegistryDeniedError(GhError):
@@ -872,10 +881,15 @@ def run_tool(clone: Path, script: Path, *args: str, **env: str) -> dict[str, str
         check=False,
         env=token_free_env(GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary), **env),
     )
+    fields = dict(line.split('=', 1) for line in out.read_text().splitlines() if '=' in line)
     if proc.returncode != 0:
+        # A tool that aborted still wrote what it decided before it did, so a condition it named
+        # as one lane's costs the caller that lane alone rather than every lane's result.
+        if unnumberable := fields.get('unnumberable'):
+            raise ModuleUnnumberableError(unnumberable)
         name = ' '.join([script.name, *args])
         raise GhError(f'{name} failed: {proc.stderr.strip()[-600:]}')
-    return dict(line.split('=', 1) for line in out.read_text().splitlines() if '=' in line)
+    return fields
 
 
 def _field(out: dict[str, str], key: str, tool: str, *, parse: bool = False):
@@ -904,21 +918,40 @@ def _lane_rows(state, tool: str) -> dict[str, dict]:
 
 
 def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, dict[str, str]]:
-    """{lane key: {version, h_tag, kind_note, held}} for every lane of main's stable run at R,
-    checked out in `clone`, from release.yaml detect's own steps; version '' for no release,
-    held the violations of a lane the run holds back ('' when it is not held)."""
+    """{lane key: {version, h_tag, kind_note, held, refused}} for every lane of main's stable run
+    at R, checked out in `clone`, from release.yaml detect's own steps; version '' for no release
+    and for a refused one, held the violations of a lane the run holds back ('' when it is not
+    held), refused why the lane publishes nothing Go could resolve: a computed version outside the
+    major its module path can carry, or a go.mod declaring no module path the rule can read. A
+    root nobody can number is the plan's only entry, nothing else being computable past it."""
     env = layout.env()
     tool = 'release-state.sh pending'
     pending = run_tool(clone, SCRIPTS / 'release-state.sh', 'pending', CHANNEL='stable', **env)
     raw_state = _field(pending, 'state', tool)
     rows = _lane_rows(_field(pending, 'state', tool, parse=True), tool)
-    root = run_tool(
-        clone,
-        COMPUTE,
-        CHANNEL='stable',
-        PENDING_IN_RANGE=_field(pending, 'root_in_range', tool),
-        **env,
-    )
+    try:
+        root = run_tool(
+            clone,
+            COMPUTE,
+            CHANNEL='stable',
+            PENDING_IN_RANGE=_field(pending, 'root_in_range', tool),
+            **env,
+        )
+    except ModuleUnnumberableError as err:
+        # The root's own candidate is computed before anything decides which lanes publish, and
+        # path-significance.sh reads the anchor that computation prints, so a root nobody can
+        # number prices no lane either. check_declared_major refuses the promotion on it, and
+        # preview renders the condition rather than nothing at all.
+        row = rows.get('.', {})
+        return {
+            '.': {
+                'version': '',
+                'h_tag': row.get('h_tag', ''),
+                'kind_note': row.get('kind_note', ''),
+                'held': '',
+                'refused': f'{err} No lane is priced until that module directive is readable.',
+            }
+        }
     sig = run_tool(
         clone,
         SCRIPTS / 'path-significance.sh',
@@ -959,25 +992,46 @@ def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, di
     held = held_lanes(inventory.Repo(str(clone)), r)
     plan = {}
     for key, row in rows.items():
-        version = ''
+        version, refused = '', ''
         if key == '.' and root_releases:
             version = _field(root, 'base', 'compute.sh')
+            refused = _field(root, 'declared_refusal', 'compute.sh')
         elif key in modules and key not in held:
-            lane = run_tool(
-                clone,
-                COMPUTE,
-                CHANNEL='stable',
-                LANE=key,
-                PENDING_IN_RANGE='true' if row['in_range'] else 'false',
-            )
-            version = _field(lane, 'base', 'compute.sh')
+            try:
+                lane = run_tool(
+                    clone,
+                    COMPUTE,
+                    CHANNEL='stable',
+                    LANE=key,
+                    PENDING_IN_RANGE='true' if row['in_range'] else 'false',
+                )
+            except ModuleUnnumberableError as err:
+                refused = str(err)
+            else:
+                version = _field(lane, 'base', 'compute.sh')
+                refused = _field(lane, 'declared_refusal', 'compute.sh')
         plan[key] = {
-            'version': version,
+            # A version Go cannot resolve at the declared path is no plan, so nothing downstream
+            # prices one: the refusal is what this lane publishes instead.
+            'version': '' if refused else version,
             'h_tag': row['h_tag'],
             'kind_note': row['kind_note'],
             'held': '; '.join(held.get(key, [])),
+            'refused': refused,
         }
     return plan
+
+
+def plan_at_r(
+    clone: Path, main: str, target: str, layout: Layout
+) -> tuple[str, dict[str, dict[str, str]]]:
+    """(R, main's stable release plan there), the clone left detached at R. compute.sh reads the
+    stable tags HEAD contains, which the dev target does not, so preview and check both read the
+    plan at R and cannot disagree about it."""
+    git(clone, 'checkout', '--quiet', '--detach', target)
+    r = build_reconciliation(clone, main, target, '')['sha']
+    git(clone, 'checkout', '--quiet', '--detach', r)
+    return r, release_plan(clone, main, r, layout)
 
 
 def render_lane_notes(clone: Path, repo: str, key: str, lane: dict, layout: Layout, r: str) -> str:
@@ -1012,11 +1066,8 @@ def cmd_preview(args) -> int:
     """release_plan at a local R, rendered per lane, then its `release-plan:` line."""
     try:
         clone = clone_repo(args.repo, Path(args.work_dir) / args.repo, bare=False)
-        git(clone, 'checkout', '--quiet', '--detach', args.target)
-        r = build_reconciliation(clone, args.main, args.target, '')['sha']
-        git(clone, 'checkout', '--quiet', '--detach', r)
         layout = layout_of(inventory.Repo(str(clone)), args.target)
-        plan = release_plan(clone, args.main, r, layout)
+        r, plan = plan_at_r(clone, args.main, args.target, layout)
         lines = [f'## Promotion preview: {args.repo}', '']
         if not plan:
             lines.append('This repository has no release lane.')
@@ -1038,6 +1089,8 @@ def cmd_preview(args) -> int:
                         ),
                         '',
                     ]
+            elif lane['refused']:
+                lines += [f'### {name}: refused', '', lane['refused'], '']
             elif lane.get('held'):
                 lines += [
                     f'### {name}: held back',
@@ -1062,8 +1115,12 @@ def cmd_preview(args) -> int:
         return 1
     write_summary('\n'.join(lines) + '\n')
     # Printed after every tool that ran the repository's cliff config, so the
-    # last line of this shape in the log is this one.
-    versions = {key: lane['version'] for key, lane in plan.items()}
+    # last line of this shape in the log is this one. A refused lane publishes
+    # nothing either, so it carries its own word rather than an empty version a
+    # reader cannot tell from `no release`.
+    versions = {
+        key: 'refused' if lane['refused'] else lane['version'] for key, lane in plan.items()
+    }
     workflow_commands.say(
         t'release-plan: {json.dumps(versions, sort_keys=True, separators=(",", ":"))}'
     )
@@ -1071,6 +1128,32 @@ def cmd_preview(args) -> int:
 
 
 # ── check ─────────────────────────────────────────────────────────────────────
+
+
+def declares_go_module(repo: inventory.Repo, target: str) -> bool:
+    """Whether `target` holds a go.mod at all. The rule binds a Go module path, so a tree with no
+    module needs no version arithmetic read, and which major a path carries stays compute.sh's
+    single parser rather than a second one here."""
+    return any(path == 'go.mod' or path.endswith('/go.mod') for path in repo.paths(target))
+
+
+def check_declared_major(plan: dict[str, dict[str, str]]) -> list[str]:
+    """Refusals: the ROOT numbered outside the major its own module path can carry, or carrying a
+    go.mod the rule cannot read, which is no release this promotion can make and no lane among
+    others, as a root dev pin is for check_purity. A lane in that position is held back instead
+    (refused_lines): the promotion publishes every other lane, the held lane cuts no tag, and
+    release.yaml verifies its path again before it tags, so main moves carrying no version Go
+    could not resolve."""
+    root = plan.get('.', {}).get('refused', '')
+    return [f'lane .: {root}'] if root else []
+
+
+def refused_lines(plan: dict[str, dict[str, str]]) -> list[str]:
+    return [
+        f'Held back: lane `{key}` publishes nothing at R. {lane["refused"]}'
+        for key, lane in sorted(plan.items())
+        if key != '.' and lane['refused']
+    ]
 
 
 def run_checks(
@@ -1081,8 +1164,9 @@ def run_checks(
     work: Path,
     classify=None,
     accepted: frozenset[str] = frozenset(),
-) -> tuple[list[str], str]:
-    """(refusals, digest) of the five promotion checks over exactly `main` and `target`."""
+) -> tuple[list[str], str, dict[str, dict[str, str]]]:
+    """(refusals, digest, the release plan at R) of the six promotion checks over exactly `main`
+    and `target`; the plan is empty for a tree holding no Go module, which needs none read."""
     inv = inventory.Repo(str(clone))
     layout = layout_of(inv, target)
     refusals = check_purity(inv, target)
@@ -1099,7 +1183,12 @@ def run_checks(
     refusals += check_moves(clone, main, target)
     if digest:
         refusals += check_vulnerabilities(clone, repo, main, digest, accepted)
-    return refusals, digest
+    # Last, because it detaches the clone at R; every check above reads explicit revisions.
+    plan: dict[str, dict[str, str]] = {}
+    if declares_go_module(inv, target):
+        plan = plan_at_r(clone, main, target, layout)[1]
+        refusals += check_declared_major(plan)
+    return refusals, digest, plan
 
 
 def cmd_check(args) -> int:
@@ -1122,26 +1211,28 @@ def cmd_check(args) -> int:
         )
         return 2
     try:
-        clone = clone_repo(args.repo, work / f'{args.repo}.git', bare=True)
-        head = branch_head(clone, 'main', bare=True)
+        clone = clone_repo(args.repo, work / args.repo, bare=False)
+        head = branch_head(clone, 'main', bare=False)
         if head != args.main:
-            refusals, digest = (
+            refusals, digest, at_r = (
                 [f'main moved since the snapshot ({args.main[:12]} -> {head[:12]}), so rerun'],
                 '',
+                {},
             )
-        elif not on_dev_first_parent(clone, args.target, bare=True):
-            refusals, digest = (
+        elif not on_dev_first_parent(clone, args.target, bare=False):
+            refusals, digest, at_r = (
                 [f"{args.target[:12]} is no longer on dev's first-parent history"],
                 '',
+                {},
             )
         else:
-            refusals, digest = run_checks(
+            refusals, digest, at_r = run_checks(
                 clone, args.repo, args.main, args.target, work, accepted=accepted
             )
         plan = None if refusals else build_reconciliation(clone, args.main, args.target, digest)
         held = {} if refusals else held_lanes(inventory.Repo(str(clone)), args.target)
     except (GhError, inventory.InventoryError) as err:
-        refusals, plan, held = [f'a read failed: {err}'], None, {}
+        refusals, plan, held, at_r = [f'a read failed: {err}'], None, {}, {}
     lines = [f'## Promotion checks: {args.repo}', '']
     if refusals:
         lines += [f'- {r}' for r in refusals]
@@ -1157,6 +1248,7 @@ def cmd_check(args) -> int:
         f'parents `{args.main[:12]}` and `{args.target[:12]}`).'
     )
     lines += held_lines(held)
+    lines += refused_lines(at_r)
     if accepted:
         lines.append(f'Accepted without a fix here: {", ".join(sorted(accepted))}.')
     if args.dry_run:
@@ -1180,21 +1272,69 @@ def verify_created(created: dict, plan: dict) -> None:
         )
 
 
+def tree_of(repo: str, commit: str) -> str | None:
+    return ((gh_json(f'repos/{OWNER}/{repo}/git/commits/{commit}') or {}).get('tree') or {}).get(
+        'sha'
+    )
+
+
+def checked_plan(path: str, repo: str, main: str, target: str, digest: str) -> dict:
+    """The plan file, GhError unless every value it names R by is the one snapshot's repository
+    and commits determine, and its digest the one promote-digest.sh resolves here. The job that
+    writes it runs the promoted repository's changelog configuration, which can itself run
+    commands, so each value is derived again here rather than trusted."""
+    plan = json.loads(Path(path).read_text())
+    expected = {
+        'repo': repo,
+        'parents': [main, target],
+        'tree': tree_of(repo, target),
+        'digest': digest,
+        'message': reconciliation_message(digest),
+    }
+    disagree = sorted(key for key, value in expected.items() if plan.get(key) != value)
+    if disagree:
+        raise GhError(
+            f'the plan file disagrees with the snapshot on {", ".join(disagree)}, '
+            'so no commit was created'
+        )
+    return plan
+
+
+def resolved_digest(repo: str, main: str, target: str, work: Path) -> str:
+    """The dev image digest promote-digest.sh resolves for the target, empty for a repository
+    that builds none. Derived here so `create` anchors the digest too: promote-digest.sh reads
+    the tree and the registry and runs no configuration of the promoted repository."""
+    clone = clone_repo(repo, work / repo, bare=False)
+    inv = inventory.Repo(str(clone))
+    layout = layout_of(inv, target)
+    if layout.type != 'docker':
+        return ''
+    sig = path_significance(clone, main, target, layout)
+    digest, refusals = check_digest(clone, repo, target, layout, sig)
+    if refusals:
+        raise GhError(refusals[0])
+    return digest
+
+
 def cmd_create(args) -> int:
     """Creates R as planned and outputs its SHA and digest; no ref names it yet."""
-    plan = json.loads(Path(args.plan_file).read_text())
-    repo, (main, target) = plan['repo'], plan['parents']
     try:
+        digest = resolved_digest(args.repo, args.main, args.target, Path(args.work_dir))
+        plan = checked_plan(args.plan_file, args.repo, args.main, args.target, digest)
         created = gh_send(
             'POST',
-            f'repos/{OWNER}/{repo}/git/commits',
-            {'message': plan['message'], 'tree': plan['tree'], 'parents': [main, target]},
+            f'repos/{OWNER}/{args.repo}/git/commits',
+            {
+                'message': plan['message'],
+                'tree': plan['tree'],
+                'parents': [args.main, args.target],
+            },
         )
         verify_created(created, plan)
-    except GhError as err:
-        print(workflow_commands.command('error', f'{repo}: {err}'), file=sys.stderr)
+    except (GhError, inventory.InventoryError) as err:
+        print(workflow_commands.command('error', f'{args.repo}: {err}'), file=sys.stderr)
         return 1
-    write_outputs({'r': created['sha'], 'digest': plan.get('digest', '')})
+    write_outputs({'r': created['sha'], 'digest': digest})
     return 0
 
 
@@ -1253,9 +1393,8 @@ def verify_move(repo: str, main: str, target: str, digest: str, r: str) -> None:
     """GhError unless R on GitHub is the commit the checks planned over `main` and
     `target` and, for an image lane, `promoted-<R>` names `digest`."""
     created = gh_json(f'repos/{OWNER}/{repo}/git/commits/{r}') or {}
-    tree = (gh_json(f'repos/{OWNER}/{repo}/git/commits/{target}') or {}).get('tree') or {}
     expected = {
-        'tree': tree.get('sha'),
+        'tree': tree_of(repo, target),
         'parents': [main, target],
         'message': reconciliation_message(digest),
     }
@@ -1333,6 +1472,9 @@ def parse_args(argv: list[str] | None = None):
             )
 
     create = sub.add_parser('create', help='create R, a commit no ref names yet')
+    create.add_argument('--repo', required=True)
+    create.add_argument('--main', required=True, help="snapshot's M")
+    create.add_argument('--target', required=True, help="snapshot's T")
     create.add_argument('--plan-file', required=True)
     create.set_defaults(func=cmd_create)
 
