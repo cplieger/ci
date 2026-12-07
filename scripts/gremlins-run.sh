@@ -447,7 +447,7 @@ choose_workers() {
   # artefact, since every worker's `go test` runs in the module root
   # (internal/engine/executor.go:264-293), and gremlins guards that one itself
   # by dropping to a single mutant at a time when the unmutated runs wrote into
-  # the module (cmd/unleash.go:308-321 guardWorkers). /tmp stays shared.
+  # the module (cmd/unleash.go:308-324 guardWorkers). /tmp stays shared.
 
   # Each copy takes the whole seed, not the module directory, and the run is at
   # MODULE_REL inside it: a `replace` leaving the module's own directory (a
