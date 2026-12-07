@@ -62,7 +62,9 @@ jobs:
           # A nameless row is refused rather than dropped: it would reach
           # mutation-gremlins-repo.yaml as an empty `repository`, which measures
           # the calling repository, cplieger/ci, and publishes its badge and
-          # tracker issue.
+          # tracker issue. The error ends this step, so the refusal costs the
+          # whole run rather than one repository's call: a red fanout with this
+          # message is the guard, not a listing that failed to read.
           repos=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
             .[] | select(.archived == false and .fork == false and .visibility == "public")
                 | .name

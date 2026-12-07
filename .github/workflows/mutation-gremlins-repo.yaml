@@ -40,10 +40,12 @@ on:
       CI_SCHEDULE:
         description: >-
           Pushes the badge to the measured repository's `badges` branch (contents
-          write) and writes its tracker issue (issues write); only the badge and
-          aggregate jobs see it. A call for the calling repository passes its own
-          run token, carrying both. A whole-repository call without it is refused
-          by the setup job, before any measurement; a one-target call needs none.
+          write) and writes its tracker issue (issues write); the badge and
+          aggregate jobs spend it, and the setup job reads whether it is empty.
+          None of the three runs any repository code. A call for the calling
+          repository passes its own run token, carrying both. A whole-repository
+          call without it is refused by the setup job, before any measurement; a
+          one-target call needs none.
         required: false
 
 permissions:
@@ -323,7 +325,6 @@ jobs:
       # With no history every file is priced from its probe, so a fetch that
       # fails or runs out of time costs only the prices it did not reach.
       - name: Fetch the cost history
-        id: history
         timeout-minutes: 4
         continue-on-error: true
         env:
@@ -333,12 +334,14 @@ jobs:
         run: bash scripts/mutation-history.sh "gremlinscosts-${KEY}" "${REF}" history costs.json
 
       # A run whose plan is priced from probes alone reads like a measured one
-      # unless it says so, and a caller whose own job grants the token no
-      # `actions: read` reaches this on every run.
+      # unless it says so. The file the fetch was to write, not the step's
+      # outcome, is what says none was read: mutation-history.sh exits 0 on every
+      # lookup it cannot complete, the 403 a token without `actions: read` gets
+      # on the artifact list included, and names the cause in its own warning.
       - name: Say that no cost history was read
-        if: ${{ steps.history.outcome != 'success' }}
         run: |
-          echo "::warning::no cost history was read, so every file is priced from its probe. The calling job's own token needs actions: read"
+          if [ -f history/costs.json ]; then exit 0; fi
+          echo "::warning::no cost history was read, so every file is priced from its probe. The fetch above says why"
 
       - name: Build the run matrix
         id: matrix

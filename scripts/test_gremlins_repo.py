@@ -3,8 +3,9 @@
 Each case replays one of its jobs with scripts/workflow_replay.py: the setup job,
 which keys the call and refuses a whole-repository call that passed no token, and
 the plan job over a caller's own checkout, which prepares the measurement from
-that checkout alone, with no clone and no fetch. The badge and aggregate jobs,
-which spend the token the call passed, are replayed in
+that checkout alone, with no clone and no fetch. The shard job's annotation of a
+plan priced from probes alone runs as its own step body. The badge and aggregate
+jobs, which spend the token the call passed, are replayed in
 test_schedule_token_scope.py, and scripts/test-gremlins-scripts.py covers
 gremlins-prepare.sh's own arms.
 """
@@ -168,6 +169,39 @@ class GremlinsRepo(unittest.TestCase):
         self.assertEqual((self.cwd / 'prep' / 'images.tsv').read_text(), '0\t1.26\n')
         self.assertTrue((self.cwd / 'prep' / 'config' / '0' / '.gremlins.yaml').is_file())
         self.assertTrue((self.cwd / 'prep' / 'blobs' / '0.json').is_file())
+
+    def no_history_warning(self, *, history: bool) -> str:
+        """The shard job's annotation step, run with and without the fetch's file."""
+        body = next(
+            s['run']
+            for s in job('shard')['steps']
+            if s['name'] == 'Say that no cost history was read'
+        )
+        work = self.tmp / ('with-history' if history else 'without-history')
+        work.mkdir()
+        if history:
+            (work / 'history').mkdir()
+            (work / 'history' / 'costs.json').write_text('{"modules": {}}')
+        proc = subprocess.run(
+            ['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', body],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    def test_a_plan_priced_from_probes_alone_says_so_in_the_run(self):
+        step = next(
+            s for s in job('shard')['steps'] if s['name'] == 'Say that no cost history was read'
+        )
+        # mutation-history.sh exits 0 whenever it cannot read a history, the 403 a
+        # token without `actions: read` gets on the artifact list included, so the
+        # step keys on the file that fetch was to write and not on its outcome.
+        self.assertNotIn('if', step)
+        self.assertIn('::warning::no cost history was read', self.no_history_warning(history=False))
+        self.assertEqual(self.no_history_warning(history=True), '')
 
     def test_the_checkout_that_stands_in_for_the_clone_leaves_no_credential(self):
         step = next(

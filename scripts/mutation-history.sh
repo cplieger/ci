@@ -27,7 +27,9 @@ list() {
     --jq '.artifacts[]' >"${work}/list.jsonl"
 }
 if ! retry list; then
-  gha_annotate warning '%s: the artifact list could not be read, so this run has no history' "${name}"
+  # The one failure a caller causes: a job token with no `actions: read` gets 403
+  # here, so this is where the permission is named rather than guessed at later.
+  gha_annotate warning '%s: the artifact list could not be read, so this run has no history. The reading job needs a token with actions: read' "${name}"
   exit 0
 fi
 id=$(jq -rs --arg ref "${ref}" '
