@@ -35,7 +35,8 @@ class Plan(unittest.TestCase):
 
     def test_an_unlisted_repository_is_refused(self):
         with self.assertRaisesRegex(
-            cdr.RefusedError, 'nope not refreshed. The repositories are access, langtag, subflux'
+            cdr.RefusedError,
+            'nope not refreshed. The repositories are access, go, langtag, subflux',
         ):
             cdr.plan('nope')
 
