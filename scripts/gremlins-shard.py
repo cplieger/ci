@@ -65,7 +65,6 @@ PHASES = frozenset(
         'probe suite',
         'probe pair',
         'probe dry-run',
-        'worker baseline',
         'coverage',
         'inventory',
         'mutating',
@@ -78,17 +77,31 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/-]+')
 # The run job's steps outside gremlins-run.sh (checkout, Python, clone, image
 # pull, merge, upload) took 90 s to 2 min per shard in run 42584241747.
 JOB_OVERHEAD_SECS = 120
+# The tail v0.8.0 ends every per-mutant line with: the mutant's own id in
+# brackets, ' [path:decl:TYPE#n]' (internal/report/report.go:412-416, over the id
+# internal/engine/engine.go:326 gives every mutant), so a real line reads
+#       KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]
+# Optional, because v0.7.0 printed the same line without one and a record a
+# v0.7.0 run wrote is still priced. An id ends '#n]', so a pattern anchored on
+# ':\d+:\d+$' reads it as no position and matches no v0.8.0 line at all.
+MUTANT_ID = r'(?: \[[^]]*\])?'
 # gremlins prints one of these per mutant it ran, as it finishes; NOT COVERED
 # lines cost nothing. The position is read from the right, because a Go filename
-# may hold spaces and its own coverage parser preserves them.
+# may hold spaces and its own coverage parser preserves them. v0.8.0's ERRORED
+# is out: that mutant reached no verdict, so its seconds price nothing.
 COMPLETION = re.compile(
-    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(?P<type>\S+) at (?P<file>.+):(?P<line>\d+):(?P<col>\d+)\s*$'
+    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(?P<type>\S+)'
+    rf' at (?P<file>.+):(?P<line>\d+):(?P<col>\d+){MUTANT_ID}\s*$'
 )
-# Every line gremlins prints per mutant, whatever became of it. It prints
-# nothing between the coverage profile it reuses and the first of them, so the
-# first one is where a pass stopped analysing and started dispatching work.
+# Every line gremlins prints per mutant, whatever became of it, ERRORED included,
+# in the shape internal/report/report.go:412-416 gives it: the status padded to 12
+# columns (report.go:499-501), the mutant type, its position and its id. gremlins
+# prints nothing between the coverage profile it reuses and the first of them, so
+# the first one is where a pass stopped analysing and started dispatching, and an
+# ERRORED line left out would charge that mutant's wall time to setup.
 REPORTED = re.compile(
-    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE)\s+\S+ at .+:\d+:\d+\s*$'
+    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE|ERRORED)'
+    rf'\s+\S+ at .+:\d+:\d+{MUTANT_ID}\s*$'
 )
 # A record from before the runner opened each pass with its own '#start' row:
 # its one pass began where gremlins reported the coverage it had gathered.
@@ -189,7 +202,7 @@ def dry_report(dry: object) -> dict[str, list[tuple[str, str]]]:
     Raises UnsizedError unless DRY is a gremlins dry report whose every file names
     well-formed mutants of its own. A nonempty file list is no inventory: an
     exit-zero report naming a file with an empty mutation list priced its module at
-    zero work, and v0.7.0 writes no report at all for a module with no mutant, so an
+    zero work, and v0.8.0 writes no report at all for a module with no mutant, so an
     empty inventory is a lost measurement. A module whose every mutant is NOT
     COVERED keeps its inventory, which is a repository state and not a failure.
     """
@@ -342,7 +355,7 @@ def size_module(plan_dir: Path) -> dict:
         'files': {},
     }
     dry_path = plan_dir / 'dry-run.json'
-    # gremlins v0.7.0 writes no report for an empty mutant list, and an absent or
+    # gremlins v0.8.0 writes no report for an empty mutant list, and an absent or
     # empty one is just as likely a lost report, so neither prices the module at
     # zero: it runs whole and unmeasured in its own shard.
     try:

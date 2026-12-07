@@ -35,7 +35,7 @@ REGRESSION_THRESHOLD_PCT = 5.0  # mean drops > 5% below rolling-mean → flag
 HISTORY_SENTINEL = 'gremlins-data'
 CENTRAL_CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'gremlins.yaml'
 
-# Every gremlins v0.7.0 mutator type and whether it runs when the config leaves
+# Every gremlins v0.8.0 mutator type and whether it runs when the config leaves
 # it out (internal/configuration/mutantenabled.go).
 GREMLINS_MUTATORS = {
     'arithmetic-base': True,
@@ -314,6 +314,7 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
             'mode': 'per-package',
             'timeout_policy': 'suite-product',
             'timed_out': 0,
+            'errored': 0,
             'killed_and_lived': 0,
             'lived_unjudged': 0,
         }
@@ -321,9 +322,8 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
     # Per-run figures come straight from gremlins' own top-level fields, so the
     # rolling history matches what gremlins reports. Note what those fields do
     # NOT include: gremlins counts `mutants_total` as killed+lived+not_viable and
-    # computes efficacy as killed/(killed+lived), so a TIMED OUT mutant appears
-    # in `files[]` but in neither the numerator nor the denominator — it is
-    # excluded, not folded into killed (gremlins internal/report).
+    # computes efficacy as killed/(killed+lived), so a TIMED OUT or ERRORED mutant
+    # is in `files[]` but in neither side of the fraction (gremlins internal/report).
     per_attempt = []
     for s in summaries:
         per_attempt.append(
@@ -390,6 +390,9 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
     # gremlins leaves it out of both the numerator and the denominator, so the
     # score is silent about it and the count is what says it was measured.
     timed_out = sum(1 for e in by_key.values() if 'TIMED_OUT' in e['statuses'])
+    # v0.8.0's ERRORED is the other verdict the week never got, and gremlins
+    # leaves it out of the same fraction, so it needs the same count beside it.
+    errored = sum(1 for e in by_key.values() if 'ERRORED' in e['statuses'])
     modes = {s['mode'] for s in summaries}
 
     return {
@@ -404,6 +407,7 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         'mode': modes.pop() if len(modes) == 1 else 'mixed',
         'timeout_policy': policy_of_attempts(summaries),
         'timed_out': timed_out,
+        'errored': errored,
         'killed_and_lived': killed_and_lived,
         'lived_unjudged': lived_unjudged,
     }
@@ -429,8 +433,8 @@ Last update: {week_ending}
 ## Rolling 12-week history
 """
 
-HISTORY_HEADER = """| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out |
-|---|---|---|---|---|---|---|---|---|---|"""
+HISTORY_HEADER = """| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out | Errored |
+|---|---|---|---|---|---|---|---|---|---|---|"""
 
 LIVE_BLOCK_TPL = """## Current live mutants{header_suffix}
 <!-- live-mutants -->
@@ -447,7 +451,7 @@ LIVE_DETAILS_TPL = """<details>
 
 LEGEND = """## How to read
 
-- **Mean efficacy**: % of KILLED over KILLED + LIVED mutants, averaged across the N runs; TIMED OUT mutants count in neither
+- **Mean efficacy**: % of KILLED over KILLED + LIVED mutants, averaged across the N runs; TIMED OUT and ERRORED mutants count in neither
 - **Stddev**: variance across runs — high stddev (>3%) signals flaky tests
 - **Mutant coverage**: % of mutants reached by the test suite (test depth)
 - **Mode**: `per-package` runs each mutant against its own package's tests;
@@ -466,6 +470,11 @@ LEGEND = """## How to read
 - **Timed out**: mutants that ran out of time in at least one attempt. gremlins
   counts them in neither side of the efficacy fraction, so the score says
   nothing about them and a rise here is a budget problem, not a suite one.
+- **Errored**: mutants gremlins could not judge in at least one attempt, either
+  because it failed to apply the mutation or because the test run reached no
+  verdict. It counts them in neither side of the efficacy fraction either, so a
+  rise here is a measurement fault rather than a suite one. An empty cell is a
+  week measured before this column existed, not a week without them.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
 mutant LIVED in** (N = attempts that week, normally 3):
@@ -778,6 +787,7 @@ def build_body(
                 switch_cell(mutators, mutators_from, 'score shift expected'),
                 switch_cell(policy, policy_from, 'score shift expected'),
                 str(agg['timed_out']),
+                str(agg['errored']),
             ),
         )
 
@@ -833,9 +843,9 @@ def build_body(
 
     if not live_block_inner:
         # A week with no survivor still owes the mutants no attempt judged: a
-        # TIMED OUT mutant sits in neither side of gremlins' fraction, and a week
-        # the header refused never ran part of the repository, so "every mutant
-        # killed" would claim a verdict the week never got.
+        # TIMED OUT or ERRORED mutant sits in neither side of gremlins' fraction,
+        # and a week the header refused never ran part of the repository, so
+        # "every mutant killed" would claim a verdict the week never got.
         inner = 'None — every mutant killed by the test suite this week. 🎉'
         if reasons:
             inner = (
@@ -843,9 +853,14 @@ def build_body(
                 'names what it did not measure, so nothing here says the suite catches those '
                 'mutants.'
             )
-        elif agg['timed_out']:
+        elif agg['timed_out'] or agg['errored']:
+            unjudged = []
+            if agg['timed_out']:
+                unjudged.append(f'{agg["timed_out"]} mutant(s) timed out')
+            if agg['errored']:
+                unjudged.append(f'{agg["errored"]} mutant(s) errored')
             inner = (
-                f'None lived, and {agg["timed_out"]} mutant(s) timed out in at least one '
+                f'None lived, and {" and ".join(unjudged)} in at least one '
                 'attempt, so the suite was never shown to catch those.'
             )
         live_block = (

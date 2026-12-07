@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run the pinned gremlins release the way the weekly runner does: built in its own
 # build image, then mounted read-only into an OLDER consumer image against a module
-# that image can build, where it must report a killed mutant. Nothing else runs that
-# pairing until a weekly cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
+# that image can build, where it must report a killed mutant and print it in the
+# line shape the cost model prices mutants from. Nothing else runs that pairing
+# until a weekly cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
 #
 # Usage (from the ci checkout root): gremlins-smoke.sh
 # Env: GREMLINS_VERSION, GREMLINS_BUILD_GO_VERSION, which the job reads out of
@@ -21,6 +22,10 @@ CID_UNREAPED=123
 SMOKE_TIMEOUT=1800
 
 : "${GREMLINS_VERSION:?}" "${GREMLINS_BUILD_GO_VERSION:?}"
+
+# Read once: assert_completion_line loads gremlins-shard.py from here, and a test
+# driving that function alone names the directory itself.
+SCRIPTS_DIR="${SCRIPTS_DIR:-$(dirname -- "${BASH_SOURCE[0]}")}"
 
 # The oldest Go the binary must keep starting under, read out of the fallback
 # gremlins-prepare.sh records for a go.mod naming none: a copy here would prove a
@@ -217,9 +222,11 @@ add_position() {
 
 # assert_cross_package_lived DOC FIXTURE: the pinned release reports the
 # ARITHMETIC_BASE mutant at FIXTURE's own position in lib/add.go as LIVED and kills
-# nothing, because whole-module coverage admits it and the executor runs its own
-# package alone
-# (https://github.com/go-gremlins/gremlins/blob/v0.7.0/internal/engine/executor.go#L237-L260).
+# nothing, because whole-module coverage admits it while the executor runs its own
+# package alone: packages() returns a mutant's dependents only when a
+# DependentFinder was given, and --cross-package, which builds one, defaults to
+# false while this script passes no such flag
+# (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L359-L367).
 # Every weekly score of a repository whose tests live beside the code rests on it.
 assert_cross_package_lived() {
   local doc at counts lived listed in_lib killed
@@ -256,6 +263,53 @@ assert_cross_package_lived() {
   fi
 }
 
+# emit_completion_probe prints the program assert_completion_line runs. It loads
+# scripts/gremlins-shard.py by file spec, so the pattern that prices every mutant
+# keeps its one owner, and reads the log the release itself wrote.
+emit_completion_probe() {
+  cat <<'EOF'
+import importlib.util
+import sys
+from pathlib import Path
+
+scripts, log = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+sys.path.insert(0, str(scripts))
+spec = importlib.util.spec_from_file_location('gremlins_shard', scripts / 'gremlins-shard.py')
+shard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shard)
+lines = log.read_text(errors='replace').splitlines()
+hits = [
+    line.strip()
+    for line in lines
+    if (m := shard.COMPLETION.match(line))
+    and m['file'].rsplit('/', 1)[-1] == 'calc.go'
+    and line.split()[0] == 'KILLED'
+]
+if not hits:
+    near = [line.strip() for line in lines if 'calc.go' in line][:3]
+    print(f'no KILLED calc.go line of this run matches COMPLETION; nearest lines: {near}')
+    raise SystemExit(1)
+print(f'COMPLETION matches the release own per-mutant line: {hits[0]}')
+EOF
+}
+
+# assert_completion_line LOG: the per-mutant line the pinned release printed for
+# the fixture's killed mutant must match scripts/gremlins-shard.py COMPLETION,
+# which is where every mutant's wall time is read from. Everything else that
+# pins that format is a fixture this repository writes itself, so a release that
+# renames a status or moves the position past the pattern would otherwise zero
+# the cost model with no test turning red.
+assert_completion_line() {
+  local out
+  if ! out=$(python3 -c "$(emit_completion_probe)" "${SCRIPTS_DIR}" "$1" 2>&1); then
+    gha_say_lines <<<"${out}"
+    gha_annotate error 'the per-mutant lines of gremlins %s do not match scripts/gremlins-shard.py COMPLETION, so the cost model prices none of its mutants' \
+      "${GREMLINS_VERSION}"
+    return 1
+  fi
+  gha_say_lines <<<"${out}"
+}
+
 # consumer_pass DIR LOG: one pass of the mounted binary over the module in DIR,
 # run the way gremlins-run.sh runs it. Both fixtures go through this one call, so
 # a verdict either of them asserts came from the same binary in the same image.
@@ -285,6 +339,7 @@ consumer_pass() {
 
 consumer_pass "${src}" "${work}/unleash.log" || exit 1
 assert_killed "${src}/out.json" || exit 1
+assert_completion_line "${work}/unleash.log" || exit 1
 consumer_pass "${cross}" "${work}/cross.log" || exit 1
 assert_cross_package_admitted "${cross}/cover.profile" || exit 1
 assert_cross_package_lived "${cross}/out.json" "${cross}/lib/add.go" || exit 1
