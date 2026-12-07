@@ -266,7 +266,25 @@ def whole_passes(docs: list[dict | None]) -> list[dict | None]:
     return out
 
 
-COST_LINE = re.compile(r'^\s*(KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(\S+) at (.+):(\d+):(\d+)\s*$')
+COST_LINE = re.compile(
+    r'^\s*(KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(\S+) at (.+):(\d+):(\d+)(?: \[[^]]*\])?\s*$'
+)
+
+
+def mutant_line(
+    status: str, type_: str, file: str, pos: str, decl: str = 'Fn', with_id: bool = True
+) -> str:
+    """One per-mutant line in the bytes gremlins prints it in, for a fixture to carry.
+
+    internal/report/report.go:412-416 at v0.8.0 pads the status to 12 columns
+    (:499-501), then the type, the position and the mutant's id. The pinned binary
+    over a four-mutant module printed
+    `      KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]`,
+    `     ERRORED ARITHMETIC_BASE at calc.go:4:11 [calc.go:Calc:ARITHMETIC_BASE#1]`.
+    with_id=False is the same line at v0.7.0, which had no id to append.
+    """
+    tail = f' [{file}:{decl}:{type_}#1]' if with_id else ''
+    return f'{" " * max(12 - len(status), 0)}{status} {type_} at {file}:{pos}{tail}'
 
 
 def history_args(
@@ -4105,8 +4123,8 @@ def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
         # An uncovered mutant costs nothing and is where this pass dispatched, so
         # the completion below is one a measure prices (gremlins-shard.py
         # module_costs leaves a pass's first reported line unpriced).
-        'echo "        NOT COVERED INVERT_LOGICAL at a1.go:1:1"\n'
-        'echo "        KILLED ARITHMETIC_BASE at a1.go:3:4"\n'
+        f'echo "{mutant_line("NOT COVERED", "INVERT_LOGICAL", "a1.go", "1:1")}"\n'
+        f'echo "{mutant_line("KILLED", "ARITHMETIC_BASE", "a1.go", "3:4")}"\n'
         'printf \'%s\\n\' "go: downloading example.com/dep v1.2.3" >&2\n'
     )
     (bin_dir / 'gremlins').chmod(0o755)
@@ -4141,7 +4159,7 @@ def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
         and '- go: downloading example.com/dep v1.2.3' in log
         and not any(line.startswith('##[') or line == '::error::pwned' for line in log)
         and '::error::pwned' in rows
-        and '        KILLED ARITHMETIC_BASE at a1.go:3:4' in rows,
+        and mutant_line('KILLED', 'ARITHMETIC_BASE', 'a1.go', '3:4') in rows,
         detail=f'rc={proc.returncode} log={log} rows={rows}',
     )
     costs = tmp / 'costs.json'
@@ -4319,9 +4337,9 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
         'echo "Reusing coverage profile ${p} (test run took 1s)"\n'
         # An uncovered mutant costs nothing and is where the pass dispatched, so
         # the two completions behind it are the ones a measure prices.
-        'echo "   NOT COVERED ARITHMETIC_BASE at other.go:1:2"\n'
-        'echo "        KILLED ARITHMETIC_BASE at a${n}.go:3:4"\n'
-        'echo "         LIVED ARITHMETIC_BASE at a${n}.go:5:6"\n'
+        f'echo "{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "other.go", "1:2")}"\n'
+        f'echo "{mutant_line("KILLED", "ARITHMETIC_BASE", "a${n}.go", "3:4")}"\n'
+        f'echo "{mutant_line("LIVED", "ARITHMETIC_BASE", "a${n}.go", "5:6")}"\n'
         'exec sleep "${STUB_SLEEP:-0}"\n'
     )
     (bin_dir / 'gremlins').chmod(0o755)
@@ -4612,10 +4630,10 @@ def test_shard_costs_read_the_stamped_record(tmp: Path) -> None:
         '#start\t1100.0\n'
         '1001.0\tbuilding\n'
         '1100.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1.2s)\n'
-        '1101.0\t   NOT COVERED ARITHMETIC_BASE at a.go:1:2\n'
-        '1110.0\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
-        '1130.0\t         LIVED INVERT_LOGICAL at pkg/b.go:5:6\n'
-        '1131.0\t     TIMED OUT INVERT_LOGICAL at pkg/b.go:7:8\n'
+        f'1101.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "a.go", "1:2")}\n'
+        f'1110.0\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4")}\n'
+        f'1130.0\t{mutant_line("LIVED", "INVERT_LOGICAL", "pkg/b.go", "5:6")}\n'
+        f'1131.0\t{mutant_line("TIMED OUT", "INVERT_LOGICAL", "pkg/b.go", "7:8")}\n'
         'junk line\n'
         '1140.0\tMutation testing completed in 40s\n'
     )
@@ -4680,14 +4698,14 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
     rec.write_text(
         '#start\t1010.0\n'
         '1010.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1.2s)\n'
-        '1016.0\t   NOT COVERED ARITHMETIC_BASE at a.go:1:2\n'
-        '1016.5\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
-        '1018.5\t         LIVED ARITHMETIC_BASE at a.go:5:6\n'
+        f'1016.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "a.go", "1:2")}\n'
+        f'1016.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4")}\n'
+        f'1018.5\t{mutant_line("LIVED", "ARITHMETIC_BASE", "a.go", "5:6")}\n'
         '#end\t1019.0\n'
         '#start\t1040.0\n'
         '1040.0\tReusing coverage profile /tmp/gremlins-cov/2.profile (test run took 3.4s)\n'
-        '1041.0\t        KILLED INVERT_LOGICAL at b.go:1:2\n'
-        '1046.0\t        KILLED INVERT_LOGICAL at b.go:7:8\n'
+        f'1041.0\t{mutant_line("KILLED", "INVERT_LOGICAL", "b.go", "1:2")}\n'
+        f'1046.0\t{mutant_line("KILLED", "INVERT_LOGICAL", "b.go", "7:8")}\n'
         '#end\t1046.5\n'
         '#start\t1050.0\n'
         '1050.0\tReusing coverage profile /tmp/gremlins-cov/3.profile (test run took 1s)\n'
@@ -4729,8 +4747,8 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
     slow.write_text(
         '#start\t1000.0\n'
         '1000.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
-        '1040.0\t         LIVED INVERT_LOGICAL at slow.go:1:2\n'
-        '1041.0\t        KILLED INVERT_LOGICAL at slow.go:3:4\n'
+        f'1040.0\t{mutant_line("LIVED", "INVERT_LOGICAL", "slow.go", "1:2")}\n'
+        f'1041.0\t{mutant_line("KILLED", "INVERT_LOGICAL", "slow.go", "3:4")}\n'
         '#end\t1041.5\n'
     )
     out = tmp / 'slow-costs.json'
@@ -4753,8 +4771,8 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
     errored.write_text(
         '#start\t1000.0\n'
         '1000.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
-        '1010.0\t       ERRORED ARITHMETIC_BASE at a.go:1:2\n'
-        '1012.0\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
+        f'1010.0\t{mutant_line("ERRORED", "ARITHMETIC_BASE", "a.go", "1:2")}\n'
+        f'1012.0\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4")}\n'
         '#end\t1013.0\n'
     )
     out = tmp / 'errored-costs.json'
@@ -4775,7 +4793,7 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
     only.write_text(
         '#start\t2000.0\n'
         '2000.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
-        '2010.0\t       ERRORED ARITHMETIC_BASE at a.go:1:2\n'
+        f'2010.0\t{mutant_line("ERRORED", "ARITHMETIC_BASE", "a.go", "1:2")}\n'
         '#end\t2040.0\n'
     )
     out = tmp / 'errored-only-costs.json'
@@ -4796,15 +4814,16 @@ def test_shard_costs_read_a_legacy_record(tmp: Path) -> None:
     """A record the runner wrote before it opened each pass with a '#start' row.
 
     Such a record holds one pass, which gremlins opened where it reported the
-    coverage it had gathered, and next week's plan still prices every file in
-    it; a record with neither row is still no record.
+    coverage it had gathered, and its lines predate the mutant id v0.8.0 appends,
+    which is why the readers take that tail as optional; next week's plan still
+    prices every file in it, and a record with neither row is still no record.
     """
     rec = tmp / 'legacy.times'
     body = (
         '1010.0\tGathering coverage... done in 3m2s\n'
-        '1016.0\t   NOT COVERED ARITHMETIC_BASE at a.go:1:2\n'
-        '1016.5\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
-        '1018.5\t         LIVED ARITHMETIC_BASE at a.go:5:6\n'
+        f'1016.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "a.go", "1:2", with_id=False)}\n'
+        f'1016.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4", with_id=False)}\n'
+        f'1018.5\t{mutant_line("LIVED", "ARITHMETIC_BASE", "a.go", "5:6", with_id=False)}\n'
         '1020.0\tMutation testing completed in 10s\n'
     )
     rec.write_text(body)
@@ -4827,7 +4846,7 @@ def test_shard_costs_read_a_legacy_record(tmp: Path) -> None:
         and doc.get('modules') == json.loads(other.read_text()).get('modules'),
         detail=f'{doc} {proc.stderr[-300:]}',
     )
-    rec.write_text('1016.5\t  KILLED X at a.go:3:4\n')
+    rec.write_text(f'1016.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4")}\n')
     proc = run_shard('costs', *cost_argv([('.', rec)], launch='1000.0'), '--out', str(out))
     check(
         'shard costs: a record with neither a start row nor a coverage line is no record',
@@ -6573,8 +6592,8 @@ def test_container_counts_its_build_once_into_the_job_cost(tmp: Path) -> None:
         rec = tmp / f'{name}.times'
         rec.write_text(
             '#start\t1010.0\n'
-            f'1012.0\t   NOT COVERED X at {name}:1:2\n'
-            f'1014.0\t        KILLED X at {name}:3:4\n#end\t1015.0\n'
+            f'1012.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", name, "1:2")}\n'
+            f'1014.0\t{mutant_line("KILLED", "ARITHMETIC_BASE", name, "3:4")}\n#end\t1015.0\n'
         )
         records.append((m, rec))
     out = tmp / 'job-costs.json'
@@ -8089,7 +8108,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
     sentinel_src.write_text(
         f'mode=per-package\nworkers={host_only}\nsetup_secs=10\nsized=1\n'
         f'#workers\t2\n#launch\t1\n#start\t2\n'
-        f'0.5\tKILLED ARITHMETIC_BASE at {host_only}.go:1:1\n#end\t3\n'
+        f'0.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", f"{host_only}.go", "1:1")}\n#end\t3\n'
     )
     plants = ('a link to a host file', 'a pipe with no writer')
     plan_env = {'mode': 'per-package', 'workers': '2', 'setup_secs': '10', 'suite_secs': '5'}
@@ -8169,7 +8188,8 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
         d = root / 'results' / '0'
         d.mkdir(parents=True)
         (d / 'gremlins-out.json.times').write_text(
-            '#passes\t1\n#start\t2\n0.5\tKILLED ARITHMETIC_BASE at a.go:1:1\n#end\t3\n'
+            '#passes\t1\n#start\t2\n'
+            f'0.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "1:1")}\n#end\t3\n'
         )
         (d / 'manifest.json').write_text(
             json.dumps(
@@ -10722,9 +10742,9 @@ def test_shard_costs_price_a_mutant_of_a_spaced_filename(tmp: Path) -> None:
     rec.write_text(
         '#workers\t2\n#launch\t1000.0\n#policy\tmin60-coef6\n#start\t1010.0\n'
         '1010.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
-        '1011.0\t   NOT COVERED ARITHMETIC_BASE at lib/rate table.go:1:1\n'
-        '1013.0\t        KILLED CONDITIONALS_BOUNDARY at lib/rate table.go:4:9\n'
-        '1016.0\t         LIVED ARITHMETIC_BASE at lib/rate table.go:5:12\n'
+        f'1011.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "lib/rate table.go", "1:1")}\n'
+        f'1013.0\t{mutant_line("KILLED", "CONDITIONALS_BOUNDARY", "lib/rate table.go", "4:9")}\n'
+        f'1016.0\t{mutant_line("LIVED", "ARITHMETIC_BASE", "lib/rate table.go", "5:12")}\n'
         '#end\t1017.0\n'
     )
     out = tmp / 'costs.json'
@@ -10856,13 +10876,14 @@ def plan_block() -> str:
     return m.group(0) if m else ''
 
 
-def test_runner_records_a_pass_without_a_report_as_unmeasured(tmp: Path) -> None:
-    """A pass that wrote no report is unmeasured, whatever its stream says.
+def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
+    """A pass is measured by the document it wrote, not by its stream or its status.
 
     gremlins v0.8.0's only sign of a pass with no mutant is a log line on the
     stream the measured suite shares (internal/report/report.go:377 "No mutants in
     scope: nothing was tested." and :384-386 "No mutant was tested."), so a child
-    printing that line must not certify a zero for a report that went missing.
+    printing that line must not certify a zero for a report that went missing; and
+    a pass that wrote its report and then exited 19 reported all the same.
     """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check('zero evidence: unleash_mutants and its manifest writers extracted', ok=all(srcs))
@@ -10922,6 +10943,38 @@ def test_runner_records_a_pass_without_a_report_as_unmeasured(tmp: Path) -> None
         and [e['outcome'] for e in recorded['passes']] == ['unknown'],
         detail=f'rc={proc.returncode} {recorded} {proc.stdout[-300:]}',
     )
+    # v0.8.0's assess returns NoVerdict, exit 19, when nothing was killed or lived
+    # and a mutant timed out, errored or was not viable (report.go:308-310), after
+    # reportFindings wrote --output: a module whose one package holds only such a
+    # mutant reported, so reading 19 as a failure costs it its weekly score.
+    nvrc = re.search(r'^NO_VERDICT_RC=(\d+)$', RUNNER.read_text(), re.MULTILINE)
+    check(
+        "no verdict: the runner carries gremlins' own NoVerdict status, 19 "
+        '(internal/execution/execution.go errorMapping)',
+        ok=nvrc is not None and nvrc.group(1) == '19',
+        detail=str(nvrc and nvrc.group(1)),
+    )
+    if nvrc is not None:
+        nv = tmp / 'no-verdict.json'
+        nv.write_text(
+            json.dumps(result('example.com/m', [('a.go', [('ERRORED', 'ARITHMETIC_BASE')])]))
+        )
+        proc, recorded = run(
+            tmp / 'no-verdict',
+            'for a in "$@"; do case "${last:-}" in --output) o="$a" ;; esac; last="$a"; done\n'
+            f'cp \'{nv}\' "$o"\n'
+            f'printf \'%s\\n\' "{mutant_line("ERRORED", "ARITHMETIC_BASE", "a.go", "1:2")}"\n'
+            f'exit {nvrc.group(1)}',
+        )
+        check(
+            'no verdict: a pass gremlins exits 19 on, having written its report, is on record as '
+            'reported and keeps the module measured',
+            ok=proc.returncode == 0
+            and recorded is not None
+            and [e['outcome'] for e in recorded['passes']] == ['report'],
+            detail=f'rc={proc.returncode} {recorded} {proc.stdout[-300:]}',
+        )
+
     where = tmp / 'merged'
     args = manifest(where, '.', [None])
     proc, merged = merge_passes(where, args, out_name='zero.json')
@@ -13045,8 +13098,8 @@ def test_module_names_keep_their_identity_across_the_boundary(tmp: Path) -> None
     rec = tmp / 'h.times'
     rec.write_text(
         '#start\t1100.0\n'
-        '1101.0\t   NOT COVERED ARITHMETIC_BASE at a.go:1:2\n'
-        '1110.0\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
+        f'1101.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "a.go", "1:2")}\n'
+        f'1110.0\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4")}\n'
     )
     out = tmp / 'costs.json'
     proc = run_shard(
@@ -16417,9 +16470,9 @@ def test_costs_price_only_the_completions_the_host_observed(tmp: Path) -> None:
     rec = tmp / 'm.times'
     rec.write_text(
         '#start\t1000.0\n'
-        '1001.0\t   NOT COVERED ARITHMETIC_BASE at a.go:1:2\n'
-        '1011.0\t        KILLED ARITHMETIC_BASE at a.go:3:4\n'
-        '1021.0\t         LIVED INVERT_LOGICAL at a.go:5:6\n'
+        f'1001.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "a.go", "1:2")}\n'
+        f'1011.0\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "3:4")}\n'
+        f'1021.0\t{mutant_line("LIVED", "INVERT_LOGICAL", "a.go", "5:6")}\n'
         '#end\t1022.0\n'
     )
     out = tmp / 'kept.json'
@@ -17094,7 +17147,7 @@ def main() -> int:
         test_runner_partitions_a_filename_that_holds_a_space,
         test_shard_costs_price_a_mutant_of_a_spaced_filename,
         test_scope_resolves_the_build_selection_with_a_yaml_parser,
-        test_runner_records_a_pass_without_a_report_as_unmeasured,
+        test_runner_records_each_pass_by_the_report_it_left,
         test_merge_refuses_a_report_with_no_mutation,
         test_merge_holds_the_pass_list_to_ordinals_and_the_launch_count,
         test_shard_prices_only_a_measure_under_the_same_timeout_policy,

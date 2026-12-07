@@ -57,6 +57,14 @@ KILL_GRACE=60
 # unknown rather than the deadline's doing, and the run loop records the module's
 # host-observed status as `infrastructure`, which the measurement record refuses.
 INFRA_RC=122
+# gremlins' status for a pass that judged nothing: v0.8.0's report.assess returns
+# NoVerdict when killed+lived is 0 and a mutant timed out, errored or was not
+# viable (internal/report/report.go:308-310, mapped to 19 by
+# internal/execution/execution.go). assess runs after reportFindings wrote
+# --output, so the report is whole on disk and the pass reported; outside
+# integration mode there is one pass per package, so a single package whose only
+# covered mutant does not compile would otherwise cost the module its score.
+NO_VERDICT_RC=19
 # The one deadline every phase of this run ends by, epoch seconds, empty for an
 # unbounded run: the sizing role's phases are bounded by PLAN_DEADLINE exactly as
 # the mutation role's are by RUN_DEADLINE, the probe download included. The role
@@ -129,9 +137,11 @@ deadline_rc() {
 # gremlins budgets each mutant at the test time of the coverage pass it belongs
 # to, times this coefficient (default 5:
 # https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L42-L44).
-# A mutant gets about 1/workers of the CPUs those tests had, so a CPU-bound
-# survivor would time out at the stock default and drop out of efficacy; 3 x
-# workers is our own policy, passed with --timeout-coefficient.
+# A mutant gets about 1/workers of the CPUs those tests had, so from two workers
+# up 3 x workers is above that default, which a CPU-bound survivor would time out
+# at and drop out of efficacy. At one worker the same formula is deliberately
+# tighter than the stock 5: that worker has every CPU the coverage pass had, and
+# MUTANT_TIMEOUT_MIN still floors each mutant in per-package mode.
 timeout_coefficient() {
   printf '%s\n' "$((3 * $1))"
 }
@@ -986,7 +996,7 @@ unleash_mutants() {
       --coverage-profile "${profile}" --coverage-elapsed "${secs}" \
       "${mode_flags[@]}" --output "${doc}" . 2>&1 | stamp_lines "${OUT}.times" || rc=$?
     printf '#end\t%s\n' "${EPOCHREALTIME/,/.}" >>"${OUT}.times"
-    if [ "${rc}" -ne 0 ]; then
+    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne "${NO_VERDICT_RC}" ]; then
       # A pass gremlins did not finish leaves its own id pending, and a kill at
       # the deadline is the deadline's, while any other kill is the process's.
       prc=0
@@ -1007,8 +1017,8 @@ unleash_mutants() {
       ledger pass "$((n + 1))" "${outcome}"
     fi
     if [ "${outcome}" = unknown ]; then
-      gha_annotate error 'mutation pass %s of module %s exited 0 with no report, so it is unmeasured rather than empty' \
-        "$((n + 1))" "${MODULE_REL}"
+      gha_annotate error 'mutation pass %s of module %s exited %s with no report, so it is unmeasured rather than empty' \
+        "$((n + 1))" "${MODULE_REL}" "${rc}"
       return 1
     fi
   done
