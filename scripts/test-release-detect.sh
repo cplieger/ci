@@ -153,7 +153,7 @@ facts["gomodules-env"] = d["Detect nested Go modules"].get("env", {})
 facts["cliff-scopes"] = sorted(
     "|".join((name, s.get("with", {}).get("go-lanes", ""), s.get("with", {}).get("repo-type", "")))
     for name, j in jobs.items() for s in j.get("steps", [])
-    if s.get("uses") == "./.cplieger-ci/actions/git-cliff-version" and name != "go-nested")
+    if s.get("uses") == "./.cplieger-ci/actions/git-cliff-version")
 facts["gomodules-order"] = facts["names"].index("Check out the ci source") < facts["names"].index("Detect nested Go modules")
 hd = d.get("Hold back lanes that pin a dev version", {})
 facts["hold-if"] = " ".join(hd.get("if", "").split())
@@ -1987,9 +1987,9 @@ chk "H11 discovery runs the ci source's scripts, so the checkout comes first" "$
 chk "H11 with that copy's scripts" "$(fact '."gomodules-env" | tojson')" \
   '{"CI_TOOLS":"${{ github.workspace }}/.cplieger-ci/scripts"}'
 # shellcheck disable=SC2016 # literal workflow expressions
-chk "H11 every compute that can number the root scopes it by detect's lanes and type" \
+chk "H11 every compute reads detect's lane list, and every one that can number the root its type too" \
   "$(fact '."cliff-scopes" | join(" ")')" \
-  'detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} renumber-ts|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} renumber|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} repair-notes|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }}'
+  'detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} go-nested|${{ needs.detect.outputs.go_modules }}| renumber-ts|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} renumber|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} repair-notes|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }}'
 root_scope() { # <repo> <disc output> <type> -> the dirs the root's version leaves out, for the lanes disc found
   (cd "$1" && GO_LANES_JSON="$(cut -d'|' -f2 <<<"$2")" REPO_TYPE="$3" bash "$ROOT/scripts/go-modules.sh" boundaries HEAD) | tr '\n' ' '
 }

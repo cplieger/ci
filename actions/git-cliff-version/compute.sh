@@ -199,30 +199,27 @@ is_ancestor() { # <a> <b> -> 0 when a is an ancestor of b, 1 when not; exits whe
   fi
   return "$rc"
 }
-# A conventional commit's scope names the module the commit changes
-# (https://www.conventionalcommits.org/en/v1.0.0/), while a commit belongs to
-# every unit whose shipped files it touches, so one module's breaking marker
-# would otherwise raise every other unit the commit happened to touch (a
-# generator and the module whose files it generates travel in one commit).
-# Scope-to-lane is an exact match against a GO_LANES_JSON entry: any other
-# scope, and a commit with none, names no lane and is attributed by path alone.
-# LANE_SCOPES holds those names; cliff_level fills it.
-declare -A LANE_SCOPES=()
-# Either footer spelling at a line opening. Deliberately broader than the
-# footers git-cliff reads as breaking: an over-match re-hands a subject whose
-# level git-cliff had already read the same way, while an under-match would
-# leave a break attributed by path.
+# A conventional commit's scope names a section of the codebase
+# (https://www.conventionalcommits.org/en/v1.0.0/), and a scope that names a
+# lane spells it as the lane's directory. A commit belongs to every unit whose
+# shipped files it touches, so one lane's breaking marker would otherwise raise
+# every other unit it touched (a generator and the module whose files it
+# generates travel in one commit). The match is exact: any other scope, and a
+# commit with none, names no lane and is attributed by path alone.
+declare -A LANE_SCOPES=() # the lane dirs of GO_LANES_JSON; cliff_level fills it
+# Either footer spelling at a line opening, broader than what git-cliff reads
+# as breaking: an over-match re-hands a subject at the level git-cliff gave it
+# anyway, while an under-match would leave a real break attributed by path.
 BREAKING_FOOTER_RE=$'(^|\n)BREAKING[ -]CHANGE'
-withheld_break() { # <message> <unit> -> its subject with no breaking marker, when the message's scope names a lane other than <unit>; nothing otherwise
+withheld_break() { # <message> <unit> -> its subject with the breaking marker stripped, when the message declares a break and its scope names a lane other than <unit>; nothing otherwise
   local subject head type scope marker
   subject="${1%%$'\n'*}"
   [[ $subject =~ ^([a-zA-Z]+)\(([^()]+)\)(!?): ]] || return 0
   head="${BASH_REMATCH[0]}" type="${BASH_REMATCH[1]}" scope="${BASH_REMATCH[2]}" marker="${BASH_REMATCH[3]}"
   [ -n "${LANE_SCOPES[$scope]:-}" ] && [ "$scope" != "$2" ] || return 0
   [ -n "$marker" ] || [[ $1 =~ $BREAKING_FOOTER_RE ]] || return 0
-  # The subject carries everything the bump rules read, its type and its scope
-  # among them; dropping the body drops the footer, the one other place a break
-  # is declared.
+  # The subject carries the type and scope the bump rules match on; dropping
+  # the body drops the footer, the one other place a break is declared.
   printf '%s(%s):%s' "$type" "$scope" "${subject#"$head"}"
 }
 # git-cliff supplies the change level only, read as its proposal against its
@@ -262,10 +259,11 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   fi
   LANE_SCOPES=()
   local names
-  names="$(jq -r '.[]' <<<"$GO_LANES_JSON")" || {
+  jq -e 'type == "array" and all(.[]; type == "string")' <<<"$GO_LANES_JSON" >/dev/null 2>&1 || {
     gha_annotate error "GO_LANES_JSON must be a JSON array of lane dirs, got '%s'" "${GO_LANES_JSON}"
     exit 1
   }
+  names="$(jq -r '.[]' <<<"$GO_LANES_JSON")"
   while IFS= read -r name; do
     [ -z "$name" ] || LANE_SCOPES["$name"]=1
   done <<<"$names"
@@ -289,8 +287,7 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   done <"$err.skips"
   # The rest of the range git-cliff reads for itself, so a break the scope
   # gives another lane is withdrawn here: the commit is skipped and handed back
-  # as its subject without the marker, which still counts as a change for this
-  # unit at the level of its type.
+  # without its marker, still a change for this unit at its own type's level.
   if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
     gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
     exit 1
@@ -304,7 +301,7 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
     skip+=(--skip-commit "$sha")
     with+=(--with-commit "$held")
     gha_annotate notice '%s marks a break its scope gives another lane, so %s counts it as a change without the break' \
-      "${sha}" "${unit}" >&2
+      "${sha}" "${LANE:-the root}" >&2
   done <"$err.msgs"
   if ! ctx="$("$CLIFF_BIN" --bump --context "${ARGS[@]}" "${skip[@]}" "${with[@]}" "${range[@]}" 2>"$err")"; then
     gha_annotate error 'git-cliff --bump --context failed over %s:' "${range[*]}"

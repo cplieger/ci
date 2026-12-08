@@ -1106,6 +1106,8 @@ git_refused "S15p: a stable run whose HEAD git cannot resolve" 'rev-parse HEAD' 
   "git cannot resolve HEAD, so the stable tag on HEAD is unknown" "$G" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
 git_refused "S15q: a stable run whose range end git cannot resolve" 'rev-parse --verify HEAD^{commit}' 1 \
   "git cannot resolve HEAD to a commit, so git-cliff has no revision to read" "$G" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
+git_refused "S15r: a stable run whose commit messages git cannot read" 'log -z --reverse --format=%H%n%B *' 1 \
+  "git cannot read the commit messages of" "$G" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
 git_refused "S15g: pending-version where git cannot list the tags" "$TAG_LIST" 1 \
   "so the stable tags on ${GR} are unknown" "$G" bash "$ACTION" pending-version "$GR"
 git_refused "S15h: pending-version where git cannot tell whether a tag is on R" 'merge-base --is-ancestor *' 1 \
@@ -1373,5 +1375,11 @@ compute_tb "$SCX" stable "" true "" wiregen "$SC_LANES"
 assert_eq "$OUT_LEVEL" "major" "S19h: the named lane's break stands whatever the commit's type"
 compute_tb "$SCX" stable "" true "" chartdata "$SC_LANES"
 assert_eq "$OUT_LEVEL" "patch" "S19i: elsewhere the commit counts at the level of its type, not at a minor floor"
+
+# The lane scopes are read out of GO_LANES_JSON, so a value that is not a list
+# of dirs is refused rather than read as naming no lane at all.
+refused "S19j: a GO_LANES_JSON that is not an array of lane dirs" \
+  "GO_LANES_JSON must be a JSON array of lane dirs" "$SCB" \
+  CHANNEL=stable PENDING_IN_RANGE=true LANE=chartdata GO_LANES_JSON='{"wiregen":"1"}' bash "$ACTION"
 
 echo "PASS: git-cliff $VERSION semantics match the release-gate contract"
