@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Version arithmetic for the release channels, configured by environment
-# (CHANNEL, LANE, GO_LANES_JSON and REPO_TYPE for the root, CLIFF_BIN,
+# (CHANNEL, LANE, GO_LANES_JSON, REPO_TYPE for the root, CLIFF_BIN,
 # PENDING_VERSION, PENDING_COMMIT, PENDING_IN_RANGE, UNPROVEN); results go to
 # $GITHUB_OUTPUT.
 # `compute.sh pending-version <commit> [lane]` prints a pending promotion's
@@ -90,7 +90,7 @@ fi
 git fetch --tags --quiet origin 2>/dev/null || true
 
 err="$(mktemp)"
-trap 'rm -f "$err" "$err.embeds" "$err.owned" "$err.skips"' EXIT
+trap 'rm -f "$err" "$err.embeds" "$err.owned" "$err.skips" "$err.msgs"' EXIT
 
 nearest_tag() { # <regex> -> the tag matching it on the commit nearest HEAD, or nothing; fails when git cannot list the tags or walk HEAD
   local -A tag_at=()
@@ -199,6 +199,32 @@ is_ancestor() { # <a> <b> -> 0 when a is an ancestor of b, 1 when not; exits whe
   fi
   return "$rc"
 }
+# A conventional commit's scope names the module the commit changes
+# (https://www.conventionalcommits.org/en/v1.0.0/), while a commit belongs to
+# every unit whose shipped files it touches, so one module's breaking marker
+# would otherwise raise every other unit the commit happened to touch (a
+# generator and the module whose files it generates travel in one commit).
+# Scope-to-lane is an exact match against a GO_LANES_JSON entry: any other
+# scope, and a commit with none, names no lane and is attributed by path alone.
+# LANE_SCOPES holds those names; cliff_level fills it.
+declare -A LANE_SCOPES=()
+# Either footer spelling at a line opening. Deliberately broader than the
+# footers git-cliff reads as breaking: an over-match re-hands a subject whose
+# level git-cliff had already read the same way, while an under-match would
+# leave a break attributed by path.
+BREAKING_FOOTER_RE=$'(^|\n)BREAKING[ -]CHANGE'
+withheld_break() { # <message> <unit> -> its subject with no breaking marker, when the message's scope names a lane other than <unit>; nothing otherwise
+  local subject head type scope marker
+  subject="${1%%$'\n'*}"
+  [[ $subject =~ ^([a-zA-Z]+)\(([^()]+)\)(!?): ]] || return 0
+  head="${BASH_REMATCH[0]}" type="${BASH_REMATCH[1]}" scope="${BASH_REMATCH[2]}" marker="${BASH_REMATCH[3]}"
+  [ -n "${LANE_SCOPES[$scope]:-}" ] && [ "$scope" != "$2" ] || return 0
+  [ -n "$marker" ] || [[ $1 =~ $BREAKING_FOOTER_RE ]] || return 0
+  # The subject carries everything the bump rules read, its type and its scope
+  # among them; dropping the body drops the footer, the one other place a break
+  # is declared.
+  printf '%s(%s):%s' "$type" "$scope" "${subject#"$head"}"
+}
 # git-cliff supplies the change level only, read as its proposal against its
 # own base under the repo's [bump] rules (a 0.x breaking change is a minor on
 # cliff-alpha). An empty <from> means no stable tag, so git-cliff reads <to>'s
@@ -228,11 +254,21 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   # git-cliff counts only the commits go-modules.sh commits gives this module,
   # and one changing only an embedded doc of it ships (go-embeds.py).
   local -a with=() skip=()
-  local msg sha unit=. lanes="$GO_LANES_JSON"
+  local msg sha name held unit=. lanes="$GO_LANES_JSON"
+  local -A skipped=()
   if [ -n "$LANE" ]; then
     unit="$LANE"
     lanes="$(jq -cn --arg l "$LANE" '[$l]')"
   fi
+  LANE_SCOPES=()
+  local names
+  names="$(jq -r '.[]' <<<"$GO_LANES_JSON")" || {
+    gha_annotate error "GO_LANES_JSON must be a JSON array of lane dirs, got '%s'" "${GO_LANES_JSON}"
+    exit 1
+  }
+  while IFS= read -r name; do
+    [ -z "$name" ] || LANE_SCOPES["$name"]=1
+  done <<<"$names"
   if ! GO_LANES_JSON="$lanes" REPO_TYPE="$REPO_TYPE" bash "$(dirname "${BASH_SOURCE[0]}")/../../scripts/go-modules.sh" \
     commits "$1" "$to" "$unit" >"$err.owned"; then
     gha_annotate error 'cannot tell which commits of %s belong to %s' "${range[*]}" "${LANE:-the root}"
@@ -244,11 +280,32 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
     exit 1
   }
   while IFS= read -r -d '' msg; do
-    with+=(--with-commit "$msg")
+    held="$(withheld_break "$msg" "$unit")"
+    with+=(--with-commit "${held:-$msg}")
   done <"$err.embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
+    skipped["$sha"]=1
   done <"$err.skips"
+  # The rest of the range git-cliff reads for itself, so a break the scope
+  # gives another lane is withdrawn here: the commit is skipped and handed back
+  # as its subject without the marker, which still counts as a change for this
+  # unit at the level of its type.
+  if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
+    gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
+    exit 1
+  fi
+  local rec
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}"
+    [ -z "${skipped[$sha]:-}" ] || continue
+    held="$(withheld_break "${rec#*$'\n'}" "$unit")"
+    [ -n "$held" ] || continue
+    skip+=(--skip-commit "$sha")
+    with+=(--with-commit "$held")
+    gha_annotate notice '%s marks a break its scope gives another lane, so %s counts it as a change without the break' \
+      "${sha}" "${unit}" >&2
+  done <"$err.msgs"
   if ! ctx="$("$CLIFF_BIN" --bump --context "${ARGS[@]}" "${skip[@]}" "${with[@]}" "${range[@]}" 2>"$err")"; then
     gha_annotate error 'git-cliff --bump --context failed over %s:' "${range[*]}"
     sed 's/^/  /' "$err" >&2 || true
