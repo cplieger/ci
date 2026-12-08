@@ -181,6 +181,7 @@ render() {
     || die "cannot read the //go:embed directives over ${range}"
   while IFS= read -r -d '' msg; do
     held="$(withheld_break "$msg" "$unit")"
+    [ -z "$held" ] || held_pairs+=("$held" "$msg")
     with+=(--with-commit "${held:-$msg}")
   done <"$embeds"
   while IFS= read -r sha; do
@@ -209,16 +210,18 @@ render() {
     # one after the tagged release, which renders as a second block; so the
     # releases' commits are merged into the tagged one, sorted back into the
     # range's order (a --with-commit commit has an empty id, so it is found by
-    # its message, a withheld break by the sha its stripped subject replaced),
-    # and rendered once.
+    # its message, and a withheld break by what its stripped subject replaced:
+    # the whole message where the commit was already re-handed for an embedded
+    # doc, else its sha), and rendered once.
     local ctx
     ctx=$("$CLIFF" --tag-pattern "$PATTERN" --tag "$VERSION" "${skip[@]}" "${CLIFF_ARGS[@]}" "${with[@]}" --context "$range")
     changes=$(jq --slurpfile at "$order" '
       ($ARGS.positional | [range(0; length; 2) as $i | {key: .[$i], value: .[$i + 1]}] | from_entries) as $held
+      | ($at[0].commits + $at[0].messages) as $pos
       | (map(select(.version != null)) + map(select(.version == null))) as $r
       | [$r[0] + {commits: ($r | map(.commits) | add
-          | sort_by((if .id != "" then $at[0].commits[.id]
-              else $at[0].messages[.raw_message] // $at[0].commits[$held[.raw_message]] end) // 1e9))}]' \
+          | sort_by((if .id != "" then $pos[.id]
+              else $pos[.raw_message] // $pos[$held[.raw_message] // ""] end) // 1e9))}]' \
       --args "${held_pairs[@]}" <<<"$ctx" \
       | "$CLIFF" "${CLIFF_ARGS[@]}" --from-context - --strip header)
   fi

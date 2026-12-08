@@ -1419,6 +1419,35 @@ assert_eq "$OUT_LEVEL|$OUT_BASE" "patch|chartdata/v0.3.0" \
   "S19n: and the lane it does not name takes alpha's level for a feature, a patch rather than nothing"
 CFG="$CFG_SC"
 
+# The hyphen spelling of the footer is the same declaration, and git-cliff
+# 2.14.2 reads both, so the lane the scope does not name withholds both.
+SCH=$(sc_fixture scope-hyphen "feat(wiregen): generate the client from an httpwire table
+
+BREAKING-CHANGE: wiregen takes its routes from an httpwire table only.")
+compute_tb "$SCH" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL" "minor" "S19o: a break declared under the hyphen spelling is withheld too"
+
+# A lane that owns nothing of the commit but a document it embeds already
+# reaches git-cliff as a re-handed message, so the break is withheld on that
+# path too: chartdata's only changed file here is the contract document
+# wiregen regenerated, which the cliff config drops as a doc and the embed
+# directive puts back.
+SCE=$(mkfixture scope-embedded)
+mkdir -p "$SCE/wiregen" "$SCE/chartdata"
+printf 'module example.com/sce/wiregen\n\ngo 1.26\n' >"$SCE/wiregen/go.mod"
+printf 'module example.com/sce/chartdata\n\ngo 1.26\n' >"$SCE/chartdata/go.mod"
+printf 'package chartdata\n\nimport _ "embed"\n\n//go:embed contract.md\nvar C string\n' >"$SCE/chartdata/chartdata.go"
+fcm "$SCE" "feat: initial" wiregen/a.go chartdata/contract.md
+git -C "$SCE" tag v1.0.0
+git -C "$SCE" tag chartdata/v1.1.0
+git -C "$SCE" branch dev
+git -C "$SCE" checkout -q dev
+fcm "$SCE" "feat(wiregen)!: regenerate the contract document" wiregen/b.go chartdata/contract.md
+promote "$SCE" "$(git -C "$SCE" rev-parse dev)" >/dev/null
+compute_tb "$SCE" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "minor|chartdata/v1.2.0" \
+  "S19p: a break is withheld from a lane that counts the commit through an embedded doc"
+
 # The lane scopes are read out of GO_LANES_JSON, so a value that is not a list
 # of dirs is refused rather than read as naming no lane at all.
 refused "S19j: a GO_LANES_JSON that is not an array of lane dirs" \

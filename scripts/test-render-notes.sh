@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Probe for scripts/render-notes.sh against the pinned git-cliff and the synced
-# cliff config: states N1 to N24 pin the explicit-range notes, their
+# cliff config: states N1 to N25 pin the explicit-range notes, their
 # dependency and system-package parts, and the embedded files' lines.
 # CLIFF_BIN=/path/to/git-cliff skips the download.
 # shellcheck disable=SC2016 # the expected notes carry literal markdown backticks
@@ -576,6 +576,38 @@ expect "N24 and the lane it names renders the break, footer and all" <<'EOF'
 Wiregen takes its routes from a table
 
 **Full changelog**: https://github.com/owner/sa/compare/wiregen/v1.4.0...wiregen/v2.0.0
+EOF
+
+# A lane that owns nothing of such a commit but a document it embeds already
+# reaches git-cliff as a re-handed message, so the withheld break travels that
+# path too and the merge has to find the commit's place in the range by the
+# message its stripped subject replaced.
+SE="$WORK/scope-embedded"
+new_repo "$SE"
+mkdir -p "$SE/wiregen" "$SE/chartdata"
+printf 'module example.com/se/wiregen\n\ngo 1.26\n' >"$SE/wiregen/go.mod"
+printf 'module example.com/se/chartdata\n\ngo 1.26\n' >"$SE/chartdata/go.mod"
+printf 'package chartdata\n\nimport _ "embed"\n\n//go:embed contract.md\nvar C string\n' >"$SE/chartdata/chartdata.go"
+c "$SE" chartdata/contract.md "feat: initial (#1)"
+git -C "$SE" tag chartdata/v1.1.0
+c "$SE" chartdata/a.go "feat(chartdata): an earlier capability (#2)"
+echo w >>"$SE/wiregen/b.go"
+echo g >>"$SE/chartdata/contract.md"
+git -C "$SE" add -A
+git -C "$SE" commit -qm "feat(wiregen)!: regenerate the contract document (#3)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+c "$SE" chartdata/d.go "feat(chartdata): a later capability (#4)"
+rn "$SE" --repo owner/se --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v1.2.0 --go-lanes "$SA_LANES"
+expect "N25 a withheld break on an embedded doc's commit is listed under its own type, in the range's order" <<'EOF'
+### Added
+
+- An earlier capability (#2)
+- Regenerate the contract document (#3)
+- A later capability (#4)
+
+**Full changelog**: https://github.com/owner/se/compare/chartdata/v1.1.0...chartdata/v1.2.0
 EOF
 
 echo "PASS: render-notes ($CHECKS checks)"

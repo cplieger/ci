@@ -31,6 +31,8 @@ withheld_break() { # <message> <unit> -> its subject with the breaking marker st
   subject="${1%%$'\n'*}"
   [[ $subject =~ ^([a-zA-Z]+)\(([^()]+)\)(!?): ]] || return 0
   head="${BASH_REMATCH[0]}" type="${BASH_REMATCH[1]}" scope="${BASH_REMATCH[2]}" marker="${BASH_REMATCH[3]}"
+  # Membership decides, not whether the commit changes that lane, so a break
+  # scoped to a lane it leaves alone reaches no lane at all.
   [ -n "${LANE_SCOPES[$scope]:-}" ] && [ "$scope" != "$2" ] || return 0
   [ -n "$marker" ] || [[ $1 =~ $BREAKING_FOOTER_RE ]] || return 0
   # The subject carries the type and scope the bump rules match on; dropping
