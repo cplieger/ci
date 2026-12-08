@@ -346,11 +346,18 @@ jobs:
             # ahead of the toolchain setup-go pinned with GOTOOLCHAIN=local. The
             # explicit exits are needed because errexit is off left of the `||`
             # below, and a step that never ran or staged leaves its committed
-            # output looking up to date.
+            # output looking up to date. Under a sibling-heads go.work a nested
+            # module is no workspace member, and Go then resolves its packages
+            # against the job's module and fails to find them, so the module
+            # joins the runner's untracked go.work first.
             while IFS= read -r -u3 d; do
               m=$d
               while [ "$m" != . ] && [ ! -f "$m/go.mod" ]; do m=$(dirname "$m"); done
               pkg=.${d#"$m"}
+              work=$(GOTOOLCHAIN=auto go -C "$m" env GOWORK) || { gha_annotate error 'wiregen: go env failed in the module at %s' "$m"; exit 1; }
+              if [ -n "$work" ] && [ "$work" != off ]; then
+                GOTOOLCHAIN=auto go -C "$m" work use . || { gha_annotate error 'wiregen: the module at %s could not join the workspace' "$m"; exit 1; }
+              fi
               gha_say 'wiregen: go -C %s run %s' "$m" "$pkg"
               GOTOOLCHAIN=auto go -C "$m" run "$pkg" || { gha_annotate error 'wiregen: the generator %s failed in the module at %s' "$d" "$m"; exit 1; }
             done 3<<<"$gens"
