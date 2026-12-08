@@ -940,6 +940,10 @@ class HistoryFetch(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertFalse(out.exists())
                 self.assertIn('::warning::gremlinscosts-x', proc.stdout)
+                # A caller that grants no `actions: read` is refused at the
+                # reading job, which declares it, so no failure here is that
+                # permission's and no warning may blame it.
+                self.assertNotIn('actions: read', proc.stdout)
 
     def test_an_artifact_a_fork_s_run_uploaded_is_not_history(self):
         proc, out = self.fetch(

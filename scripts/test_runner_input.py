@@ -27,6 +27,8 @@ TAKES_RUNNER = (
     'perf-ci.yaml',
     'perf-measure.yaml',
     'perf-trend.yaml',
+    'fuzz-repo.yaml',
+    'mutation-gremlins-repo.yaml',
 )
 POOL = "${{ inputs.runner || 'ubuntu-26.04' }}"
 FORWARD = '${{ inputs.runner }}'

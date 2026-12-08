@@ -1313,6 +1313,60 @@ def test_prepare_seeds_the_root_only_when_it_has_a_go_mod(tmp: Path) -> None:
     )
 
 
+def test_prepare_measures_the_callers_own_checkout(tmp: Path) -> None:
+    """A call for the calling repository hands prepare that repository's own checkout.
+
+    Nothing is published at tmp/src and source/ keeps no remote, so a clone or a
+    fetch would fail here: the measurement proves prepare attempts neither. That
+    is all a private repository's checkout can offer, because it keeps no
+    credential for a second git call.
+    """
+    work = tmp / 'work'
+    nested_only_fixture(work, ['keyenc'], root=True)
+    sha = subprocess.run(
+        ['git', '-C', str(work), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    subprocess.run(['git', 'clone', '-q', str(work), str(tmp / 'source')], check=True)
+    subprocess.run(
+        ['git', '-C', str(tmp / 'source'), 'remote', 'remove', 'origin'],
+        check=True,
+        capture_output=True,
+    )
+    proc, outputs = prepare(tmp, 'knell', extra_env={'SOURCE_READY': '1', 'PLANNED_SHA': sha})
+    check(
+        "prepare source: the caller's own checkout measures the pinned commit, cloning and "
+        'fetching nothing',
+        ok=proc.returncode == 0
+        and outputs.get('sha') == sha
+        and outputs.get('modules') == '. keyenc',
+        detail=f'rc={proc.returncode} {outputs!r} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+    )
+    shutil.rmtree(tmp / 'source')
+    missing, outputs = prepare(tmp, 'knell', extra_env={'SOURCE_READY': '1'})
+    check(
+        'prepare source: a call told the source is ready with no checkout at source/ refuses it',
+        ok=missing.returncode == 2
+        and 'source/ holds no checkout' in missing.stdout
+        and not outputs,
+        detail=f'rc={missing.returncode} {outputs!r} {missing.stdout[-300:]}',
+    )
+    subprocess.run(['git', 'clone', '-q', str(work), str(tmp / 'source')], check=True)
+    subprocess.run(
+        ['git', '-C', str(tmp / 'source'), 'remote', 'remove', 'origin'],
+        check=True,
+        capture_output=True,
+    )
+    head, outputs = prepare(tmp, 'knell', extra_env={'SOURCE_READY': '1'})
+    check(
+        "prepare source: with no commit pinned, the checkout's own HEAD is the commit measured, "
+        'which is the arm the plan job takes',
+        ok=head.returncode == 0
+        and outputs.get('sha') == sha
+        and outputs.get('modules') == '. keyenc',
+        detail=f'rc={head.returncode} {outputs!r} {head.stdout[-300:]} {head.stderr[-300:]}',
+    )
+
+
 def test_prepare_scopes_root_run_off_nested_module(tmp: Path) -> None:
     """The animap failure, through gremlins-prepare.sh's own discovery and config sync.
 
@@ -7563,7 +7617,7 @@ def test_workflow_carries_costs_between_runs(tmp: Path) -> None:
         'workflow costs: the record job names a capped plan from the run plan it downloaded',
         ok=capped.get('run', '').strip()
         == 'python3 scripts/gremlins-shard.py capped --repo "$REPO" --plan run-plans/plan.json'
-        and capped.get('env') == {'REPO': '${{ inputs.repository }}'}
+        and capped.get('env') == {'REPO': '${{ needs.setup.outputs.repo }}'}
         and names.index('Download the run plan and the history it priced from')
         < names.index('Name a capped shard plan'),
         detail=str(capped),
@@ -9317,8 +9371,9 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
     called = workflow_jobs()
     holders = sorted(j for j, d in called.items() if 'CI_SCHEDULE' in json.dumps(d))
     check(
-        'workflow fan-out: inside the call only the badge and aggregate jobs see CI_SCHEDULE',
-        ok=holders == ['aggregate', 'badge'],
+        'workflow fan-out: inside the call the publishers see CI_SCHEDULE, and the setup gate that '
+        'refuses a whole-repository call without it before any module is measured',
+        ok=holders == ['aggregate', 'badge', 'setup'],
         detail=str(holders),
     )
 
@@ -17439,6 +17494,7 @@ def main() -> int:
         test_runner_leaves_the_worker_layout_to_the_release,
         test_container_enforces_its_slot_limits_and_stops_on_failed_reclamation,
         test_prepare_bounds_its_whole_process_group_and_reads_the_tree_once,
+        test_prepare_measures_the_callers_own_checkout,
         test_runner_tells_timer_expiry_from_an_unrecorded_phase,
     ]
     if wanted := set(sys.argv[1:]):

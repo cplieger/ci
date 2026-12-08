@@ -1,17 +1,38 @@
-# Mutation-tests one public cplieger repository with gremlins: sizes its Go
-# modules, shards each attempt by measured cost, runs the attempts, records the
-# costs next week prices from, and publishes the badge and tracker issue.
-# weekly-gremlins.yaml calls it once per repository; docs/workflows.md
-# "The scheduled runs" documents the contract.
+# Mutation-tests one cplieger repository with gremlins: sizes its Go modules,
+# shards each attempt by measured cost, runs the attempts, records the costs next
+# week prices from, and publishes the badge and tracker issue.
+# weekly-gremlins.yaml calls it once per public repository, and a repository
+# calls it for itself; docs/workflows.md "The scheduled runs" documents the
+# contract.
+# The caller's own job grants these jobs their token: `actions: read`, which the
+# shard job's cost-history read needs, and `contents: read`. A call that grants
+# less is refused at the job asking for more, before its first step, because a
+# called workflow cannot elevate past its caller's grant.
+# The caps below bound one call's jobs. Nothing here bounds two runs of one
+# caller against each other, because a called workflow cannot declare the
+# caller's `concurrency` group: the caller declares it, as weekly-gremlins.yaml
+# declares its own.
 name: Gremlins one repository
 
 on:
   workflow_call:
     inputs:
       repository:
-        description: "A public cplieger repository name."
-        required: true
+        description: >-
+          A public cplieger repository name, cloned anonymously. Empty measures the
+          calling repository, from its own checkout, which is how a private one runs.
+        required: false
         type: string
+        default: ""
+      runner:
+        description: >-
+          The runner label for every job, such as a self-hosted pool's; empty runs
+          them on ubuntu-26.04. The cap below bounds one call's own jobs whichever
+          pool they take, and the pool needs a Docker daemon: every measurement
+          runs in a container.
+        required: false
+        type: string
+        default: ""
       module:
         description: "One Go module dir ('.' for the root) to test alone; empty tests every module and publishes the badge and tracker."
         required: false
@@ -19,7 +40,14 @@ on:
         default: ""
     secrets:
       CI_SCHEDULE:
-        description: "Pushes the badge and writes the tracker issue; only the badge and aggregate jobs see it. A one-target call needs none."
+        description: >-
+          Pushes the badge to the measured repository's `badges` branch (contents
+          write) and writes its tracker issue (issues write); the badge and
+          aggregate jobs spend it, and the setup job reads whether it is empty.
+          None of the three runs any repository code. A call for the calling
+          repository passes its own run token, carrying both. A whole-repository
+          call without it is refused by the setup job, before any measurement; a
+          one-target call needs none.
         required: false
 
 permissions:
@@ -41,18 +69,32 @@ jobs:
   # The inputs become every artifact's key here, before any job reads them:
   # all calls of one caller run share its artifact namespace.
   setup:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       key: ${{ steps.key.outputs.key }}
+      repo: ${{ steps.key.outputs.repo }}
       # A job's timeout-minutes cannot read env
       # (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability);
       # scripts/gremlins-run.sh sizes --integration against this same cap.
       run_timeout_minutes: "350"
       plan_timeout_minutes: "90"
     steps:
+      # The badge and tracker jobs hold the token, and they run after a
+      # measurement that takes hours, so a whole-repository call that passed
+      # none is refused here instead of there.
+      - name: Require the CI_SCHEDULE secret
+        if: ${{ inputs.module == '' }}
+        env:
+          TOKEN: ${{ secrets.CI_SCHEDULE }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::a whole-repository call publishes the badge and writes the tracker issue, so the caller must pass CI_SCHEDULE"
+            exit 1
+          fi
+
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,15 +114,21 @@ jobs:
           MODULE: ${{ inputs.module }}
         run: |
           set -euo pipefail
-          key=$(python3 scripts/mutation_cost.py key --repo "$REPO" "--dir=${MODULE}")
-          echo "key=${key}" >>"$GITHUB_OUTPUT"
+          # An empty input measures the calling repository, so every later job
+          # reads the name from here and none resolves it a second way.
+          repo="${REPO:-${GITHUB_REPOSITORY#*/}}"
+          key=$(python3 scripts/mutation_cost.py key --repo "$repo" "--dir=${MODULE}")
+          {
+            echo "repo=${repo}"
+            echo "key=${key}"
+          } >>"$GITHUB_OUTPUT"
 
   # Sizes each module from the repo's own measurements: the probe and mode
   # decision a run makes, then per file its RUNNABLE mutants and per package
   # what one mutant costs (scripts/gremlins-run.sh with PLAN_DIR).
   plan:
     needs: setup
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: ${{ fromJSON(needs.setup.outputs.plan_timeout_minutes) }}
     permissions:
       contents: read
@@ -136,11 +184,26 @@ jobs:
           VERSION=6.0.4
           pip install -q "PyYAML==${VERSION}"
 
+      # A call that names no repository measures the calling one, whose code only
+      # its own run token reaches. The checkout leaves no credential in
+      # .git/config (zizmor: artipacked), and gremlins-prepare.sh then neither
+      # clones nor fetches: every read below is of this commit's own objects.
+      - name: Check out the calling repository as the source
+        if: ${{ inputs.repository == '' }}
+        # One commit at depth 1, so this fits the reserve beside the steps above
+        # it: every step before the preparation is bounded inside it.
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+
       - name: Clone the target repo and scope its modules
         id: prepare
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           GREMLINS_MODULE: ${{ inputs.module }}
+          SOURCE_READY: ${{ inputs.repository == '' && '1' || '' }}
           # The deadline this job owns: scripts/gremlins-prepare.sh bounds every
           # git call of the clone and the preparation by it, so a stalled clone
           # or smudge cannot spend the sizing runs' time or the upload reserve.
@@ -149,7 +212,7 @@ jobs:
 
       - name: Size each module's mutation work
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           SHA: ${{ steps.prepare.outputs.sha }}
           PLANNED_SHA: ${{ steps.prepare.outputs.sha }}
           MODULES: ${{ steps.prepare.outputs.modules }}
@@ -229,7 +292,7 @@ jobs:
   shard:
     needs: [setup, plan]
     if: ${{ !cancelled() && needs.setup.result == 'success' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 10
     permissions:
       actions: read
@@ -272,10 +335,21 @@ jobs:
           REF: ${{ github.ref_name }}
         run: bash scripts/mutation-history.sh "gremlinscosts-${KEY}" "${REF}" history costs.json
 
+      # A run whose plan is priced from probes alone reads like a measured one
+      # unless it says so. The file the fetch was to write, not the step's
+      # outcome, is what says none was read: mutation-history.sh exits 0 on every
+      # lookup it cannot complete, and names the cause in its own warning. A
+      # caller that grants no `actions: read` never reaches this step: GitHub
+      # refuses this job, which declares that permission, before its first one.
+      - name: Say that no cost history was read
+        run: |
+          if [ -f history/costs.json ]; then exit 0; fi
+          echo "::warning::no cost history was read, so every file is priced from its probe. The fetch above says why"
+
       - name: Build the run matrix
         id: matrix
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           KEY: ${{ needs.setup.outputs.key }}
           # The plan job's own output, so a refused or unreadable sizing artifact
           # still pins every row of the matrix to the commit it prepared.
@@ -313,10 +387,14 @@ jobs:
     if: ${{ !cancelled() && needs.shard.result == 'success' }}
     strategy:
       fail-fast: false
-      max-parallel: 6   # account budget: 20; weekly-gremlins.yaml runs 2 repos at once, leaving >=4 for PR work
+      # One call's own cap, which bounds it whichever pool `runner` names: the
+      # weekly run composes it with 2 repos at once (12 of the account's 20,
+      # leaving >=4 for PR work), and a repository calling for itself spends at
+      # most what one repository's leg of that run does.
+      max-parallel: 6
       matrix:
         include: ${{ fromJSON(needs.shard.outputs.matrix) }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: ${{ fromJSON(needs.setup.outputs.run_timeout_minutes) }}
     permissions:
       contents: read
@@ -375,11 +453,25 @@ jobs:
           VERSION=6.0.4
           pip install -q "PyYAML==${VERSION}"
 
+      # The plan job's own arm of this, for the commit that job prepared: the
+      # attempt follows the pinned commit, not a branch that has moved since.
+      - name: Check out the calling repository as the source
+        if: ${{ inputs.repository == '' }}
+        # One commit at depth 1, so this fits the reserve beside the steps above
+        # it: every step before the preparation is bounded inside it.
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+
       - name: Clone the target repo and scope its modules
         id: prepare
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           GREMLINS_MODULE: ${{ inputs.module }}
+          SOURCE_READY: ${{ inputs.repository == '' && '1' || '' }}
           # Every matrix row carries the commit the plan job prepared, so this
           # checkout is that commit and no attempt follows a moving branch.
           PLANNED_SHA: ${{ matrix.sha }}
@@ -396,7 +488,7 @@ jobs:
       # scripts/gremlins-container.sh owns the memory containment and worker sizing.
       - name: Run gremlins (attempt ${{ matrix.attempt }})
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           ATTEMPT: ${{ matrix.attempt }}
           PLANNED_SHA: ${{ steps.prepare.outputs.sha }}
           MODULES: ${{ steps.prepare.outputs.modules }}
@@ -617,7 +709,7 @@ jobs:
       - name: Record which repo and attempt this artifact is
         if: always()
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           ATTEMPT: ${{ matrix.attempt }}
           PREPARED_SHA: ${{ steps.prepare.outputs.sha }}
         run: |
@@ -650,7 +742,7 @@ jobs:
   record:
     needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -686,12 +778,12 @@ jobs:
 
       - name: Name a capped shard plan
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
         run: python3 scripts/gremlins-shard.py capped --repo "$REPO" --plan run-plans/plan.json
 
       - name: Record this repo's measured costs
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           # The record's own provenance: a week the plan and shard jobs' outputs
           # cannot reconcile keeps last week's prices and records no new measure.
           EXPECTED: ${{ needs.plan.outputs.modules }}
@@ -720,20 +812,11 @@ jobs:
   badge:
     needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Require the CI_SCHEDULE secret
-        env:
-          TOKEN: ${{ secrets.CI_SCHEDULE }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::a whole-repository call publishes the badge, so the caller must pass CI_SCHEDULE"
-            exit 1
-          fi
-
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -767,7 +850,7 @@ jobs:
           # CI_SCHEDULE must carry contents:write on consumer repos. The push
           # targets each repo's orphan `badges` branch.
           TOKEN: ${{ secrets.CI_SCHEDULE }}
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           # The module set this call expected and the modules it refused, written
           # on the host by the plan job before any measured code ran: no score of
           # the whole repository is published while one of them is missing.
@@ -807,22 +890,13 @@ jobs:
   aggregate:
     needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
     env:
       GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
     steps:
-      - name: Require the CI_SCHEDULE secret
-        env:
-          TOKEN: ${{ secrets.CI_SCHEDULE }}
-        run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::a whole-repository call writes the tracker issue, so the caller must pass CI_SCHEDULE"
-            exit 1
-          fi
-
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -853,7 +927,7 @@ jobs:
 
       - name: Aggregate + update this repo's tracker issue
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           # The badge job's expected module set, for the same reason: a refusal is
           # named in the tracker body instead of scored.
           EXPECTED: ${{ needs.plan.outputs.modules }}
@@ -902,7 +976,7 @@ jobs:
   result:
     needs: [setup, plan, shard, run, record, badge, aggregate]
     if: ${{ always() && needs.setup.result == 'success' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -933,7 +1007,7 @@ jobs:
 
       - name: Write this call's result
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.setup.outputs.repo }}
           MODULE: ${{ inputs.module }}
           KEY: ${{ needs.setup.outputs.key }}
           NEEDS: ${{ toJSON(needs) }}
