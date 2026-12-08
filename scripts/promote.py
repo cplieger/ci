@@ -99,7 +99,12 @@ class RegistryNotFoundError(GhError):
 
 class ModuleUnnumberableError(GhError):
     """A lane compute.sh computed no version for at all, its `go.mod` declaring no module path the
-    rule can read; the message is the condition compute.sh named (its `unnumberable` output)."""
+    rule can read; the message is the condition compute.sh named (its `unnumberable` output) and
+    `code` that condition's `manifest.` code (its `unnumberable_code` output)."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
 
 
 class RegistryDeniedError(GhError):
@@ -885,9 +890,11 @@ def run_tool(clone: Path, script: Path, *args: str, **env: str) -> dict[str, str
     if proc.returncode != 0:
         # A tool that aborted still wrote what it decided before it did, so a condition it named
         # as one lane's costs the caller that lane alone rather than every lane's result.
-        if unnumberable := fields.get('unnumberable'):
-            raise ModuleUnnumberableError(unnumberable)
         name = ' '.join([script.name, *args])
+        if unnumberable := fields.get('unnumberable'):
+            if not (code := fields.get('unnumberable_code')):
+                raise GhError(f'{name} printed unnumberable with no unnumberable_code')
+            raise ModuleUnnumberableError(unnumberable, code)
         raise GhError(f'{name} failed: {proc.stderr.strip()[-600:]}')
     return fields
 
@@ -904,6 +911,18 @@ def _field(out: dict[str, str], key: str, tool: str, *, parse: bool = False):
         raise GhError(f'{tool} printed malformed {key}') from None
 
 
+def _declared_refusal(out: dict[str, str]) -> tuple[str, str]:
+    """(declared_refusal, declared_refusal_code) of a compute.sh output; GhError when either is
+    missing or one is set without the other, a refusal with no code being one no reader can act on."""
+    refused = _field(out, 'declared_refusal', 'compute.sh')
+    code = _field(out, 'declared_refusal_code', 'compute.sh')
+    if bool(refused) != bool(code):
+        raise GhError(
+            f'compute.sh printed declared_refusal {refused!r} beside declared_refusal_code {code!r}'
+        )
+    return refused, code
+
+
 def _lane_rows(state, tool: str) -> dict[str, dict]:
     rows = state if isinstance(state, dict) else None
     if rows is None or not all(
@@ -918,12 +937,14 @@ def _lane_rows(state, tool: str) -> dict[str, dict]:
 
 
 def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, dict[str, str]]:
-    """{lane key: {version, h_tag, kind_note, held, refused}} for every lane of main's stable run
-    at R, checked out in `clone`, from release.yaml detect's own steps; version '' for no release
-    and for a refused one, held the violations of a lane the run holds back ('' when it is not
-    held), refused why the lane publishes nothing Go could resolve: a computed version outside the
-    major its module path can carry, or a go.mod declaring no module path the rule can read. A
-    root nobody can number is the plan's only entry, nothing else being computable past it."""
+    """{lane key: {version, h_tag, kind_note, held, refused, refused_code}} for every lane of
+    main's stable run at R, checked out in `clone`, from release.yaml detect's own steps; version
+    '' for no release and for a refused one, held the violations of a lane the run holds back (''
+    when it is not held), refused why the lane publishes nothing Go could resolve: a computed
+    version outside the major its module path can carry, or a go.mod declaring no module path the
+    rule can read. refused_code is that refusal's code (docs/workflows.md "Module path refusal
+    codes"), '' exactly when refused is. A root nobody can number is the plan's only entry,
+    nothing else being computable past it."""
     env = layout.env()
     tool = 'release-state.sh pending'
     pending = run_tool(clone, SCRIPTS / 'release-state.sh', 'pending', CHANNEL='stable', **env)
@@ -950,6 +971,7 @@ def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, di
                 'kind_note': row.get('kind_note', ''),
                 'held': '',
                 'refused': f'{err} No lane is priced until that module directive is readable.',
+                'refused_code': err.code,
             }
         }
     sig = run_tool(
@@ -992,10 +1014,10 @@ def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, di
     held = held_lanes(inventory.Repo(str(clone)), r)
     plan = {}
     for key, row in rows.items():
-        version, refused = '', ''
+        version, refused, code = '', '', ''
         if key == '.' and root_releases:
             version = _field(root, 'base', 'compute.sh')
-            refused = _field(root, 'declared_refusal', 'compute.sh')
+            refused, code = _declared_refusal(root)
         elif key in modules and key not in held:
             try:
                 lane = run_tool(
@@ -1006,10 +1028,10 @@ def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, di
                     PENDING_IN_RANGE='true' if row['in_range'] else 'false',
                 )
             except ModuleUnnumberableError as err:
-                refused = str(err)
+                refused, code = str(err), err.code
             else:
                 version = _field(lane, 'base', 'compute.sh')
-                refused = _field(lane, 'declared_refusal', 'compute.sh')
+                refused, code = _declared_refusal(lane)
         plan[key] = {
             # A version Go cannot resolve at the declared path is no plan, so nothing downstream
             # prices one: the refusal is what this lane publishes instead.
@@ -1018,6 +1040,7 @@ def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, di
             'kind_note': row['kind_note'],
             'held': '; '.join(held.get(key, [])),
             'refused': refused,
+            'refused_code': code,
         }
     return plan
 

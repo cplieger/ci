@@ -2112,6 +2112,20 @@ class Preview(unittest.TestCase):
     def plan_line(self, stdout: str) -> str:
         return [line for line in stdout.splitlines() if line.startswith('- release-plan: ')][-1]
 
+    def release_plan_of(self, fx, m, t) -> dict[str, dict[str, str]]:
+        """The release plan cmd_preview read over the published fixture."""
+        plans, real = [], promote.release_plan
+
+        def release_plan(*a):
+            plans.append(real(*a))
+            return plans[-1]
+
+        with unittest.mock.patch.object(promote, 'release_plan', release_plan):
+            rc, text, _, _ = self.run_preview(fx, m, t)
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(len(plans), 1)
+        return plans[0]
+
     def go_main(self, fx) -> str:
         m = fx.commit(
             'feat: init',
@@ -2215,6 +2229,52 @@ class Preview(unittest.TestCase):
         self.assertIn(f'### root: refused\n\ngo.mod {UNNUMBERABLE}', text)
         self.assertIn('No lane is priced until that module directive is readable.', text)
         self.assertEqual(self.plan_line(stdout), '- release-plan: {".":"refused"}')
+
+    def test_a_root_nobody_can_number_plans_its_unnumberable_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, '.')
+            fx.publish()
+            plan = self.release_plan_of(fx, m, t)
+        self.assertEqual(list(plan), ['.'])
+        self.assertEqual(plan['.']['refused_code'], 'manifest.path-parenthesised')
+
+    def test_a_root_outside_its_declared_major_plans_its_refusal_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = declared_major_repo(fx, '.', ROOT_MODULE, 'v2.0.0')
+            fx.publish()
+            plan = self.release_plan_of(fx, m, t)
+        self.assertIn(ROOT_REFUSAL, plan['.']['refused'])
+        self.assertEqual(plan['.']['refused_code'], 'module-path.major-outside')
+
+    def test_a_lane_nobody_can_number_plans_its_unnumberable_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, 'sub')
+            fx.publish()
+            plan = self.release_plan_of(fx, m, t)
+        self.assertIn(f'sub/go.mod {UNNUMBERABLE}', plan['sub']['refused'])
+        self.assertEqual(plan['sub']['refused_code'], 'manifest.path-parenthesised')
+
+    def test_a_lane_outside_its_declared_major_plans_its_refusal_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = declared_major_repo(fx, 'sub', SUFFIX_MODULE, 'sub/v2.0.0')
+            fx.publish()
+            plan = self.release_plan_of(fx, m, t)
+        self.assertIn(SUFFIX_REFUSAL, plan['sub']['refused'])
+        self.assertEqual(plan['sub']['refused_code'], 'module-path.major-outside')
+
+    def test_a_lane_that_is_not_refused_plans_no_refusal_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, 'sub')
+            fx.publish()
+            plan = self.release_plan_of(fx, m, t)
+        self.assertEqual(plan['ok']['version'], 'ok/v1.1.0')
+        self.assertEqual((plan['ok']['refused'], plan['ok']['refused_code']), ('', ''))
+        self.assertEqual((plan['.']['refused'], plan['.']['refused_code']), ('', ''))
 
     def test_a_tagless_test_only_promotion_previews_no_release(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2419,6 +2479,67 @@ class Preview(unittest.TestCase):
                 self.assertRaisesRegex(promote.GhError, 'printed malformed go_modules_to_release$'),
             ):
                 promote.release_plan(Path('.'), 'm', 'r', promote.Layout('go', [], []))
+
+    def test_a_declared_refusal_and_its_code_must_come_together(self):
+        state = json.dumps({'.': {'h_tag': '', 'kind_note': '', 'in_range': False}})
+        for fields, why in (
+            ({'declared_refusal': 'x'}, 'printed no declared_refusal_code'),
+            (
+                {'declared_refusal': 'x', 'declared_refusal_code': ''},
+                "printed declared_refusal 'x' beside declared_refusal_code ''",
+            ),
+            (
+                {'declared_refusal': '', 'declared_refusal_code': 'module-path.major-outside'},
+                (
+                    "printed declared_refusal '' beside declared_refusal_code "
+                    "'module-path.major-outside'"
+                ),
+            ),
+        ):
+
+            def run_tool(clone, script, *args, fields=fields, **env):
+                if args == ('pending',):
+                    return {'state': state, 'root_in_range': 'false', 'in_range_any': 'false'}
+                if script.name == 'path-significance.sh':
+                    return {
+                        'root_changed': 'true',
+                        'subpackages_to_publish': '[]',
+                        'go_modules_to_release': '[]',
+                    }
+                return {'anchor_sha': 'a' * 40, 'base': 'v2.0.0', **fields}
+
+            with (
+                self.subTest(fields=fields),
+                unittest.mock.patch.object(promote, 'run_tool', run_tool),
+                unittest.mock.patch.object(promote, 'held_lanes', return_value={}),
+                self.assertRaisesRegex(promote.GhError, f'^compute.sh {re.escape(why)}$'),
+            ):
+                promote.release_plan(Path('.'), 'm', 'r', promote.Layout('go', [], []))
+
+    def test_an_unnumberable_lane_carries_its_code_and_one_without_a_code_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp) / 'clone'
+            clone.mkdir()
+            script = Path(tmp) / 'compute.sh'
+            with self.subTest(body='unnumberable with its code'):
+                script.write_text(
+                    "printf 'unnumberable=why\\nunnumberable_code=manifest.no-directive\\n'"
+                    ' >>"$GITHUB_OUTPUT"\nexit 1\n'
+                )
+                with self.assertRaises(promote.ModuleUnnumberableError) as caught:
+                    promote.run_tool(clone, script)
+                self.assertEqual(
+                    (str(caught.exception), caught.exception.code), ('why', 'manifest.no-directive')
+                )
+            for body in ('unnumberable=why\\n', 'unnumberable=why\\nunnumberable_code=\\n'):
+                with self.subTest(body=body):
+                    script.write_text(f'printf \'{body}\' >>"$GITHUB_OUTPUT"\nexit 1\n')
+                    with self.assertRaisesRegex(
+                        promote.GhError,
+                        '^compute.sh printed unnumberable with no unnumberable_code$',
+                    ) as caught:
+                        promote.run_tool(clone, script)
+                    self.assertNotIsInstance(caught.exception, promote.ModuleUnnumberableError)
 
     def test_the_root_version_is_scoped_by_the_layouts_lanes_and_type(self):
         state = json.dumps({'.': {'h_tag': '', 'kind_note': '', 'in_range': False}})
