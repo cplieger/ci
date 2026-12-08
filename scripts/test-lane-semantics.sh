@@ -135,19 +135,33 @@ classify() { # <channel> <anchor> <head> -> root=<bool> lanes=<json>; env SUBPAC
   echo "root=$(sed -n 's/^root_changed=//p' "$WORK/out") lanes=$(sed -n 's/^go_modules_to_release=//p' "$WORK/out")"
 }
 
-# go-nested: lane module-path verification.
+# go-nested, go and ts: module-path verification. The three release.yaml steps source
+# scripts/go-module-path.sh, so this probe runs that file rather than a copy of it.
+# shellcheck source=SCRIPTDIR/go-module-path.sh
+. "$ROOT/scripts/go-module-path.sh"
+verify_modfile() { # DIR VERSION <go.mod text> GITHUB_REPOSITORY -> ok|err; the annotations land in $WORK/modpath.log
+  local dir="$1" version="$2" text="$3" repo="$4" root="$WORK/modpath" file ver rc=0
+  rm -rf "$root"
+  file=go.mod
+  [ -z "$dir" ] || file="${dir}/go.mod"
+  mkdir -p "$(dirname -- "$root/$file")"
+  printf '%s' "$text" >"$root/$file"
+  ver="${version#"${dir}"/}"
+  ver="${ver#v}"
+  (
+    cd "$root" || exit 2
+    verify_module_path "$file" "github.com/${repo}${dir:+/$dir}" "$version" "${ver%%.*}"
+  ) >"$WORK/modpath.log" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] && echo ok || echo err
+}
 verify_modpath() { # DIR VERSION modpath GITHUB_REPOSITORY -> ok|err
-  local DIR="$1" VERSION="$2" modpath="$3" GITHUB_REPOSITORY="$4" ver major expected
-  ver="${VERSION#"$DIR"/v}"
-  major="${ver%%.*}"
-  expected="github.com/${GITHUB_REPOSITORY}/${DIR}"
-  case "$major" in
-    '' | *[!0-9]*) : ;;
-    *)
-      if [ "$major" -ge 2 ]; then expected="${expected}/v${major}"; fi
-      ;;
+  verify_modfile "$1" "$2" "$(printf 'module %s\n\ngo 1.27\n' "$3")" "$4"
+}
+modpath_log_has() { # needle -> yes|no
+  case "$(cat "$WORK/modpath.log")" in
+    *"$1"*) echo yes ;;
+    *) echo no ;;
   esac
-  if [ "$modpath" != "$expected" ]; then echo "err"; else echo "ok"; fi
 }
 
 # go-nested / detect-lanes: version-string guards.
@@ -626,9 +640,95 @@ cd "$WORK" || exit 1
 # ── Module-path verification states ──────────────────────────────────────────
 chk "L-C1 v1 exact path ok" "$(verify_modpath yamlenv yamlenv/v1.2.3 github.com/cplieger/envx/yamlenv cplieger/envx)" "ok"
 chk "L-C2 v2 without /v2 rejected" "$(verify_modpath yamlenv yamlenv/v2.0.0 github.com/cplieger/envx/yamlenv cplieger/envx)" "err"
+chk "L-C2 the refusal is the rule's one sentence, naming the import rewrite" \
+  "$(modpath_log_has "yamlenv/go.mod module path 'github.com/cplieger/envx/yamlenv' must end in /v2 to release yamlenv/v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports")" "yes"
 chk "L-C3 v2 with /v2 ok" "$(verify_modpath yamlenv yamlenv/v2.0.0 github.com/cplieger/envx/yamlenv/v2 cplieger/envx)" "ok"
 chk "L-C4 copy-pasted module path rejected" "$(verify_modpath yamlenv yamlenv/v1.0.0 github.com/cplieger/envx cplieger/envx)" "err"
 chk "L-C5 deep lane path ok" "$(verify_modpath tools/gen tools/gen/v1.0.0 github.com/cplieger/x/tools/gen cplieger/x)" "ok"
+# A factored block is valid go.mod syntax, so a parser taking its `(` as the path would refuse a
+# correct module and quote `(` at its author.
+chk "L-C6 a factored module block declares the path on its own line" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (\n\t"github.com/cplieger/envx/yamlenv/v2"\n)\n\ngo 1.27\n')" cplieger/envx)" "ok"
+chk "L-C7 a go.mod with no module directive is refused, not read as an empty path" \
+  "$(verify_modfile yamlenv yamlenv/v1.0.0 "$(printf 'go 1.27\n')" cplieger/envx)" "err"
+chk "L-C7 and the refusal names the file, the version it stops and the line to add" \
+  "$(modpath_log_has "yamlenv/go.mod cannot release yamlenv/v1.0.0: it carries no module directive. Add a 'module <path>' line naming the import path of this module, then re-release.")" "yes"
+# Each shape below leaves no module path a release can be numbered against, measured with
+# `go mod edit -json` on go1.27: go rejects all but the empty block, which it accepts while
+# declaring no path, and `go list -m` then reads that file as a missing module declaration. Each
+# carries its own sentence, because the edit differs and the author of a shape go refuses as a
+# usage error is not the author of a file with no directive at all.
+chk "L-C10 the paren of a block on its own line is no path, so the module line declares none" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module\n(\n\t"github.com/cplieger/envx/yamlenv/v2"\n)\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C10 and the refusal names the newline before the paren, which is this author's mistake" \
+  "$(modpath_log_has "it writes a bare 'module' directive and opens its factored block on the line below, which go rejects with 'usage: module module/path': the '(' has to be the last token of the module line itself. Write 'module (' and keep the path on its own line inside the block, then re-release.")" "yes"
+chk "L-C11 a parenthesised one-line path declares none either" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (github.com/cplieger/envx/yamlenv/v2)\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C11 and that refusal names the parentheses and both ways to write the path" \
+  "$(modpath_log_has "it wraps its module path in parentheses on the module line, as 'module (github.com/cplieger/envx/yamlenv/v2)', which go rejects with 'usage: module module/path'. Write 'module <path>' with no parentheses, or leave the '(' as the last token on the line and put the path on its own line inside the block, then re-release.")" "yes"
+chk "L-C12 spacing the parentheses out is the same usage error, not a path" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module ( github.com/cplieger/envx/yamlenv/v2 )\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C12 and it is named as the parentheses too, the whole line quoted as go reads it" \
+  "$(modpath_log_has "it wraps its module path in parentheses on the module line, as 'module ( github.com/cplieger/envx/yamlenv/v2 )'")" "yes"
+chk "L-C13 a path carrying a parenthesis is refused" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module github.com/cplieger/envx/yamlenv(v2\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C13 and the refusal quotes the field declared and says no path holds one" \
+  "$(modpath_log_has "it declares the module path 'github.com/cplieger/envx/yamlenv(v2', which carries a parenthesis: no module path holds one, so go rejects the file with 'usage: module module/path'. Write the path without it, then re-release.")" "yes"
+chk "L-C14 a module line carrying more than the path is refused" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module github.com/cplieger/envx/yamlenv/v2 v2.0.0\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C14 and the refusal says the directive takes the path alone" \
+  "$(modpath_log_has "it writes the module directive 'module github.com/cplieger/envx/yamlenv/v2 v2.0.0', which go rejects with 'usage: module module/path': the directive takes the module path alone and nothing else on the line.")" "yes"
+chk "L-C15 a block that closes with no path inside it declares none" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (\n)\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C15 and the refusal names the block and both ways to declare the path" \
+  "$(modpath_log_has "it opens a factored 'module (' block that declares no path before it closes, so it declares no module path at all. Write the path on its own line inside the block, or replace the block with a single 'module <path>' line, then re-release.")" "yes"
+chk "L-C16 a block that never closes is refused, path inside it or not" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (\n\tgithub.com/cplieger/envx/yamlenv/v2\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C16 and the refusal names the missing paren, which is what go reports for it" \
+  "$(modpath_log_has "it opens a factored 'module (' block it never closes, which go rejects as a syntax error. Close the block with ')' on its own line, then re-release.")" "yes"
+chk "L-C17 a second module path is refused rather than resolved to the first" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (\n\tgithub.com/cplieger/envx/yamlenv/v2\n\tgithub.com/cplieger/envx/yamlenv\n)\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C17 and the refusal names the repeated statement and which path to keep" \
+  "$(modpath_log_has "it declares more than one module path, which go rejects as a repeated module statement. Keep the one path this module is imported by, delete the rest, then re-release.")" "yes"
+chk "L-C18 a bare module line declares no path, the block it never opens aside" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C18 and its refusal asks for the path rather than for a paren on the line" \
+  "$(modpath_log_has "it writes a bare 'module' directive with no path on the line, which go rejects with 'usage: module module/path'. Write 'module <path>' naming the import path of this module, then re-release.")" "yes"
+chk "L-C19 a line inside the block that is no path is refused, since go reads every line there as one" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (\ngo 1.27\n)\n')" cplieger/envx)" "err"
+chk "L-C19 and the refusal names where that line sits, not a field after a path" \
+  "$(modpath_log_has "it writes the line 'go 1.27' inside its factored 'module (' block, where go reads every line as a module path and rejects this one with 'usage: module module/path'. Close the block above that line, or move the line out of the block, then re-release.")" "yes"
+# go's own parser reads a quoted path carrying whitespace, so the refusal names what Go tooling
+# then does with that path rather than claiming go rejects a file it accepts.
+chk "L-C20 a quoted path carrying whitespace is refused" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module "github.com/cplieger/envx/yamlenv v2"\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C20 and the refusal quotes the path go reads and names the fetch that fails on it" \
+  "$(modpath_log_has "it declares the quoted module path 'github.com/cplieger/envx/yamlenv v2', which carries whitespace: go reads the quoted path as written and Go tooling then refuses it as a malformed module path ('invalid char'), so nothing can fetch this module. Write the path without whitespace, then re-release.")" "yes"
+chk "L-C21 a quoted path whose quote never closes is refused, not read up to the newline" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module "github.com/cplieger/envx/yamlenv/v2\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C21 and the refusal names the string go cannot close" \
+  "$(modpath_log_has "it opens a quoted module path it never closes, as '\"github.com/cplieger/envx/yamlenv/v2', which go rejects as 'unexpected newline in string'. Close the quote on the same line, then re-release.")" "yes"
+# A manifest written by an editor that ends lines with CRLF is one go reads a path out of, so the
+# release it numbers is this path's own: a parser keeping the carriage return instead refuses a
+# path that already carries the major it is told to add.
+chk "L-C22 a CRLF manifest declares the path its module line carries" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module github.com/cplieger/envx/yamlenv/v2\r\n\r\ngo 1.27\r\n')" cplieger/envx)" "ok"
+chk "L-C22 and the path it matches carries no carriage return" \
+  "$(modpath_log_has "ok: yamlenv/go.mod module path 'github.com/cplieger/envx/yamlenv/v2' matches 'github.com/cplieger/envx/yamlenv/v2' (yamlenv/v2.0.0)")" "yes"
+chk "L-C23 a CRLF factored block declares its path too, the '(' still ending the module line" \
+  "$(verify_modfile yamlenv yamlenv/v2.0.0 "$(printf 'module (\r\n\t"github.com/cplieger/envx/yamlenv/v2"\r\n)\r\n')" cplieger/envx)" "ok"
+# `//` opens a comment outside a quoted path alone, and a path truncated at its own double slash
+# reads as the expected one, so the lane releases against a path its go.mod does not declare.
+chk "L-C24 a quoted path carrying '//' is read whole rather than cut at the double slash" \
+  "$(verify_modfile yamlenv yamlenv/v1.0.0 "$(printf 'module "github.com/cplieger/envx/yamlenv//v2"\n\ngo 1.27\n')" cplieger/envx)" "err"
+chk "L-C24 and the refusal quotes the path the file declares" \
+  "$(modpath_log_has "yamlenv/go.mod module path 'github.com/cplieger/envx/yamlenv//v2' must be 'github.com/cplieger/envx/yamlenv' to release yamlenv/v1.0.0")" "yes"
+# The root step of the go and ts jobs runs the same function, which is what binds a hybrid root
+# cutting the same vX.Y.Z tag Go resolves against its module path.
+chk "L-C8 a root on the plain path releases v1" "$(verify_modpath "" v1.4.0 github.com/cplieger/envx cplieger/envx)" "ok"
+chk "L-C9 a root on the plain path cannot release v2" "$(verify_modpath "" v2.0.0 github.com/cplieger/envx cplieger/envx)" "err"
+chk "L-C9 the root refusal is the same sentence with no lane prefix" \
+  "$(modpath_log_has "go.mod module path 'github.com/cplieger/envx' must end in /v2 to release v2.0.0")" "yes"
 
 # ── Version-guard states ─────────────────────────────────────────────────────
 chk "L-D1 lane guard accepts own version" "$(lane_guard yamlenv/v1.0.1 yamlenv)" "ok"

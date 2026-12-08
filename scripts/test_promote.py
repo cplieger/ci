@@ -36,6 +36,14 @@ GIT_ENV = {
 GO_MOD = 'module github.com/cplieger/demo\n\ngo 1.27\n'
 
 
+def cliff_bin() -> str:
+    found = os.environ.get('CLIFF_BIN') or shutil.which('git-cliff') or ''
+    return found if found and Path(found).exists() else ''
+
+
+CLIFF_STABLE = (ROOT / 'configs/cliff-stable.toml').read_text()
+
+
 class Fixture:
     """A source repository with `main` and `dev`, published as a bare origin that
     promote.CLONE_URL points at."""
@@ -84,6 +92,83 @@ def go_repo(fx: Fixture) -> tuple[str, str]:
     fx.g('checkout', '-q', '-b', 'dev')
     t = fx.commit('feat: add greeting', {'main.go': 'package main\n\n// hi\n'})
     return m, t
+
+
+def declared_major_repo(fx: Fixture, lane: str, module: str, tag: str) -> tuple[str, str]:
+    """(M, T) of a repository whose `lane` ('.' for the root) declares `module` in its go.mod,
+    with `tag` its stable tag on main and a breaking commit on dev, so the stable run numbers it
+    one major above `tag`."""
+    at = '' if lane == '.' else f'{lane}/'
+    files = {
+        'cliff.toml': CLIFF_STABLE,
+        'go.mod': GO_MOD,
+        'main.go': 'package main\n',
+        f'{at}go.mod': f'module {module}\n\ngo 1.27\n',
+    }
+    source = 'main.go' if lane == '.' else f'{lane}/{lane}.go'
+    files[source] = 'package main\n' if lane == '.' else f'package {lane}\n'
+    m = fx.commit('feat: init', files)
+    fx.g('tag', 'v1.0.0')
+    fx.g('tag', tag)
+    fx.g('checkout', '-q', '-b', 'dev')
+    scope = '' if lane == '.' else f'({lane})'
+    t = fx.commit(f'feat{scope}!: drop the old helper (#7)', {source: files[source] + '\n// hi\n'})
+    return m, t
+
+
+SUFFIX_MODULE = 'github.com/cplieger/demo/sub/v2'
+SUFFIX_REFUSAL = f"sub/go.mod module path '{SUFFIX_MODULE}' must end in /v3 to release sub/v3.0.0"
+PLAIN_MODULE = 'github.com/cplieger/demo/sub'
+PLAIN_REFUSAL = f"sub/go.mod module path '{PLAIN_MODULE}' must end in /v2 to release sub/v2.0.0"
+ROOT_MODULE = 'github.com/cplieger/demo/v2'
+ROOT_REFUSAL = f"go.mod module path '{ROOT_MODULE}' must end in /v3 to release v3.0.0"
+# (lane, its module path, its stable tag on main, the refusal, the release-plan line). The root
+# is a case of the same rule, and it reaches the one code path a lane's does not: the plan's '.'
+# key, which preview names `root` and the check prefixes `lane .`.
+DECLARED_MAJOR_CASES = (
+    ('sub', SUFFIX_MODULE, 'sub/v2.0.0', SUFFIX_REFUSAL, '{".":"","sub":"refused"}'),
+    ('sub', PLAIN_MODULE, 'sub/v1.0.0', PLAIN_REFUSAL, '{".":"","sub":"refused"}'),
+    ('.', ROOT_MODULE, 'v2.0.0', ROOT_REFUSAL, '{".":"refused"}'),
+)
+# A shape go itself rejects (`go mod edit -json`: usage error), so go-module-path.sh reads no path
+# out of it and compute.sh can number no version at all. A go.mod with no module directive is the
+# other such shape and is the root's case; for a lane it never reaches the computation, inventory's
+# lane rule dropping a lane whose module path has no domain in its first segment.
+UNREADABLE_GO_MOD = 'module (github.com/cplieger/demo/v2)\n\ngo 1.27\n'
+
+
+def unreadable_module_repo(fx: Fixture, lane: str) -> tuple[str, str]:
+    """(M, T) of a repository whose `lane` ('.' for the root) carries a go.mod no module path can
+    be read out of, beside an `ok` lane declaring its path properly; both ship a change on dev, so
+    the stable run numbers `ok` and can number `lane` not at all."""
+    files = {
+        'cliff.toml': CLIFF_STABLE,
+        'go.mod': GO_MOD,
+        'main.go': 'package main\n',
+        'ok/go.mod': 'module github.com/cplieger/demo/ok\n\ngo 1.27\n',
+        'ok/ok.go': 'package ok\n',
+        'sub/go.mod': 'module github.com/cplieger/demo/sub\n\ngo 1.27\n',
+        'sub/sub.go': 'package sub\n',
+    }
+    files['go.mod' if lane == '.' else f'{lane}/go.mod'] = UNREADABLE_GO_MOD
+    m = fx.commit('feat: init', files)
+    for tag in ('v1.0.0', 'ok/v1.0.0', 'sub/v1.0.0'):
+        fx.g('tag', tag)
+    fx.g('checkout', '-q', '-b', 'dev')
+    changed = 'main.go' if lane == '.' else f'{lane}/{lane}.go'
+    t = fx.commit(
+        'feat: add a helper (#7)',
+        {changed: files[changed] + '\n// hi\n', 'ok/ok.go': files['ok/ok.go'] + '\n// hi\n'},
+    )
+    return m, t
+
+
+UNNUMBERABLE = (
+    'at HEAD declares no module path the rule can read, so the major it publishes inside is '
+    'unknown: it wraps its module path in parentheses on the module line, as '
+    "'module (github.com/cplieger/demo/v2)', which go rejects with 'usage: module module/path'. "
+    "Write 'module <path>' with no parentheses"
+)
 
 
 def fake_classify(patterns=('.editorconfig',), sources=None):
@@ -664,6 +749,30 @@ class Snapshot(unittest.TestCase):
                     self.assertEqual((rc, values), (1, {}))
 
 
+class GoModuleGate(unittest.TestCase):
+    """declares_go_module decides whether check 6 reads the plan at all, so its predicate must
+    stay wider than compute.sh's, which refuses on any module path a release would leave."""
+
+    def gate(self, *paths):
+        repo = types.SimpleNamespace(paths=lambda _sha: list(paths))
+        return promote.declares_go_module(repo, 'a' * 40)
+
+    def test_every_go_mod_opens_the_gate_whatever_major_its_path_declares(self):
+        for paths in (
+            ('go.mod',),
+            ('sub/go.mod',),
+            ('a/b/c/go.mod',),
+            ('main.go', 'sub/go.mod', 'package.json'),
+        ):
+            with self.subTest(paths=paths):
+                self.assertTrue(self.gate(*paths))
+
+    def test_a_tree_with_no_module_needs_no_plan_read(self):
+        for paths in ((), ('package.json', 'Dockerfile'), ('notgo.mod',), ('go.mod.tmpl',)):
+            with self.subTest(paths=paths):
+                self.assertFalse(self.gate(*paths))
+
+
 class Checks(unittest.TestCase):
     def run_check(self, fx, m, t, *, classify=None, extra=(), patches=()):
         plan = fx.work / 'plan.json'
@@ -715,6 +824,56 @@ class Checks(unittest.TestCase):
         self.assertEqual(plan['message'], promote.RECONCILIATION_SUBJECT + '\n')
         self.assertIn('Dry run: main is not moved.', summary)
 
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_lane_numbered_outside_its_declared_major_is_held_and_main_still_moves(self):
+        for lane, module, tag, refusal, _ in DECLARED_MAJOR_CASES:
+            if lane == '.':
+                continue
+            with self.subTest(module=module), tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                m, t = declared_major_repo(fx, lane, module, tag)
+                fx.publish()
+                rc, plan, summary = self.run_check(fx, m, t)
+                self.assertEqual(rc, 0, summary)
+                self.assertEqual(plan['parents'], [m, t])
+                self.assertIn(
+                    f'Held back: lane `{lane}` publishes nothing at R. {refusal}', summary
+                )
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_root_numbered_outside_its_declared_major_refuses_before_any_move(self):
+        lane, module, tag, refusal, _ = next(c for c in DECLARED_MAJOR_CASES if c[0] == '.')
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = declared_major_repo(fx, lane, module, tag)
+            fx.publish()
+            rc, plan, summary = self.run_check(fx, m, t)
+        self.assertEqual((rc, plan), (1, None))
+        self.assertIn(f'lane .: {refusal}', summary)
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_lane_whose_go_mod_carries_no_readable_module_path_is_held_and_main_still_moves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, 'sub')
+            fx.publish()
+            rc, plan, summary = self.run_check(fx, m, t)
+        self.assertEqual(rc, 0, summary)
+        self.assertEqual(plan['parents'], [m, t])
+        self.assertIn(
+            f'Held back: lane `sub` publishes nothing at R. sub/go.mod {UNNUMBERABLE}', summary
+        )
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_root_whose_go_mod_carries_no_readable_module_path_refuses_before_any_move(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, '.')
+            fx.publish()
+            rc, plan, summary = self.run_check(fx, m, t)
+        self.assertEqual((rc, plan), (1, None))
+        self.assertIn(f'lane .: go.mod {UNNUMBERABLE}', summary)
+
     def test_accepted_ids_reach_the_checks_and_the_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
@@ -724,7 +883,7 @@ class Checks(unittest.TestCase):
 
             def checks(*args, accepted=frozenset(), **kwargs):
                 seen['accepted'] = accepted
-                return [], ''
+                return [], '', {}
 
             with unittest.mock.patch.object(promote, 'run_checks', side_effect=checks):
                 rc, _, summary = self.run_check(
@@ -762,7 +921,10 @@ class Checks(unittest.TestCase):
     def test_a_target_whose_tree_equals_mains_has_nothing_to_move(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
-            m = fx.commit('feat: init', {'go.mod': GO_MOD, 'main.go': 'package main\n'})
+            m = fx.commit(
+                'feat: init',
+                {'go.mod': GO_MOD, 'main.go': 'package main\n', 'cliff.toml': CLIFF_STABLE},
+            )
             fx.g('checkout', '-q', '-b', 'dev')
             t = fx.commit('fix(deps): rebuild', empty=True)
             fx.publish()
@@ -776,7 +938,10 @@ class Checks(unittest.TestCase):
     def test_a_test_only_target_passes_every_check_and_plans_r(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
-            m = fx.commit('feat: init', {'go.mod': GO_MOD, 'main.go': 'package main\n'})
+            m = fx.commit(
+                'feat: init',
+                {'go.mod': GO_MOD, 'main.go': 'package main\n', 'cliff.toml': CLIFF_STABLE},
+            )
             fx.g('checkout', '-q', '-b', 'dev')
             t = fx.commit('test: cover main', {'x_test.go': 'package main\n'})
             fx.publish()
@@ -1049,6 +1214,60 @@ class RetainedDigest(unittest.TestCase):
         self.assertIn('cosign verify', log)
         self.assertEqual(digest, '')
         self.assertIn('no complete dev image to re-tag', refusals[0])
+
+
+class ResolvedDigest(unittest.TestCase):
+    """`create` resolves the promoted digest itself rather than trusting the plan file, and that
+    resolution reads the registry, so it runs here against the real promote-digest.sh and the
+    same stubbed registry and cosign answers the retained-digest cases use."""
+
+    def resolve(self, files: dict[str, str], *, built: bool, signed: bool = True):
+        """(resolved_digest for a promotion of T, the stub's request log), raising as cmd_create
+        sees it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m = fx.commit('feat: init', files)
+            fx.g('checkout', '-q', '-b', 'dev')
+            t = fx.commit('feat: more', {'main.go': 'package main\n// more\n'})
+            fx.publish()
+            bin_dir = Path(tmp) / 'bin'
+            bin_dir.mkdir()
+            for name, body in (('curl', STUB_CURL), ('cosign', STUB_COSIGN)):
+                (bin_dir / name).write_text(body)
+                (bin_dir / name).chmod(0o755)
+            images = Path(tmp) / 'images'
+            images.write_text(f'{t}\n' if built else '')
+            log = Path(tmp) / 'log'
+            env = {
+                'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+                'STUB_IMAGES': str(images),
+                'STUB_LOG': str(log),
+                'STUB_SIGNED': 'yes' if signed else 'no',
+            }
+            with (
+                unittest.mock.patch.object(promote, 'CLONE_URL', fx.url()),
+                unittest.mock.patch.dict(os.environ, env),
+            ):
+                digest = promote.resolved_digest('demo', m, t, fx.work)
+            return digest, log.read_text() if log.exists() else ''
+
+    def test_an_image_repository_resolves_the_digest_the_registry_serves(self):
+        digest, log = self.resolve(
+            {'Dockerfile': 'FROM scratch\n', 'main.go': 'package main\n'}, built=True
+        )
+        self.assertEqual(digest, 'sha256:' + '0' * 63 + '7')
+        self.assertIn('cosign verify', log)
+
+    def test_a_repository_that_builds_no_image_resolves_no_digest_and_reads_no_registry(self):
+        digest, log = self.resolve({'go.mod': GO_MOD, 'main.go': 'package main\n'}, built=False)
+        self.assertEqual((digest, log), ('', ''))
+
+    def test_no_retained_image_raises_rather_than_resolving_an_empty_digest(self):
+        # An empty digest is a legal value downstream: it skips `tag` and takes move's no-image
+        # arm, so a refusal that became one would promote an image no check read.
+        with self.assertRaises(promote.GhError) as caught:
+            self.resolve({'Dockerfile': 'FROM scratch\n', 'main.go': 'package main\n'}, built=False)
+        self.assertIn('no complete dev image to re-tag', str(caught.exception))
 
 
 class Vulnerabilities(unittest.TestCase):
@@ -1422,7 +1641,7 @@ class Create(unittest.TestCase):
         'message': R_MESSAGE,
     }
 
-    def run_create(self, answer):
+    def run_create(self, answer, plan=None, tree=TREE_SHA, derived=DIGEST):
         calls = []
 
         def gh_send(method, path, body):
@@ -1430,15 +1649,33 @@ class Create(unittest.TestCase):
             return answer
 
         with tempfile.TemporaryDirectory() as tmp:
-            plan = Path(tmp) / 'plan.json'
-            plan.write_text(json.dumps(self.PLAN))
+            plan_file = Path(tmp) / 'plan.json'
+            plan_file.write_text(json.dumps(plan or self.PLAN))
             out = Path(tmp) / 'out'
             out.write_text('')
             with (
                 unittest.mock.patch.object(promote, 'gh_send', side_effect=gh_send),
+                unittest.mock.patch.object(
+                    promote, 'gh_json', return_value={'tree': {'sha': tree}}
+                ),
+                unittest.mock.patch.object(promote, 'resolved_digest', return_value=derived),
                 unittest.mock.patch.dict(os.environ, {'GITHUB_OUTPUT': str(out)}),
             ):
-                rc = promote.cmd_create(promote.parse_args(['create', '--plan-file', str(plan)]))
+                rc = promote.cmd_create(
+                    promote.parse_args(
+                        [
+                            'create',
+                            '--repo',
+                            'demo',
+                            '--main',
+                            MAIN_SHA,
+                            '--target',
+                            TARGET_SHA,
+                            '--plan-file',
+                            str(plan_file),
+                        ]
+                    )
+                )
             return rc, calls, out.read_text()
 
     def test_creates_r_and_outputs_it_with_the_digest_and_moves_no_ref(self):
@@ -1448,6 +1685,35 @@ class Create(unittest.TestCase):
         self.assertEqual(calls[0][2]['parents'], [MAIN_SHA, TARGET_SHA])
         self.assertIn(f'r={R_SHA}', out.splitlines())
         self.assertIn(f'digest={DIGEST}', out.splitlines())
+
+    def test_a_repository_that_builds_no_image_creates_r_with_no_digest(self):
+        plan = self.PLAN | {'digest': '', 'message': promote.reconciliation_message('')}
+        rc, _, out = self.run_create(commit_doc(message=plan['message']), plan=plan, derived='')
+        self.assertEqual(rc, 0)
+        self.assertIn('digest=', out.splitlines())
+
+    def test_a_plan_naming_anything_the_snapshot_does_not_creates_nothing(self):
+        other = 'sha256:' + 'b' * 64
+        for over, tree in (
+            ({'repo': 'other'}, TREE_SHA),
+            ({'parents': [MAIN_SHA, 'f' * 40]}, TREE_SHA),
+            ({'parents': [TARGET_SHA, MAIN_SHA]}, TREE_SHA),
+            ({'tree': 'f' * 40}, TREE_SHA),
+            ({}, 'f' * 40),
+            ({'message': 'release: promote dev into main\n'}, TREE_SHA),
+            ({'digest': 'sha256:not-a-digest'}, TREE_SHA),
+            ({'digest': other}, TREE_SHA),
+            # The digest and the trailer substituted together: the message agrees with the plan's
+            # own digest, so only the digest create resolves itself catches the pair. tag would
+            # otherwise push `promoted-<R>` onto an image no check read.
+            ({'digest': other, 'message': promote.reconciliation_message(other)}, TREE_SHA),
+            # And the pair emptied, which skips tag and moves main with no retention tag on the
+            # image the promotion publishes.
+            ({'digest': '', 'message': promote.reconciliation_message('')}, TREE_SHA),
+        ):
+            with self.subTest(over=over, tree=tree):
+                rc, calls, out = self.run_create(commit_doc(), plan=self.PLAN | over, tree=tree)
+                self.assertEqual((rc, calls, out), (1, [], ''))
 
     def test_a_created_commit_unlike_the_checked_one_outputs_nothing(self):
         for over in (
@@ -1636,53 +1902,102 @@ class Workflow(unittest.TestCase):
         apply = self.doc['jobs']['apply']
         body = json.dumps(apply)
         self.assertNotIn('needs.preview', body)
-        self.assertNotRegex(body, r'download-artifact|actions/cache|upload-artifact')
+        # It hands its own plan forward and restores nothing another job wrote.
+        self.assertNotRegex(body, r'download-artifact|actions/cache')
         exprs = set(re.findall(r'\$\{\{\s*([^}]*?)\s*\}\}', body))
         allowed = {
             'github.token',
-            'secrets.PROMOTE_PAT',
             'inputs.dry_run',
             '!inputs.dry_run',
             'inputs.accept_vulnerabilities',
             'env.COSIGN_VERSION',
+            'runner.temp',
             "!cancelled() && needs.snapshot.result == 'success'",
             'needs.snapshot.outputs.repo',
             'needs.snapshot.outputs.target',
             'needs.snapshot.outputs.main',
-            'steps.create.outputs.r',
-            'steps.create.outputs.digest',
         }
         self.assertLessEqual(exprs, allowed, exprs - allowed)
         self.assertIn('preview', apply['needs'])
 
-    def test_tag_and_move_read_only_snapshot_and_apply_outputs(self):
+    def test_only_the_job_holding_no_promoted_configuration_creates_r(self):
+        for job in ('preview', 'apply'):
+            body = json.dumps(self.doc['jobs'][job])
+            self.assertIn('git-cliff', body, job)
+            self.assertNotIn('secrets.', body, job)
+        create = json.dumps(self.doc['jobs']['create'])
+        self.assertNotIn('git-cliff', create)
+        self.assertIn('secrets.PROMOTE_PAT', create)
+        exprs = set(re.findall(r'\$\{\{\s*([^}]*?)\s*\}\}', create))
+        self.assertLessEqual(
+            exprs,
+            {
+                'secrets.PROMOTE_PAT',
+                'runner.temp',
+                'env.COSIGN_VERSION',
+                "!cancelled() && needs.apply.result == 'success' && !inputs.dry_run",
+                'needs.snapshot.outputs.repo',
+                'needs.snapshot.outputs.main',
+                'needs.snapshot.outputs.target',
+                'steps.create.outputs.r',
+                'steps.create.outputs.digest',
+            },
+            exprs,
+        )
+        # Every value R is made of comes from the snapshot, so the plan the checks uploaded
+        # cannot name another repository, parent or tree than the one that was checked.
+        for name in ('repo', 'main', 'target'):
+            self.assertIn(f'needs.snapshot.outputs.{name}', create)
+
+    def test_tag_and_move_read_only_snapshot_and_create_outputs(self):
         for job in ('tag', 'move'):
             body = json.dumps(self.doc['jobs'][job])
             refs = set(re.findall(r'\b(needs\.\w+\.\w+(?:\.\w+)?|inputs\.\w+|steps\.\w+)', body))
             outside = {
-                r for r in refs if not re.fullmatch(r'needs\.(snapshot|apply|tag)\.\w+(\.\w+)?', r)
+                r for r in refs if not re.fullmatch(r'needs\.(snapshot|create|tag)\.\w+(\.\w+)?', r)
             }
             self.assertEqual(outside, set(), job)
             self.assertNotIn('git-cliff', body)
 
-    def job_runs(self, job, digest, r, tag='skipped', apply='success', preview='success'):
+    def job_runs(
+        self,
+        job,
+        digest,
+        r,
+        tag='skipped',
+        create='success',
+        apply='success',
+        preview='success',
+        dry_run=False,
+    ):
         needs = {
             'snapshot': {'result': 'success', 'outputs': {}},
             'preview': {'result': preview, 'outputs': {}},
-            'apply': {'result': apply, 'outputs': {'r': r, 'digest': digest}},
+            'apply': {'result': apply, 'outputs': {}},
+            'create': {'result': create, 'outputs': {'r': r, 'digest': digest}},
             'tag': {'result': tag, 'outputs': {}},
         }
-        return workflow_replay.job_condition(self.doc, job, {'needs': needs}, [])
+        contexts = {'needs': needs, 'inputs': {'dry_run': dry_run}}
+        return workflow_replay.job_condition(self.doc, job, contexts, [])
+
+    def test_r_is_created_only_behind_the_checks_and_never_on_a_dry_run(self):
+        self.assertEqual(self.doc['jobs']['create']['needs'], ['snapshot', 'apply'])
+        self.assertTrue(self.job_runs('create', '', ''))
+        self.assertFalse(self.job_runs('create', '', '', apply='failure'))
+        self.assertFalse(self.job_runs('create', '', '', dry_run=True))
 
     def test_main_moves_only_after_an_image_lane_is_tagged(self):
         r = 'c' * 40
-        self.assertEqual(self.doc['jobs']['tag']['needs'], ['snapshot', 'apply'])
+        self.assertEqual(self.doc['jobs']['tag']['needs'], ['snapshot', 'create'])
         self.assertIn('tag', self.doc['jobs']['move']['needs'])
         self.assertTrue(self.job_runs('tag', DIGEST, r))
         self.assertFalse(self.job_runs('tag', '', r), 'no image lane, no tag')
         self.assertFalse(self.job_runs('tag', DIGEST, ''), 'a dry run creates no R')
-        self.assertFalse(self.job_runs('tag', DIGEST, r, apply='failure'))
-        for digest, r_sha, tag, apply, moves in (
+        self.assertFalse(self.job_runs('tag', DIGEST, r, create='failure'))
+        self.assertFalse(
+            self.job_runs('tag', DIGEST, r, create='skipped'), 'a dry run skips create'
+        )
+        for digest, r_sha, tag, create, moves in (
             (DIGEST, r, 'success', 'success', True),
             (DIGEST, r, 'failure', 'success', False),
             (DIGEST, r, 'skipped', 'success', False),
@@ -1690,9 +2005,10 @@ class Workflow(unittest.TestCase):
             ('', r, 'skipped', 'success', True),
             ('', '', 'skipped', 'success', False),
             ('', r, 'skipped', 'failure', False),
+            ('', r, 'skipped', 'skipped', False),
         ):
-            with self.subTest(digest=digest, r=r_sha, tag=tag, apply=apply):
-                self.assertEqual(self.job_runs('move', digest, r_sha, tag, apply), moves)
+            with self.subTest(digest=digest, r=r_sha, tag=tag, create=create):
+                self.assertEqual(self.job_runs('move', digest, r_sha, tag, create), moves)
 
     def test_a_failed_preview_blocks_no_lane_kind(self):
         r = 'c' * 40
@@ -1710,7 +2026,7 @@ class Workflow(unittest.TestCase):
             return set(direct).union(*(ancestors(n) for n in direct))
 
         behind = {j for j in jobs if 'preview' in ancestors(j)}
-        self.assertEqual(behind, {'apply', 'tag', 'move', 'notify'})
+        self.assertEqual(behind, {'apply', 'create', 'tag', 'move', 'notify'})
         for job in behind:
             self.assertRegex(str(jobs[job]['if']), workflow_replay.STATUS_CALL.pattern, job)
 
@@ -1723,24 +2039,24 @@ class Workflow(unittest.TestCase):
                 if f'secrets.{secret}' in json.dumps(step)
             ]
 
-        self.assertEqual(holders('PROMOTE_PAT'), [('apply', 'Create R'), ('move', 'Promote')])
+        self.assertEqual(holders('PROMOTE_PAT'), [('create', 'Create R'), ('move', 'Promote')])
         self.assertEqual(self.text.count('secrets.PROMOTE_PAT'), 2)
         self.assertEqual(holders('PACKAGES_PAT'), [('tag', 'Tag the promoted image')])
         self.assertEqual(self.text.count('secrets.PACKAGES_PAT'), 1)
         last = self.doc['jobs']['apply']['steps'][-1]
-        self.assertEqual((last['name'], last['if']), ('Create R', '${{ !inputs.dry_run }}'))
+        self.assertEqual((last['name'], last['if']), ('Upload the plan', '${{ !inputs.dry_run }}'))
         runs = {
-            job: spec['steps'][-1]['run'].split('\n')[1].split()[2]
+            job: re.search(r'promote\.py (?:--\S+ \S+ )*(\w+)', spec['steps'][-1]['run']).group(1)
             for job, spec in self.doc['jobs'].items()
-            if job in ('apply', 'tag', 'move')
+            if job in ('create', 'tag', 'move')
         }
-        self.assertEqual(runs, {'apply': 'create', 'tag': 'tag', 'move': 'move'})
+        self.assertEqual(runs, {'create': 'create', 'tag': 'tag', 'move': 'move'})
 
     def test_snapshot_and_preview_hold_no_secret_and_preview_no_token(self):
         for job in ('snapshot', 'preview'):
             self.assertNotIn('secrets.', json.dumps(self.doc['jobs'][job]))
         self.assertNotIn('GH_TOKEN', json.dumps(self.doc['jobs']['preview']))
-        for job in ('snapshot', 'preview', 'apply', 'tag', 'move'):
+        for job in ('snapshot', 'preview', 'apply', 'create', 'tag', 'move'):
             self.assertEqual(self.doc['jobs'][job]['permissions'], {'contents': 'read'})
 
     def test_snapshot_outlasts_its_wait_for_main_s_release(self):
@@ -1768,15 +2084,9 @@ class Workflow(unittest.TestCase):
         )
 
 
-def cliff_bin() -> str:
-    found = os.environ.get('CLIFF_BIN') or shutil.which('git-cliff') or ''
-    return found if found and Path(found).exists() else ''
-
-
 REBUILD_SUBJECT = re.search(
     r"^REBUILD_SUBJECT='(.*)'$", (HERE / 'path-significance.sh').read_text(), re.MULTILINE
 ).group(1)
-CLIFF_STABLE = (ROOT / 'configs/cliff-stable.toml').read_text()
 
 
 @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
@@ -1868,6 +2178,44 @@ class Preview(unittest.TestCase):
         )
         self.assertIn('### sub sub/v0.2.0', text)
         self.assertEqual(self.plan_line(stdout), '- release-plan: {".":"","sub":"sub/v0.2.0"}')
+
+    def test_a_version_numbered_outside_its_declared_major_previews_the_refusal(self):
+        for lane, module, tag, refusal, plan in DECLARED_MAJOR_CASES:
+            with self.subTest(lane=lane, module=module), tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                m, t = declared_major_repo(fx, lane, module, tag)
+                fx.publish()
+                rc, text, stdout, _ = self.run_preview(fx, m, t)
+                self.assertEqual(rc, 0, text)
+                self.assertIn(f'### {"root" if lane == "." else lane}: refused', text)
+                self.assertIn(refusal, text)
+                self.assertEqual(self.plan_line(stdout), f'- release-plan: {plan}')
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_lane_whose_go_mod_carries_no_readable_module_path_is_the_only_one_it_costs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, 'sub')
+            fx.publish()
+            rc, text, stdout, _ = self.run_preview(fx, m, t)
+        self.assertEqual(rc, 0, text)
+        self.assertIn(f'### sub: refused\n\nsub/go.mod {UNNUMBERABLE}', text)
+        self.assertIn('### ok ok/v1.1.0', text)
+        self.assertEqual(
+            self.plan_line(stdout), '- release-plan: {".":"","ok":"ok/v1.1.0","sub":"refused"}'
+        )
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_root_whose_go_mod_carries_no_readable_module_path_previews_that_condition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = unreadable_module_repo(fx, '.')
+            fx.publish()
+            rc, text, stdout, _ = self.run_preview(fx, m, t)
+        self.assertEqual(rc, 0, text)
+        self.assertIn(f'### root: refused\n\ngo.mod {UNNUMBERABLE}', text)
+        self.assertIn('No lane is priced until that module directive is readable.', text)
+        self.assertEqual(self.plan_line(stdout), '- release-plan: {".":"refused"}')
 
     def test_a_tagless_test_only_promotion_previews_no_release(self):
         with tempfile.TemporaryDirectory() as tmp:

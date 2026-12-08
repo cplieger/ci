@@ -4,7 +4,8 @@
 Runs the job's steps in --cwd (a step's `working-directory` under it): `run:`
 bodies with bash and composite actions, with every `${{ }}` and `if:` evaluated
 against --context (github, inputs, needs, secrets, matrix, job;
-github.workspace is --cwd and runner.temp the replay's temp dir) and the steps
+github.workspace is --cwd and runner.temp the replay's temp dir, or --runner-temp
+where one job must read a file another wrote there) and the steps
 so far. `actions/checkout` of the job's own repository is a no-op (the caller
 prepares --cwd); a checkout of `job.workflow_repository` into a `path` links
 that path to --actions-root, the ci source under test. A local action
@@ -398,7 +399,12 @@ class Job:
         self.skip = set(args.skip)
         self.hooks = dict(h.split('=', 1) for h in args.hook)
         self.base_env = {**os.environ}
-        self.temp = Path(tempfile.mkdtemp(prefix='replay-runner-'))
+        self.temp = (
+            Path(args.runner_temp)
+            if args.runner_temp
+            else Path(tempfile.mkdtemp(prefix='replay-runner-'))
+        )
+        self.temp.mkdir(parents=True, exist_ok=True)
         self.log: list[str] = []
         self.ran: list[str] = []
         self.context = context
@@ -600,6 +606,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--out', required=True)
     p.add_argument('--actions-root', default=str(Path(__file__).resolve().parent.parent))
     p.add_argument('--skip', action='append', default=[], help='a step name, or <action>/<step id>')
+    p.add_argument(
+        '--runner-temp',
+        default='',
+        help='runner.temp for this job, a fresh directory by default. Two jobs replayed with the '
+        'same one hand a file over as an artifact does',
+    )
     p.add_argument('--stop-before', default='', help='end the job before this step')
     p.add_argument('--hook', action='append', default=[], help='STEP=COMMAND, run before STEP')
     args = p.parse_args(argv)

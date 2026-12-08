@@ -1389,7 +1389,10 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.run_scripts == 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    timeout-minutes: 12
+    # A hang detector, not a budget: its lint and probe steps measure 16 minutes of wall time on
+    # four cores, the release-detect and release-model probes 6.7 and 5.4 minutes of that, and a
+    # cap set just above a job's normal runtime fails healthy runs on variance alone.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

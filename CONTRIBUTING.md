@@ -28,6 +28,7 @@ The [shared contributing rules](https://github.com/cplieger/.github/blob/main/CO
 ## Checks
 
 - Most jobs run on `ubuntu-26.04`, whose `sort` and `realpath` differ from GNU's, so a probe that passes locally can fail in CI. `sort` rejects an attached separator such as `-t=` and prints nothing: write `sort -t '='`. `realpath -m` exits 1 on a symlink loop: test its status under `set -e`.
+- `scripts/test_promote.py`'s preview and check cases run the real version arithmetic, which shells out to git-cliff, so a local run of the Python suite needs `git-cliff` on `PATH` or `CLIFF_BIN` set to one. `self-ci.yaml` installs the pinned build for them.
 
 ## Releases
 

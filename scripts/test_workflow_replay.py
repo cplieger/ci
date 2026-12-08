@@ -157,6 +157,16 @@ class Steps(unittest.TestCase):
         rc, res = self.replay(wf, {'inputs': {'x': 'one'}})
         self.assertEqual((rc, res['outputs']), (0, {'v': 'one2'}))
 
+    def test_two_jobs_given_one_runner_temp_hand_a_file_over(self):
+        write = {'jobs': {'j': {'steps': [{'run': 'echo plan > "$RUNNER_TEMP/plan.json"'}]}}}
+        read = {
+            'jobs': {'j': {'steps': [{'run': 'test "$(cat "$RUNNER_TEMP/plan.json")" = plan'}]}}
+        }
+        with tempfile.TemporaryDirectory() as shared:
+            self.assertEqual(self.replay(write, {}, '--runner-temp', shared)[0], 0)
+            self.assertEqual(self.replay(read, {}, '--runner-temp', shared)[0], 0)
+            self.assertEqual(self.replay(read, {})[0], 1)
+
     def test_a_false_job_condition_runs_nothing(self):
         wf = {'jobs': {'j': {'if': "inputs.x == 'y'", 'steps': [{'run': 'exit 1'}]}}}
         rc, res = self.replay(wf, {'inputs': {'x': 'n'}})
