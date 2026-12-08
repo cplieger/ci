@@ -202,10 +202,9 @@ is_ancestor() { # <a> <b> -> 0 when a is an ancestor of b, 1 when not; exits whe
   return "$rc"
 }
 # A break the scope hands another lane is withdrawn from this unit's range. A
-# scope naming a lane the commit changes no file of names no lane the commit
-# can release, so the break stays attributed by path there, as it is for a
-# commit with no scope, and the run names the commit and the scope.
-withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subject this unit takes in place of <message>, or nothing; exits when go-modules.sh cannot walk the range for the scope's lane
+# scope naming a lane whose own release counts nothing from the commit names no
+# lane the break can reach, so it stays attributed by path, as for no scope.
+withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subject this unit takes in place of <message>, or nothing; exits when the scope's lane cannot be asked whether it counts the commit
   local rc=0
   withheld_break "$@" || rc=$?
   case "$rc" in
@@ -214,11 +213,12 @@ withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subjec
         "$3" "$HELD_SCOPE" "${LANE:-the root}" >&2
       ;;
     2)
-      gha_annotate notice '%s declares a break scoped to %s, a lane it changes no file of, so the break stays attributed by path and %s takes it' \
+      gha_annotate notice '%s declares a break scoped to %s, whose own release counts no change from it, so the break stays attributed by path and %s takes it' \
         "$3" "$HELD_SCOPE" "${LANE:-the root}" >&2
       ;;
     3)
-      gha_annotate error 'cannot tell which commits of %s belong to %s' "${4:+$4..}$5" "$HELD_SCOPE"
+      gha_annotate error 'cannot tell whether %s is a change %s counts, so the break it declares cannot be attributed' \
+        "$3" "$HELD_SCOPE"
       exit 1
       ;;
   esac
@@ -253,12 +253,12 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   # and one changing only an embedded doc of it ships (go-embeds.py).
   local -a with=() skip=()
   local msg sha rec unit=. lanes="$GO_LANES_JSON"
-  local -A skipped=() sha_of=()
+  local -A skipped=()
   if [ -n "$LANE" ]; then
     unit="$LANE"
     lanes="$(jq -cn --arg l "$LANE" '[$l]')"
   fi
-  load_lane_scopes "$GO_LANES_JSON" || {
+  load_lane_scopes "$GO_LANES_JSON" "${GIT_CLIFF_CONFIG:-cliff.toml}" || {
     gha_annotate error "GO_LANES_JSON must be a JSON array of lane dirs, got '%s'" "${GO_LANES_JSON}"
     exit 1
   }
@@ -272,29 +272,33 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
     gha_annotate error 'cannot read the //go:embed directives over %s' "${range[*]}"
     exit 1
   }
-  if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
-    gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
-    exit 1
-  fi
-  # go-embeds.py prints a re-handed commit's message where withhold needs its
-  # sha, so the two are paired by the subject: go-embeds strips the message it
-  # prints, so its body cannot be matched byte for byte.
-  while IFS= read -r -d '' rec; do
-    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
-    msg="${msg%%$'\n'*}"
-    [ -n "${sha_of[$msg]:-}" ] || sha_of["$msg"]="$sha"
-  done <"$err.msgs"
-  while IFS= read -r -d '' msg; do
-    withhold "$msg" "$unit" "${sha_of["${msg%%$'\n'*}"]:-}" "$1" "$to"
-    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
-  done <"$err.embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
     skipped["$sha"]=1
   done <"$err.skips"
+  if ! read_cliff_breaks "$err.embeds" "$CLIFF_BIN" "${ARGS[@]}" "${skip[@]}" "${range[@]}" 2>"$err"; then
+    gha_annotate error 'git-cliff --context failed over %s, so which commits declare a break is unknown:' "${range[*]}"
+    sed 's/^/  /' "$err" >&2 || true
+    exit 1
+  fi
+  # Each go-embeds.py record is a sha and then the message: git-cliff takes the
+  # message, withhold the sha to ask whose break it carries.
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
+    withhold "$msg" "$unit" "$sha" "$1" "$to"
+    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
+  done <"$err.embeds"
+  if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
+    gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
+    exit 1
+  fi
   # The rest of the range git-cliff reads for itself, so a break this unit must
   # not take is withdrawn here: the commit is skipped and handed back without
-  # its marker, still a change for this unit at its own type's level.
+  # its marker, still a change for this unit at its own type's level. Only the
+  # shas go-embeds.py left out of the skips reach this, and a re-handed subject
+  # carries no sha for the config's path filters to reject: were those skips
+  # narrowed to doc-only commits, another lane's breaking commits would be added
+  # here as changes of this unit, at their own type's level.
   while IFS= read -r -d '' rec; do
     sha="${rec%%$'\n'*}"
     [ -z "${skipped[$sha]:-}" ] || continue

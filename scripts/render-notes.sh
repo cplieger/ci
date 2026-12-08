@@ -107,10 +107,9 @@ fi
 # boundary: an ancestor's environment still holds it, and only a job without
 # id-token keeps it from the config.
 unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-# Refused rather than read as naming no lane: an unreadable value leaves the
-# lane list empty, so a break the scope gives another lane would silently stay
-# attributed by path.
-if ! load_lane_scopes "$GO_LANES_JSON"; then
+# Refused rather than read as naming no lane: an empty lane list would leave a
+# break the scope gives another lane silently attributed by path.
+if ! load_lane_scopes "$GO_LANES_JSON" "${CONFIG:-${GIT_CLIFF_CONFIG:-cliff.toml}}"; then
   die "--go-lanes must be a JSON array of strings, not ${GO_LANES_JSON}"
 fi
 CLIFF=${CLIFF_BIN:-git-cliff}
@@ -135,13 +134,22 @@ owned_commits() { # <range start> <commit> -> go-modules.sh commits of this lane
 }
 
 # A break the scope hands another lane is withdrawn from these notes. A scope
-# naming a lane the commit changes no file of names no lane the commit can
-# release, so the break stays in the notes of the lanes it does change, as the
-# version keeps it there.
+# naming a lane whose own release counts nothing from the commit names no lane
+# the break can reach, so these notes keep it, as the version does.
 withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subject this lane takes in place of <message>, or nothing
   local rc=0
   withheld_break "$@" || rc=$?
-  [ "$rc" -ne 3 ] || die "cannot tell which commits of ${4:+$4..}$5 belong to ${HELD_SCOPE}"
+  case "$rc" in
+    0)
+      gha_annotate notice '%s marks a break its scope gives %s, so these notes list it under its own type' \
+        "$3" "$HELD_SCOPE" >&2
+      ;;
+    2)
+      gha_annotate notice '%s declares a break scoped to %s, whose own release counts no change from it, so these notes keep the break' \
+        "$3" "$HELD_SCOPE" >&2
+      ;;
+    3) die "cannot tell whether $3 is a change ${HELD_SCOPE} counts, so the break it declares cannot be attributed" ;;
+  esac
 }
 
 version_key() { # X.Y.Z -> fixed-width sortable key
@@ -177,7 +185,7 @@ render() {
   # go-modules.sh commits and go-embeds.py decide which commits git-cliff lists.
   local -a with=() skip=() held_pairs=()
   local msg sha rec embeds order owned skips msgs unit="${LANE:-.}"
-  local -A skipped=() sha_of=()
+  local -A skipped=()
   embeds=$(mktemp)
   order=$(mktemp)
   owned=$(mktemp)
@@ -189,29 +197,28 @@ render() {
   python3 "$(dirname "$0")/go-embeds.py" --with-commits "$range" --owned "$owned" --skips "$skips" \
     --config "${CONFIG:-${GIT_CLIFF_CONFIG:-cliff.toml}}" --positions "$order" >"$embeds" \
     || die "cannot read the //go:embed directives over ${range}"
-  git log -z --reverse --format='%H%n%B' "$range" -- >"$msgs" \
-    || die "cannot read the commit messages of ${range}"
-  # go-embeds.py prints a re-handed commit's message where withhold needs its
-  # sha, so the two are paired by the subject: go-embeds strips the message it
-  # prints, so its body cannot be matched byte for byte.
-  while IFS= read -r -d '' rec; do
-    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
-    msg="${msg%%$'\n'*}"
-    [ -n "${sha_of[$msg]:-}" ] || sha_of["$msg"]="$sha"
-  done <"$msgs"
-  while IFS= read -r -d '' msg; do
-    withhold "$msg" "$unit" "${sha_of["${msg%%$'\n'*}"]:-}" "$prev" "$commit"
-    [ -z "$HELD_SUBJECT" ] || held_pairs+=("$HELD_SUBJECT" "$msg")
-    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
-  done <"$embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
     skipped["$sha"]=1
   done <"$skips"
-  # The rest of the range git-cliff reads for itself, so a break this lane must
-  # not take is withdrawn here by the rule compute.sh reads for the version:
-  # the commit is skipped and handed back without its marker, so these notes
-  # list it under its own type and not under Breaking changes.
+  read_cliff_breaks "$embeds" "$CLIFF" --tag-pattern "$PATTERN" --tag "$VERSION" "${skip[@]}" "${CLIFF_ARGS[@]}" "$range" \
+    || die "git-cliff --context failed over ${range}, so which commits declare a break is unknown"
+  # Each go-embeds.py record is a sha and then the message: git-cliff takes the
+  # message, withhold the sha to ask whose break it carries.
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
+    withhold "$msg" "$unit" "$sha" "$prev" "$commit"
+    [ -z "$HELD_SUBJECT" ] || held_pairs+=("$HELD_SUBJECT" "$msg")
+    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
+  done <"$embeds"
+  git log -z --reverse --format='%H%n%B' "$range" -- >"$msgs" \
+    || die "cannot read the commit messages of ${range}"
+  # The rest of the range git-cliff reads for itself, so a break these notes
+  # must not carry is withdrawn here as compute.sh withdraws it from the
+  # version: the commit is skipped and handed back without its marker. Only the
+  # shas go-embeds.py left out of the skips reach this, and a re-handed subject
+  # carries no sha for the path filters to reject: were those skips narrowed to
+  # doc-only commits, another lane's breaking commits would be listed here.
   while IFS= read -r -d '' rec; do
     sha="${rec%%$'\n'*}"
     [ -z "${skipped[$sha]:-}" ] || continue
@@ -228,9 +235,8 @@ render() {
     # one after the tagged release, which renders as a second block; so the
     # releases' commits are merged into the tagged one, sorted back into the
     # range's order (a --with-commit commit has an empty id, so it is found by
-    # its message, and a withheld break by what its stripped subject replaced:
-    # the whole message where the commit was already re-handed for an embedded
-    # doc, else its sha), and rendered once.
+    # its message, and a stripped subject by what it replaced: the whole message
+    # where the commit was re-handed for an embedded doc, else its sha).
     local ctx
     ctx=$("$CLIFF" --tag-pattern "$PATTERN" --tag "$VERSION" "${skip[@]}" "${CLIFF_ARGS[@]}" "${with[@]}" --context "$range")
     changes=$(jq --slurpfile at "$order" '

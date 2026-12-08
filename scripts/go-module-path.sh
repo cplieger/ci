@@ -162,10 +162,11 @@ go_module_path() {
 
 # module_major_refusal <go.mod path> <module path> <major> <version> ->
 # "<code>\t<sentence>" for a version whose major the module path cannot carry.
-# Its last clause is there because one breaking marker raises every version the
-# range numbers, so a lane that did not break can see the move is not its own.
+# Its last clause names the two cases where a breaking marker not scoped to this
+# module still raises this version (scope-attribution.sh), so a lane that did
+# not break can see the move is not its own.
 module_major_refusal() {
-  printf "module-path.major-outside\t%s module path '%s' must end in /v%s to release %s (Go semantic import versioning). Add the /v%s suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix." \
+  printf "module-path.major-outside\t%s module path '%s' must end in /v%s to release %s (Go semantic import versioning). Add the /v%s suffix to the module directive and rewrite internal imports, then re-release. A breaking marker whose conventional-commit scope names no lane, or names a lane whose own release counts no change from that commit, raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix." \
     "$1" "$2" "$3" "$4" "$3"
 }
 

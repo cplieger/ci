@@ -7,9 +7,10 @@ release excludes call them docs (grelot's `grelot help` is an embedded .md).
 --skips FILE [--config cliff.toml] [--positions FILE]` scopes git-cliff to one
 module (compute.sh and render-notes.sh): --skips gets each commit of the range
 that changes no file the module owns (--owned: go-modules.sh commits) but docs,
-and stdout, NUL-separated and oldest first, the message of each such commit
-that changes an embedded doc of it; --positions gets each commit's index in the
-range, by sha and by printed message. Exits 2 when git cannot read the tree.
+and stdout, NUL-separated and oldest first, the sha and then the message of
+each such commit that changes an embedded doc of it, a newline between them;
+--positions gets each commit's index in the range, by sha and by printed
+message. Exits 2 when git cannot read the tree.
 """
 
 from __future__ import annotations
@@ -265,11 +266,14 @@ def embedded_at(commit: str, paths: list[str]) -> list[str]:
 
 
 def with_commits(args: list[str]) -> int:
-    """The --with-commits mode. Each message is printed whole, with no sha:
-    git-cliff 2.14.2 parses a `<sha> <message>` --with-commit only to the first
-    newline, which would lose a BREAKING CHANGE footer. Such a commit has an
-    empty id in git-cliff's context, so --positions also keys each one by its
-    message, for render-notes.sh to sort the release in the range's order."""
+    """The --with-commits mode. Each record is a commit's sha, a newline and its
+    whole message. Only the message goes to --with-commit: git-cliff 2.14.2
+    parses a `<sha> <message>` --with-commit only to the first newline, which
+    would lose a BREAKING CHANGE footer. The sha rides along because the caller
+    decides per commit which lane a break in that message belongs to
+    (scope-attribution.sh). Such a commit has an empty id in git-cliff's
+    context, so --positions also keys each one by its message, for
+    render-notes.sh to sort the release in the range's order."""
     # The config's include_paths and exclude_paths still filter what git-cliff
     # keeps, so a commit counts when a file the module owns passes them; one
     # whose owned files in scope are all docs counts only through an embed.
@@ -319,7 +323,7 @@ def with_commits(args: list[str]) -> int:
         if sha in skipped and scoped(sha) and embedded_at(end, scoped(sha)):
             message = git('log', '-1', '--format=%B', sha).strip()
             at['messages'].setdefault(message, i)
-            sys.stdout.write(message + '\0')
+            sys.stdout.write(f'{sha}\n{message}\0')
     with open(skips_file, 'w') as f:
         f.writelines(f'{sha}\n' for sha in skips)
     if positions:
