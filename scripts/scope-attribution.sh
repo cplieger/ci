@@ -33,7 +33,7 @@ read_cliff_breaks() { # <go-embeds.py records file> <git-cliff argv, range last>
   while IFS= read -r -d '' rec; do
     with+=(--with-commit "${rec#*$'\n'}")
   done <"$recs"
-  ctx="$("$@" "${with[@]}" --context)" || return 1
+  ctx="$("${@:1:$#-1}" "${with[@]}" --context "${!#}")" || return 1
   reads="$(mktemp)" || return 1
   jq -j --rawfile recs "$recs" '
     ($recs | split("\u0000") | map(select(. != "") | split("\n") as $p | {sha: $p[0], msg: ($p[1:] | join("\n"))})) as $r

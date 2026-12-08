@@ -1025,6 +1025,8 @@ N13_AHEAD=$(cd "$N13" && GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$WORK/cliff-argv" ba
   || fail "S13: pending-version failed: $(cat "$WORK/pending.log")"
 assert_eq "$(grep -c -- "--bump --context .* ${N13R}\$" "$WORK/cliff-argv.log")" "1" \
   "S13a: with no stable tag git-cliff is still bounded by R"
+assert_eq "$(grep -c -- " --context ${N13R}\$" "$WORK/cliff-argv.log")" "1" \
+  "S13a: and the read of which commits declare a break takes R last too"
 git -C "$N13" checkout -q --detach "$N13R"
 assert_eq "$N13_AHEAD" "$(pending_of "$N13" "$N13R")" "S13b: the version does not depend on how far the checkout is past R"
 compute_tb "$N13" stable "" true ""
