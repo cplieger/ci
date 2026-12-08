@@ -70,6 +70,13 @@ NO_TARGET_CODE = {
     ('weekly-links.yaml', 'fanout'),
     ('weekly-links.yaml', 'run'),
 }
+# The jobs that fetch an earlier run's cost history. Their `actions: read` is what
+# makes the platform refuse an under-granted call, which docs/workflows.md
+# documents and no step checks.
+HISTORY_JOBS = {
+    ('mutation-gremlins-repo.yaml', 'shard'),
+    ('mutation-stryker-repo.yaml', 'shard'),
+}
 # The workflows that list repositories, and the per-repository ones they call.
 LISTING_WORKFLOWS = [
     'weekly-bench.yaml',
@@ -132,6 +139,21 @@ class TokenScope(unittest.TestCase):
             for s in load(name)['jobs'][job_name].get('steps', []):
                 with self.subTest(f'{name}:{job_name}', step=s.get('name')):
                     self.assertFalse(s.get('uses', '').startswith(TOOLCHAIN))
+
+    def test_the_documented_refusal_rests_on_each_history_job_declaring_actions_read(self):
+        # A called workflow cannot elevate past its caller's grant, so a caller
+        # that withholds `actions: read` has its call refused at the job below.
+        # Drop that declaration and the refusal docs/workflows.md documents, and
+        # that no step checks, stops happening.
+        found = set()
+        for path in sorted(p for g in SCHEDULED for p in WORKFLOWS.glob(g)):
+            for job_name, job in yaml.safe_load(path.read_text())['jobs'].items():
+                if 'mutation-history.sh' not in json.dumps(job.get('steps', [])):
+                    continue
+                found.add((path.name, job_name))
+                with self.subTest(f'{path.name}:{job_name}'):
+                    self.assertEqual((job.get('permissions') or {}).get('actions'), 'read')
+        self.assertEqual(found, HISTORY_JOBS)
 
     def test_no_scheduled_clone_carries_an_auth_header(self):
         for path in sorted(p for g in SCHEDULED for p in WORKFLOWS.glob(g)):
