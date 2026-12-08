@@ -380,7 +380,8 @@ compute() { # <repo> <channel> [lane] [go-lanes]: nothing pending
 read_outputs() { # <GITHUB_OUTPUT file> -> OUT_* variables
   local line
   OUT_BASE="" OUT_DEV="" OUT_LATEST="" OUT_ANCHOR="" OUT_RELEASE=""
-  OUT_H_TAG="" OUT_FROM="" OUT_LEVEL="" OUT_REFUSAL=""
+  OUT_H_TAG="" OUT_FROM="" OUT_LEVEL="" OUT_REFUSAL="" OUT_REFUSAL_CODE=""
+  OUT_FILE="$1"
   while IFS= read -r line; do
     case "$line" in
       base=*) OUT_BASE="${line#base=}" ;;
@@ -392,6 +393,7 @@ read_outputs() { # <GITHUB_OUTPUT file> -> OUT_* variables
       range_from=*) OUT_FROM="${line#range_from=}" ;;
       change_level=*) OUT_LEVEL="${line#change_level=}" ;;
       declared_refusal=*) OUT_REFUSAL="${line#declared_refusal=}" ;;
+      declared_refusal_code=*) OUT_REFUSAL_CODE="${line#declared_refusal_code=}" ;;
     esac
   done <"$1"
 }
@@ -436,6 +438,13 @@ assert_refused_output() { # <expected output line> <label>: the last refused run
     || fail "$2: the aborted run's outputs carry no '$1': $(cat "$WORK/refused.out")"
   echo "ok: $2 -> $1"
 }
+# An empty output is read as an empty line and not as a missing one, so the line itself is
+# asserted: a variable the suite initialises to "" answers the same on a run that wrote nothing.
+assert_output_has() { # <expected output line> <label>: the last computed run's $GITHUB_OUTPUT
+  grep -qxF -- "$1" "$OUT_FILE" \
+    || fail "$2: the run's outputs carry no '$1': $(cat "$OUT_FILE")"
+  echo "ok: $2 -> $1"
+}
 
 # ── State ZM: the major the module path declares decides the version's major ─
 # A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so
@@ -463,6 +472,8 @@ assert_eq "$OUT_BASE" "envx/v2.0.0" "ZM4: the second lane of the same run is num
 compute "$ZM" dev httpserver '["httpserver","envx"]'
 assert_eq "$OUT_DEV" "httpserver/v2.0.0-dev.1" "ZM5: the dev build is numbered inside the declared major too"
 assert_eq "$OUT_REFUSAL" "" "ZM6: a version the declared path can carry is no refusal"
+assert_output_has "declared_refusal_code=" \
+  "ZM6: and the code output is written empty beside it, so a consumer reads the pair as one"
 # The clamp is the rule's other half and binds every root: a root declaring /vN whose stable tags
 # are all below it releases inside it. An app's root is exempt from the refusal alone, so the
 # exemption cannot stop the clamp from raising such a root into the major its own path declares.
@@ -493,6 +504,7 @@ publish_main "$ZN"
 git -C "$ZN" branch dev
 git -C "$ZN" checkout -q dev
 fc "$ZN" envx/b.go "feat!: drop the old loader"
+MAJOR_CODE="module-path.major-outside"
 ZN_REFUSAL="envx/go.mod module path 'github.com/cplieger/go/envx/v2' must end in /v3 to release envx/v3.0.0 (Go semantic import versioning). Add the /v3 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
 # A prerelease numbered on that same base is outside the declared path too, so the dev channel
 # carries the refusal rather than leaving it for the promotion to discover. A lane whose stable
@@ -501,7 +513,9 @@ ZN_REFUSAL="envx/go.mod module path 'github.com/cplieger/go/envx/v2' must end in
 compute_tb "$ZN" dev "" false "" envx '["envx"]'
 assert_eq "$OUT_DEV" "envx/v3.0.0-dev.1" "ZN1: the dev build is numbered on the v3 base"
 assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" "ZN2: and the dev channel carries the refusal"
-assert_log "::warning::${ZN_REFUSAL}" "ZN3: the dev run annotates it, so its author reads it in the run"
+assert_eq "$OUT_REFUSAL_CODE" "$MAJOR_CODE" \
+  "ZN2: with the code of its class beside it, which a consumer keys on instead of the sentence"
+assert_log "::warning::[${MAJOR_CODE}] ${ZN_REFUSAL}" "ZN3: the dev run annotates both, so its author reads it in the run"
 ZNR=$(promote "$ZN" "$(git -C "$ZN" rev-parse dev)")
 [ -n "$ZNR" ] || fail "ZN: the promotion built no R"
 compute_tb "$ZN" stable "" true "" envx '["envx"]'
@@ -509,7 +523,8 @@ assert_eq "$OUT_LEVEL" "major" "ZN4: the promoted range's change level is major"
 assert_eq "$OUT_BASE" "envx/v3.0.0" "ZN5: the computed version stands, since clamping it into /v2 would publish a break as a minor"
 assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" \
   "ZN6: the refusal names the file, the declared path, the major it must end in, the import rewrite, and that a marker scoped to another module raises this version too"
-assert_log "::warning::${ZN_REFUSAL}" "ZN7: the stable run annotates it too, rather than leaving the log silent until the tag step"
+assert_eq "$OUT_REFUSAL_CODE" "$MAJOR_CODE" "ZN6: and the stable channel carries the same code"
+assert_log "::warning::[${MAJOR_CODE}] ${ZN_REFUSAL}" "ZN7: the stable run annotates it too, rather than leaving the log silent until the tag step"
 
 # ── State ZQ: a module path with no suffix carries v0 and v1 alone ──────────
 # The same rule read the other way round. Go resolves a path with no /vN suffix at v0 and v1 tags
@@ -543,8 +558,11 @@ assert_eq "$OUT_REFUSAL" "$ZQ_LANE_REFUSAL" "ZQ4: and the refusal names the /v2 
 compute_tb "$ZQ" stable "" true "" "" '["chartdata"]'
 assert_eq "$OUT_BASE" "v2.0.0" "ZQ5: the root's own range computes v2.0.0 too"
 assert_eq "$OUT_REFUSAL" "$ZQ_ROOT_REFUSAL" "ZQ6: a go root on a plain path is refused like a lane, with no lane prefix"
+assert_eq "$OUT_REFUSAL_CODE" "$MAJOR_CODE" \
+  "ZQ6: under the same code as a declared /vN, both being one path that cannot carry the major"
 REPO_TYPE=docker compute_tb "$ZQ" stable "" true "" "" '["chartdata"]'
 assert_eq "$OUT_REFUSAL" "" "ZQ7: an app's root keeps the plain path at every major, so nothing is refused"
+assert_output_has "declared_refusal_code=" "ZQ7: and the code output is written empty with it"
 REPO_TYPE=ts compute_tb "$ZQ" stable "" true "" "" '["chartdata"]'
 assert_eq "$OUT_REFUSAL" "$ZQ_ROOT_REFUSAL" \
   "ZQ8: a ts root carrying a go.mod is refused too, since its release cuts the same vX.Y.Z tag Go resolves against that path"
@@ -569,22 +587,24 @@ refused "ZR1: a go.mod with no module directive stops the run, rather than passi
 assert_refused_output \
   "unnumberable=nomodule/go.mod at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it carries no module directive. Add a 'module <path>' line naming the import path of this module, then re-release." \
   "ZR2: and the aborted run writes that condition as its unnumberable output, the lane's own result"
+assert_refused_output "unnumberable_code=manifest.no-directive" \
+  "ZR3: with the shape's code beside it, which tells this class from a path that cannot carry the major"
 
 # ── State ZS: the factored `module ( path )` block declares the same path ───
 # go.mod's grammar allows the factored form, so the parser reads the path on its own line rather
 # than the `(` the directive line ends with. Taking that `(` as the path reads the declared major
 # as 0, which both refuses a module whose path is correct and quotes `(` at its author.
-zs_fixture() { # <name> <module directive text> -> path: a /v2-tagged lane promoting a break
-  local d
+zs_fixture() { # <name> <module directive text> [tag] [commit subject] -> path: a tagged lane promoting a change
+  local d tag="${3:-envx/v2.0.0}" subject="${4:-feat!: drop the old loader}"
   d=$(mkfixture "$1")
   mkdir -p "$d/envx"
   printf '%s\n\ngo 1.25\n' "$2" >"$d/envx/go.mod"
   fc "$d" envx/a.go "feat: initial"
-  git -C "$d" tag envx/v2.0.0
+  git -C "$d" tag "$tag"
   publish_main "$d"
   git -C "$d" branch dev
   git -C "$d" checkout -q dev
-  fc "$d" envx/b.go "feat!: drop the old loader"
+  fc "$d" envx/b.go "$subject"
   promote "$d" "$(git -C "$d" rev-parse dev)" >/dev/null
   printf '%s\n' "$d"
 }
@@ -605,16 +625,47 @@ refused "ZS6: a block that never closes declares no path, so the run stops inste
   "envx/go.mod at HEAD declares no module path the rule can read" "$ZSU" \
   CHANNEL=stable LANE=envx GO_LANES_JSON='["envx"]' bash "$ACTION"
 assert_refused_output \
-  "unnumberable=envx/go.mod at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it opens a factored 'module (' block it never closes, which go rejects as a syntax error. Close the block with ')' on its own line, then re-release." \
+  "unnumberable=envx/go.mod at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it opens a factored 'module (' block it never closes. Close the block with ')' on its own line, then re-release." \
   "ZS7: and that condition is this lane's own output too, with the shape that left the path unreadable and the edit it asks for"
-# A manifest an editor ends lines with CRLF is one go reads the path out of, and lane discovery
-# keeps such a lane, so the rule has to read the same path: a carriage return left on it reads as
-# a path carrying no major, which refuses a correct v3 release by asking its author for the /v3
-# suffix the path already has.
+assert_refused_output "unnumberable_code=manifest.block-unterminated" \
+  "ZS7: under its own code, so two unreadable manifests are told apart without reading either sentence"
+# CRLF endings are part of every supported form, and lane discovery keeps such a lane, so the rule
+# has to read the path the module line carries: a carriage return left on it reads as a path
+# carrying no major, which refuses a correct v3 release by asking its author for the /v3 suffix the
+# path already has.
 ZSR=$(zs_fixture chan-zs-crlf "$(printf 'module github.com/cplieger/go/envx/v3\r')")
 compute_tb "$ZSR" stable "" true "" envx '["envx"]'
 assert_eq "$OUT_BASE" "envx/v3.0.0" "ZS8: a CRLF manifest numbers the release the path on its module line carries"
 assert_eq "$OUT_REFUSAL" "" "ZS9: and nothing is refused, a carriage return being no part of the path"
+# A backtick-quoted path is a manifest lane discovery keeps, its first path element carrying a
+# dot, so the run must stop on the shape at any version rather than number the path as one
+# carrying v1.
+# shellcheck disable=SC2016 # the backtick is the fixture's own character, not a substitution
+ZSB=$(zs_fixture chan-zs-backtick 'module `github.com/cplieger/go/envx/v2`')
+refused "ZS10: a backtick-quoted path is no form a path is read out of, so the run stops rather than numbering one" \
+  "[manifest.quoting-backtick] envx/go.mod at HEAD declares no module path the rule can read" "$ZSB" \
+  CHANNEL=stable LANE=envx GO_LANES_JSON='["envx"]' bash "$ACTION"
+assert_refused_output \
+  "unnumberable=envx/go.mod at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it opens its module path with a backtick quote, which is read as part of no path. The path is read unquoted or in double quotes and in no other quoting: write 'module <path>' unquoted on one line, then re-release." \
+  "ZS11: and the output names the quoting and the one form to write, rather than pricing a release"
+assert_refused_output "unnumberable_code=manifest.quoting-backtick" \
+  "ZS12: under this shape's own code"
+# The same manifest at a v1 range, the version a path with no readable major would be priced at.
+# shellcheck disable=SC2016 # the backtick is the fixture's own character, not a substitution
+ZSB1=$(zs_fixture chan-zs-backtick-v1 'module `github.com/cplieger/go/envx`' envx/v1.0.0 "feat: add a loader")
+refused "ZS15: the shape stops a v1 range too, where the version itself was inside what the path carries" \
+  "[manifest.quoting-backtick] envx/go.mod at HEAD declares no module path the rule can read" "$ZSB1" \
+  CHANNEL=stable PENDING_IN_RANGE=true LANE=envx GO_LANES_JSON='["envx"]' bash "$ACTION"
+assert_refused_output "unnumberable_code=manifest.quoting-backtick" \
+  "ZS16: under the same code, the shape and not the version deciding it"
+# The parser interprets no escape, so it reads no path out of this line rather than one of its
+# two readings.
+ZSE=$(zs_fixture chan-zs-escape 'module "github.com/cplieger/go/envx/v2\"x"')
+refused "ZS13: a quoted path carrying a backslash escape stops the run under the escape's own code" \
+  "[manifest.quoted-escape] envx/go.mod at HEAD declares no module path the rule can read" "$ZSE" \
+  CHANNEL=stable LANE=envx GO_LANES_JSON='["envx"]' bash "$ACTION"
+assert_refused_output "unnumberable_code=manifest.quoted-escape" \
+  "ZS14: under the escape shape's own code, told apart from every other quoting shape"
 
 # ── State ZO: inside the declared major, the change level still decides ──────
 ZO=$(mkfixture chan-zo)

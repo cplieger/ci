@@ -1,41 +1,27 @@
 #!/usr/bin/env bash
 # The Go module path rule, one owner for every site that reads or asserts it;
-# source it (it sets no shell options). Go resolves a module path ending in /vN
-# at the tags vN.* alone and a path with no suffix at v0 and v1 alone
-# (https://go.dev/ref/mod#major-version-suffixes), so the major a path carries
-# decides which versions it can publish. The promotion computes that version
-# before any ref moves (actions/git-cliff-version/compute.sh) and the release
-# run asserts it again before it tags (release.yaml), and a reader who meets
-# the disagreement at either site reads the same sentence.
+# source it (it sets no shell options). A /vN path resolves at the tags vN.*
+# alone and a suffixless path at v0 and v1 (semantic import versioning,
+# https://go.dev/ref/mod#major-version-suffixes), so the path picks the major.
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
 
 # go_module_path: a go.mod on stdin -> its module path on stdout, status 0. On
-# status 1 stdout holds why no path was read: the shape the file carries and the
-# edit that repairs it, because an author told only that the path is unreadable
-# has nothing to change. Every shape it classifies was measured against `go mod
-# edit -json` on go1.27 and agrees with it, which is the point: a path is read
-# out of each form go reads one out of (the one-line `module <path>`, the
-# factored `module ( <path> )` block, a quoted path, a comment anywhere, CRLF
-# endings) and out of no form go rejects, since numbering a release off a go.mod
-# nothing can build cuts a tag no consumer can fetch. Three files go accepts are
-# refused too, no module being fetchable at the path they leave: no module
-# directive at all and a block closing with none are both `missing module
-# declaration` to `go list -m`, and a quoted path carrying whitespace is
-# `malformed module path` to it. That agreement holds over the measured shapes
-# and no further, this being a shape classifier and not a go.mod lexer: a quoted
-# escape passes through unescaped (https://go.dev/ref/mod#go-mod-file-module).
+# status 1 stdout is "<code>\t<sentence>": the refusal code a consumer keys on
+# (docs/workflows.md "Module path refusal codes") and the edit that repairs it.
 go_module_path() {
   local answer shape detail
-  # awk answers the shape and the sentences live here: one refusal per shape,
-  # because the edit differs, and a lone `(` or `//` quoted as the path would
-  # name an edit the author must not make.
-  answer="$(awk '
+  # The module-line forms a path is read out of: `module <path>` unquoted on one
+  # line, `module "<path>"` double-quoted, and a factored `module (` block whose
+  # single inner line holds either, each possibly with leading whitespace, a
+  # `//` comment and CRLF endings; in all three the path is non-empty and carries
+  # no whitespace, quote character, parenthesis or double-quoted backslash. Any
+  # other shape is refused, a half-read path numbering a release nothing can fetch.
+  answer="$(awk -v Q="'" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function text(s, i) { s = $1; for (i = 2; i <= NF; i++) s = s " " $i; return s }
-    # `//` opens a comment outside a quoted path alone, so stripping it blind
-    # truncates a path at its own double slash and quotes back at its author a
-    # path the file does not declare.
+    function hasquote(s) { return index(s, "\"") || index(s, "`") || index(s, Q) }
+    # Stripping // blind truncates a path at its own double slash.
     function decomment(s, i, q, c) {
       for (i = 1; i <= length(s); i++) {
         c = substr(s, i, 1)
@@ -44,36 +30,39 @@ go_module_path() {
       }
       return s
     }
-    # The token go reads as the path out of <rest>, the text after the keyword;
-    # DETAIL carries the path on "ok" and what the sentence quotes otherwise. A
-    # quoted path may hold whitespace, so the quotes decide where it ends and
-    # the fields do not.
-    function pathof(rest, i, tail) {
-      if (rest !~ /^"/) {
+    # The path token out of <rest>; DETAIL is the path on "ok" and what the
+    # sentence quotes otherwise. Quotes decide where a path ends, not fields.
+    function pathof(rest, i, tail, c) {
+      c = substr(rest, 1, 1)
+      if (c == "`") return "quotingbacktick"
+      if (c == Q) return "quotingsingle"
+      if (c != "\"") {
         if (rest ~ /[ \t]/) return "extra"
         DETAIL = rest
-        return DETAIL ~ /[()]/ ? "parenpath" : "ok"
+        if (DETAIL ~ /[()]/) return "parenpath"
+        return hasquote(DETAIL) ? "pathquote" : "ok"
       }
       i = index(substr(rest, 2), "\"")
       if (i == 0) { DETAIL = rest; return "unclosedquote" }
       DETAIL = substr(rest, 2, i - 1)
+      if (index(DETAIL, "\\")) { DETAIL = rest; return "quotedescape" }
       tail = trim(substr(rest, i + 2))
       if (tail != "") return "extra"
+      if (DETAIL == "") return "emptypath"
       if (DETAIL ~ /[ \t]/) return "quotedspace"
-      return DETAIL ~ /[()]/ ? "parenpath" : "ok"
+      if (DETAIL ~ /[()]/) return "parenpath"
+      return hasquote(DETAIL) ? "pathquote" : "ok"
     }
     function refuse(s, d) { printf "%s\t%s\n", s, d; answered = 1; exit }
-    # A line inside a block is held rather than refused: go reads an unclosed
-    # block as the syntax error and reports that instead of the line.
+    # Held, not refused: END names an unclosed block ahead of a line inside it.
     function hold(s, d) { if (held == "") { held = s; helddetail = d } }
     { sub(/\r$/, ""); $0 = decomment($0) }
     NF == 0 { next }
-    # A `module` line carrying no path is one shape when the next line opens the
-    # block the author meant to open on it, another when it does not, and the
-    # edit differs: the lookahead is what tells them apart.
+    # A bare `module` line is one shape when the next line opens the block the
+    # author meant to open on it, another when it does not: the edit differs.
     pending { refuse(trim($0) ~ /^\(/ ? "parennext" : "bare", "") }
     inblock {
-      if ($1 == ")") { inblock = 0; next }
+      if ($1 == ")") { if (paths == opened) hold("blocknopath", ""); inblock = 0; next }
       if (paths > 0) { hold("repeated", ""); next }
       shape = pathof(trim($0))
       if (shape == "extra") { hold("blockline", text()); next }
@@ -88,7 +77,7 @@ go_module_path() {
       rest = $0
       sub(/^[ \t]*module[ \t]*/, "", rest)
       rest = trim(rest)
-      if (rest == "(") { inblock = 1; next }
+      if (rest == "(") { inblock = 1; opened = paths; next }
       if (rest ~ /^\(/) refuse("parenline", text())
       shape = pathof(rest)
       if (shape == "extra") refuse("extra", text())
@@ -114,74 +103,81 @@ go_module_path() {
       return 0
       ;;
     nodirective)
-      printf "carries no module directive. Add a 'module <path>' line naming the import path of this module, then re-release."
+      printf "manifest.no-directive\tcarries no module directive. Add a 'module <path>' line naming the import path of this module, then re-release."
       ;;
     bare)
-      printf "writes a bare 'module' directive with no path on the line, which go rejects with 'usage: module module/path'. Write 'module <path>' naming the import path of this module, then re-release."
+      printf "manifest.bare-directive\twrites a bare 'module' directive with no path on the line. Write 'module <path>' naming the import path of this module, then re-release."
       ;;
     parennext)
-      printf "writes a bare 'module' directive and opens its factored block on the line below, which go rejects with 'usage: module module/path': the '(' has to be the last token of the module line itself. Write 'module (' and keep the path on its own line inside the block, then re-release."
+      printf "manifest.block-opened-below\twrites a bare 'module' directive and opens its factored block on the line below. A factored block ends its module line with the '(': write 'module (' and keep the path on its own line inside the block, then re-release."
       ;;
     extra)
-      printf "writes the module directive '%s', which go rejects with 'usage: module module/path': the directive takes the module path alone and nothing else on the line. Write 'module <path>', then re-release." "$detail"
+      printf "manifest.extra-tokens\twrites the module directive '%s', which carries more than the module path. A module line carries the path alone: write 'module <path>', then re-release." "$detail"
       ;;
     blockline)
-      printf "writes the line '%s' inside its factored 'module (' block, where go reads every line as a module path and rejects this one with 'usage: module module/path'. Close the block above that line, or move the line out of the block, then re-release." "$detail"
+      printf "manifest.block-line-not-a-path\twrites the line '%s' inside its factored 'module (' block, where the path alone is read. Close the block above that line, or move the line out of the block, then re-release." "$detail"
       ;;
     quotedspace)
-      printf "declares the quoted module path '%s', which carries whitespace: go reads the quoted path as written and Go tooling then refuses it as a malformed module path ('invalid char'), so nothing can fetch this module. Write the path without whitespace, then re-release." "$detail"
+      printf "manifest.path-has-space\tdeclares the quoted module path '%s', which carries whitespace. No import path holds whitespace, so nothing can fetch this module: write the path without it, then re-release." "$detail"
       ;;
     unclosedquote)
-      printf "opens a quoted module path it never closes, as '%s', which go rejects as 'unexpected newline in string'. Close the quote on the same line, then re-release." "$detail"
+      printf "manifest.quote-unclosed\topens a quoted module path it never closes, as '%s'. Close the quote on the same line, then re-release." "$detail"
+      ;;
+    quotingbacktick)
+      printf "manifest.quoting-backtick\topens its module path with a backtick quote, which is read as part of no path. The path is read unquoted or in double quotes and in no other quoting: write 'module <path>' unquoted on one line, then re-release."
+      ;;
+    quotingsingle)
+      printf "manifest.quoting-single\topens its module path with a single quote, which is read as part of no path. The path is read unquoted or in double quotes and in no other quoting: write 'module <path>' unquoted on one line, then re-release."
+      ;;
+    quotedescape)
+      printf "manifest.quoted-escape\tdeclares the quoted module path '%s', which carries a backslash escape. The parser interprets no escape, so it reads no path out of this line rather than guessing which path it means: write 'module <path>' unquoted on one line, then re-release." "$detail"
+      ;;
+    emptypath)
+      printf "manifest.path-empty\tdeclares an empty quoted module path, so it declares no module path at all. Write 'module <path>' naming the import path of this module, then re-release."
+      ;;
+    pathquote)
+      printf "manifest.path-has-quote\tdeclares the module path '%s', which carries a quote character: no module path holds one. Write the path without it, then re-release." "$detail"
       ;;
     parenline)
-      printf "wraps its module path in parentheses on the module line, as '%s', which go rejects with 'usage: module module/path'. Write 'module <path>' with no parentheses, or leave the '(' as the last token on the line and put the path on its own line inside the block, then re-release." "$detail"
+      printf "manifest.path-parenthesised\twraps its module path in parentheses on the module line, as '%s'. Write 'module <path>' with no parentheses, or leave the '(' as the last token on the line and put the path on its own line inside the block, then re-release." "$detail"
       ;;
     parenpath)
-      printf "declares the module path '%s', which carries a parenthesis: no module path holds one, so go rejects the file with 'usage: module module/path'. Write the path without it, then re-release." "$detail"
+      printf "manifest.path-has-paren\tdeclares the module path '%s', which carries a parenthesis: no module path holds one. Write the path without it, then re-release." "$detail"
       ;;
     blocknopath)
-      printf "opens a factored 'module (' block that declares no path before it closes, so it declares no module path at all. Write the path on its own line inside the block, or replace the block with a single 'module <path>' line, then re-release."
+      printf "manifest.block-no-path\topens a factored 'module (' block that declares no path before it closes, so it declares no module path at all. Write the path on its own line inside the block, or replace the block with a single 'module <path>' line, then re-release."
       ;;
     unterminated)
-      printf "opens a factored 'module (' block it never closes, which go rejects as a syntax error. Close the block with ')' on its own line, then re-release."
+      printf "manifest.block-unterminated\topens a factored 'module (' block it never closes. Close the block with ')' on its own line, then re-release."
       ;;
     repeated)
-      printf "declares more than one module path, which go rejects as a repeated module statement. Keep the one path this module is imported by, delete the rest, then re-release."
+      printf "manifest.repeated-directive\tdeclares more than one module path. Keep the one path this module is imported by, delete the rest, then re-release."
       ;;
     *)
-      printf "carries a module directive the parser refused as '%s' and named no repair for, which is a defect in scripts/go-module-path.sh." "$shape"
+      printf "manifest.unclassified\tcarries a module directive the parser refused as '%s' and named no repair for, which is a defect in scripts/go-module-path.sh." "$shape"
       ;;
   esac
   return 1
 }
 
-# module_major_refusal <go.mod path> <module path> <major> <version>: the one
-# sentence for the one condition, a version whose major the module path cannot
-# carry. The fix moves every internal import of that module too, which is why
-# it is named here. The last clause is a property of conventional commits: one
-# breaking marker raises every version the range numbers, its own scope
-# included or not, so a reader whose lane did not break can tell from the
-# commit's subject that the move is not theirs to make.
+# module_major_refusal <go.mod path> <module path> <major> <version> ->
+# "<code>\t<sentence>" for a version whose major the module path cannot carry.
+# Its last clause is there because one breaking marker raises every version the
+# range numbers, so a lane that did not break can see the move is not its own.
 module_major_refusal() {
-  printf "%s module path '%s' must end in /v%s to release %s (Go semantic import versioning). Add the /v%s suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix." \
+  printf "module-path.major-outside\t%s module path '%s' must end in /v%s to release %s (Go semantic import versioning). Add the /v%s suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix." \
     "$1" "$2" "$3" "$4" "$3"
 }
 
 # verify_module_path <go.mod path> <expected path without /vN> <version> <major>:
 # status 0 when the module path can publish <version>, 1 with an error
-# annotation when it cannot. <major> is the version's major as the caller read
-# it, possibly empty or non-numeric. Both halves of the rule are asserted
-# because both are invisible until a consumer runs `go get` and neither is
-# fixable afterwards, a published module version being immutable: the base-path
-# half holds at EVERY version, since a path naming another repository is
-# unfetchable whatever the major says, which is why there is no early exit.
+# annotation carrying the code when it cannot; <major> may be empty or
+# non-numeric. The base-path half holds at EVERY version, so no early exit.
 verify_module_path() {
-  local file="$1" base="$2" version="$3" major="$4" modpath expected="$2"
-  # On a refusal the parser's stdout is why it read no path, so the annotation
-  # names the shape the file carries and the edit that repairs it.
+  local file="$1" base="$2" version="$3" major="$4" modpath expected="$2" code refusal
   if ! modpath="$(go_module_path <"$file")"; then
-    gha_annotate error '%s cannot release %s: it %s' "${file}" "${version}" "${modpath}"
+    IFS=$'\t' read -r code refusal <<<"$modpath"
+    gha_annotate error '[%s] %s cannot release %s: it %s' "${code}" "${file}" "${version}" "${refusal}"
     return 1
   fi
   case "$major" in
@@ -191,12 +187,12 @@ verify_module_path() {
     *)
       if [ "$major" -ge 2 ]; then
         expected="${base}/v${major}"
-        # A path that names this module but carries the wrong major suffix is
-        # the semantic-import-versioning mistake, and it has its own sentence.
+        # A path naming this module at the wrong major has its own code.
         case "$modpath" in
           "$expected") : ;;
           "$base" | "$base"/v[0-9]*)
-            gha_annotate error '%s' "$(module_major_refusal "$file" "$modpath" "$major" "$version")"
+            IFS=$'\t' read -r code refusal <<<"$(module_major_refusal "$file" "$modpath" "$major" "$version")"
+            gha_annotate error '[%s] %s' "${code}" "${refusal}"
             return 1
             ;;
         esac
@@ -204,7 +200,7 @@ verify_module_path() {
       ;;
   esac
   if [ "$modpath" != "$expected" ]; then
-    gha_annotate error "%s module path '%s' must be '%s' to release %s. A module path must name its own repository or Go tooling cannot fetch it. Fix the module directive (and internal imports for a /vN major), then re-release." \
+    gha_annotate error "[module-path.mismatch] %s module path '%s' must be '%s' to release %s. A module is imported at its own path, so the directive has to name this repository. Fix the module directive (and internal imports for a /vN major), then re-release." \
       "${file}" "${modpath}" "${expected}" "${version}"
     return 1
   fi

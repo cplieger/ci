@@ -101,6 +101,13 @@ outputs:
       Why `base` lands outside the major its module path can carry; empty when
       it does not, which is every lane that may publish.
     value: ${{ steps.compute.outputs.declared_refusal }}
+  declared_refusal_code:
+    description: >-
+      The refusal code of `declared_refusal`, for a consumer that maps a
+      refusal to an operator action without reading the sentence; empty when
+      `declared_refusal` is. Every code is listed under "Module path refusal
+      codes" in https://github.com/cplieger/ci/blob/main/docs/workflows.md
+    value: ${{ steps.compute.outputs.declared_refusal_code }}
   unnumberable:
     description: >-
       Why no version was computed at all: the lane's `go.mod` declares no
@@ -108,6 +115,13 @@ outputs:
       caller that reads the outputs of a failed run (scripts/promote.py);
       empty on every run that computed a version.
     value: ${{ steps.compute.outputs.unnumberable }}
+  unnumberable_code:
+    description: >-
+      The refusal code of `unnumberable`, naming the manifest shape apart from
+      every other; set and empty on the same runs as `unnumberable`. Every code
+      is listed under "Module path refusal codes" in
+      https://github.com/cplieger/ci/blob/main/docs/workflows.md
+    value: ${{ steps.compute.outputs.unnumberable_code }}
   script:
     description: >-
       Path to compute.sh, for `bash <script> pending-version <commit> [lane]`

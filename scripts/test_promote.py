@@ -130,10 +130,10 @@ DECLARED_MAJOR_CASES = (
     ('sub', PLAIN_MODULE, 'sub/v1.0.0', PLAIN_REFUSAL, '{".":"","sub":"refused"}'),
     ('.', ROOT_MODULE, 'v2.0.0', ROOT_REFUSAL, '{".":"refused"}'),
 )
-# A shape go itself rejects (`go mod edit -json`: usage error), so go-module-path.sh reads no path
-# out of it and compute.sh can number no version at all. A go.mod with no module directive is the
-# other such shape and is the root's case; for a lane it never reaches the computation, inventory's
-# lane rule dropping a lane whose module path has no domain in its first segment.
+# A shape outside the module-line forms go-module-path.sh reads a path out of, so compute.sh can
+# number no version at all. A go.mod with no module directive is the other such shape and is the
+# root's case; for a lane it never reaches the computation, inventory's lane rule dropping a lane
+# whose module path has no domain in its first segment.
 UNREADABLE_GO_MOD = 'module (github.com/cplieger/demo/v2)\n\ngo 1.27\n'
 
 
@@ -166,8 +166,7 @@ def unreadable_module_repo(fx: Fixture, lane: str) -> tuple[str, str]:
 UNNUMBERABLE = (
     'at HEAD declares no module path the rule can read, so the major it publishes inside is '
     'unknown: it wraps its module path in parentheses on the module line, as '
-    "'module (github.com/cplieger/demo/v2)', which go rejects with 'usage: module module/path'. "
-    "Write 'module <path>' with no parentheses"
+    "'module (github.com/cplieger/demo/v2)'. Write 'module <path>' with no parentheses"
 )
 
 
