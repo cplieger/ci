@@ -201,6 +201,28 @@ is_ancestor() { # <a> <b> -> 0 when a is an ancestor of b, 1 when not; exits whe
   fi
   return "$rc"
 }
+# A break the scope hands another lane is withdrawn from this unit's range. A
+# scope naming a lane the commit changes no file of names no lane the commit
+# can release, so the break stays attributed by path there, as it is for a
+# commit with no scope, and the run names the commit and the scope.
+withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subject this unit takes in place of <message>, or nothing; exits when go-modules.sh cannot walk the range for the scope's lane
+  local rc=0
+  withheld_break "$@" || rc=$?
+  case "$rc" in
+    0)
+      gha_annotate notice '%s marks a break its scope gives %s, so %s counts it as a change without the break' \
+        "$3" "$HELD_SCOPE" "${LANE:-the root}" >&2
+      ;;
+    2)
+      gha_annotate notice '%s declares a break scoped to %s, a lane it changes no file of, so the break stays attributed by path and %s takes it' \
+        "$3" "$HELD_SCOPE" "${LANE:-the root}" >&2
+      ;;
+    3)
+      gha_annotate error 'cannot tell which commits of %s belong to %s' "${4:+$4..}$5" "$HELD_SCOPE"
+      exit 1
+      ;;
+  esac
+}
 # git-cliff supplies the change level only, read as its proposal against its
 # own base under the repo's [bump] rules (a 0.x breaking change is a minor on
 # cliff-alpha). An empty <from> means no stable tag, so git-cliff reads <to>'s
@@ -230,8 +252,8 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   # git-cliff counts only the commits go-modules.sh commits gives this module,
   # and one changing only an embedded doc of it ships (go-embeds.py).
   local -a with=() skip=()
-  local msg sha held unit=. lanes="$GO_LANES_JSON"
-  local -A skipped=()
+  local msg sha rec unit=. lanes="$GO_LANES_JSON"
+  local -A skipped=() sha_of=()
   if [ -n "$LANE" ]; then
     unit="$LANE"
     lanes="$(jq -cn --arg l "$LANE" '[$l]')"
@@ -250,31 +272,36 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
     gha_annotate error 'cannot read the //go:embed directives over %s' "${range[*]}"
     exit 1
   }
+  if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
+    gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
+    exit 1
+  fi
+  # go-embeds.py prints a re-handed commit's message where withhold needs its
+  # sha, so the two are paired by the subject: go-embeds strips the message it
+  # prints, so its body cannot be matched byte for byte.
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
+    msg="${msg%%$'\n'*}"
+    [ -n "${sha_of[$msg]:-}" ] || sha_of["$msg"]="$sha"
+  done <"$err.msgs"
   while IFS= read -r -d '' msg; do
-    held="$(withheld_break "$msg" "$unit")"
-    with+=(--with-commit "${held:-$msg}")
+    withhold "$msg" "$unit" "${sha_of["${msg%%$'\n'*}"]:-}" "$1" "$to"
+    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
   done <"$err.embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
     skipped["$sha"]=1
   done <"$err.skips"
-  # The rest of the range git-cliff reads for itself, so a break the scope
-  # gives another lane is withdrawn here: the commit is skipped and handed back
-  # without its marker, still a change for this unit at its own type's level.
-  if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
-    gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
-    exit 1
-  fi
-  local rec
+  # The rest of the range git-cliff reads for itself, so a break this unit must
+  # not take is withdrawn here: the commit is skipped and handed back without
+  # its marker, still a change for this unit at its own type's level.
   while IFS= read -r -d '' rec; do
     sha="${rec%%$'\n'*}"
     [ -z "${skipped[$sha]:-}" ] || continue
-    held="$(withheld_break "${rec#*$'\n'}" "$unit")"
-    [ -n "$held" ] || continue
+    withhold "${rec#*$'\n'}" "$unit" "$sha" "$1" "$to"
+    [ -n "$HELD_SUBJECT" ] || continue
     skip+=(--skip-commit "$sha")
-    with+=(--with-commit "$held")
-    gha_annotate notice '%s marks a break its scope gives another lane, so %s counts it as a change without the break' \
-      "${sha}" "${LANE:-the root}" >&2
+    with+=(--with-commit "$HELD_SUBJECT")
   done <"$err.msgs"
   if ! ctx="$("$CLIFF_BIN" --bump --context "${ARGS[@]}" "${skip[@]}" "${with[@]}" "${range[@]}" 2>"$err")"; then
     gha_annotate error 'git-cliff --bump --context failed over %s:' "${range[*]}"

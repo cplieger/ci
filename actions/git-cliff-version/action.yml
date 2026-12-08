@@ -18,7 +18,8 @@ inputs:
       only the commits that change a file the root ships, never one confined
       to a lane or to a nested module the root does not ship. For a lane run
       as for the root, a breaking commit whose conventional scope is one of
-      these dirs exactly breaks that lane alone.
+      these dirs exactly breaks that lane alone, where the commit changes a
+      file that lane ships.
     required: false
     default: "[]"
   repo-type:

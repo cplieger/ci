@@ -1448,6 +1448,26 @@ compute_tb "$SCE" stable "" true "" chartdata "$SC_LANES"
 assert_eq "$OUT_LEVEL|$OUT_BASE" "minor|chartdata/v1.2.0" \
   "S19p: a break is withheld from a lane that counts the commit through an embedded doc"
 
+# A scope naming a lane the commit changes no file of names no lane the commit
+# can release, so the break stays where the paths put it, as for a commit with
+# no scope, and the run says which commit and which scope: withholding it there
+# would drop the break from every lane's arithmetic.
+SCT=$(mkfixture scope-untouched)
+mkdir -p "$SCT/wiregen" "$SCT/chartdata"
+printf 'module example.com/sct/wiregen\n\ngo 1.26\n' >"$SCT/wiregen/go.mod"
+printf 'module example.com/sct/chartdata\n\ngo 1.26\n' >"$SCT/chartdata/go.mod"
+fcm "$SCT" "feat: initial" wiregen/a.go chartdata/a.go root.go
+git -C "$SCT" tag v1.0.0
+git -C "$SCT" tag wiregen/v1.4.0
+git -C "$SCT" tag chartdata/v1.1.0
+git -C "$SCT" branch dev
+git -C "$SCT" checkout -q dev
+fcm "$SCT" "$SC_BREAK" chartdata/contract.go root.go
+promote "$SCT" "$(git -C "$SCT" rev-parse dev)" >/dev/null
+compute_tb "$SCT" stable "" true "" "" "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'break scoped to wiregen, a lane it changes no file of' "$WORK/compute.log" || true)" \
+  "major|v2.0.0|1" "S19q: a break scoped to a lane the commit leaves alone breaks the lanes it changed, under a notice naming that scope"
+
 # The lane scopes are read out of GO_LANES_JSON, so a value that is not a list
 # of dirs is refused rather than read as naming no lane at all.
 refused "S19j: a GO_LANES_JSON that is not an array of lane dirs" \

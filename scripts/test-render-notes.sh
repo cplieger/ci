@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Probe for scripts/render-notes.sh against the pinned git-cliff and the synced
-# cliff config: states N1 to N25 pin the explicit-range notes, their
+# cliff config: states N1 to N26 pin the explicit-range notes, their
 # dependency and system-package parts, and the embedded files' lines.
 # CLIFF_BIN=/path/to/git-cliff skips the download.
 # shellcheck disable=SC2016 # the expected notes carry literal markdown backticks
@@ -608,6 +608,33 @@ expect "N25 a withheld break on an embedded doc's commit is listed under its own
 - A later capability (#4)
 
 **Full changelog**: https://github.com/owner/se/compare/chartdata/v1.1.0...chartdata/v1.2.0
+EOF
+
+# Where the scope names a lane the commit changes no file of, the break stays
+# in the notes of a lane it did change, as it stays in that lane's version: the
+# named lane publishes nothing from the commit, so withholding the break here
+# would drop it from every lane's notes.
+SU="$WORK/scope-untouched"
+new_repo "$SU"
+mkdir -p "$SU/wiregen" "$SU/chartdata"
+printf 'module example.com/su/wiregen\n\ngo 1.26\n' >"$SU/wiregen/go.mod"
+printf 'module example.com/su/chartdata\n\ngo 1.26\n' >"$SU/chartdata/go.mod"
+echo w >"$SU/wiregen/a.go"
+c "$SU" chartdata/a.go "feat: initial (#1)"
+git -C "$SU" tag chartdata/v1.1.0
+c "$SU" chartdata/contract.go "feat(wiregen)!: generate the contract (#2)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+rn "$SU" --repo owner/su --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v2.0.0 --go-lanes "$SA_LANES"
+expect "N26 a break scoped to a lane the commit changes no file of stays in the notes of a lane it did change" <<'EOF'
+### Breaking changes
+
+#### Generate the contract (#2)
+
+Wiregen takes its routes from a table
+
+**Full changelog**: https://github.com/owner/su/compare/chartdata/v1.1.0...chartdata/v2.0.0
 EOF
 
 echo "PASS: render-notes ($CHECKS checks)"

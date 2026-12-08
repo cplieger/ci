@@ -134,6 +134,16 @@ owned_commits() { # <range start> <commit> -> go-modules.sh commits of this lane
   fi
 }
 
+# A break the scope hands another lane is withdrawn from these notes. A scope
+# naming a lane the commit changes no file of names no lane the commit can
+# release, so the break stays in the notes of the lanes it does change, as the
+# version keeps it there.
+withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subject this lane takes in place of <message>, or nothing
+  local rc=0
+  withheld_break "$@" || rc=$?
+  [ "$rc" -ne 3 ] || die "cannot tell which commits of ${4:+$4..}$5 belong to ${HELD_SCOPE}"
+}
+
 version_key() { # X.Y.Z -> fixed-width sortable key
   local IFS=. parts
   read -r -a parts <<<"$1"
@@ -166,8 +176,8 @@ render() {
   [ -z "$prev" ] || range="${prev}..${commit}"
   # go-modules.sh commits and go-embeds.py decide which commits git-cliff lists.
   local -a with=() skip=() held_pairs=()
-  local msg sha rec held embeds order owned skips msgs unit="${LANE:-.}"
-  local -A skipped=()
+  local msg sha rec embeds order owned skips msgs unit="${LANE:-.}"
+  local -A skipped=() sha_of=()
   embeds=$(mktemp)
   order=$(mktemp)
   owned=$(mktemp)
@@ -179,29 +189,37 @@ render() {
   python3 "$(dirname "$0")/go-embeds.py" --with-commits "$range" --owned "$owned" --skips "$skips" \
     --config "${CONFIG:-${GIT_CLIFF_CONFIG:-cliff.toml}}" --positions "$order" >"$embeds" \
     || die "cannot read the //go:embed directives over ${range}"
+  git log -z --reverse --format='%H%n%B' "$range" -- >"$msgs" \
+    || die "cannot read the commit messages of ${range}"
+  # go-embeds.py prints a re-handed commit's message where withhold needs its
+  # sha, so the two are paired by the subject: go-embeds strips the message it
+  # prints, so its body cannot be matched byte for byte.
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
+    msg="${msg%%$'\n'*}"
+    [ -n "${sha_of[$msg]:-}" ] || sha_of["$msg"]="$sha"
+  done <"$msgs"
   while IFS= read -r -d '' msg; do
-    held="$(withheld_break "$msg" "$unit")"
-    [ -z "$held" ] || held_pairs+=("$held" "$msg")
-    with+=(--with-commit "${held:-$msg}")
+    withhold "$msg" "$unit" "${sha_of["${msg%%$'\n'*}"]:-}" "$prev" "$commit"
+    [ -z "$HELD_SUBJECT" ] || held_pairs+=("$HELD_SUBJECT" "$msg")
+    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
   done <"$embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
     skipped["$sha"]=1
   done <"$skips"
-  # The rest of the range git-cliff reads for itself, so a break the scope
-  # gives another lane is withdrawn here by the rule compute.sh reads for the
-  # version: the commit is skipped and handed back without its marker, so
-  # these notes list it under its own type and not under Breaking changes.
-  git log -z --reverse --format='%H%n%B' "$range" -- >"$msgs" \
-    || die "cannot read the commit messages of ${range}"
+  # The rest of the range git-cliff reads for itself, so a break this lane must
+  # not take is withdrawn here by the rule compute.sh reads for the version:
+  # the commit is skipped and handed back without its marker, so these notes
+  # list it under its own type and not under Breaking changes.
   while IFS= read -r -d '' rec; do
     sha="${rec%%$'\n'*}"
     [ -z "${skipped[$sha]:-}" ] || continue
-    held="$(withheld_break "${rec#*$'\n'}" "$unit")"
-    [ -n "$held" ] || continue
+    withhold "${rec#*$'\n'}" "$unit" "$sha" "$prev" "$commit"
+    [ -n "$HELD_SUBJECT" ] || continue
     skip+=(--skip-commit "$sha")
-    with+=(--with-commit "$held")
-    held_pairs+=("$held" "$sha")
+    with+=(--with-commit "$HELD_SUBJECT")
+    held_pairs+=("$HELD_SUBJECT" "$sha")
   done <"$msgs"
   if [ "${#with[@]}" -eq 0 ]; then
     changes=$("$CLIFF" --tag-pattern "$PATTERN" --tag "$VERSION" "${skip[@]}" "${CLIFF_ARGS[@]}" --strip header "$range")
