@@ -10,6 +10,8 @@
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/scope-attribution.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/scope-attribution.sh"
 
 die() {
   gha_say 'render-notes: %s' "$*" >&2
@@ -105,9 +107,10 @@ fi
 # boundary: an ancestor's environment still holds it, and only a job without
 # id-token keeps it from the config.
 unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-# A malformed value would otherwise fail inside the process substitution below,
-# which cannot fail the script, and leave the notes silently unscoped.
-if ! jq -e 'type == "array" and all(.[]; type == "string")' <<<"$GO_LANES_JSON" >/dev/null 2>&1; then
+# Refused rather than read as naming no lane: an unreadable value leaves the
+# lane list empty, so a break the scope gives another lane would silently stay
+# attributed by path.
+if ! load_lane_scopes "$GO_LANES_JSON"; then
   die "--go-lanes must be a JSON array of strings, not ${GO_LANES_JSON}"
 fi
 CLIFF=${CLIFF_BIN:-git-cliff}
@@ -162,24 +165,43 @@ render() {
   range=$commit
   [ -z "$prev" ] || range="${prev}..${commit}"
   # go-modules.sh commits and go-embeds.py decide which commits git-cliff lists.
-  local -a with=() skip=()
-  local msg sha embeds order owned skips
+  local -a with=() skip=() held_pairs=()
+  local msg sha rec held embeds order owned skips msgs unit="${LANE:-.}"
+  local -A skipped=()
   embeds=$(mktemp)
   order=$(mktemp)
   owned=$(mktemp)
   skips=$(mktemp)
+  msgs=$(mktemp)
   # shellcheck disable=SC2064 # the paths are fixed now
-  trap "rm -f '$embeds' '$order' '$owned' '$skips'" EXIT
+  trap "rm -f '$embeds' '$order' '$owned' '$skips' '$msgs'" EXIT
   owned_commits "$prev" "$commit" >"$owned" || die "cannot tell which commits of ${range} belong to ${LANE:-the root}"
   python3 "$(dirname "$0")/go-embeds.py" --with-commits "$range" --owned "$owned" --skips "$skips" \
     --config "${CONFIG:-${GIT_CLIFF_CONFIG:-cliff.toml}}" --positions "$order" >"$embeds" \
     || die "cannot read the //go:embed directives over ${range}"
   while IFS= read -r -d '' msg; do
-    with+=(--with-commit "$msg")
+    held="$(withheld_break "$msg" "$unit")"
+    with+=(--with-commit "${held:-$msg}")
   done <"$embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
+    skipped["$sha"]=1
   done <"$skips"
+  # The rest of the range git-cliff reads for itself, so a break the scope
+  # gives another lane is withdrawn here by the rule compute.sh reads for the
+  # version: the commit is skipped and handed back without its marker, so
+  # these notes list it under its own type and not under Breaking changes.
+  git log -z --reverse --format='%H%n%B' "$range" -- >"$msgs" \
+    || die "cannot read the commit messages of ${range}"
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}"
+    [ -z "${skipped[$sha]:-}" ] || continue
+    held="$(withheld_break "${rec#*$'\n'}" "$unit")"
+    [ -n "$held" ] || continue
+    skip+=(--skip-commit "$sha")
+    with+=(--with-commit "$held")
+    held_pairs+=("$held" "$sha")
+  done <"$msgs"
   if [ "${#with[@]}" -eq 0 ]; then
     changes=$("$CLIFF" --tag-pattern "$PATTERN" --tag "$VERSION" "${skip[@]}" "${CLIFF_ARGS[@]}" --strip header "$range")
   else
@@ -187,13 +209,17 @@ render() {
     # one after the tagged release, which renders as a second block; so the
     # releases' commits are merged into the tagged one, sorted back into the
     # range's order (a --with-commit commit has an empty id, so it is found by
-    # its message), and rendered once.
+    # its message, a withheld break by the sha its stripped subject replaced),
+    # and rendered once.
     local ctx
     ctx=$("$CLIFF" --tag-pattern "$PATTERN" --tag "$VERSION" "${skip[@]}" "${CLIFF_ARGS[@]}" "${with[@]}" --context "$range")
     changes=$(jq --slurpfile at "$order" '
-      (map(select(.version != null)) + map(select(.version == null))) as $r
+      ($ARGS.positional | [range(0; length; 2) as $i | {key: .[$i], value: .[$i + 1]}] | from_entries) as $held
+      | (map(select(.version != null)) + map(select(.version == null))) as $r
       | [$r[0] + {commits: ($r | map(.commits) | add
-          | sort_by(if .id != "" then $at[0].commits[.id] else $at[0].messages[.raw_message] end // 1e9))}]' <<<"$ctx" \
+          | sort_by((if .id != "" then $at[0].commits[.id]
+              else $at[0].messages[.raw_message] // $at[0].commits[$held[.raw_message]] end) // 1e9))}]' \
+      --args "${held_pairs[@]}" <<<"$ctx" \
       | "$CLIFF" "${CLIFF_ARGS[@]}" --from-context - --strip header)
   fi
   if [ -n "$prev" ]; then

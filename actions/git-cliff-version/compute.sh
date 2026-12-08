@@ -12,6 +12,8 @@ set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/gha-log.sh"
 # shellcheck source=SCRIPTDIR/../../scripts/go-module-path.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/go-module-path.sh"
+# shellcheck source=SCRIPTDIR/../../scripts/scope-attribution.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/scope-attribution.sh"
 
 PENDING_OF=""
 case "${1:-}" in
@@ -199,29 +201,6 @@ is_ancestor() { # <a> <b> -> 0 when a is an ancestor of b, 1 when not; exits whe
   fi
   return "$rc"
 }
-# A conventional commit's scope names a section of the codebase
-# (https://www.conventionalcommits.org/en/v1.0.0/), and a scope that names a
-# lane spells it as the lane's directory. A commit belongs to every unit whose
-# shipped files it touches, so one lane's breaking marker would otherwise raise
-# every other unit it touched (a generator and the module whose files it
-# generates travel in one commit). The match is exact: any other scope, and a
-# commit with none, names no lane and is attributed by path alone.
-declare -A LANE_SCOPES=() # the lane dirs of GO_LANES_JSON; cliff_level fills it
-# Either footer spelling at a line opening, broader than what git-cliff reads
-# as breaking: an over-match re-hands a subject at the level git-cliff gave it
-# anyway, while an under-match would leave a real break attributed by path.
-BREAKING_FOOTER_RE=$'(^|\n)BREAKING[ -]CHANGE'
-withheld_break() { # <message> <unit> -> its subject with the breaking marker stripped, when the message declares a break and its scope names a lane other than <unit>; nothing otherwise
-  local subject head type scope marker
-  subject="${1%%$'\n'*}"
-  [[ $subject =~ ^([a-zA-Z]+)\(([^()]+)\)(!?): ]] || return 0
-  head="${BASH_REMATCH[0]}" type="${BASH_REMATCH[1]}" scope="${BASH_REMATCH[2]}" marker="${BASH_REMATCH[3]}"
-  [ -n "${LANE_SCOPES[$scope]:-}" ] && [ "$scope" != "$2" ] || return 0
-  [ -n "$marker" ] || [[ $1 =~ $BREAKING_FOOTER_RE ]] || return 0
-  # The subject carries the type and scope the bump rules match on; dropping
-  # the body drops the footer, the one other place a break is declared.
-  printf '%s(%s):%s' "$type" "$scope" "${subject#"$head"}"
-}
 # git-cliff supplies the change level only, read as its proposal against its
 # own base under the repo's [bump] rules (a 0.x breaking change is a minor on
 # cliff-alpha). An empty <from> means no stable tag, so git-cliff reads <to>'s
@@ -251,22 +230,16 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   # git-cliff counts only the commits go-modules.sh commits gives this module,
   # and one changing only an embedded doc of it ships (go-embeds.py).
   local -a with=() skip=()
-  local msg sha name held unit=. lanes="$GO_LANES_JSON"
+  local msg sha held unit=. lanes="$GO_LANES_JSON"
   local -A skipped=()
   if [ -n "$LANE" ]; then
     unit="$LANE"
     lanes="$(jq -cn --arg l "$LANE" '[$l]')"
   fi
-  LANE_SCOPES=()
-  local names
-  jq -e 'type == "array" and all(.[]; type == "string")' <<<"$GO_LANES_JSON" >/dev/null 2>&1 || {
+  load_lane_scopes "$GO_LANES_JSON" || {
     gha_annotate error "GO_LANES_JSON must be a JSON array of lane dirs, got '%s'" "${GO_LANES_JSON}"
     exit 1
   }
-  names="$(jq -r '.[]' <<<"$GO_LANES_JSON")"
-  while IFS= read -r name; do
-    [ -z "$name" ] || LANE_SCOPES["$name"]=1
-  done <<<"$names"
   if ! GO_LANES_JSON="$lanes" REPO_TYPE="$REPO_TYPE" bash "$(dirname "${BASH_SOURCE[0]}")/../../scripts/go-modules.sh" \
     commits "$1" "$to" "$unit" >"$err.owned"; then
     gha_annotate error 'cannot tell which commits of %s belong to %s' "${range[*]}" "${LANE:-the root}"

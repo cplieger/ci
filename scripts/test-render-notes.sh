@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Probe for scripts/render-notes.sh against the pinned git-cliff and the synced
-# cliff config: states N1 to N19 pin the explicit-range notes, their
+# cliff config: states N1 to N24 pin the explicit-range notes, their
 # dependency and system-package parts, and the embedded files' lines.
 # CLIFF_BIN=/path/to/git-cliff skips the download.
 # shellcheck disable=SC2016 # the expected notes carry literal markdown backticks
@@ -532,4 +532,50 @@ expect "N22 a lane's first notes list a breaking carve-out" <<'EOF'
 - Initial (#1)
 - [**breaking**] Move gen into its own module (#2)
 EOF
+
+# A break belongs to the lane its conventional scope names, in the notes as in
+# the version: the lane it does not name lists the commit under its own type,
+# in the range's order, and the lane it names keeps the break. One commit over
+# both lanes is the shape, a generator and the module whose files it generates.
+SA="$WORK/scope-attribution"
+new_repo "$SA"
+mkdir -p "$SA/wiregen" "$SA/chartdata"
+printf 'module example.com/sa/wiregen\n\ngo 1.26\n' >"$SA/wiregen/go.mod"
+printf 'module example.com/sa/chartdata\n\ngo 1.26\n' >"$SA/chartdata/go.mod"
+echo w >"$SA/wiregen/a.go"
+c "$SA" chartdata/a.go "feat: initial (#1)"
+git -C "$SA" tag wiregen/v1.4.0
+git -C "$SA" tag chartdata/v1.1.0
+c "$SA" chartdata/b.go "feat(chartdata): an earlier capability (#2)"
+echo w >>"$SA/wiregen/w.go"
+echo g >>"$SA/chartdata/contract.go"
+git -C "$SA" add -A
+git -C "$SA" commit -qm "feat(wiregen)!: generate the contract (#3)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+c "$SA" chartdata/d.go "feat(chartdata): a later capability (#4)"
+SA_LANES='["wiregen","chartdata"]'
+rn "$SA" --repo owner/sa --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v1.2.0 --go-lanes "$SA_LANES"
+expect "N23 the lane the scope does not name lists the break's commit under its own type, in the range's order" <<'EOF'
+### Added
+
+- An earlier capability (#2)
+- Generate the contract (#3)
+- A later capability (#4)
+
+**Full changelog**: https://github.com/owner/sa/compare/chartdata/v1.1.0...chartdata/v1.2.0
+EOF
+rn "$SA" --repo owner/sa --release-commit HEAD --site lane --lane wiregen \
+  --version wiregen/v2.0.0 --go-lanes "$SA_LANES"
+expect "N24 and the lane it names renders the break, footer and all" <<'EOF'
+### Breaking changes
+
+#### Generate the contract (#3)
+
+Wiregen takes its routes from a table
+
+**Full changelog**: https://github.com/owner/sa/compare/wiregen/v1.4.0...wiregen/v2.0.0
+EOF
+
 echo "PASS: render-notes ($CHECKS checks)"

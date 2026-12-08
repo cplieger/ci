@@ -735,11 +735,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/notes"
           args=(--site "$SITE" --version "$TAG" --release-commit "$COMMIT"
             --kind-note "$KIND_NOTE" --repo "$GITHUB_REPOSITORY" --security-shas "$RUNNER_TEMP/security-shas"
-            --out "$RUNNER_TEMP/notes/NOTES.md")
+            --go-lanes "$GO_LANES_JSON" --out "$RUNNER_TEMP/notes/NOTES.md")
           if [ "$SITE" = lane ]; then
             args+=(--lane "$LANE")
-          else
-            args+=(--go-lanes "$GO_LANES_JSON")
           fi
           bash "$CI_TOOLS/render-notes.sh" "${args[@]}"
 
@@ -2485,11 +2483,12 @@ jobs:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
+          GO_LANES_JSON: ${{ needs.detect.outputs.go_modules }}
           KIND_NOTE: ${{ fromJSON(needs.detect.outputs.lane_state || '{}')[matrix.dir].kind_note }}
           SECURITY_SHAS: ${{ needs.detect.outputs.security_shas }}
         run: |
           set -euo pipefail
-          args=(--site lane --lane "$DIR" --version "$VERSION"
+          args=(--site lane --lane "$DIR" --version "$VERSION" --go-lanes "$GO_LANES_JSON"
             --kind-note "$KIND_NOTE" --out NOTES.md)
           tr ' ' '\n' <<<"$SECURITY_SHAS" > "$RUNNER_TEMP/security-shas"
           args+=(--repo "$GITHUB_REPOSITORY" --release-commit "$GITHUB_SHA" --security-shas "$RUNNER_TEMP/security-shas")
