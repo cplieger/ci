@@ -275,19 +275,23 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
 }
 # Which versions a module path can publish: scripts/go-module-path.sh owns the rule and its
 # parser. A path with no suffix declares v0 or v1.
-declared_major() { # -> "<N> <module path>", N being 0 for a path with no suffix; nothing when the lane is no module; status 1 after writing the `unnumberable` output when a go.mod is there and declares no readable path
-  local file=go.mod path major unreadable
+declared_major() { # -> "<N> <module path>", N being 0 for a path with no suffix; nothing when the lane is no module; status 1 after writing the `unnumberable` outputs when a go.mod is there and declares no readable path
+  local file=go.mod path major code why unreadable
   [ -z "$PREFIX" ] || file="${PREFIX%/}/go.mod"
   git cat-file -e "HEAD:${file}" 2>/dev/null || return 0
   # A go.mod no module path can be read out of is not a module the rule can judge, and the release
   # path asserts the same path with the same parser (scripts/go-module-path.sh), whose stdout on a
-  # refusal is why: the shape the file carries and the edit that repairs it.
+  # refusal carries the code and the edit that repairs it.
   path="$(git show "HEAD:${file}" | go_module_path)" || {
-    unreadable="$(printf '%s at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it %s' "${file}" "${path}")"
-    gha_annotate error '%s' "${unreadable}" >&2
+    IFS=$'\t' read -r code why <<<"$path"
+    unreadable="$(printf '%s at HEAD declares no module path the rule can read, so the major it publishes inside is unknown: it %s' "${file}" "${why}")"
+    gha_annotate error '[%s] %s' "${code}" "${unreadable}" >&2
     # Written before the abort, so a caller reading this step's outputs after it failed names
     # this one lane's condition instead of losing every lane's result with the status.
-    printf 'unnumberable=%s\n' "${unreadable}" >>"$GITHUB_OUTPUT"
+    {
+      printf 'unnumberable=%s\n' "${unreadable}"
+      printf 'unnumberable_code=%s\n' "${code}"
+    } >>"$GITHUB_OUTPUT"
     return 1
   }
   major=0
@@ -308,10 +312,11 @@ declared_major() { # -> "<N> <module path>", N being 0 for a path with no suffix
 # refuses the promotion for the root and holds the lane for a lane. Two results from one decision
 # are set rather than printed, a command substitution losing the refusal with the subshell, and it
 # is annotated too, since a release run reads this step's log and not its outputs.
-inside_declared_major() { # <version> -> VERSION_IN_DECLARED_MAJOR, DECLARED_REFUSAL
+inside_declared_major() { # <version> -> VERSION_IN_DECLARED_MAJOR, DECLARED_REFUSAL, DECLARED_REFUSAL_CODE
   local version="$1" declared="" path="" computed carries fields
   VERSION_IN_DECLARED_MAJOR="$version"
   DECLARED_REFUSAL=""
+  DECLARED_REFUSAL_CODE=""
   # Assigned before the read: a command substitution's status is the read's, so an unreadable
   # go.mod would otherwise pass as a lane holding no module.
   fields="$(declared_major)" || exit 1
@@ -339,8 +344,8 @@ inside_declared_major() { # <version> -> VERSION_IN_DECLARED_MAJOR, DECLARED_REF
   # tag Go resolves against its module path, and release.yaml's go and ts jobs both assert it
   # before they tag; a `none` root computes no version at all.
   [ -n "$LANE" ] || [ "$REPO_TYPE" != docker ] || return 0
-  DECLARED_REFUSAL="$(module_major_refusal "${PREFIX}go.mod" "$path" "$computed" "$version")"
-  gha_annotate warning '%s' "${DECLARED_REFUSAL}" >&2
+  IFS=$'\t' read -r DECLARED_REFUSAL_CODE DECLARED_REFUSAL <<<"$(module_major_refusal "${PREFIX}go.mod" "$path" "$computed" "$version")"
+  gha_annotate warning '[%s] %s' "${DECLARED_REFUSAL_CODE}" "${DECLARED_REFUSAL}" >&2
 }
 
 promotion_version() { # <H> <level> -> the next major for a breaking range, else the next minor
@@ -510,6 +515,7 @@ if [ "$CHANNEL" = dev ] && [ -n "$PENDING_VERSION" ] && { [ -z "$H" ] || version
 fi
 
 DECLARED_REFUSAL=""
+DECLARED_REFUSAL_CODE=""
 # A stable run at a tagged commit is the repair of that release: same version.
 if [ "$CHANNEL" = stable ] && [ -n "$HEAD_TAG" ]; then
   RANGE_FROM=""
@@ -590,5 +596,6 @@ fi
   echo "range_from=${RANGE_FROM}"
   echo "change_level=${LEVEL}"
   echo "declared_refusal=${DECLARED_REFUSAL}"
+  echo "declared_refusal_code=${DECLARED_REFUSAL_CODE}"
 } >>"$GITHUB_OUTPUT"
 echo "Computed version: ${BASE} (dev: ${DEV_VERSION}; H: ${H:-<none>}; highest stable tag: ${H_TAG:-<none>}; range: ${RANGE_FROM:-<root>}..HEAD; level: ${LEVEL}; channel: ${CHANNEL})"
