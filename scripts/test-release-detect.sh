@@ -2282,12 +2282,14 @@ chk "H10 verify-publish waits on the halves, so a failed one leaves its lane unr
 # ── A nested lane's resolve check: held back rather than tagged unbuildable ──
 # go reaches this fixture's own modules only through the checkout's .git, as
 # release-state.sh resolve points it there; GOPROXY=off makes any other fetch
-# an error, never a download.
+# an error, never a download. No checksum database knows the fixture's modules,
+# so GONOSUMDB names them, as a runner's setting would.
 command -v go >/dev/null || fail "GR: the resolve check runs go, which is not on PATH"
 for c in go-os-files go-zip-check; do
   GOWORK=off GOFLAGS='' go build -C "$ROOT/scripts/$c" -o "$WORK/lane-checks/$c" . || fail "GR fixture: scripts/$c does not build"
 done
 RGO=(GOMODCACHE="$WORK/gomod" GOCACHE="$WORK/gocache" GOPATH="$WORK/gopath" GOENV=off GOPROXY=off GOFLAGS= GOTOOLCHAIN=local
+  GOPRIVATE= GONOPROXY= GONOSUMDB=github.com/o/r
   GO_OS_FILES="$WORK/lane-checks/go-os-files" GO_ZIP_CHECK="$WORK/lane-checks/go-zip-check")
 RV="$WORK/resolve"
 git init -q -b main "$RV"
@@ -2323,12 +2325,14 @@ commit_in "$RV" "feat: the consumers" \
 for d in future removed ported tool; do cp "$RV/good/go.sum" "$RV/$d/go.sum"; done
 commit_in "$RV" "chore: go.sum" good/go.sum="$(cat "$RV/good/go.sum")" future/go.sum="$(cat "$RV/good/go.sum")" \
   removed/go.sum="$(cat "$RV/good/go.sum")" ported/go.sum="$(cat "$RV/good/go.sum")" tool/go.sum="$(cat "$RV/good/go.sum")" >/dev/null
-resolve() { # <lane> [VAR=value ...] -> rc|held|code of release-state.sh resolve at the fixture's head, its log in WORK/resolve.log
-  local rc=0 lane=$1
+resolve() { # <lane> [VAR=value ...] -> rc|held|code of release-state.sh resolve at the fixture's head, its log in WORK/resolve.log; a checkout the run changed adds what changed
+  local rc=0 lane=$1 before after
   shift
   : >"$WORK/resolve.out"
+  before=$(git -C "$RV" status --porcelain --ignored)
   (cd "$RV" && env "${RGO[@]}" "$@" GITHUB_OUTPUT="$WORK/resolve.out" bash "$RS" resolve "$lane" o/r) >"$WORK/resolve.log" 2>&1 || rc=$?
-  echo "$rc|$(sed -n 's/^held=//p' "$WORK/resolve.out")|$(sed -n 's/^code=//p' "$WORK/resolve.out")"
+  after=$(git -C "$RV" status --porcelain --ignored)
+  echo "$rc|$(sed -n 's/^held=//p' "$WORK/resolve.out")|$(sed -n 's/^code=//p' "$WORK/resolve.out")$([ "$before" = "$after" ] || echo "|checkout changed: $after")"
 }
 live_build() { # <dir> -> the exit code of go build ./... there under the fixture's go.work
   local rc=0
@@ -2668,6 +2672,16 @@ chk "GR20 so is one whose .go-test-tags file does not build" "$(resolve tagged)"
 chk_has "GR20 naming its tags" "$(cat "$WORK/resolve.log")" "(built with -tags integration: ./t.go:7:14: undefined: liba.Old)"
 chk "GR20 a .go-test-tags go-ci.yaml refuses fails the leg" "$(resolve badtags)" "1||"
 chk_has "GR20 saying so" "$(cat "$WORK/resolve.log")" "- badtags/.go-test-tags holds no one line of comma-separated Go build tags, which go-ci.yaml requires"
+rv_wrap 'list -m all' "echo \"\$GOPRIVATE|\$GONOPROXY|\$GONOSUMDB|\$(go env GONOSUMDB)\" >'$WORK/rv-env'; exit 1"
+resolve good PATH="$WORK/rv-wrap:$PATH" GOPRIVATE=example.com/secret GONOPROXY=example.com/np GONOSUMDB=example.com/ns >/dev/null
+chk "GR21 the runner's privacy settings stay, this repository only added to those that go direct" \
+  "$(cat "$WORK/rv-env")" "example.com/secret|example.com/np,github.com/o/r|example.com/ns|example.com/ns"
+resolve good PATH="$WORK/rv-wrap:$PATH" GOPRIVATE=example.com/secret GONOSUMDB= >/dev/null
+chk "GR21 a GOPRIVATE alone still keeps its modules from the proxy and the checksum database" \
+  "$(cat "$WORK/rv-env")" "example.com/secret|example.com/secret,github.com/o/r||example.com/secret"
+mkdir -p "$WORK/emptyproxy"
+chk "GR21 with the runner's GONOPROXY set, this repository's pins still come from the checkout" \
+  "$(resolve good GOMODCACHE="$WORK/gomod-np" GOPROXY="file://$WORK/emptyproxy" GONOPROXY=example.com/np)" "0|false|"
 # A proxy that answers 404 to every GET, and refuses a CONNECT, so git's
 # fetch through it fails as a network fault does.
 python3 -c 'import http.server, os, sys
@@ -2693,20 +2707,28 @@ chk "GR14 so does a git fetch that fails" \
   "$(resolve vcs GOPROXY=direct GOSUMDB=off HTTPS_PROXY="$RPU" https_proxy="$RPU" NO_PROXY= no_proxy=)" "1||"
 chk_has "GR14 quoting git" "$(cat "$WORK/resolve.log")" \
   "::error::[resolve.unclassified] lane vcs: go failed in a way this check cannot read (go: github.com/google/uuid@v1.6.0: invalid version: git ls-remote -q --end-of-options https://github.com/google/uuid in "
+chk "GR21 the checksum database checks this repository's tags too, and one it cannot verify fails the leg" \
+  "$(resolve wrongpath GOMODCACHE="$WORK/gomod-sumdb" GONOSUMDB= GOSUMDB="sum.golang.org $RPU")" "1||"
+chk_has "GR21 quoting go" "$(cat "$WORK/resolve.log")" \
+  "github.com/o/r/badpath@v1.0.0: verifying go.mod: using key sum.golang.org+"
+chk_has "GR21 naming the pin" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane wrongpath: go cannot read the go.mod of its pin github.com/o/r/badpath@v1.0.0"
 kill "$RPX"
 wait "$RPX" 2>/dev/null || true
 RPX=
 # go, its go.mod read aside, is replaced by a script that prints where git
 # would fetch each URL from.
 mkdir -p "$WORK/rv-bin"
-printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1 \$2\" != 'mod edit' ] || exec '$REALGO' \"\$@\"" \
-  'for u in https://github.com/o/r https://github.com/o/r/x https://github.com/o/rx https://github.com/o/r-x; do' \
+printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1 \$2\" != 'mod edit' ] && [ \"\$1\" != env ] || exec '$REALGO' \"\$@\"" \
+  'u=(https://github.com/o/r https://github.com/o/r/x https://github.com/o/r/../../other https://github.com/o/r%2F..%2Fother)' \
+  'u+=(https://github.com/o/r.git https://github.com/o/rx https://github.com/o/r-x "https://github.com/o/r x" https://github.com/o/r~)' \
+  'for u in "${u[@]}"; do' \
   '  echo "$u -> $(git ls-remote --get-url "$u")"' 'done' 'exit 1' >"$WORK/rv-bin/go"
 chmod +x "$WORK/rv-bin/go"
 resolve good PATH="$WORK/rv-bin:$PATH" >/dev/null
-chk "GR15 the checkout answers this repository's URL and no URL that only begins with it" \
-  "$(sed -n 's/^- \(https[^ ]* -> .*\)/\1/p' "$WORK/resolve.log" | tr '\n' ' ')" \
-  "https://github.com/o/r -> file://$RV/.git https://github.com/o/r/x -> file://$RV/.git/x https://github.com/o/rx -> https://github.com/o/rx https://github.com/o/r-x -> https://github.com/o/r-x "
+chk "GR15 the checkout answers this repository's URL and no URL that only begins with it, a path below it included" \
+  "$(sed -n 's/^- \(https.* -> .*\)/\1/p' "$WORK/resolve.log" | tr '\n' ' ')" \
+  "https://github.com/o/r -> file://$RV/.git https://github.com/o/r/x -> https://github.com/o/r/x https://github.com/o/r/../../other -> https://github.com/o/r/../../other https://github.com/o/r%2F..%2Fother -> https://github.com/o/r%2F..%2Fother https://github.com/o/r.git -> https://github.com/o/r.git https://github.com/o/rx -> https://github.com/o/rx https://github.com/o/r-x -> https://github.com/o/r-x https://github.com/o/r x -> https://github.com/o/r x https://github.com/o/r~ -> https://github.com/o/r~ "
 
 # ── The dev barrier ──────────────────────────────────────────────────────────
 rm -rf "$W"
