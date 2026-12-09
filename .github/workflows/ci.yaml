@@ -793,7 +793,7 @@ jobs:
   # commits, on each runner detect selects for them, so a change to that
   # workflow or its pins that breaks a real module's leg fails here before a
   # release carries it. Refresh a ref only when its module stops tracking such
-  # files.
+  # files, or when the pinned commit fails a lint ci's own pins now enforce.
   go-os-canary:
     needs: detect
     if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.code_changed == 'true' }}
@@ -802,11 +802,11 @@ jobs:
       matrix:
         include:
           - repository: cplieger/deadset-go
-            ref: 2d865baf73ad431640a619e115c914098599f5ae
+            ref: 3afdc00277e118a4d5e38c2e3e2b498ca68b0d0c
             dir: '.'
             runner: windows-latest
           - repository: cplieger/deadset-go
-            ref: 2d865baf73ad431640a619e115c914098599f5ae
+            ref: 3afdc00277e118a4d5e38c2e3e2b498ca68b0d0c
             dir: '.'
             runner: macos-latest
           - repository: cplieger/bolttable
