@@ -836,7 +836,9 @@ class Checks(unittest.TestCase):
                 self.assertEqual(rc, 0, summary)
                 self.assertEqual(plan['parents'], [m, t])
                 self.assertIn(
-                    f'Held back: lane `{lane}` publishes nothing at R. {refusal}', summary
+                    f'\n[module-path.major-outside] Held back: lane `{lane}` publishes nothing '
+                    f'at R. {refusal}',
+                    summary,
                 )
 
     @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
@@ -846,9 +848,11 @@ class Checks(unittest.TestCase):
             fx = Fixture(tmp)
             m, t = declared_major_repo(fx, lane, module, tag)
             fx.publish()
-            rc, plan, summary = self.run_check(fx, m, t)
+            with redirect_stderr(io.StringIO()) as err:
+                rc, plan, summary = self.run_check(fx, m, t)
         self.assertEqual((rc, plan), (1, None))
-        self.assertIn(f'lane .: {refusal}', summary)
+        self.assertIn(f'\n- [module-path.major-outside] lane .: {refusal}', summary)
+        self.assertIn(f'::error::[module-path.major-outside] lane .: {refusal}', err.getvalue())
 
     @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
     def test_a_lane_whose_go_mod_carries_no_readable_module_path_is_held_and_main_still_moves(self):
@@ -860,7 +864,9 @@ class Checks(unittest.TestCase):
         self.assertEqual(rc, 0, summary)
         self.assertEqual(plan['parents'], [m, t])
         self.assertIn(
-            f'Held back: lane `sub` publishes nothing at R. sub/go.mod {UNNUMBERABLE}', summary
+            '\n[manifest.path-parenthesised] Held back: lane `sub` publishes nothing at R. '
+            f'sub/go.mod {UNNUMBERABLE}',
+            summary,
         )
 
     @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
@@ -869,9 +875,37 @@ class Checks(unittest.TestCase):
             fx = Fixture(tmp)
             m, t = unreadable_module_repo(fx, '.')
             fx.publish()
-            rc, plan, summary = self.run_check(fx, m, t)
+            with redirect_stderr(io.StringIO()) as err:
+                rc, plan, summary = self.run_check(fx, m, t)
         self.assertEqual((rc, plan), (1, None))
-        self.assertIn(f'lane .: go.mod {UNNUMBERABLE}', summary)
+        self.assertIn(f'\n- [manifest.path-parenthesised] lane .: go.mod {UNNUMBERABLE}', summary)
+        self.assertIn(
+            f'::error::[manifest.path-parenthesised] lane .: go.mod {UNNUMBERABLE}', err.getvalue()
+        )
+
+    def test_each_refused_lane_writes_its_code_before_its_line(self):
+        plan = {
+            '.': {'refused': 'go.mod why', 'refused_code': 'module-path.major-outside'},
+            'a': {'refused': 'a/go.mod why', 'refused_code': 'manifest.path-parenthesised'},
+            'b': {'refused': 'b/go.mod why', 'refused_code': 'module-path.major-outside'},
+            'c': {'refused': '', 'refused_code': ''},
+        }
+        self.assertEqual(
+            promote.check_declared_major(plan), ['[module-path.major-outside] lane .: go.mod why']
+        )
+        self.assertEqual(
+            promote.refused_lines(plan),
+            [
+                (
+                    '[manifest.path-parenthesised] Held back: lane `a` publishes nothing at R. '
+                    'a/go.mod why'
+                ),
+                (
+                    '[module-path.major-outside] Held back: lane `b` publishes nothing at R. '
+                    'b/go.mod why'
+                ),
+            ],
+        )
 
     def test_accepted_ids_reach_the_checks_and_the_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2200,8 +2234,11 @@ class Preview(unittest.TestCase):
                 fx.publish()
                 rc, text, stdout, _ = self.run_preview(fx, m, t)
                 self.assertEqual(rc, 0, text)
-                self.assertIn(f'### {"root" if lane == "." else lane}: refused', text)
-                self.assertIn(refusal, text)
+                self.assertIn(
+                    f'### {"root" if lane == "." else lane}: refused\n\n'
+                    f'[module-path.major-outside] {refusal}',
+                    text,
+                )
                 self.assertEqual(self.plan_line(stdout), f'- release-plan: {plan}')
 
     @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
@@ -2212,7 +2249,9 @@ class Preview(unittest.TestCase):
             fx.publish()
             rc, text, stdout, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
-        self.assertIn(f'### sub: refused\n\nsub/go.mod {UNNUMBERABLE}', text)
+        self.assertIn(
+            f'### sub: refused\n\n[manifest.path-parenthesised] sub/go.mod {UNNUMBERABLE}', text
+        )
         self.assertIn('### ok ok/v1.1.0', text)
         self.assertEqual(
             self.plan_line(stdout), '- release-plan: {".":"","ok":"ok/v1.1.0","sub":"refused"}'
@@ -2226,7 +2265,9 @@ class Preview(unittest.TestCase):
             fx.publish()
             rc, text, stdout, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
-        self.assertIn(f'### root: refused\n\ngo.mod {UNNUMBERABLE}', text)
+        self.assertIn(
+            f'### root: refused\n\n[manifest.path-parenthesised] go.mod {UNNUMBERABLE}', text
+        )
         self.assertIn('No lane is priced until that module directive is readable.', text)
         self.assertEqual(self.plan_line(stdout), '- release-plan: {".":"refused"}')
 
