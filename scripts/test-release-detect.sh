@@ -2502,7 +2502,11 @@ commit_in "$RV" "feat: more consumers" \
   unpinned/c.go="$(rv_go unpinned github.com/o/r/libb/v2 'libb.B()')" \
   untidy3/go.mod="$(rv_mod untidy3 'github.com/o/r/liba v1.1.0')" untidy3/go.sum="$(cat "$RV/good/go.sum")" \
   untidy3/c.go="$(rv_go untidy3 example.invalid/y 'y.Y')" \
-  vcs/go.mod="$(rv_mod vcs 'github.com/google/uuid v1.6.0')" vcs/c.go="$(rv_go vcs github.com/google/uuid 'uuid.New()')" >/dev/null
+  vcs/go.mod="$(rv_mod vcs 'github.com/google/uuid v1.6.0')" vcs/c.go="$(rv_go vcs github.com/google/uuid 'uuid.New()')" \
+  mixed/go.mod="$(rv_mod mixed $'(\n\tgithub.com/o/r/liba v1.2.0\n\texample.invalid/x v1.0.0\n)')" \
+  mixed/c.go="$(rv_go mixed github.com/o/r/liba 'liba.New()')"$'\n\nimport _ "example.invalid/x"' \
+  zipless/go.mod="$(rv_mod zipless 'github.com/o/r/liba v1.1.0')" zipless/go.sum="$(grep '/go.mod ' "$RV/good/go.sum")" \
+  zipless/c.go="$(rv_go zipless github.com/o/r/liba 'liba.New()')" >/dev/null
 chk "GR12 a lane pinning a sibling tag cut from another major path is held, not told to wait for a tag" \
   "$(resolve miscut)" "0|true|resolve.tag-path-mismatch"
 chk_has "GR12 naming the pin and go's reason" "$(cat "$WORK/resolve.log")" \
@@ -2530,6 +2534,82 @@ for l in "masked|replace github.com/o/r/liba => ../liba" "verrep|replace github.
   chk_has "GR16 naming it: ${l%%|*}" "$(cat "$WORK/resolve.log")" \
     "::warning::[resolve.local-directive] lane ${l%%|*}: held back, because its go.mod carries ${l#*|}. go applies replace and exclude only to the module it builds, and a consumer ignores them"
 done
+chk "GR17 a lane whose own pin is untagged and whose other fetch fails fails the leg rather than holding" \
+  "$(resolve mixed)" "1||"
+chk_has "GR17 quoting the line no hold explains" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane mixed: go failed in a way this check cannot read (go: module lookup disabled by GOPROXY=off)"
+chk "GR17 a go.sum lacking only a pin's zip hash is held as untidy, the build's own line for it explained" \
+  "$(resolve zipless)" "0|true|resolve.sum-incomplete"
+chk_has "GR17 quoting it" "$(cat "$WORK/resolve.log")" \
+  "(c.go:3:8: missing go.sum entry for module providing package github.com/o/r/liba (imported by github.com/o/r/zipless); to add: go get github.com/o/r/zipless)"
+# resolve_class, read out of release-state.sh, on logs go prints.
+sed -n '/^resolve_own() {/,/^}/p;/^resolve_class() {/,/^}/p' "$RS" >"$WORK/resolve-class.sh"
+[ "$(grep -c '^resolve_class() {' "$WORK/resolve-class.sh")" = 1 ] || fail "GR17 fixture: no resolve_class in $RS"
+rclass() { # <phase's compile code> <log line>... -> code|quote|pins
+  printf '%s\n' "${@:2}" >"$WORK/class.log"
+  bash -c '. "$1" && resolve_class "$2" github.com/o/r "$3"' _ "$WORK/resolve-class.sh" "$WORK/class.log" "$1" | paste -sd'|'
+}
+cm=resolve.code-mismatch
+nf='go: github.com/o/r/liba@v1.2.0: invalid version: unknown revision liba/v1.2.0'
+ms='go: github.com/o/r/liba@v1.1.0: missing go.sum entry for go.mod file; to add it:'
+chk "GR17 an own missing tag beside another module's 503 is no hold" \
+  "$(rclass '' "$nf" 'go: example.com/z@v1.0.0: reading https://proxy.golang.org/example.com/z/@v/v1.0.0.mod: 503 Service Unavailable')" \
+  "resolve.unclassified|go: example.com/z@v1.0.0: reading https://proxy.golang.org/example.com/z/@v/v1.0.0.mod: 503 Service Unavailable|"
+chk "GR17 nor is an unknown revision that git's own failure gave" \
+  "$(rclass '' "$nf: git ls-remote -q --end-of-options https://github.com/o/r in /x: exit status 128" | cut -d'|' -f1)" "resolve.unclassified"
+chk "GR17 nor an own go.mod that go could not read off the disk" \
+  "$(rclass '' 'go: github.com/o/r/liba@v1.1.0: parsing go.mod: open /m/cache/download/github.com/o/r/liba/@v/v1.1.0.mod: no space left on device' | cut -d'|' -f1)" \
+  "resolve.unclassified"
+chk "GR17 nor a missing go.sum line with a timeout indented under it" \
+  "$(rclass '' "$ms" $'\tgo mod download github.com/o/r/liba' $'\tdial tcp 142.250.0.1:443: i/o timeout' | cut -d'|' -f1)" "resolve.unclassified"
+chk "GR17 nor a package header over a full disk, alone, or over an error no changed API gives" \
+  "$(rclass "$cm" '# github.com/o/r/good' 'compile: writing output: write $WORK/b001/_pkg_.a: no space left on device' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: syntax error: unexpected x' | cut -d'|' -f1)" \
+  "resolve.unclassified|resolve.unclassified|resolve.unclassified"
+chk "GR17 nor a compile error outside the build" "$(rclass '' '# github.com/o/r/good' './c.go:5:14: undefined: liba.Old' | cut -d'|' -f1)" "resolve.unclassified"
+chk "GR17 a path go.mod declares otherwise is a mis-cut tag, quoted whole" \
+  "$(rclass '' 'go: github.com/o/r/badpath@v1.0.0: parsing go.mod:' $'\tmodule declares its path as: github.com/o/r/not-badpath' $'\t        but was required as: github.com/o/r/badpath')" \
+  "resolve.tag-path-mismatch|go: github.com/o/r/badpath@v1.0.0: parsing go.mod: module declares its path as: github.com/o/r/not-badpath but was required as: github.com/o/r/badpath|github.com/o/r/badpath@v1.0.0"
+chk "GR17 a changed signature under its package's header is a code mismatch, every error quoted" \
+  "$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: not enough arguments in call to liba.New' $'\thave ()' $'\twant (int)' './c.go:6:2: undefined: liba.Old')" \
+  "resolve.code-mismatch|./c.go:5:9: not enough arguments in call to liba.New have () want (int); ./c.go:6:2: undefined: liba.Old|"
+chk "GR17 two untagged pins hold with both named, their missing go.sum lines theirs" \
+  "$(rclass '' "$nf" 'go: github.com/o/r/liba@v1.2.0: missing go.sum entry for go.mod file; to add it:' $'\tgo mod download github.com/o/r/liba' \
+    'go: github.com/o/r/libb/v2@v2.0.0: invalid version: unknown revision libb/v2.0.0')" \
+  "resolve.version-missing|$nf; go: github.com/o/r/libb/v2@v2.0.0: invalid version: unknown revision libb/v2.0.0|github.com/o/r/liba@v1.2.0, github.com/o/r/libb/v2@v2.0.0"
+chk "GR17 while a missing go.sum line for another version is no part of that hold" \
+  "$(rclass '' "$nf" "$ms" $'\tgo mod download github.com/o/r/liba' | cut -d'|' -f1)" "resolve.unclassified"
+# go is wrapped so one of its commands is cut short, fails, or prints garbage.
+REALGO=$(command -v go)
+mkdir -p "$WORK/rv-wrap"
+rv_wrap() { # <the go args to intercept, as one string> <the shell run instead>
+  printf '%s\n' '#!/usr/bin/env bash' "if [ \"\$*\" = '$1' ] || [ \"\${*:1:3}\" = '$1' ]; then $2; fi" "exec '$REALGO' \"\$@\"" >"$WORK/rv-wrap/go"
+  chmod +x "$WORK/rv-wrap/go"
+}
+rv_wrap 'build -o /dev/null' "printf '# github.com/o/r/good\n./c.go:5:14: undefined: liba.New\n' >&2; kill -9 \$\$"
+chk "GR17 a build a signal stopped fails the leg, whatever it printed first" "$(resolve good PATH="$WORK/rv-wrap:$PATH")" "1||"
+chk_has "GR17 naming the status" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane good: go failed in a way this check cannot read (go exited with status 137, stopped by a signal)"
+rv_wrap 'build -o /dev/null' 'exit 2'
+chk "GR17 as does one that failed and printed nothing" "$(resolve good PATH="$WORK/rv-wrap:$PATH")" "1||"
+chk_has "GR17 saying so" "$(cat "$WORK/resolve.log")" "(go exited with status 2 and printed nothing)"
+rv_wrap 'mod edit -json' "echo 'go: simulated read failure' >&2; exit 1"
+chk "GR18 a go.mod go mod edit cannot read fails the leg rather than reading as no directive" \
+  "$(resolve masked PATH="$WORK/rv-wrap:$PATH")" "1||"
+chk_has "GR18 saying so" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane masked: go mod edit -json gave no go.mod this check can read"
+chk_has "GR18 and go's line" "$(cat "$WORK/resolve.log")" "- go: simulated read failure"
+rv_wrap 'mod edit -json' "echo '{\"Replace\": '; exit 0"
+chk "GR18 as does output that is no JSON" "$(resolve masked PATH="$WORK/rv-wrap:$PATH")" "1||"
+rv_wrap 'mod edit -json' 'exit 0'
+chk "GR18 or no output at all" "$(resolve masked PATH="$WORK/rv-wrap:$PATH")" "1||"
+rv_wrap 'mod download -json' "echo '{\"Path\":\"github.com/o/r/badpath\",\"Version\":\"v1.0.0\",\"Error\":\"verifying module: checksum mismatch\"}'; exit 1"
+chk "GR18 a pinned tag's go.mod that cannot be fetched fails the leg rather than reading as untidy, the checkout as it was" \
+  "$(resolve wrongpath PATH="$WORK/rv-wrap:$PATH")|$(git -C "$RV" status --porcelain)" "1|||"
+chk_has "GR18 naming the pin and go's answer" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane wrongpath: go cannot read the go.mod of its pin github.com/o/r/badpath@v1.0.0"
+chk_has "GR18 with go's answer" "$(cat "$WORK/resolve.log")" '"Error":"verifying module: checksum mismatch"'
+rv_wrap 'mod download -json' "echo '{\"Path\":\"github.com/o/r/badpath\",\"Version\":\"v1.0.0\"}'; exit 0"
+chk "GR18 as does an answer that names no go.mod" "$(resolve wrongpath PATH="$WORK/rv-wrap:$PATH")" "1||"
 # A proxy that answers 404 to every GET, and refuses a CONNECT, so git's
 # fetch through it fails as a network fault does.
 python3 -c 'import http.server, os, sys
@@ -2558,9 +2638,10 @@ chk_has "GR14 quoting git" "$(cat "$WORK/resolve.log")" \
 kill "$RPX"
 wait "$RPX" 2>/dev/null || true
 RPX=
-# go is replaced by a script that prints where git would fetch each URL from.
+# go, its go.mod read aside, is replaced by a script that prints where git
+# would fetch each URL from.
 mkdir -p "$WORK/rv-bin"
-printf '%s\n' '#!/usr/bin/env bash' \
+printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1 \$2\" != 'mod edit' ] || exec '$REALGO' \"\$@\"" \
   'for u in https://github.com/o/r https://github.com/o/r/x https://github.com/o/rx https://github.com/o/r-x; do' \
   '  echo "$u -> $(git ls-remote --get-url "$u")"' 'done' 'exit 1' >"$WORK/rv-bin/go"
 chmod +x "$WORK/rv-bin/go"

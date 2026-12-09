@@ -397,50 +397,84 @@ resolve_go() { # <lane dir> <repo top> <module prefix> <go args...>
 resolve_own() { # <module prefix> -> the ERE of a go line naming one of this repository's modules at a version
   printf '^go: %s(/[^@ ]*)?@[^ :]+: ' "${1//./\\.}"
 }
-# go prints a missing go.sum line beside any fetch failure, an outage's
-# included, so that line means sum-incomplete only when nothing else failed.
-# A missing or mis-cut tag is read only off this repository's modules, which
-# come from the checkout's own git, so a fetch failure is never one. A compile
-# error is read only from the build, which mod download leaves nothing to fetch.
-resolve_class() { # <go log> <module prefix> <code for a compile error, '' when none can occur> -> the refusal code
-  local own rest
+# A hold needs every line go printed to be one its code explains, so an
+# outage's line beside a recognised one fails the leg. go prints a missing
+# go.sum line beside a failed fetch of the same version, so that line goes
+# with the fetch's code. A missing or mis-cut tag is read only off this
+# repository's modules, which come from the checkout's own git. Compile errors
+# are read only from the build, under their package's header, and only of the
+# kinds a sibling's changed API gives.
+resolve_class() { # <go log> <module prefix> <code for a compile error, '' when none can occur> -> code, the lines it quotes, the pins they name
+  local own
   own=$(resolve_own "$2")
-  if grep -qE "${own}(invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision " "$1"; then
-    echo resolve.version-missing
-  elif grep -qE "${own}(parsing go\.mod:|invalid version: .*(has (non-\.\.\./v[0-9]+|post-v[0-9]+|malformed) module path|missing [^ ]*go\.mod( and [^ ]*go\.mod)? at revision))" "$1"; then
-    echo resolve.tag-path-mismatch
-  else
-    rest=$(grep -vE '^(go: downloading |go: finding |'$'\t'')|missing go\.sum entry' "$1" || true)
-    if [ -z "$rest" ] && grep -q 'missing go.sum entry' "$1"; then
-      echo resolve.sum-incomplete
-    elif [ -n "$3" ] && ! grep -q '^go: ' <<<"$rest" && grep -qE '^# |\.go:[0-9]+:[0-9]+: ' <<<"$rest"; then
-      if grep -vqE '\.go:[0-9]+:[0-9]+: cannot find module providing package ' <<<"$rest"; then
-        echo "$3"
-      else
-        echo resolve.require-missing
-      fi
-    else
-      echo resolve.unclassified
-    fi
-  fi
-}
-resolve_first() { # <go log> <ERE of the line to quote> -> that line, its indented continuation joined on
-  { grep -vE '^(go: downloading|go: finding|# )' "$1" || true; } | RE=$2 awk '!f && $0 ~ ENVIRON["RE"] { f = 1; s = $0; next }
-    f && /^\t/ { s = s " " $0; next } f { exit } END { gsub(/[ \t]+/, " ", s); print s }'
+  BUILD=$3 \
+    VM="${own}(invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ :]+\$" \
+    TP="${own}invalid version: ([^ ]+ has (non-\\.\\.\\./v[0-9]+|post-v[0-9]+|malformed) module path \"[^\"]*\"( \\(and \\.\\.\\./v[0-9]+/go\\.mod does not exist\\))?|missing [^ ]*go\\.mod( and \\.\\.\\./v[0-9]+/go\\.mod)?) at revision [^ ]+\$" \
+    PG="${own}parsing go\\.mod:\$" PGC=$'^\n\tmodule declares its path as: [^ \t\n]+\n\t        but was required as: [^ \t\n]+$' \
+    MS='^go: [^ @]+@[^ :]+: missing go\.sum entry for go\.mod file; to add it:$' \
+    CE=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: (undefined: |[^ ]+ undefined \\(|cannot use |(not enough|too many) (arguments in call|return values)|assignment mismatch: |cannot convert |invalid operation: |[^ ]+ is not a type$|too many errors$)' \
+    CEC=$'^(\n\t(have|want) [^\n]*)+$' \
+    SB=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: missing go\\.sum entry (for module providing package [^ ]+( \\(imported by [^ )]+\\))?|needed to verify package [^ ]+( \\(imported by [^ )]+\\))? is provided by exactly one module)(; to add:)?$' \
+    SBC=$'^\n\t(go get( -t)? |go mod download )[^\t\n]+$' \
+    RM=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: cannot find module providing package [^ :]+: import lookup disabled by -mod=readonly$' \
+    awk '
+    function text(i, s) { s = h[i] c[i]; gsub(/[ \t\n]+/, " ", s); return s }
+    function at(i, s) { s = h[i]; sub(/^go: /, "", s); sub(/: .*/, "", s); return s }
+    /^go: (downloading|finding) / { cur = 0; next }
+    /^\t/ && cur { c[cur] = c[cur] "\n" $0; k[cur]++; next }
+    { cur = ++n; h[n] = $0; c[n] = ""; k[n] = 0 }
+    END {
+      E["vm"] = "resolve.version-missing"; E["tp"] = "resolve.tag-path-mismatch"; E["si"] = "resolve.sum-incomplete"
+      E["rm"] = "resolve.require-missing"; E["ce"] = ENVIRON["BUILD"]
+      for (i = 1; i <= n; i++) {
+        m = at(i); sub(/@.*/, "", m)
+        if (k[i] == 0 && h[i] ~ ENVIRON["VM"]) t[i] = "vm"
+        else if ((k[i] == 0 && h[i] ~ ENVIRON["TP"]) || (k[i] == 2 && h[i] ~ ENVIRON["PG"] && c[i] ~ ENVIRON["PGC"])) t[i] = "tp"
+        else if (k[i] == 1 && h[i] ~ ENVIRON["MS"] && c[i] == "\n\tgo mod download " m) t[i] = "ms"
+        else if (ENVIRON["BUILD"] == "") t[i] = "bad"
+        else if (k[i] == 0 && h[i] ~ /^# [^ ]+$/) t[i] = "hdr"
+        else if (h[i] ~ ENVIRON["CE"] && (k[i] == 0 || c[i] ~ ENVIRON["CEC"])) t[i] = "ce"
+        else if (k[i] == 0 && h[i] ~ ENVIRON["RM"]) t[i] = "rm"
+        else if ((k[i] == 0 || (k[i] == 1 && c[i] ~ ENVIRON["SBC"])) && h[i] ~ ENVIRON["SB"]) t[i] = "si"
+        else t[i] = "bad"
+        if (t[i] == "vm" || t[i] == "tp") fetch[at(i)] = 1
+      }
+      for (i = 1; i <= n; i++) {
+        if (t[i] == "hdr") { blk = 1; if (t[i + 1] != "ce") t[i] = "bad" }
+        else if (t[i] == "ce") { if (!blk) t[i] = "bad" }
+        else blk = 0
+        if (t[i] == "ms") t[i] = (at(i) in fetch) ? "paired" : "si"
+        if (t[i] == "bad") { if (!bad) bad = i }
+        else if (t[i] in E && !(t[i] in seen)) { seen[t[i]] = 1; cls = t[i]; ncls++ }
+      }
+      if (bad || ncls != 1) { print "resolve.unclassified"; print text(bad ? bad : 1); print ""; exit }
+      for (i = 1; i <= n; i++) if (t[i] == cls) {
+        q = q (q == "" ? "" : "; ") text(i)
+        if (h[i] ~ /^go: / && !(at(i) in named)) { named[at(i)] = 1; p = p (p == "" ? "" : ", ") at(i) }
+      }
+      print E[cls]; print q; print p
+    }' "$1"
 }
 # go stops at a missing go.sum entry before it reads the go.mod the entry
 # covers, so a tag cut from another module path reads as untidy. mod download
 # with a version reads that go.mod, and always writes go.sum, which is put back.
-resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> <path its go.mod declares>" for the first pin that differs
-  local back pin gomod path rc=1
+resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> <path its go.mod declares>" for the first pin that differs, nothing when none does; fails when a go.mod cannot be read
+  local back pin json gomod path rc=0
   back=$(mktemp -d)
   [ ! -f "$1/go.sum" ] || cp -p "$1/go.sum" "$back/go.sum"
   while read -r pin; do
-    gomod=$(resolve_go "$1" "$2" "$3" mod download -json "$pin" 2>/dev/null | jq -r '.GoMod // empty') || continue
-    path=$(resolve_go "$1" "$2" "$3" mod edit -json "$gomod" 2>/dev/null | jq -r '.Module.Path') || continue
+    json=
+    if ! json=$(resolve_go "$1" "$2" "$3" mod download -json "$pin" 2>"$back/err") \
+      || ! gomod=$(jq -er '.GoMod | strings' <<<"$json") \
+      || ! json=$(resolve_go "$1" "$2" "$3" mod edit -json "$gomod" 2>"$back/err") \
+      || ! path=$(jq -er '.Module.Path | strings' <<<"$json"); then
+      { cat "$back/err" && printf '%s\n' "$json"; } | gha_say_lines >&2
+      printf '%s\n' "$pin"
+      rc=1
+      break
+    fi
     if [ "$path" != "${pin%@*}" ]; then
       printf '%s %s\n' "$pin" "$path"
-      rc=0
       break
     fi
   done < <(grep -E "$(resolve_own "$3")missing go\.sum entry" "$4" | sed -E 's/^go: ([^ :]+): .*/\1/' | sort -u)
@@ -450,41 +484,53 @@ resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> 
 # A lane that does not resolve is held back: this run does not tag it, and
 # its siblings publish. A go failure the check cannot classify fails the leg.
 cmd_resolve() { # <lane dir> <owner/repo>
-  local dir=$1 prefix="github.com/$2" top log code first pin pkg directives declared=
+  local dir=$1 prefix="github.com/$2" top log json code pkg directives cls rc=0 compile='' declared='' first='' pin=''
   top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
   log=$(mktemp)
   # go applies replace and exclude only in the main module, so with either
   # this build judges code a consumer never builds.
-  directives=$(resolve_go "$dir" "$top" "$prefix" mod edit -json 2>/dev/null | jq -r 'def at: if .Version then "\(.Path) \(.Version)" else .Path end;
-    [((.Replace // [])[] | "replace \(.Old | at) => \(.New | at)"), ((.Exclude // [])[] | "exclude \(. | at)")] | join("; ")' 2>/dev/null || true)
+  if ! json=$(resolve_go "$dir" "$top" "$prefix" mod edit -json 2>"$log") \
+    || ! directives=$(jq -er 'def at: if .Version then "\(.Path) \(.Version)" else .Path end;
+      if (.Module.Path | type) != "string" then error("no module path") else . end
+      | [((.Replace // [])[] | "replace \(.Old | at) => \(.New | at)"), ((.Exclude // [])[] | "exclude \(. | at)")] | join("; ")' <<<"$json" 2>>"$log"); then
+    gha_say_lines <"$log" >&2
+    die "[resolve.unclassified] lane ${dir}: go mod edit -json gave no go.mod this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+  fi
   if [ -n "$directives" ]; then
     code=resolve.local-directive
-  elif ! resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 \
-    || ! resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1; then
-    code=$(resolve_class "$log" "$prefix" '')
-  # -o /dev/null: a lane that is one main package would get its binary
-  # written into the checkout.
-  elif ! resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1; then
-    code=$(resolve_class "$log" "$prefix" resolve.code-mismatch)
   else
-    gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
-    out "held=false" "code="
-    return 0
-  fi
-  if [ "$code" = resolve.sum-incomplete ] && declared=$(resolve_declared "$dir" "$top" "$prefix" "$log"); then
-    code=resolve.tag-path-mismatch
+    resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1 || rc=$?; fi
+    if [ "$rc" = 0 ]; then
+      compile=resolve.code-mismatch
+      # -o /dev/null: a lane that is one main package would get its binary
+      # written into the checkout.
+      resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1 || rc=$?
+    fi
+    if [ "$rc" = 0 ]; then
+      gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
+      out "held=false" "code="
+      return 0
+    fi
+    mapfile -t cls < <(resolve_class "$log" "$prefix" "$compile")
+    code=${cls[0]:-resolve.unclassified} first=${cls[1]:-} pin=${cls[2]:-}
+    # A status above 128 is a signal's: the log go left is cut short.
+    if [ "$rc" -gt 128 ]; then
+      code=resolve.unclassified first="go exited with status ${rc}, stopped by a signal"
+    elif [ -z "$first" ]; then
+      first="go exited with status ${rc} and printed nothing"
+    fi
   fi
   gha_say_lines <"$log" >&2
-  case "$code" in
-    resolve.version-missing | resolve.tag-path-mismatch) first=$(resolve_first "$log" "$(resolve_own "$prefix")") ;;
-    *) first=$(resolve_first "$log" .) ;;
-  esac
-  pin=$(sed -nE 's/^go: ([^ :]+@[^ :]+): .*/\1/p' <<<"$first")
+  if [ "$code" = resolve.sum-incomplete ]; then
+    declared=$(resolve_declared "$dir" "$top" "$prefix" "$log") \
+      || die "[resolve.unclassified] lane ${dir}: go cannot read the go.mod of its pin ${declared}, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+  fi
   if [ -n "$declared" ]; then
-    pin=${declared%% *}
+    code=resolve.tag-path-mismatch pin=${declared%% *}
     first="go mod download ${pin}: its go.mod declares module ${declared#* }"
   fi
-  pkg=$(sed -nE 's/.*cannot find module providing package ([^ :]+).*/\1/p' <<<"$first")
+  pkg=$(sed -nE 's/.*cannot find module providing package ([^ :]+).*/\1/p' <<<"${first%%; *}")
   case "$code" in
     resolve.local-directive)
       gha_annotate warning "[%s] lane %s: held back, because its go.mod carries %s. go applies replace and exclude only to the module it builds, and a consumer ignores them, so this lane would publish code its consumers do not build. Drop them from %s/go.mod: this lane publishes from that change." \
