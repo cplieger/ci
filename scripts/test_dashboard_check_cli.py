@@ -499,6 +499,22 @@ class Install(unittest.TestCase):
         self.assertTrue(pinned)
         self.assertEqual(trailers, [pinned[1], pinned[1]])
 
+    def test_each_go_pin_sits_under_its_renovate_marker(self):
+        # Mirrors the cplieger/.github preset managers that read these lines:
+        # a missing marker leaves the pin behind the go.mod bump (cplieger/ci#1341).
+        lines = (ACTION / 'install.sh').read_text().splitlines()
+        markers = {
+            'GO_VERSION=': '# renovate: datasource=golang-version depName=go',
+            'GO_SHA256_AMD64=': '# renovate: datasource=custom.golang-amd64 depName=golang-amd64',
+            'GO_SHA256_ARM64=': '# renovate: datasource=custom.golang-arm64 depName=golang-arm64',
+        }
+        for pin, marker in markers.items():
+            with self.subTest(pin=pin):
+                at = [i for i, line in enumerate(lines) if line.startswith(pin)]
+                self.assertEqual(len(at), 1)
+                self.assertGreater(at[0], 0)
+                self.assertEqual(lines[at[0] - 1], marker)
+
     def test_cache_key_follows_what_is_built(self):
         action = self.copy_action()
         start = self.key(action)
