@@ -1391,7 +1391,7 @@ jobs:
       - name: Publish image-size badge
         if: ${{ steps.sizebadge.outputs.json != '' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/publish-badge@5bdacb51031b9d94c1f4e6294356df468b73a698 # v3
+        uses: cplieger/ci/actions/publish-badge@bd3760bc0ff2d0c5bb96c002e731980dc6912969 # v3
         with:
           repo: ${{ github.repository }}
           token: ${{ github.token }}
@@ -1909,7 +1909,7 @@ jobs:
         # The renderer's own failures are already caught inside the action (empty
         # `path` output); this covers the action itself failing to resolve.
         continue-on-error: true
-        uses: cplieger/ci/actions/render-hub-overview@5bdacb51031b9d94c1f4e6294356df468b73a698 # v3
+        uses: cplieger/ci/actions/render-hub-overview@bd3760bc0ff2d0c5bb96c002e731980dc6912969 # v3
         with:
           owner: ${{ github.repository_owner }}
           repo: ${{ github.event.repository.name }}
