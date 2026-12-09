@@ -1,0 +1,56 @@
+name: Probe Windows zip extraction
+
+on:
+  push:
+    branches: [probe/windows-zip-extract]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-2025, windows-2025-vs2026, windows-2022, windows-11-arm]
+        n: [1, 2, 3]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Extract with tar.exe and compare
+        run: |
+          set -euo pipefail
+          echo "ImageOS=${ImageOS:-} ImageVersion=${ImageVersion:-} RUNNER_ARCH=$RUNNER_ARCH"
+          echo "SYSTEMROOT=$SYSTEMROOT"
+          echo "unzip: $(command -v unzip || echo absent)"
+          echo "bare tar: $(command -v tar) $(tar --version | head -1)"
+          "$SYSTEMROOT/System32/tar.exe" --version
+          VERSION=v2.15.0
+          case "$RUNNER_ARCH" in X64) arch=amd64 ;; ARM64) arch=arm64 ;; esac
+          name="golangci-lint-${VERSION#v}-windows-${arch}"
+          curl -fsSL --retry 7 --retry-all-errors -o "$RUNNER_TEMP/golangci-lint.zip" \
+            "https://github.com/golangci/golangci-lint/releases/download/${VERSION}/${name}.zip"
+          a="$RUNNER_TEMP/a"; b="$RUNNER_TEMP/b"; c="$RUNNER_TEMP/c"
+          mkdir -p "$a" "$b" "$c"
+          # The form the fix uses.
+          "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/golangci-lint.zip" -C "$a"
+          # Reference extraction: Python's zipfile, present on every image.
+          python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+            "$RUNNER_TEMP/golangci-lint.zip" "$b"
+          (cd "$a" && find . -type f -exec sha256sum {} + | sort -k2) > "$RUNNER_TEMP/a.sum"
+          (cd "$b" && find . -type f -exec sha256sum {} + | sort -k2) > "$RUNNER_TEMP/b.sum"
+          cat "$RUNNER_TEMP/a.sum"
+          diff "$RUNNER_TEMP/a.sum" "$RUNNER_TEMP/b.sum"
+          diff <(cd "$a" && find . | sort) <(cd "$b" && find . | sort)
+          if command -v unzip >/dev/null; then
+            unzip -q -o "$RUNNER_TEMP/golangci-lint.zip" -d "$c"
+            (cd "$c" && find . -type f -exec sha256sum {} + | sort -k2) > "$RUNNER_TEMP/c.sum"
+            diff "$RUNNER_TEMP/a.sum" "$RUNNER_TEMP/c.sum"
+            diff <(cd "$a" && find . | sort) <(cd "$c" && find . | sort)
+            echo "tar.exe tree == unzip tree"
+          fi
+          echo "tar.exe tree == zipfile tree"
+          "$a/$name/golangci-lint" --version
