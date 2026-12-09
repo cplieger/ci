@@ -132,7 +132,9 @@ jobs:
           dest="$RUNNER_TEMP/golangci-lint"
           mkdir -p "$dest"
           if [ "$ext" = zip ]; then
-            unzip -q -o "$RUNNER_TEMP/golangci-lint.zip" -d "$dest"
+            # Windows' own bsdtar reads zip; Git Bash's tar is GNU tar, which
+            # cannot, and newer runner images ship no unzip.
+            "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/golangci-lint.zip" -C "$dest"
           else
             tar -xzf "$RUNNER_TEMP/golangci-lint.tar.gz" -C "$dest"
           fi
