@@ -347,9 +347,9 @@ run_promote() { # <label>
     inputs: {repo: "app", target: $target, dry_run: $dry}, secrets: {PROMOTE_PAT: "pat", PACKAGES_PAT: "packages"}, needs: {}, matrix: {}}' >"$P.ctx"
   "$REAL_PY" "$REPLAY" --workflow "$PROMOTE_YAML" --job snapshot --context "$P.ctx" --cwd "$ROOT" --out "$P.snapshot.json" \
     2>"$P.err" || {
-    echo "refused: $(grep -oE '::error::.*' "$P.err" | tr '\n' ' ')"
-    return 0
-  }
+      echo "refused: $(grep -oE '::error::.*' "$P.err" | tr '\n' ' ')"
+      return 0
+    }
   snap=$(jq -c '{result: "success", outputs: .outputs}' "$P.snapshot.json")
   jq --argjson snap "$snap" '.needs = {snapshot: $snap}' "$P.ctx" >"$P.preview.ctx"
   preview_res=success
@@ -394,9 +394,9 @@ run_promote() { # <label>
   fi
   "$REAL_PY" "$REPLAY" --workflow "$PROMOTE_YAML" --job tag --context "$P.tag.ctx" --cwd "$ROOT" --out "$P.tag.json" \
     "${tag_args[@]}" 2>"$P.err" || {
-    echo "refused: $(grep -oE '::error::.*' "$P.err" | tr '\n' ' ')"
-    return 0
-  }
+      echo "refused: $(grep -oE '::error::.*' "$P.err" | tr '\n' ' ')"
+      return 0
+    }
   tag_res=$(jq -r 'if .skipped then "skipped" else "success" end' "$P.tag.json")
   jq --arg t "$tag_res" '.needs.tag = {result: $t, outputs: {}}' "$P.tag.ctx" >"$P.move.ctx"
   if [ -n "${BEFORE_WRITE:-}" ]; then hook=(--hook "Promote=$BEFORE_WRITE"); fi
