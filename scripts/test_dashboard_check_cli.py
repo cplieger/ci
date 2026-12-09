@@ -482,12 +482,38 @@ class Install(unittest.TestCase):
         # GOTOOLCHAIN=local refuses to build a module asking for a newer Go.
         install = (ACTION / 'install.sh').read_text()
         go_mod = (ACTION / 'promql-check' / 'go.mod').read_text()
-        pinned = re.search(r'^GO_VERSION=go(\S+)$', install, re.MULTILINE)
+        pinned = re.search(r'^GO_VERSION=(\S+)$', install, re.MULTILINE)
         wanted = re.search(r'^go (\S+)$', go_mod, re.MULTILINE)
         self.assertTrue(pinned and wanted)
         self.assertLessEqual(
             tuple(map(int, wanted[1].split('.'))), tuple(map(int, pinned[1].split('.')))
         )
+
+    def test_each_go_sha256_trailer_names_the_pinned_version(self):
+        # Renovate reads each digest's version from its trailer, not GO_VERSION.
+        install = (ACTION / 'install.sh').read_text()
+        pinned = re.search(r'^GO_VERSION=(\S+)$', install, re.MULTILINE)
+        trailers = re.findall(
+            r'^GO_SHA256_(?:AMD|ARM)64=[0-9a-f]{64} # go(\S+)$', install, re.MULTILINE
+        )
+        self.assertTrue(pinned)
+        self.assertEqual(trailers, [pinned[1], pinned[1]])
+
+    def test_each_go_pin_sits_under_its_renovate_marker(self):
+        # Mirrors the cplieger/.github preset managers that read these lines:
+        # a missing marker leaves the pin behind the go.mod bump (cplieger/ci#1341).
+        lines = (ACTION / 'install.sh').read_text().splitlines()
+        markers = {
+            'GO_VERSION=': '# renovate: datasource=golang-version depName=go',
+            'GO_SHA256_AMD64=': '# renovate: datasource=custom.golang-amd64 depName=golang-amd64',
+            'GO_SHA256_ARM64=': '# renovate: datasource=custom.golang-arm64 depName=golang-arm64',
+        }
+        for pin, marker in markers.items():
+            with self.subTest(pin=pin):
+                at = [i for i, line in enumerate(lines) if line.startswith(pin)]
+                self.assertEqual(len(at), 1)
+                self.assertGreater(at[0], 0)
+                self.assertEqual(lines[at[0] - 1], marker)
 
     def test_cache_key_follows_what_is_built(self):
         action = self.copy_action()
@@ -635,8 +661,8 @@ class Install(unittest.TestCase):
         install = action / 'install.sh'
         install.write_text(
             re.sub(
-                r'^(GO_SHA256_(?:AMD|ARM)64)=\S+$',
-                rf'\1={sha}',
+                r'^(GO_SHA256_(?:AMD|ARM)64=)[0-9a-f]{64}',
+                rf'\g<1>{sha}',
                 install.read_text(),
                 flags=re.MULTILINE,
             )
