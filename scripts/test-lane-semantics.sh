@@ -869,11 +869,14 @@ chk "G-E2 a replaced sibling is recorded as an edge too and runs no go-work" \
 
 # ── module scoping on a pull request ─────────────────────────────────────────
 # ci.yaml's detect narrows go-nested, go-os and ts-nested to the modules a
-# changed path belongs to, on a pull request in a repo with no root go.mod. Each
-# go-nested and go-os leg builds with GOWORK=off against its siblings' tags, so
-# no other module's result can change there; any non-doc path outside every
-# module, a replace of a sibling or a symlink leaving its module keeps
-# them all, as does a push.
+# changed path belongs to, on a pull request in a repo with no root go.mod. A
+# go-nested or go-os leg builds a module it replaces by path from the tree, a
+# changed one it requires from the head through go_sibling_heads.py's workspace,
+# and any other from the version its go.mod names, so only a module reaching a
+# changed one can change result there and is kept too; any non-doc path outside
+# every module, a replace naming no module dir, of a sibling or by a folder a
+# change counts for another module or for none, or a symlink leaving its module
+# keeps them all, as does a push.
 cat >"$WORK/scope-run.sh" <<'SH'
 scope_modules=$1
 changed=$2
@@ -883,7 +886,7 @@ if [ "$4" = true ]; then
   # shellcheck source=/dev/null
   . "$(dirname "$3")/go-work.sh"
 fi
-go_os_matrix='[{"dir":"filesafe","runner":"windows-latest"},{"dir":"measure","runner":"macos-latest"}]'
+go_os_matrix=${OSM:-'[{"dir":"filesafe","runner":"windows-latest"},{"dir":"measure","runner":"macos-latest"}]'}
 ts_nested_dirs='["keyenc/web"]'
 run_go_nested=true
 run_go_os=true
@@ -895,7 +898,32 @@ run_ts_nested=true
 printf 'nested=%s os=%s ts=%s run=%s,%s,%s\n' "$go_nested_dirs" "$(jq -c 'map(.dir)' <<<"$go_os_matrix")" \
   "$ts_nested_dirs" "$run_go_nested" "$run_go_os" "$run_ts_nested"
 SH
-scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|absolute|loop|quoted|replaced|required|unrequired|crlf]
+gomod() { # <repo> <dir> <module path> [go.mod line]...
+  mkdir -p "$1/$2"
+  printf 'module example.com/go/%s\n' "$3" >"$1/$2/go.mod"
+  printf '%s\n' "${@:4}" >>"$1/$2/go.mod"
+}
+# The module graph of a repository shaped like cplieger/go: two internal modules
+# replace the module above them, and one replaces a sibling folder.
+goshape() { # <repo> <chartdata/internal/gen's replace of wiregen/v3>
+  gomod "$1" ownersock ownersock 'require example.com/go/filesafe v1.0.0' 'require example.com/go/textsafe v1.0.0'
+  gomod "$1" filesafe filesafe
+  gomod "$1" textsafe textsafe
+  gomod "$1" masked masked
+  gomod "$1" envx envx/v3 'require example.com/go/masked v1.0.0'
+  gomod "$1" measure measure/v2
+  gomod "$1" chartdata chartdata/v2 'require example.com/go/measure/v2 v2.0.0'
+  gomod "$1" chartdata/internal/gen chartdata/v2/internal/gen 'require (' \
+    $'\texample.com/go/chartdata/v2 v2.0.0-00010101000000-000000000000' \
+    $'\texample.com/go/wiregen/v3 v3.0.0-00010101000000-000000000000' ')' \
+    'replace example.com/go/chartdata/v2 => ../..' "replace example.com/go/wiregen/v3 => $2"
+  gomod "$1" wiregen wiregen/v3 'require example.com/go/filesafe v1.0.0' 'require example.com/go/httpwire v1.0.0'
+  gomod "$1" httpwire httpwire 'require example.com/go/textsafe v1.0.0'
+  gomod "$1" sse sse/v3 'require example.com/go/textsafe v1.0.0'
+  gomod "$1" sse/internal/ssefixture sse/v3/internal/ssefixture \
+    'require example.com/go/sse/v3 v3.0.0-00010101000000-000000000000' 'replace example.com/go/sse/v3 => ../..'
+}
+scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|absolute|loop|quoted|replaced|required|unrequired|crlf|go|go-outside|go-folder|go-external|go-nested-folder]
   local d
   d=$(mktemp -d "$WORK/scope.XXXXXX")
   git -C "$d" init -q
@@ -914,6 +942,17 @@ scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|a
       done
       if [ "$3" != unrequired ]; then printf 'require example.com/r/ssrf v0.1.0\n' >>"$d/measure/go.mod"; fi
       if [ "$3" != required ]; then printf 'replace example.com/r/ssrf => ../ssrf\n' >>"$d/measure/go.mod"; fi
+      ;;
+    go) goshape "$d" ../../../wiregen ;;
+    go-outside) goshape "$d" ../../../../wiregen ;;
+    go-folder) goshape "$d" ../../../wiregen/cmd ;;
+    go-external)
+      goshape "$d" ../../../wiregen
+      printf 'replace example.com/fake => ../filesafe/testdata/fake\n' >>"$d/masked/go.mod"
+      ;;
+    go-nested-folder)
+      goshape "$d" ../../../wiregen
+      printf 'replace example.com/fake => ./internal/gen/testdata/fake\n' >>"$d/chartdata/go.mod"
       ;;
     crlf)
       for m in filesafe httpclient keyenc measure ssrf; do
@@ -947,7 +986,7 @@ scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|a
       ;;
   esac
   local replaced=false
-  case "${3:-}" in replaced | required | unrequired | crlf) replaced=true ;; esac
+  case "${3:-}" in replaced | required | unrequired | crlf | go*) replaced=true ;; esac
   (cd "$d" && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/scope-run.sh" "$1" "$2" "$WORK/module-scope.sh" "$replaced") \
     || fail "ci.yaml's module-scope block failed for '$2'"
 }
@@ -968,8 +1007,10 @@ chk "M-S7 a push keeps every module" "$(scope false 'measure/exposition.go')" "$
 chk "M-S8 a repo with a root go.mod keeps every module" "$(scope true 'measure/exposition.go' root)" "$ALL"
 chk "M-S9 detect lists both sides of a rename, so a moved file's old module is validated" \
   "$(grep -c 'git diff --name-only --no-renames' "$CI_YAML")" "2"
-chk "M-S10 a sibling replaced by a local path keeps every module" \
-  "$(scope true 'measure/exposition.go' replaced)" "$ALL"
+chk "M-S10 a module replacing a sibling by a local path is kept when the sibling changes" \
+  "$(scope true 'ssrf/ssrf.go' replaced)" 'nested=["measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
+chk "M-S10 and a change to the replacing module alone keeps the scope" \
+  "$(scope true 'measure/exposition.go' replaced)" 'nested=["measure"] os=["measure"] ts=[] run=true,true,false'
 chk "M-S11 a symlink into another module keeps every module" \
   "$(scope true 'ssrf/a.go' symlink)" "$ALL"
 chk "M-S12 a symlink inside its own module keeps the scope" \
@@ -993,9 +1034,32 @@ chk "M-S15 a symlink whose name git quotes still keeps every module" \
   "$(scope true 'ssrf/a.go' quoted)" "$ALL"
 chk "M-S16 an absolute symlink into another module keeps every module" \
   "$(scope true 'ssrf/a.go' absolute)" "$ALL"
-chk "M-S10 and a replaced sibling the module does not require keeps every module" \
-  "$(scope true 'measure/exposition.go' unrequired)" "$ALL"
-chk "M-S10 and a replace block in a CRLF go.mod keeps every module" \
-  "$(scope true 'measure/exposition.go' crlf)" "$ALL"
+chk "M-S10 and a replaced sibling the module does not require still keeps the module" \
+  "$(scope true 'ssrf/ssrf.go' unrequired)" 'nested=["measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
+chk "M-S10 and a replace block in a CRLF go.mod still keeps the module" \
+  "$(scope true 'ssrf/ssrf.go' crlf)" 'nested=["measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
+
+GO_NESTED='["chartdata","chartdata/internal/gen","envx","filesafe","httpwire","masked","measure","ownersock","sse","sse/internal/ssefixture","textsafe","wiregen"]'
+GO_OSM='[{"dir":"envx","runner":"windows-latest"},{"dir":"filesafe","runner":"windows-latest"},{"dir":"ownersock","runner":"windows-latest"}]'
+goscope() { NESTED=$GO_NESTED OSM=$GO_OSM scope true "$1" "${2:-go}"; }
+chk "M-S17 a module no other module reaches is validated alone beside internal replaces" \
+  "$(goscope 'ownersock/ownersock.go')" 'nested=["ownersock"] os=["ownersock"] ts=[] run=true,true,false'
+chk "M-S17 and an internal module replacing the module above it is kept with it" \
+  "$(goscope 'chartdata/chartdata.go')" 'nested=["chartdata","chartdata/internal/gen"] os=[] ts=[] run=true,false,false'
+chk "M-S17 and a module replacing a sibling folder is kept with that sibling" \
+  "$(goscope 'wiregen/wiregen.go')" 'nested=["chartdata/internal/gen","wiregen"] os=[] ts=[] run=true,false,false'
+chk "M-S17 and a fixture module replacing its parent is kept with it" \
+  "$(goscope 'sse/sse.go')" 'nested=["sse","sse/internal/ssefixture"] os=[] ts=[] run=true,false,false'
+chk "M-S17 and a module reaching a change through a replace and a require is kept" \
+  "$(goscope 'httpwire/httpwire.go')" 'nested=["chartdata/internal/gen","httpwire","wiregen"] os=[] ts=[] run=true,false,false'
+GO_ALL='nested='"$GO_NESTED"' os=["envx","filesafe","ownersock"] ts=["keyenc/web"] run=true,true,true'
+chk "M-S18 a sibling replaced from outside the repository keeps every module" \
+  "$(goscope 'ownersock/ownersock.go' go-outside)" "$GO_ALL"
+chk "M-S18 and a sibling replaced from a folder that is no module keeps every module" \
+  "$(goscope 'ownersock/ownersock.go' go-folder)" "$GO_ALL"
+chk "M-S18 and a module replaced from a repository folder that is no module keeps every module" \
+  "$(goscope 'filesafe/testdata/fake/fake.go' go-external)" "$GO_ALL"
+chk "M-S18 and a module replaced from a folder inside a module nested in it keeps every module" \
+  "$(goscope 'chartdata/internal/gen/testdata/fake/fake.go' go-nested-folder)" "$GO_ALL"
 
 echo "PASS: nested-module lane, web-probe, go-os detection and module-scope shell semantics match the pinned contract (${PASS} checks)"
