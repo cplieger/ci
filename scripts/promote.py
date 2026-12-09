@@ -1113,7 +1113,12 @@ def cmd_preview(args) -> int:
                         '',
                     ]
             elif lane['refused']:
-                lines += [f'### {name}: refused', '', lane['refused'], '']
+                lines += [
+                    f'### {name}: refused',
+                    '',
+                    f'[{lane["refused_code"]}] {lane["refused"]}',
+                    '',
+                ]
             elif lane.get('held'):
                 lines += [
                     f'### {name}: held back',
@@ -1167,13 +1172,13 @@ def check_declared_major(plan: dict[str, dict[str, str]]) -> list[str]:
     (refused_lines): the promotion publishes every other lane, the held lane cuts no tag, and
     release.yaml verifies its path again before it tags, so main moves carrying no version Go
     could not resolve."""
-    root = plan.get('.', {}).get('refused', '')
-    return [f'lane .: {root}'] if root else []
+    root = plan.get('.', {})
+    return [f'[{root["refused_code"]}] lane .: {root["refused"]}'] if root.get('refused') else []
 
 
 def refused_lines(plan: dict[str, dict[str, str]]) -> list[str]:
     return [
-        f'Held back: lane `{key}` publishes nothing at R. {lane["refused"]}'
+        f'[{lane["refused_code"]}] Held back: lane `{key}` publishes nothing at R. {lane["refused"]}'
         for key, lane in sorted(plan.items())
         if key != '.' and lane['refused']
     ]
