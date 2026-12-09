@@ -201,8 +201,7 @@ jobs:
           # subshell-scope or heredoc pitfalls. Without a diff (manual dispatch,
           # first push, shallow base) we keep the fail-safe default of true.
           if [ "$diffed" = "true" ]; then
-            if printf '%s\n' "$changed" \
-              | grep -qvE '(\.md$|^LICENSE$|^\.gitignore$|^[[:space:]]*$)'; then
+            if grep -qvE '(\.md$|^LICENSE$|^\.gitignore$|^[[:space:]]*$)' <<< "$changed"; then
               code_changed=true
             else
               code_changed=false

@@ -3121,7 +3121,7 @@ tagged() { # <tag> <commit>: the version as an earlier run left it, tagged at th
   printf 'release/claim/%s\n' "$1" >>"$CL_REFS/.statuses-$2"
 }
 marked() { # <tag> <commit> -> 1 when the commit carries the tag's release/claim status, else 0
-  if { cat "$CL_REFS/.statuses-$2" 2>/dev/null || true; } | grep -qxF "release/claim/$1"; then echo 1; else echo 0; fi
+  if grep -qsxF "release/claim/$1" "$CL_REFS/.statuses-$2"; then echo 1; else echo 0; fi
 }
 deletes_of() { grep -c "^gh api -X DELETE repos/owner/app/git/refs/tags/$1\$" "$CL_EVENTS" || true; }
 receipt_on() { grep -c "^gh api -X POST repos/owner/app/statuses/$1 -f state=success -f context=release/tag/$2 " "$CL_EVENTS" || true; }

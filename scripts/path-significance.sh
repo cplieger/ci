@@ -317,7 +317,7 @@ refine_manifests() { # <from> <paths> -> the paths less each manifest file that 
         # Only a published manifest's jsr.json is judged. Under a lane, any
         # but the half's own is dev tooling, as its package.json is; any other
         # keeps counting as before.
-        if ! printf '%s\n' "$MANIFESTS" | grep -qxF -- "${pj%jsr.json}package.json"; then
+        if ! grep -qxF -- "${pj%jsr.json}package.json" <<<"$MANIFESTS"; then
           for l in "${GO_LANES[@]}"; do
             if [[ $pj == "$l/"* && $pj != "$l/web/jsr.json" ]]; then
               paths=$(grep -vxF -- "$pj" <<<"$paths" || true)
@@ -329,7 +329,7 @@ refine_manifests() { # <from> <paths> -> the paths less each manifest file that 
         fi
         ;;
       *)
-        if ! printf '%s\n' "$MANIFESTS" | grep -qxF -- "$pj"; then
+        if ! grep -qxF -- "$pj" <<<"$MANIFESTS"; then
           paths=$(grep -vxF -- "$pj" <<<"$paths" || true)
           note "$pj is not a published manifest — dropped from significance" >&2
           continue

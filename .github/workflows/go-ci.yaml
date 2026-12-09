@@ -247,11 +247,11 @@ jobs:
               exit 0
             fi
             tags=$(grep -v '^[[:space:]]*$' .go-test-tags | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
-            if ! printf '%s\n' "$tags" | grep -Eqx '[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*' || [ "$(printf '%s\n' "$tags" | wc -l)" -ne 1 ]; then
+            if ! grep -Eqx '[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*' <<< "$tags" || [ "$(printf '%s\n' "$tags" | wc -l)" -ne 1 ]; then
               echo "::error file=.go-test-tags::.go-test-tags must hold one line of comma-separated Go build tags (letters, digits, '_' and '.'), such as integration"
               exit 1
             fi
-            if printf '%s\n' "$tags" | tr ',' '\n' | grep -qx noui; then
+            if [[ ",$tags," == *,noui,* ]]; then
               echo "::error file=.go-test-tags::remove noui from .go-test-tags: the Test (noui) step runs the noui build"
               exit 1
             fi
