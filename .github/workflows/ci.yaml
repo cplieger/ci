@@ -1115,7 +1115,7 @@ jobs:
       - name: Install shellcheck
         run: |
           # renovate: datasource=github-releases depName=koalaman/shellcheck
-          VERSION=v0.11.0
+          VERSION=v0.12.0
           bin="$RUNNER_TEMP/bin"
           mkdir -p "$bin"
           curl -fsSL --connect-timeout 10 --max-time 30 \
@@ -1450,7 +1450,7 @@ jobs:
           # trap-invoked functions (fixed in 0.11.0). Pin it like shell-ci.yaml
           # so the gate matches local tooling and stays reproducible.
           # renovate: datasource=github-releases depName=koalaman/shellcheck
-          VERSION=v0.11.0
+          VERSION=v0.12.0
           bin="$RUNNER_TEMP/bin"
           mkdir -p "$bin"
           curl -fsSL --connect-timeout 10 --max-time 30 \
