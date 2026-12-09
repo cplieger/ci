@@ -378,20 +378,25 @@ cmd_resolve_lanes() {
 }
 
 # go as a consumer of the lane runs it: GOWORK=off, since a go.work answers a
-# sibling from its directory and passes the graphs this check exists to hold;
-# in place, since a relative replace resolves only inside the checkout. This
-# repository's modules resolve from the checkout's own tags, so a tag created
-# after the checkout, a sibling leg's included, is never read. insteadOf
-# rewrites a prefix, so each character a repository name can go on with maps
-# to itself: a repository whose name extends this one's is fetched as itself.
+# sibling from its directory and hides a pin a consumer cannot resolve; in
+# place, since a relative replace resolves only inside the checkout. This
+# repository's modules go direct, from the checkout's tags only, so a tag made
+# after the checkout is never read; the runner's privacy settings and the
+# checksum database still apply, which catches a moved tag. git's file://
+# transport walks any suffix, so every byte but newline (refused in a key)
+# maps to itself: only the bare repository URL reaches the checkout.
 resolve_go() { # <lane dir> <repo top> <module prefix> <go args...>
-  local url="https://$3" n=1 c
+  local url="https://$3" n=1 i h c noproxy
   local cfg=("GIT_CONFIG_KEY_0=url.file://$2/.git.insteadOf" "GIT_CONFIG_VALUE_0=$url")
-  for c in {A..Z} {a..z} {0..9} . _ -; do
+  for i in {1..255}; do
+    [ "$i" != 10 ] || continue
+    printf -v h %02x "$i"
+    printf -v c '%b' "\\x$h"
     cfg+=("GIT_CONFIG_KEY_$n=url.$url$c.insteadOf" "GIT_CONFIG_VALUE_$n=$url$c")
     n=$((n + 1))
   done
-  (cd "$1" && env GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=auto GOPRIVATE="$3" GIT_TERMINAL_PROMPT=0 \
+  noproxy=$(cd "$1" && env GOWORK=off GOFLAGS= GOTOOLCHAIN=auto go env GONOPROXY) || return
+  (cd "$1" && env GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=auto GONOPROXY="${noproxy:+$noproxy,}$3" GIT_TERMINAL_PROMPT=0 \
     GIT_CONFIG_COUNT="$n" "${cfg[@]}" go "${@:4}")
 }
 resolve_own() { # <module prefix> -> the ERE of a go line naming one of this repository's modules at a version
@@ -457,18 +462,18 @@ resolve_class() { # <go log> <module prefix> <code for a compile error, '' when 
 }
 # go stops at a missing go.sum entry before it reads the go.mod the entry
 # covers, so a tag cut from another module path reads as untidy. mod download
-# with a version reads that go.mod, and always writes go.sum, which is put back.
+# with a version reads that go.mod, and run outside any module it writes no
+# go.mod or go.sum.
 resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> <path its go.mod declares>" for the first pin that differs, nothing when none does; fails when a go.mod cannot be read
-  local back pin json gomod path rc=0
-  back=$(mktemp -d)
-  [ ! -f "$1/go.sum" ] || cp -p "$1/go.sum" "$back/go.sum"
+  local away pin json gomod path rc=0
+  away=$(mktemp -d) || return 1
   while read -r pin; do
     json=
-    if ! json=$(resolve_go "$1" "$2" "$3" mod download -json "$pin" 2>"$back/err") \
+    if ! json=$(resolve_go "$away" "$2" "$3" mod download -json "$pin" 2>"$away.err") \
       || ! gomod=$(jq -er '.GoMod | strings' <<<"$json") \
-      || ! json=$(resolve_go "$1" "$2" "$3" mod edit -json "$gomod" 2>"$back/err") \
+      || ! json=$(resolve_go "$away" "$2" "$3" mod edit -json "$gomod" 2>"$away.err") \
       || ! path=$(jq -er '.Module.Path | strings' <<<"$json"); then
-      { cat "$back/err" && printf '%s\n' "$json"; } | gha_say_lines >&2
+      { cat "$away.err" && printf '%s\n' "$json"; } | gha_say_lines >&2
       printf '%s\n' "$pin"
       rc=1
       break
@@ -478,7 +483,6 @@ resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> 
       break
     fi
   done < <(grep -E "$(resolve_own "$3")missing go\.sum entry" "$4" | sed -E 's/^go: ([^ :]+): .*/\1/' | sort -u)
-  if [ -f "$back/go.sum" ]; then cp -p "$back/go.sum" "$1/go.sum"; else rm -f "$1/go.sum"; fi
   return "$rc"
 }
 # A consumer builds the module zip go cuts from the tag, which drops a link
