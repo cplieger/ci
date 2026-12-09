@@ -1,0 +1,16 @@
+apps:
+  - n: "1"
+    name: alpha
+    repository: example/alpha
+  - n: 2.0
+    name: bravo
+    repository: example/bravo
+  - n: 03
+    name: charlie
+    repository: example/charlie
+  - n: 0x4
+    name: delta
+    repository: example/delta
+  - n: true
+    name: echo
+    repository: example/echo

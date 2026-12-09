@@ -10,6 +10,7 @@ Reusable GitHub Actions workflows that lint, test, sign and release every cplieg
 - Security scans with CodeQL, Trivy and gitleaks. Trivy and the full-history gitleaks scan report to the Security tab and never block a merge.
 - Lint, format and changelog configs for golangci-lint, ESLint, Prettier, Stylelint, html-validate, Ruff and git-cliff. A sync job copies them into each cplieger repository as pull requests.
 - Eight composite actions.
+- `ports.yaml`, the port registry of the cplieger apps. This repository's CI checks it on every pull request, against its version at the pull request's base.
 
 [Reusable workflows](docs/workflows.md) lists what each workflow runs. [Synced files](docs/synced-files.md) lists every config and which repositories receive it.
 

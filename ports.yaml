@@ -1,0 +1,81 @@
+# The port registry of the cplieger apps: each in-house app's index N, from
+# which its ports are derived.
+#
+# An app's product port is 29200 + 10*N and its ops port is 29200 + 10*N + 1.
+# 29200 + 10*N + 2 to 29200 + 10*N + 9 are its later listeners, taken in the
+# order it adds them. The ports are never written here: they come from N, and
+# a second copy could disagree with it.
+#
+# An in-house app is code cplieger writes and ships as its own program.
+# docker-fclones-scheduler and docker-renovate-scheduler are in because they
+# are in-house Go schedulers, not because of their name prefix. Every other
+# docker-* repository wraps an upstream program and keeps that program's ports.
+#
+# N runs from 1 to 78. N = 21 and N = 61 are never assigned: the block of 21
+# (29410 to 29419) meets Gerrit's SSH port 29418, and the block of 61 (29810
+# to 29819) meets TP-Link Omada's 29810 to 29817, both common on a home
+# network.
+#
+# Each entry carries its N explicitly, never implied by its position, so
+# sorting the file changes nothing. N 1 to 13 were seeded alphabetically by
+# name when this file landed; that order carries no meaning afterwards, so it
+# is not a rule to re-sort by.
+#
+# A new app takes the next free N: the lowest N from 1 to 78, other than 21
+# and 61, that no entry holds. An N is never reused: a retired app keeps its
+# entry, its N, its name and its repository, marked `retired: true`. A rename
+# keeps the N and changes either the name or the repository, one of the two per
+# pull request; an entry whose name and repository both change is another app
+# taking the N, which the check refuses. The check compares a pull request only
+# with its base, so a live entry can still change both over two pull requests,
+# and review is what tells that rename from a reassignment.
+#
+# An app's default ports move to its block at its own 1.0 cut, not when this
+# file lands. grelot and subflux ship other 29xxx defaults today, and that is
+# expected.
+#
+# An entry holds n, name, repository (owner/name on GitHub) and, optionally,
+# retired (true or false, false when absent). scripts/ports-check.py checks the
+# file on every pull request, against its version at the pull request's base.
+apps:
+  - n: 1
+    name: cert-converter
+    repository: cplieger/cert-converter
+  - n: 2
+    name: docker-fclones-scheduler
+    repository: cplieger/docker-fclones-scheduler
+  - n: 3
+    name: docker-renovate-scheduler
+    repository: cplieger/docker-renovate-scheduler
+  - n: 4
+    name: forge-scout
+    repository: cplieger/forge-scout
+  - n: 5
+    name: grelot
+    repository: cplieger/grelot
+  - n: 6
+    name: manade
+    repository: cplieger/manade
+  - n: 7
+    name: pg-autodump
+    repository: cplieger/pg-autodump
+  - n: 8
+    name: plex-exporter
+    repository: cplieger/plex-exporter
+  - n: 9
+    name: plex-language-sync
+    repository: cplieger/plex-language-sync
+  - n: 10
+    name: seadex-scout
+    repository: cplieger/seadex-scout
+  - n: 11
+    name: subflux
+    repository: cplieger/subflux
+  - n: 12
+    name: tautulli-remap
+    repository: cplieger/tautulli-remap
+  - n: 13
+    name: tocsin
+    # tocsin is knell's name after the org migration; until then its repository
+    # is cplieger/knell.
+    repository: cplieger/knell
