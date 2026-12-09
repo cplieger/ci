@@ -245,19 +245,40 @@ jobs:
             # against the sibling's tag, so every module's head is also tested
             # together under a generated go.work. Each in-repo require, replaced or
             # not, is also recorded as a <dir> TAB <required dir> edge, the graph the
-            # sibling-head map below walks.
+            # sibling-head map below walks. A replace prints <old path> TAB <new path>.
             gomod_field() {
               awk -v want="$2" '
+                function row(i, j) {
+                  if (want != "replace") { print $i; return }
+                  for (j = i + 1; j < NF; j++) if ($j == "=>") { print $i "\t" $(j + 1); return }
+                }
                 { gsub(/\r/, ""); gsub(/"/, "") }
                 $1 ~ /^\/\// { next }
                 ($1 == "require" || $1 == "replace") && $2 == "(" { blk = $1; next }
                 blk != "" && $1 == ")" { blk = ""; next }
-                blk != "" { if (blk == want) print $1; next }
-                $1 == want { print $2 }
+                blk != "" { if (blk == want) row(1); next }
+                $1 == want { row(2) }
               ' "$1/go.mod"
             }
             mod_dirs=$(jq -r '.[]' <<< "$go_nested_dirs")
             [ -f go.mod ] && mod_dirs=$(printf '.\n%s' "$mod_dirs")
+            # Prints, per path read, the deepest module dir above it, the root module
+            # only when there is one: the module a change to that path counts for, as
+            # the module-scoping block below counts it.
+            mod_owner() {
+              MOD_DIRS="$mod_dirs" awk '
+                BEGIN { n = split(ENVIRON["MOD_DIRS"], m, "\n") }
+                $0 == "" { next }
+                {
+                  best = ""
+                  for (i = 1; i <= n; i++) {
+                    if (m[i] == "" || m[i] == ".") continue
+                    if (index($0, m[i] "/") == 1 && length(m[i]) > length(best)) best = m[i]
+                  }
+                  if (best == "") { for (i = 1; i <= n; i++) if (m[i] == ".") best = "." }
+                  if (best != "") print best
+                }'
+            }
             # One <dir> TAB <module path> row per module dir, so a require's module
             # path maps back to the dir that declares it; a go.mod with no module
             # line keeps its row with an empty path, which no require matches.
@@ -266,10 +287,12 @@ jobs:
             done <<< "$mod_dirs")
             mod_paths=$(cut -f2 <<< "$mod_table")
             mod_edges=""
+            replace_edges=""
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               own=$(gomod_field "$d" module)
-              replaced=$(gomod_field "$d" replace)
+              replaces=$(gomod_field "$d" replace)
+              replaced=$(cut -f1 <<< "$replaces")
               while IFS= read -r p; do
                 if [ -n "$p" ] && [ "$p" != "$own" ] && grep -qxF -- "$p" <<< "$mod_paths"; then
                   mod_edges=$(printf '%s\n%s\t%s' "$mod_edges" "$d" \
@@ -279,13 +302,24 @@ jobs:
                   fi
                 fi
               done < <(gomod_field "$d" require)
-              # A replaced sibling, required directly or not, keeps every module: a
-              # local replace builds from the sibling's head even under GOWORK=off.
-              while IFS= read -r p; do
-                if [ -n "$p" ] && [ "$p" != "$own" ] && grep -qxF -- "$p" <<< "$mod_paths"; then
+              # A local replace builds from its folder's head even under GOWORK=off, so
+              # one naming a module dir is a <dir> TAB <replaced dir> edge for the module
+              # scoping below. Go joins the path lexically, as realpath -s does. Any other
+              # replace of a sibling, or by a repository folder a change counts for
+              # another module or for none, keeps every module, as no dir can be computed.
+              while IFS=$'\t' read -r p to; do
+                if [ -z "$p" ] || [ "$p" = "$own" ]; then continue; fi
+                t=""
+                case "$to" in
+                  . | .. | ./* | ../*) t=$(realpath -ms --relative-to=. -- "$d/$to") || t="" ;;
+                esac
+                if [ -n "$t" ] && grep -qxF -- "$t" <<< "$mod_dirs"; then
+                  replace_edges=$(printf '%s\n%s\t%s' "$replace_edges" "$d" "$t")
+                elif grep -qxF -- "$p" <<< "$mod_paths" || { [ -n "$t" ] && [ "$t" != .. ] \
+                  && [ "${t#../}" = "$t" ] && [ "$(mod_owner <<< "$t/")" != "$d" ]; }; then
                   sibling_replaced=true
                 fi
-              done <<< "$replaced"
+              done <<< "$replaces"
             done <<< "$mod_dirs"
             if [ "$run_go_work" = true ]; then
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
@@ -298,20 +332,7 @@ jobs:
             # module whose required siblings the pull request leaves alone is absent from
             # the map and keeps building against those pins, as its consumers do.
             if [ "$scope_modules" = true ] && [ -n "$mod_edges" ]; then
-              # Each changed path belongs to the deepest module dir above it, the root
-              # module only when there is one, as the module-scoping block below counts it.
-              changed_mods=$(MOD_DIRS="$mod_dirs" awk '
-                BEGIN { n = split(ENVIRON["MOD_DIRS"], m, "\n") }
-                $0 == "" { next }
-                {
-                  best = ""
-                  for (i = 1; i <= n; i++) {
-                    if (m[i] == "" || m[i] == ".") continue
-                    if (index($0, m[i] "/") == 1 && length(m[i]) > length(best)) best = m[i]
-                  }
-                  if (best == "") { for (i = 1; i <= n; i++) if (m[i] == ".") best = "." }
-                  if (best != "") print best
-                }' <<< "$changed" | sort -u)
+              changed_mods=$(mod_owner <<< "$changed" | sort -u)
               go_sibling_heads=$(MOD_DIRS="$mod_dirs" CHANGED_MODS="$changed_mods" \
                 python3 "$CI_TOOLS/go_sibling_heads.py" <<< "$mod_edges")
               gha_say 'pull request: building the changed siblings from this head %s' "$go_sibling_heads"
@@ -378,12 +399,12 @@ jobs:
 
             # On a pull request in a repository of modules with no root go.mod,
             # go-nested, go-os and ts-nested run only for the modules a changed
-            # path belongs to: each go-nested and go-os leg builds against its
-            # siblings' tags, or from a sibling's head when this pull request
-            # changes it, and go-work still tests every head together. A non-doc
-            # path outside every module, a replace of a sibling, or a symlink that
-            # leaves its module or that realpath cannot resolve keeps them all, as
-            # does a push.
+            # path belongs to and the modules reaching one over the require and
+            # local-replace edges, by go_sibling_heads.py's walk. A non-doc path
+            # outside every module, a replace naming no module dir, of a sibling or by
+            # a repository folder a change counts for another module or for none, or a
+            # symlink that leaves its module or that realpath cannot resolve keeps them
+            # all, as does a push.
             # scripts/test-lane-semantics.sh runs this block.
             if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then
@@ -416,7 +437,9 @@ jobs:
                 fi
               done <<< "$changed"
               if [ "$scoped" = true ]; then
-                keep=$(printf '%s\n' "$touched" | jq -ncR '[inputs | select(. != "")] | unique')
+                reach=$(MOD_DIRS="$nested" CHANGED_MODS="$touched" \
+                  python3 "$CI_TOOLS/go_sibling_heads.py" <<< "$mod_edges$replace_edges" | jq -r 'keys[]')
+                keep=$(printf '%s\n%s\n' "$touched" "$reach" | jq -ncR '[inputs | select(. != "")] | unique')
                 go_nested_dirs=$(jq -c --argjson k "$keep" 'map(select(. as $d | any($k[]; . == $d)))' <<< "$go_nested_dirs")
                 go_os_matrix=$(jq -c --argjson k "$keep" 'map(select(.dir as $d | any($k[]; . == $d)))' <<< "$go_os_matrix")
                 ts_nested_dirs=$(jq -c --argjson k "$keep" \
