@@ -36,8 +36,10 @@ _spec = importlib.util.spec_from_file_location('workflow_replay', SCRIPTS / 'wor
 workflow_replay = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(workflow_replay)
 
-# Scheduled jobs that run a target repository's code.
+# Jobs that run a target repository's code: the scheduled ones, and crash-suite.yaml's,
+# which runs the caller's code as root.
 TARGET_CODE_JOBS = {
+    ('crash-suite.yaml', 'suite'),
     ('mutation-stryker-repo.yaml', 'plan'),
     ('mutation-stryker-repo.yaml', 'run'),
     ('mutation-gremlins-repo.yaml', 'plan'),

@@ -59,6 +59,8 @@ These jobs stay on GitHub's runners whatever the input says:
 
 `codeql.yaml` takes no `runner` input. It runs only in public repositories, and its Go build uses the Go that GitHub's image carries.
 
+`crash-suite.yaml` takes no `runner` input either. It runs on `ubuntu-26.04`, because it needs root and a kernel with the device-mapper targets [the crash suite](#the-crash-suite) lists.
+
 The jobs that move install their tools into `$RUNNER_TEMP/bin` with no `sudo`, and set up Go, Node and Python with the setup actions, so a runner built from GitHub's runner container image, `ghcr.io/actions/actions-runner`, runs them as a user with no root. A few checks need more on the runner:
 
 - `go test -race`, in `go-ci.yaml` and `go-work`, needs a C compiler.
@@ -377,6 +379,30 @@ The `module-path.` codes read a path and refuse what it can publish, so lane dis
 | --- | --- |
 | `module-path.major-outside` | Names this module but cannot carry the computed version's major, so the path takes a `/vN` suffix and the module's internal imports a rewrite. |
 | `module-path.mismatch` | Names something other than this module, so the directive takes this repository's own path, plus `/vN` from major 2 on. |
+
+## The crash suite
+
+`crash-suite.yaml` runs a Go module's block-device crash suite, `go run ./internal/crashload suite -work <dir>`, as root on `ubuntu-26.04`. The suite builds and removes its own loop devices, `dm-linear` and `dm-log-writes` targets and ext4 filesystem, and that runner's kernel carries all three. The caller decides when it runs, such as weekly and on the pull requests that change the code the suite covers. A call grants `contents: read` and passes no secret:
+
+```yaml
+jobs:
+  crash-suite:
+    permissions:
+      contents: read
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@<40-hex-sha> # v3
+    with:
+      working-directory: v2
+```
+
+It takes three inputs:
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `working-directory` | `.` | The module's directory, relative to the repository root. Go is set up from its `go.mod`, and the suite runs there with `GOWORK=off`. |
+| `work-dir` | empty | The suite's working directory, absolute or relative to the module's directory. Empty uses `$RUNNER_TEMP/crash-suite`. |
+| `timeout-minutes` | `60` | The job's time limit in minutes. |
+
+The one job, `suite`, checks out the caller's repository at the commit that started the run, leaving no token in `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs the suite with `sudo`. The suite's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
 
 ## The security workflows
 
