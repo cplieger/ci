@@ -167,7 +167,7 @@ jobs:
                   continue
                   ;;
               esac
-              if printf '%s\n' "${assets}" | grep -qE '\.(sig|pem|sigstore\.json)$'; then
+              if grep -qE '\.(sig|pem|sigstore\.json)$' <<< "${assets}"; then
                 gha_say '%s: already has a signature asset, skip' "${tag}"
                 skipped=$((skipped + 1))
                 continue

@@ -173,7 +173,7 @@ previous_stable_tag() {
 render() {
   [ -n "$COMMIT" ] || die "--release-commit is required"
   [ -n "$REPO" ] || die "--repo is required"
-  printf '%s' "$VERSION" | grep -Eq "$PATTERN" || die "--version ${VERSION} is not a stable version of this lane"
+  grep -Eq "$PATTERN" <<<"$VERSION" || die "--version ${VERSION} is not a stable version of this lane"
   if [ "$SITE" != docker ] && [ -n "${SBOM_PREV}${SBOM_NEW}" ]; then
     die "--sbom-prev/--sbom-new are only valid with --site docker"
   fi
@@ -274,7 +274,7 @@ render() {
 }
 
 if [ "$PRINT_PREVIOUS" = true ]; then
-  printf '%s' "$VERSION" | grep -Eq "$PATTERN" || die "--version ${VERSION} is not a stable version of this lane"
+  grep -Eq "$PATTERN" <<<"$VERSION" || die "--version ${VERSION} is not a stable version of this lane"
   previous_stable_tag
   echo
 else
