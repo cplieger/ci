@@ -269,9 +269,9 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   fi
   python3 "$(dirname "${BASH_SOURCE[0]}")/../../scripts/go-embeds.py" --with-commits "${range[0]}" \
     --owned "$err.owned" --skips "$err.skips" --config "${GIT_CLIFF_CONFIG:-cliff.toml}" >"$err.embeds" || {
-    gha_annotate error 'cannot read the //go:embed directives over %s' "${range[*]}"
-    exit 1
-  }
+      gha_annotate error 'cannot read the //go:embed directives over %s' "${range[*]}"
+      exit 1
+    }
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
     skipped["$sha"]=1

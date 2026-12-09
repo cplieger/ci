@@ -743,9 +743,9 @@ ghcr_state() {
   esac
   hdr=$(curl -sSI --connect-timeout 10 --max-time 30 --retry 3 -H "Authorization: Bearer ${token}" \
     -H "Accept: ${INDEX_TYPES}" "https://ghcr.io/v2/${1}/manifests/${2}" | tr -d '\r' | last_reply) || {
-    echo "its manifest endpoint did not answer"
-    return 1
-  }
+      echo "its manifest endpoint did not answer"
+      return 1
+    }
   status=$(awk 'NR == 1 { print $2 }' <<<"$hdr")
   case "$status" in
     200)

@@ -1242,9 +1242,9 @@ ahead_at() { # <type> <root_changed> <subs to publish> <mods> [subpackages] [cha
   (cd "$K" && CHANNEL="${6:-dev}" REPO_TYPE="$1" ROOT_CHANGED="$2" SUBPACKAGES_TO_PUBLISH="$3" \
     GO_MODULES_TO_RELEASE="$4" SUBPACKAGES_JSON="${5:-[]}" GO_LANES_JSON='["yamlenv"]' GITHUB_OUTPUT="$WORK/out" \
     bash "$RS" ahead) >"$WORK/ahead.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   echo "$(outkey root_changed)|$(outkey subpackages_to_publish)|$(outkey go_modules_to_release)"
 }
 chk "A1 a go root and lane shipping their stables' code cut no dev build" "$(ahead_at go true '[]' '["yamlenv"]')" 'false|[]|[]'
@@ -1890,9 +1890,9 @@ hrepair() { # <h_tag> <h_commit> -> the subpackages the root repair owes
   (cd "$H" && REPO_TYPE=go GO_LANES_JSON='[]' GITHUB_OUTPUT="$WORK/out" \
     STATE="{\".\": {\"h_tag\": \"$1\", \"h_commit\": \"$2\", \"repair_kind_note\": \"\"}}" bash "$RS" receipts) \
     >"$WORK/hrepair.log" 2>&1 || {
-    echo EXIT
-    return 0
-  }
+      echo EXIT
+      return 0
+    }
   outkey repairs | jq -r '.[0].subpackages'
 }
 chk "R17 a root repair owes the subpackages its range changed" "$(hrepair v1.1.0 "$H1")" '["web"]'
@@ -1982,9 +1982,9 @@ disc() { # <repo> -> subpackages|go_modules|go_halves of the extracted detect st
   (cd "$1" && GITHUB_OUTPUT="$WORK/out" bash "$WORK/type.sh" \
     && GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" bash "$WORK/gomodules.sh") \
     >"$WORK/disc.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   echo "$(outkey subpackages)|$(outkey go_modules)|$(outkey go_halves)"
 }
 chk "H1 a lane's web/ package is its TS half, and a first-level one stays a root subpackage" "$(disc "$L")" \
@@ -2042,9 +2042,9 @@ halves_at() { # <commit> <channel> <lanes to release> [halves] -> halves_to_publ
   : >"$WORK/out"
   (cd "$c" && CHANNEL="$2" GO_MODULES_TO_RELEASE="$3" GO_HALVES_JSON="${4:-[\"alpha\"]}" GITHUB_OUTPUT="$WORK/out" \
     bash "$RS" halves) >"$WORK/halves.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   outkey halves_to_publish
 }
 chk "H2 a lane's first build publishes its half" "$(halves_at "$L0" dev '["alpha","beta"]')" '["alpha"]'
@@ -2103,9 +2103,9 @@ hpub() { # <commit> <channel> -> the version published|the npm and npx publish c
   head=$(git -C "$c" rev-parse HEAD)
   (cd "$c" && PATH="$HGH:$BIN2:$PATH" GITHUB_OUTPUT="$WORK/hout" GITHUB_REPOSITORY=o/r GITHUB_REF_NAME=dev GITHUB_SHA="$head" \
     GH_HEAD="${GH_HEAD:-$head}" LANE=alpha CHANNEL="$2" CI_TOOLS="$ROOT/scripts" bash "$WORK/half-tag.sh") >"$WORK/hpub.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   tag=$(sed -n 's/^tag=//p' "$WORK/hout")
   if [ -z "$tag" ]; then
     echo HANDOFF
@@ -2114,9 +2114,9 @@ hpub() { # <commit> <channel> -> the version published|the npm and npx publish c
   (cd "$c/$(fact '."lh-wd"' | sed 's/\${{ matrix.lane }}/alpha/')" && PATH="$BIN2:$PATH" CURL_DIR="$reg" LANE=alpha CHANNEL="$2" \
     VERSION="$tag" CI_TOOLS="$ROOT/scripts" JSR_VERSION="$(fact '."lh-env".JSR_VERSION')" bash "$WORK/half-publish.sh") \
     >>"$WORK/hpub.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   echo "$(cat "$SP_LOG.version")|$(grep -E '^(npm publish|npx)' "$SP_LOG" | tr '\n' ';')"
 }
 git -C "$L" tag alpha/v1.1.0-dev.1 "$LS"
@@ -2144,9 +2144,9 @@ kpub() { # <channel> <version> <private: true|false> -> the publish calls|regist
   jq -nc --argjson p "$3" '{name: "@o/priv", version: "0.0.0", private: $p}' >"$d/package.json"
   (cd "$d" && PATH="$BIN2:$PATH" CURL_DIR="$reg" VERSION="$2" CHANNEL="$1" JSR_VERSION=0.14.3 \
     bash "$ROOT/scripts/publish-subpackage.sh") >"$WORK/kpub.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   echo "$(grep -E '^(npm (publish|view|install)|npx)' "$SP_LOG" | sed 's/ @kpub\..*//' | tr '\n' ';')|$(awk 'END{print NR}' "$reg/log")|$(cat "$SP_LOG.version") $(jq -r .version "$d/jsr.json")|$(awk 'END{print NR}' "$reg/ok")"
 }
 chk "K1 a private package on dev is a dry run under the dev dist-tag, at its version, reading no registry" \
@@ -2188,9 +2188,9 @@ lrepair() { # <key> <h_tag> <h_commit> -> the subpackages the lane's repair owes
   (cd "$L" && REPO_TYPE=none GO_LANES_JSON='["alpha","beta"]' GITHUB_OUTPUT="$WORK/out" \
     STATE="{\"$1\": {\"h_tag\": \"$2\", \"h_commit\": \"$3\", \"repair_kind_note\": \"\"}}" bash "$RS" receipts) \
     >"$WORK/lrepair.log" 2>&1 || {
-    echo EXIT
-    return 0
-  }
+      echo EXIT
+      return 0
+    }
   outkey repairs | jq -r '.[0] | "\(.site) \(.subpackages)"'
 }
 chk "H8 an unreceipted lane tag owes its half when the range changed it" "$(lrepair alpha alpha/v1.1.0 "$LS")" 'lane ["alpha/web"]'
@@ -3049,9 +3049,9 @@ handoff() { # <repo type> <dev version> -> the outputs, or EXIT=n
   : >"$WORK/out"
   (cd "$W" && CHANNEL=dev LANE_KEY=. DEV_VERSION="$2" REPO_TYPE="$1" GITHUB_OUTPUT="$WORK/out" bash "$RS" renumber-handoff) \
     >"$WORK/renumber.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   tr '\n' ' ' <"$WORK/out"
 }
 chk "U19 a TS root hands its renumber on, naming the build" "$(handoff ts v1.2.0-dev.8)" "version=v1.2.0-dev.8 commit=$UF "
@@ -3185,7 +3185,7 @@ xbarrier() { # <R> -> runs the barrier at XR1 in the clone; prints EXIT=n on fai
   : >"$CURL_DIR/log"
   rm -f "$GH_DIR/runs-calls" "$GH_DIR/runs-queries"
   (cd "$XC" && STATE="$(xstate "$1")" ROOT_VERSION=v1.1.0 WORKFLOW=release.yaml REPO_TYPE=go BARRIER_POLLS=12 \
-  RENUMBER_POLLS=4 bash "$RS" barrier) >"$WORK/barrier.log" 2>&1 || echo "EXIT=$?"
+    RENUMBER_POLLS=4 bash "$RS" barrier) >"$WORK/barrier.log" 2>&1 || echo "EXIT=$?"
 }
 xhook() { # <conclusion> [<version> <gitHead> ...] -> the renumber dispatch, after which npm serves those @o/web versions
   local conclusion=$1
@@ -3366,7 +3366,7 @@ ybarrier() { # -> runs the barrier at YR2 with the root's stable tag at Y0; prin
   : >"$CURL_DIR/log"
   rm -f "$GH_DIR/runs-calls" "$GH_DIR/runs-queries"
   (cd "$YC" && STATE="$(jq -nc --arg r "$YR2" --arg h "$Y0" '{".": {commit: $r, h_commit: $h, in_range: true, version: ""}}')" \
-  ROOT_VERSION=v1.1.0 WORKFLOW=release.yaml REPO_TYPE=go BARRIER_POLLS=12 RENUMBER_POLLS=4 bash "$RS" barrier) >"$WORK/barrier.log" 2>&1 \
+    ROOT_VERSION=v1.1.0 WORKFLOW=release.yaml REPO_TYPE=go BARRIER_POLLS=12 RENUMBER_POLLS=4 bash "$RS" barrier) >"$WORK/barrier.log" 2>&1 \
     || echo "EXIT=$?"
 }
 chk "B25 the fixture's newest promotion changes the root alone" \
@@ -3408,7 +3408,7 @@ lbarrier() { # <R> -> runs the barrier for lane alpha's promotion R; prints EXIT
   : >"$CURL_DIR/log"
   rm -f "$GH_DIR/runs-calls" "$GH_DIR/runs-queries"
   (cd "$LBC" && STATE="$(jq -nc --arg r "$1" --arg h "$LB0" '{alpha: {commit: $r, h_commit: $h, in_range: true, version: "alpha/v1.1.0"}}')" \
-  ROOT_VERSION="" WORKFLOW=release.yaml REPO_TYPE=none BARRIER_POLLS=12 RENUMBER_POLLS=4 bash "$RS" barrier) \
+    ROOT_VERSION="" WORKFLOW=release.yaml REPO_TYPE=none BARRIER_POLLS=12 RENUMBER_POLLS=4 bash "$RS" barrier) \
     >"$WORK/barrier.log" 2>&1 || echo "EXIT=$?"
 }
 NPM_PKG=$NPM_ALPHA xweb
@@ -3443,9 +3443,9 @@ lsub() { # <checkout> -> the outputs of renumber-subpackages for lane alpha, or 
   (cd "$LBC" && git checkout -q --detach "$1" && CHANNEL=dev LANE_KEY=alpha REPO_TYPE=none \
     STATE="$(jq -nc --arg r "$LBR1" '{alpha: {commit: $r, version: "alpha/v1.1.0"}}')" \
     GITHUB_OUTPUT="$WORK/out" bash "$RS" renumber-subpackages) >"$WORK/lsub.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   tr '\n' ' ' <"$WORK/out"
 }
 NPM_PKG=$NPM_ALPHA xweb
@@ -3537,10 +3537,10 @@ git -C "$XC" fetch -q --tags origin '+refs/heads/dev:refs/remotes/origin/dev'
 rsub() { # <checkout> -> the outputs, or EXIT=n
   : >"$WORK/out"
   (cd "$XC" && git checkout -q --detach "$1" && CHANNEL=dev REPO_TYPE=go STATE="$(jq -nc --arg r "$XR1" '{".": {commit: $r, version: "v1.1.0"}}')" \
-  GITHUB_OUTPUT="$WORK/out" bash "$RS" renumber-subpackages) >"$WORK/rsub.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+    GITHUB_OUTPUT="$WORK/out" bash "$RS" renumber-subpackages) >"$WORK/rsub.log" 2>&1 || {
+      echo "EXIT=$?"
+      return 0
+    }
   tr '\n' ' ' <"$WORK/out"
 }
 xweb 1.1.0-dev.2 "$XW2"
@@ -3607,10 +3607,10 @@ chk "U24 the fixture's subpackage changed in the root commit alone" \
 zsub() { # -> renumber-subpackages' outputs at ZD, or EXIT=n
   : >"$WORK/out"
   (cd "$ZC" && git checkout -q --detach "$ZD" && CHANNEL=dev REPO_TYPE=go STATE="$(jq -nc --arg r "$ZR" '{".": {commit: $r, version: "v1.1.0"}}')" \
-  GITHUB_OUTPUT="$WORK/out" bash "$RS" renumber-subpackages) >"$WORK/zsub.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+    GITHUB_OUTPUT="$WORK/out" bash "$RS" renumber-subpackages) >"$WORK/zsub.log" 2>&1 || {
+      echo "EXIT=$?"
+      return 0
+    }
   tr '\n' ' ' <"$WORK/out"
 }
 xweb
@@ -3656,9 +3656,9 @@ compute_at() { # <repo> <commit> <channel> <unproven> -> "dev_version|base|ancho
   : >"$WORK/cout"
   (cd "$1" && CHANNEL="$3" GO_LANES_JSON='[]' REPO_TYPE=docker CLIFF_BIN="$CLIFF" UNPROVEN="$4" \
     GITHUB_OUTPUT="$WORK/cout" bash "$COMPUTE") >"$WORK/compute.log" 2>&1 || {
-    echo "EXIT=$?"
-    return 0
-  }
+      echo "EXIT=$?"
+      return 0
+    }
   printf '%s|%s|%s' "$(sed -n 's/^dev_version=//p' "$WORK/cout")" "$(sed -n 's/^base=//p' "$WORK/cout")" \
     "$(sed -n 's/^anchor_sha=//p' "$WORK/cout")"
 }
