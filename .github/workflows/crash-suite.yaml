@@ -1,0 +1,74 @@
+# Runs a Go module's block-device crash suite, `go run ./internal/crashload suite
+# -work <dir>`, as root on a GitHub-hosted runner, whose kernel ships the
+# dm-log-writes module. The caller decides when it runs. docs/workflows.md
+# "The crash suite" documents the call.
+name: Crash suite
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: The module's directory, relative to the repository root.
+        type: string
+        default: '.'
+      work-dir:
+        description: >-
+          The suite's working directory, absolute or relative to the module's
+          directory; empty uses a directory under the runner's temp directory.
+        type: string
+        default: ''
+      timeout-minutes:
+        description: The job's time limit in minutes.
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    # No `runner` input: a self-hosted pool's kernel need not carry the
+    # dm-log-writes module, loop devices or device-mapper, and this job needs
+    # root, which it takes through the hosted image's passwordless sudo.
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      # This job runs the caller's own code as root, so it holds no secret, and
+      # its checkout leaves no credential for that code to read.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.working-directory }}/go.mod
+          cache: false
+
+      # The ubuntu-26.04 kernel builds device-mapper (with its linear and error
+      # targets) and loop in, and ships dm-log-writes as a module. dm-linear has
+      # no module of its own, so `modprobe dm-linear` fails even where the
+      # target works; dm-mod is the module that carries it.
+      - name: Load the kernel modules
+        run: |
+          set -euo pipefail
+          sudo modprobe -a dm-log-writes dm-mod loop
+
+      # sudo resets the environment and PATH, so root is handed the Go that
+      # setup-go installed and the toolchain choice it made. The suite's output
+      # reaches the log unpiped, so its own annotations stay as it wrote them.
+      - name: Run the crash suite
+        env:
+          WORK_DIR: ${{ inputs.work-dir }}
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          work=${WORK_DIR:-$RUNNER_TEMP/crash-suite}
+          sudo env PATH="$PATH" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" GOWORK="$GOWORK" \
+            go run ./internal/crashload suite -work "$work"
