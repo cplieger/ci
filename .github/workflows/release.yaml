@@ -1089,7 +1089,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/held"
           jq -n --arg lane "$DIR" --arg commit "$(git rev-parse HEAD)" --arg held "$HELD" --arg code "$CODE" \
-            '{lane: $lane, commit: $commit, held: ($held == "true"), code: $code}' >"$RUNNER_TEMP/held/held.json"
+            '{lane: $lane, commit: $commit, held: (if $held == "true" or $held == "false" then $held == "true" else error("no held output") end), code: $code}' >"$RUNNER_TEMP/held/held.json"
           bash "$CI_TOOLS/release-state.sh" handoff-name held "$DIR" | sed 's/^/artifact=/' >>"$GITHUB_OUTPUT"
 
       - name: Hand the verdict on
@@ -1284,7 +1284,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/held"
           jq -n --arg lane "$DIR" --arg commit "$(git rev-parse HEAD)" --arg held "$HELD" --arg code "$CODE" \
-            '{lane: $lane, commit: $commit, held: ($held == "true"), code: $code}' >"$RUNNER_TEMP/held/held.json"
+            '{lane: $lane, commit: $commit, held: (if $held == "true" or $held == "false" then $held == "true" else error("no held output") end), code: $code}' >"$RUNNER_TEMP/held/held.json"
           bash "$CI_TOOLS/release-state.sh" handoff-name held "$DIR" | sed 's/^/artifact=/' >>"$GITHUB_OUTPUT"
 
       - name: Hand the verdict on

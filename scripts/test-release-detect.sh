@@ -134,6 +134,35 @@ for job, key in (("go-nested", "gn"), ("lane-halves", "lh"), ("renumber-halves",
                                "fetch-if": vs.get("Fetch the lane's verdict", {}).get("if", ""), **vr.get("env", {})}
 facts["gn-publish-ifs"] = {n: gns.get(n, {}).get("if", "") for n in (
     "Check the half's npm versions", "Generate lane release notes", "Tag + GitHub Release (lane)")}
+# Each step that tags a nested lane or publishes its half, its if evaluated as
+# the runner would under each verdict the lane's check can hand on.
+def ev_step(expr, vals):
+    py = []
+    for t in re.findall(r"\$\{\{|\}\}|[a-z]+(?:\.[A-Za-z0-9_-]+)+|'[^']*'|==|!=|&&|\|\||!|\(|\)|\S+", str(expr)):
+        if t in ("${{", "}}"):
+            continue
+        if t in vals:
+            py.append(repr(vals[t]))
+        elif t.startswith("'"):
+            py.append(repr(t[1:-1]))
+        elif t in ("==", "!=", "(", ")"):
+            py.append(t)
+        elif t in ("&&", "||", "!"):
+            py.append({"&&": " and ", "||": " or ", "!": " not "}[t])
+        else:
+            raise SystemExit(f"unsupported token {t!r} in {expr!r}")
+    return eval("".join(py)) if py else True
+facts["publish-under"] = {}
+for job, names, verdict in (
+        ("go-nested", ("Check the half's npm versions", "Generate lane release notes", "Tag + GitHub Release (lane)"), "steps.verdict.outputs.held"),
+        ("lane-halves", ("Find the lane's tag",), "steps.verdict.outputs.held"),
+        ("renumber", ("Compute lane version (cliff)", "Hand the version on"), "steps.resolve.outputs.held"),
+        ("renumber-halves", ("Select the half",), "steps.verdict.outputs.held")):
+    js = {s.get("name"): s for s in jobs[job]["steps"]}
+    for n in names:
+        facts["publish-under"][f"{job}: {n}"] = " ".join(
+            f"{h or 'none'}:{'runs' if ev_step(js.get(n, {}).get('if', ''), {verdict: h, 'steps.lane.outputs.release': 'true', 'needs.detect.outputs.channel': 'stable', 'steps.target.outputs.commit': 'c0ffee', 'matrix.key': 'alpha'}) else 'skips'}"
+            for h in ("true", "false", ""))
 rns = {s.get("name"): s for s in jobs["renumber"]["steps"]}
 open(f"{out}/rn-resolve.sh", "w").write(rns.get("Check the lane resolves", {"run": "exit 99"})["run"])
 facts["rn-resolve"] = {n: {"id": rns.get(n, {}).get("id", ""), "if": rns.get(n, {}).get("if", ""), **rns.get(n, {}).get("env", {}),
@@ -2729,6 +2758,58 @@ resolve good PATH="$WORK/rv-bin:$PATH" >/dev/null
 chk "GR15 the checkout answers this repository's URL and no URL that only begins with it, a path below it included" \
   "$(sed -n 's/^- \(https.* -> .*\)/\1/p' "$WORK/resolve.log" | tr '\n' ' ')" \
   "https://github.com/o/r -> file://$RV/.git https://github.com/o/r/x -> https://github.com/o/r/x https://github.com/o/r/../../other -> https://github.com/o/r/../../other https://github.com/o/r%2F..%2Fother -> https://github.com/o/r%2F..%2Fother https://github.com/o/r.git -> https://github.com/o/r.git https://github.com/o/rx -> https://github.com/o/rx https://github.com/o/r-x -> https://github.com/o/r-x https://github.com/o/r x -> https://github.com/o/r x https://github.com/o/r~ -> https://github.com/o/r~ "
+
+: >"$WORK/out"
+rc=0
+(cd "$RV" && env "${RGO[@]}" GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" DIR=outside REPO=o/r bash -e "$WORK/gn-resolve.sh") \
+  >"$WORK/gn-resolve.log" 2>&1 || rc=$?
+chk "GR22 a check that fails fails its step under the runner's shell, handing on no verdict" "$rc|$(cat "$WORK/out")" "1|"
+rc=0
+(cd "$RV" && GITHUB_OUTPUT="$WORK/out" RUNNER_TEMP="$WORK/hold-none" CI_TOOLS="$ROOT/scripts" DIR=alpha HELD='' CODE='' bash -e "$WORK/gn-held.sh") \
+  >"$WORK/gn-held.log" 2>&1 || rc=$?
+chk "GR22 a step that passed with no held output records no verdict" "$rc|$(cat "$WORK/hold-none/held/held.json" 2>/dev/null)" "5|"
+: >"$WORK/hold-empty.json"
+chk "GR22 an empty verdict file fails the leg rather than publishing" "$(verdict_at "$WORK/hold-empty.json" "$RVH")" "EXIT=1"
+chk "GR22 every step that tags a lane or publishes its half runs on an explicit held=false alone" \
+  "$(fact '."publish-under" | to_entries | map("\(.key)=\(.value)") | join("; ")')" \
+  "go-nested: Check the half's npm versions=true:skips false:runs none:skips; go-nested: Generate lane release notes=true:skips false:runs none:skips; go-nested: Tag + GitHub Release (lane)=true:skips false:runs none:skips; lane-halves: Find the lane's tag=true:skips false:runs none:skips; renumber: Compute lane version (cliff)=true:skips false:runs none:skips; renumber: Hand the version on=true:skips false:runs none:skips; renumber-halves: Select the half=true:skips false:runs none:skips"
+# wrongsum's go.sum holds badpath's hashes, so go reads the tag's go.mod and
+# names the path it declares; addpkg imports a liba package newer than its pin.
+mkdir -p "$WORK/bp-away"
+(cd "$WORK/bp-away" && env "${RGO[@]}" GOWORK=off GONOPROXY=github.com/o/r GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0="url.file://$RV/.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/o/r \
+  go mod download -json github.com/o/r/badpath@v1.0.0) >"$WORK/bp.json" 2>&1 || fail "GR22 fixture: badpath's hashes: $(cat "$WORK/bp.json")"
+commit_in "$RV" "feat: lanes for the remaining readings" liba/extra/e.go=$'package extra\n\nfunc E() int { return 1 }' \
+  wrongsum/go.mod="$(rv_mod wrongsum 'github.com/o/r/badpath v1.0.0')" \
+  wrongsum/go.sum="$(jq -r '"github.com/o/r/badpath v1.0.0 \(.Sum)\ngithub.com/o/r/badpath v1.0.0/go.mod \(.GoModSum)"' "$WORK/bp.json")" \
+  wrongsum/c.go="$(rv_go wrongsum github.com/o/r/badpath 'badpath.P()')" \
+  subpkg/go.mod="$(rv_mod subpkg 'github.com/o/r/liba v1.1.0')" subpkg/go.sum="$(cat "$RV/good/go.sum")" \
+  subpkg/c.go="$(rv_go subpkg github.com/o/r/liba/nope 'nope.N()')" \
+  addpkg/go.mod="$(rv_mod addpkg 'github.com/o/r/liba v1.1.0')" addpkg/go.sum="$(cat "$RV/good/go.sum")" \
+  addpkg/c.go="$(rv_go addpkg github.com/o/r/liba/extra 'extra.E()')" >/dev/null
+chk "GR22 a lane pinning a mis-cut tag whose hashes its go.sum holds is held with go's own reading" \
+  "$(resolve wrongsum)" "0|true|resolve.tag-path-mismatch"
+chk_has "GR22 quoting the path the tag declares" "$(cat "$WORK/resolve.log")" \
+  "(go: github.com/o/r/badpath@v1.0.0: parsing go.mod: module declares its path as: github.com/o/r/not-badpath but was required as: github.com/o/r/badpath)"
+mkdir -p "$WORK/rv-git"
+printf '%s\n' '#!/usr/bin/env bash' 'for a; do case $a in ls-remote | fetch) echo "fatal: simulated transport failure" >&2 && exit 128 ;; esac; done' \
+  "exec '$(command -v git)' \"\$@\"" >"$WORK/rv-git/git"
+chmod +x "$WORK/rv-git/git"
+chk "GR22 git failing to fetch this repository's own tag fails the leg rather than holding the lane" \
+  "$(resolve good GOMODCACHE="$WORK/gomod-git" PATH="$WORK/rv-git:$PATH")" "1||"
+chk_has "GR22 quoting git" "$(cat "$WORK/resolve.log")" \
+  "go failed in a way this check cannot read (go: github.com/o/r/liba@v1.1.0: invalid version: git ls-remote -q --end-of-options https://github.com/o/r in "
+chk "GR23 a lane importing a package its required sibling never had is held" "$(resolve subpkg)" "0|true|resolve.require-missing"
+chk_has "GR23 told to fix the import, not to wait for a tag" "$(cat "$WORK/resolve.log")" \
+  "lane subpkg: held back, because it imports github.com/o/r/liba/nope, a package this repository does not have at this commit (c.go:3:8: cannot find module providing package github.com/o/r/liba/nope: import lookup disabled by -mod=readonly). It was removed or renamed, or the import is mistyped: fix the import in subpkg, and this lane publishes from that change."
+chk "GR23 a lane importing a package its sibling added after the required version is held" "$(resolve addpkg)" \
+  "0|true|resolve.require-missing"
+chk_has "GR23 naming the version it requires, and the later repin" "$(cat "$WORK/resolve.log")" \
+  "lane addpkg: held back, because it imports github.com/o/r/liba/extra, which github.com/o/r/liba@v1.1.0, the version its go.mod requires, does not provide (c.go:3:8: cannot find module providing package github.com/o/r/liba/extra: import lookup disabled by -mod=readonly). This commit's github.com/o/r/liba has it, so the sibling added it after that version, and it is not tagged yet. Never repin in the commit that adds it"
+rv_wrap 'mod edit -json liba/go.mod' "echo 'go: simulated read failure' >&2; exit 1"
+chk "GR23 a sibling's go.mod that cannot be read fails the leg" "$(resolve subpkg PATH="$WORK/rv-wrap:$PATH")" "1||"
+chk_has "GR23 saying so" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane subpkg: the go.mod of the module holding github.com/o/r/liba/nope cannot be read"
 
 # ── The dev barrier ──────────────────────────────────────────────────────────
 rm -rf "$W"

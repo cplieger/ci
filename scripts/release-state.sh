@@ -485,6 +485,29 @@ resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> 
   done < <(grep -E "$(resolve_own "$3")missing go\.sum entry" "$4" | sed -E 's/^go: ([^ :]+): .*/\1/' | sort -u)
   return "$rc"
 }
+# A require-missing hold's remedy differs for a sibling module not required
+# yet, a package added after the required version, and a package this commit
+# does not have, so the nearest go.mod above the package names its module.
+resolve_provider() { # <repo top> <module prefix> <package> -> "<module path> present|absent", or " absent" when no module holds it; fails when a go.mod cannot be read
+  local rel=${3#"$2"} d mod pkgdir files
+  rel=${rel#/} d=$rel
+  while :; do
+    if [ -f "$1/${d:+$d/}go.mod" ]; then
+      mod=$(resolve_go "$1" "$1" "$2" mod edit -json "${d:+$d/}go.mod" | jq -er '.Module.Path | strings') || return 1
+      if [ "$3" = "$mod" ] || [ "${3#"$mod"/}" != "$3" ]; then
+        pkgdir=${3#"$mod"} pkgdir=${pkgdir#/}
+        pkgdir=$d${d:+${pkgdir:+/}}$pkgdir
+        files=$(git -C "$1" ls-files --full-name -- "${pkgdir:-.}") || return 1
+        awk -v p="${pkgdir:+$pkgdir/}" 'index($0, p) == 1 && substr($0, length(p) + 1) ~ /^[^\/]+\.go$/ && $0 !~ /_test\.go$/ { f = 1 }
+          END { exit !f }' <<<"$files" && echo "$mod present" || echo "$mod absent"
+        return 0
+      fi
+    fi
+    [ -n "$d" ] || break
+    case $d in */*) d=${d%/*} ;; *) d= ;; esac
+  done
+  echo " absent"
+}
 # A consumer builds the module zip go cuts from the tag, which drops a link
 # and refuses a name that collides by case, so a lane can build in place and
 # not from its tag. GO_ZIP_CHECK (scripts/go-zip-check) applies go's rules.
@@ -530,7 +553,7 @@ resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build
 # its siblings publish. A go failure the check cannot classify fails the leg.
 cmd_resolve() { # <lane dir> <owner/repo>
   local dir=$1 prefix="github.com/$2" top log json code pkg directives cls rc=0 compile='' declared='' first='' pin=''
-  local zipped='' builds b label=''
+  local zipped='' builds b label='' provider='' required=''
   top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
   [ -x "${GO_OS_FILES:-}" ] || die "the go-os file matcher '${GO_OS_FILES:-}' was not built"
   [ -x "${GO_ZIP_CHECK:-}" ] || die "the module zip checker '${GO_ZIP_CHECK:-}' was not built"
@@ -626,6 +649,17 @@ cmd_resolve() { # <lane dir> <owner/repo>
       ;;
     resolve.require-missing)
       if [ "$pkg" = "$prefix" ] || [ "${pkg#"$prefix"/}" != "$pkg" ]; then
+        provider=$(resolve_provider "$top" "$prefix" "$pkg") \
+          || die "[resolve.unclassified] lane ${dir}: the go.mod of the module holding ${pkg} cannot be read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+        required=$(jq -r --arg m "${provider% *}" '[(.Require // [])[] | select(.Path == $m) | .Version][0] // ""' <<<"$json")
+      fi
+      if [ "${provider#* }" = absent ]; then
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, a package this repository does not have at this commit (%s). It was removed or renamed, or the import is mistyped: fix the import in %s, and this lane publishes from that change." \
+          "${code}" "${dir}" "${pkg}" "${first}" "${dir}"
+      elif [ -n "$required" ]; then
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, which %s@%s, the version its go.mod requires, does not provide (%s). This commit's %s has it, so the sibling added it after that version, and it is not tagged yet. Never repin in the commit that adds it: once the sibling's tag exists, a later change repins, and this lane publishes from it." \
+          "${code}" "${dir}" "${pkg}" "${provider% *}" "${required}" "${first}" "${provider% *}"
+      elif [ -n "$provider" ]; then
         gha_annotate warning "[%s] lane %s: held back, because it imports %s, which no module its go.mod requires provides (%s). That is a sibling's path raise (/vN to /vN+1) or a sibling module, whose require may name only a tagged version, so it is never written in the commit that changes the sibling: once the sibling's tag exists, a later change adds the require, and this lane publishes from it." \
           "${code}" "${dir}" "${pkg}" "${first}"
       else
@@ -650,7 +684,7 @@ cmd_verdict() { # <lane> <verdict file> <commit>; BARRIER_HELD: the barrier's {l
   local lane=$1 f=$2 commit=$3 barrier="${BARRIER_HELD:-}" v held code by
   [ -n "$barrier" ] || barrier='{}'
   [ -f "$f" ] || die "lane ${lane}: no resolve verdict for ${commit}, so it is neither tagged nor published. Rerun the run's failed jobs."
-  v=$(jq -r --arg l "$lane" --arg c "$commit" 'if type == "object" and .lane == $l and .commit == $c
+  v=$(jq -er --arg l "$lane" --arg c "$commit" 'if type == "object" and .lane == $l and .commit == $c
     and (.held | type) == "boolean" and (.code | type) == "string" then "\(.held) \(.code)" else error("no verdict") end' "$f") \
     || die "lane ${lane}: ${f} is no resolve verdict of this lane at ${commit}, so it is neither tagged nor published"
   held=${v%% *} code=${v#* }
