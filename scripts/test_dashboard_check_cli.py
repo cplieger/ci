@@ -482,12 +482,22 @@ class Install(unittest.TestCase):
         # GOTOOLCHAIN=local refuses to build a module asking for a newer Go.
         install = (ACTION / 'install.sh').read_text()
         go_mod = (ACTION / 'promql-check' / 'go.mod').read_text()
-        pinned = re.search(r'^GO_VERSION=go(\S+)$', install, re.MULTILINE)
+        pinned = re.search(r'^GO_VERSION=(\S+)$', install, re.MULTILINE)
         wanted = re.search(r'^go (\S+)$', go_mod, re.MULTILINE)
         self.assertTrue(pinned and wanted)
         self.assertLessEqual(
             tuple(map(int, wanted[1].split('.'))), tuple(map(int, pinned[1].split('.')))
         )
+
+    def test_each_go_sha256_trailer_names_the_pinned_version(self):
+        # Renovate reads each digest's version from its trailer, not GO_VERSION.
+        install = (ACTION / 'install.sh').read_text()
+        pinned = re.search(r'^GO_VERSION=(\S+)$', install, re.MULTILINE)
+        trailers = re.findall(
+            r'^GO_SHA256_(?:AMD|ARM)64=[0-9a-f]{64} # go(\S+)$', install, re.MULTILINE
+        )
+        self.assertTrue(pinned)
+        self.assertEqual(trailers, [pinned[1], pinned[1]])
 
     def test_cache_key_follows_what_is_built(self):
         action = self.copy_action()
@@ -635,8 +645,8 @@ class Install(unittest.TestCase):
         install = action / 'install.sh'
         install.write_text(
             re.sub(
-                r'^(GO_SHA256_(?:AMD|ARM)64)=\S+$',
-                rf'\1={sha}',
+                r'^(GO_SHA256_(?:AMD|ARM)64=)[0-9a-f]{64}',
+                rf'\g<1>{sha}',
                 install.read_text(),
                 flags=re.MULTILINE,
             )

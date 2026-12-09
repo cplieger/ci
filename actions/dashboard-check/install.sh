@@ -16,19 +16,22 @@ set -euo pipefail
 }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# No Renovate manager reads this file: move CUE_VERSION and both sha256s
+# No Renovate manager tracks the cue pins: move CUE_VERSION and both sha256s
 # together, by hand.
 CUE_VERSION=v0.17.1
 CUE_SHA256_AMD64=a39b0c97695069d95d276d99be0f5dbabb081d801bfdc9ba49b76efaf94e2369
 CUE_SHA256_ARM64=0d729be30d52c952ca38fc9dcb692caa09d8463fa0b64df5781312779183fbcd
 
 # The toolchain that builds promql-check, so the build is the same whatever Go
-# the caller's job has, or none. Move GO_VERSION, both sha256s (go.dev/dl) and
-# promql-check/go.mod's go line together, by hand: GOTOOLCHAIN=local refuses a
-# go.mod that asks for a newer Go than this one.
-GO_VERSION=go1.27.4
-GO_SHA256_AMD64=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
-GO_SHA256_ARM64=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+# the caller's job has, or none. GOTOOLCHAIN=local refuses a go.mod that asks
+# for a newer Go, so these pins and promql-check/go.mod's go line move in one
+# golang toolchain PR; each sha256's trailer is the version Renovate reads.
+# renovate: datasource=golang-version depName=go
+GO_VERSION=1.27.5
+# renovate: datasource=custom.golang-amd64 depName=golang-amd64
+GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 # go1.27.5
+# renovate: datasource=custom.golang-arm64 depName=golang-arm64
+GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb # go1.27.5
 
 # grafana/grafana's apps/dashboard tree is AGPL-3.0-only, so the schema is
 # fetched by commit and digest instead of being vendored into this repo.
@@ -120,7 +123,7 @@ for file in "$DEST"/schema-*.cue; do
 done
 
 if [ ! -x "$DEST/promql-check" ] || [ "$(cat "$DEST/promql-check.stamp" 2>/dev/null)" != "$stamp" ]; then
-  fetch "https://go.dev/dl/${GO_VERSION}.linux-${arch}.tar.gz" "$work/go.tgz"
+  fetch "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" "$work/go.tgz"
   echo "${go_sha}  ${work}/go.tgz" | sha256sum -c --quiet -
   tar -xzf "$work/go.tgz" -C "$work"
   # Every Go setting is pinned here, so neither the caller's environment nor a
@@ -140,4 +143,4 @@ if [ ! -x "$DEST/promql-check" ] || [ "$(cat "$DEST/promql-check.stamp" 2>/dev/n
   echo "$stamp" >"$DEST/promql-check.stamp"
 fi
 
-gha_say 'dashboard-check: cue %s, %s Grafana schema(s) and promql-check (built with %s) in %s' "${CUE_VERSION}" "${#SCHEMAS[@]}" "${GO_VERSION}" "${DEST}"
+gha_say 'dashboard-check: cue %s, %s Grafana schema(s) and promql-check (built with go%s) in %s' "${CUE_VERSION}" "${#SCHEMAS[@]}" "${GO_VERSION}" "${DEST}"
