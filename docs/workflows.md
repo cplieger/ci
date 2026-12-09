@@ -210,6 +210,8 @@ A TypeScript subpackage or module half whose `package.json` sets `"private": tru
 
 Before it tags a release or pushes an image, the workflow checks the root `go.mod` module path. A library's path must be `github.com/<owner>/<repo>`, with a `/vN` suffix from major version 2 on. An image repository's path must be the plain `github.com/<owner>/<repo>` at every major version, because nothing imports an app. A TypeScript root carrying a `go.mod` beside its manifests is checked too, since its run cuts the same `vX.Y.Z` tag Go resolves against that path. A repository with no root `go.mod` skips the check. `scripts/go-module-path.sh` holds the rule, so the root check, each nested lane's check and the promotion's own all read one parser and print the same sentence for the same disagreement. A `go.mod` no module path can be read out of stops the check too, naming the shape its `module` directive carries, that shape's refusal code and the edit that repairs it ([Module path refusal codes](#module-path-refusal-codes)).
 
+Before it tags a nested Go module, the run proves the module builds as a consumer would build it at that commit. In the full checkout, at the module's own folder, it runs `go list -m all` and then `go build ./...` with `GOWORK=off` and `-mod=readonly`. A `go.work` would answer each sibling module from its folder and hide a pin a consumer cannot resolve, and a relative `replace` resolves only inside the checkout. This repository's own modules resolve from the tags the checkout holds, so a tag created later, by a sibling's job in the same run included, never counts. A module that does not build is held back: the run creates no tag, Release or TypeScript half for it, warns with one of the [nested module resolve codes](#nested-module-resolve-codes), and publishes every other module. The module publishes from the first later run whose commit builds. When `go` fails in a way the check cannot read, such as a network fault, the module's job fails, and it is neither tagged nor held. The check builds only for `linux/amd64` and skips `_test.go` files, as a consumer's build skips them.
+
 Before it tags a Go library, the run compares the root module's exported API with the newest stable tag using [gorelease](https://pkg.go.dev/golang.org/x/exp/cmd/gorelease). It fails when the change is incompatible but the version is not a new major. The check runs on both channels against the next stable version. It skips a root `package main`, a first release and a major bump.
 
 When gorelease cannot install, run or load the packages, the run warns and lets the release through. It fails when gorelease rejects its own arguments. The run summary shows the gorelease report.
@@ -379,6 +381,17 @@ The `module-path.` codes read a path and refuse what it can publish, so lane dis
 | --- | --- |
 | `module-path.major-outside` | Names this module but cannot carry the computed version's major, so the path takes a `/vN` suffix and the module's internal imports a rewrite. |
 | `module-path.mismatch` | Names something other than this module, so the directive takes this repository's own path, plus `/vN` from major 2 on. |
+
+## Nested module resolve codes
+
+The check before a nested Go module's tag writes its code as the `[<code>]` prefix of its warning, and as the `code` output of the `go-nested` job's `Check the lane resolves` step. The class is `resolve.`. A held module is not a failed job.
+
+| Code | What `go` reports | What to do |
+| --- | --- | --- |
+| `resolve.version-missing` | `go list -m all` finds a pinned version that no tag publishes yet. That is a sibling's version that is not tagged, at the same path or after a path raise from `/vN` to `/vN+1`, so its `go.sum` entry cannot be written. | Never write such a pin in the commit that changes the sibling. The module publishes from the first later change that pins the tagged version. |
+| `resolve.sum-incomplete` | `go.sum` lacks an entry for a version that exists. | Run `go mod tidy` in the module's folder with `GOWORK=off` and commit `go.sum`. |
+| `resolve.code-mismatch` | The pinned versions resolve, but the module does not compile against them. `go` reports two causes the same way, and the warning says it cannot tell them apart. | Read the sibling's history for what the error names. If the sibling removed or changed it inside the same module path, port the module in the same commit as that change. If the module was ported to a sibling's untagged change, such as a path raise or a version not tagged yet, do not repin it in that commit: the repin comes in a later change, once the sibling's tag exists. |
+| `resolve.unclassified` | `go` failed in a way the check cannot read. This is an error that fails the module's job, not a hold. | Fix the cause and rerun the job. |
 
 ## The crash suite
 

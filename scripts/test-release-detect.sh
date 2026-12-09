@@ -2102,7 +2102,7 @@ hpub() { # <commit> <channel> -> the version published|the npm and npx publish c
   rm -f "$SP_LOG.version"
   head=$(git -C "$c" rev-parse HEAD)
   (cd "$c" && PATH="$HGH:$BIN2:$PATH" GITHUB_OUTPUT="$WORK/hout" GITHUB_REPOSITORY=o/r GITHUB_REF_NAME=dev GITHUB_SHA="$head" \
-    GH_HEAD="${GH_HEAD:-$head}" LANE=alpha CHANNEL="$2" CI_TOOLS="$ROOT/scripts" bash "$WORK/half-tag.sh") >"$WORK/hpub.log" 2>&1 || {
+    GH_HEAD="${GH_HEAD:-$head}" LANE=alpha CHANNEL="$2" CI_TOOLS="$ROOT/scripts" RUNNER_TEMP="${HELD_TEMP:-$WORK/no-hold}" bash "$WORK/half-tag.sh") >"$WORK/hpub.log" 2>&1 || {
       echo "EXIT=$?"
       return 0
     }
@@ -2178,7 +2178,7 @@ chk "H7 with OIDC and no write scope, since it runs the package's scripts" "$(fa
   '{"contents":"read","id-token":"write"}'
 chk "H7 through the shared script, in the half's directory" \
   "$(fact '."lh-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/half-publish.sh")|$(fact '."lh-wd"')" \
-  "Checkout,Setup Node.js,Check out the ci source,Find the lane's tag,Publish the lane's TS half|1|\${{ matrix.lane }}/web"
+  "Checkout,Setup Node.js,Check out the ci source,Name the lane's hold,Fetch the lane's hold,Find the lane's tag,Publish the lane's TS half|1|\${{ matrix.lane }}/web"
 git -C "$L" checkout -q main
 LG=$(commit_in "$L" "fix(alpha): go only, stable" alpha/a.go=v4)
 git -C "$L" tag alpha/v1.1.1 "$LG"
@@ -3521,7 +3521,7 @@ gn_free() { # <version> -> the extracted go-nested guard step at LBW, ok or EXIT
 chk "G8 go-nested checks the lane's version against its half's npm package" "$(gn_free alpha/v1.0.0)|$(gn_free alpha/v1.1.0)" "EXIT=1|ok"
 chk "G8 after the lane's version is selected and before its tag, holding no token" \
   "$(fact '."gn-steps" | (index("Select lane version") < index("Check the half'"'"'s npm versions")) and (index("Check the half'"'"'s npm versions") < index("Tag + GitHub Release (lane)"))')|$(fact '."gn-free-if"')|$(fact '."gn-free-env" | has("GH_TOKEN")')" \
-  "true|\${{ steps.lane.outputs.release == 'true' }}|false"
+  "true|\${{ steps.lane.outputs.release == 'true' && steps.resolve.outputs.held != 'true' }}|false"
 git -C "$LB" tag alpha/v1.3.0-dev.2 "$LBP"
 git -C "$LBC" fetch -q --tags origin '+refs/heads/dev:refs/remotes/origin/dev'
 NPM_PKG=$NPM_ALPHA xweb

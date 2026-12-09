@@ -306,8 +306,11 @@ run_release() { # <branch> <label>
     jq --argjson outs "$outs" --arg dir "$dir" --arg repair "$([ -n "$repairs" ] && [ "$repairs" != '[]' ] && echo success || echo skipped)" \
       '.needs = {detect: {result: "success", outputs: $outs}, repair: {result: $repair}, barrier: {result: "skipped"}}
        | .matrix = {dir: $dir}' "$RUN.ctx" >"$lane_ctx.ctx"
+    # The lanes' go.mod files pin modules no fixture serves, so the resolve
+    # check, which test-release-detect.sh covers, is not replayed here.
     GITHUB_SHA=$sha "$REAL_PY" "$REPLAY" --workflow "$tree/.github/workflows/release.yaml" --job go-nested \
-      --actions-root "$tree" --context "$lane_ctx.ctx" --cwd "$RUN" --out "$lane_ctx.json" --skip git-cliff-version/install --stop-before "Tag + GitHub Release (lane)" 2>"$lane_ctx.err" \
+      --actions-root "$tree" --context "$lane_ctx.ctx" --cwd "$RUN" --out "$lane_ctx.json" --skip git-cliff-version/install \
+      --skip "Setup Go" --skip "Check the lane resolves" --stop-before "Tag + GitHub Release (lane)" 2>"$lane_ctx.err" \
       || fail "$label: go-nested $dir failed: $(tail -n5 "$lane_ctx.err")"
     rel=$(jq -r '.steps.lane.outputs.release' "$lane_ctx.json")
     ver=$(jq -r '.steps.lane.outputs.version' "$lane_ctx.json")

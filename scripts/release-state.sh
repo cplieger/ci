@@ -4,9 +4,9 @@
 # [LANE], provenance and complete (IMAGE@DIGEST SOURCE), hold (drop the nested lanes HEAD holds
 # back from a stable run), barrier, renumber-target, renumber-handoff, renumber (re-tag LANE_KEY's
 # newest dev build as DEV_VERSION), renumber-subpackages, half-free LANE TAG COMMIT, signing-window
-# TAG (EXCLUDE_RE, SUBPACKAGES_JSON), release-digest TAG (IMAGE), security-shas [FLOOR]. Lane keys:
-# '.' for the root, else the lane dir. pending, publish, hold, ahead, halves, number and half-free
-# hold no token.
+# TAG (EXCLUDE_RE, SUBPACKAGES_JSON), release-digest TAG (IMAGE), security-shas [FLOOR], resolve LANE
+# REPO (hold back a lane that does not build). Lane keys: '.' for the root, else the lane dir.
+# pending, publish, hold, ahead, halves, number, half-free and resolve hold no token.
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -364,6 +364,76 @@ cmd_hold() {
     note "lane ${l}: held back, because it pins a first-party dependency at a dev version (${why}). It publishes from the first stable run whose tree pins it only at stable versions."
   done < <(jq -r --argjson mods "$mods" 'to_entries[] | select(.key as $k | $mods | index($k)) | [.key, (.value | join("; "))] | @tsv' <<<"$held")
   out "go_modules_to_release=${kept}"
+}
+
+# go as a consumer of the lane runs it: GOWORK=off, since a go.work answers a
+# sibling from its directory and passes the graphs this check exists to hold;
+# in place, since a relative replace resolves only inside the checkout. This
+# repository's modules resolve from the checkout's own tags, so a tag created
+# after the checkout, a sibling leg's included, is never read.
+resolve_go() { # <lane dir> <repo top> <module prefix> <go args...>
+  (cd "$1" && GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=auto GOPRIVATE="$3" GIT_TERMINAL_PROMPT=0 \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$2/.git.insteadOf" GIT_CONFIG_VALUE_0="https://$3" \
+    go "${@:4}")
+}
+# go prints a missing go.sum line beside any fetch failure, an outage's
+# included, so that line means sum-incomplete only when nothing else failed.
+# A compile error is read only from the build, which mod download leaves
+# nothing to fetch.
+resolve_class() { # <go log> <code for a compile error, '' when none can occur> -> the refusal code
+  local rest
+  if grep -qE 'unknown revision|invalid version|404 Not Found|410 Gone' "$1"; then
+    echo resolve.version-missing
+    return
+  fi
+  rest=$(grep -vE '^(go: downloading |go: finding |'$'\t'')|missing go\.sum entry' "$1" || true)
+  if [ -z "$rest" ] && grep -q 'missing go.sum entry' "$1"; then
+    echo resolve.sum-incomplete
+  elif [ -n "$2" ] && ! grep -q '^go: ' <<<"$rest" \
+    && grep -qE '^# |\.go:[0-9]+:[0-9]+: |no required module provides package' <<<"$rest"; then
+    echo "$2"
+  else
+    echo resolve.unclassified
+  fi
+}
+# A lane that does not resolve is held back: this run does not tag it, and
+# its siblings publish. A go failure the check cannot read holds nothing and
+# fails the leg, so an outage never passes for a verdict.
+cmd_resolve() { # <lane dir> <owner/repo>
+  local dir=$1 prefix="github.com/$2" top log code first pin
+  top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
+  log=$(mktemp)
+  if ! resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 \
+    || ! resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1; then
+    code=$(resolve_class "$log" '')
+  elif ! resolve_go "$dir" "$top" "$prefix" build ./... >"$log" 2>&1; then
+    code=$(resolve_class "$log" resolve.code-mismatch)
+  else
+    gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
+    out "held=false" "code="
+    return 0
+  fi
+  cat "$log" >&2
+  first=$(grep -m1 -vE '^(go: downloading|go: finding|# )' "$log" || true)
+  pin=$(sed -nE 's/^go: ([^ :]+@[^ :]+): .*/\1/p' "$log" | head -n1)
+  case "$code" in
+    resolve.version-missing)
+      gha_annotate warning "[%s] lane %s: held back, because its go.mod pins %s, a version no tag publishes yet (%s). That is a sibling's untagged version or path raise (/vN to /vN+1), whose go.sum entry cannot be written until its tag exists. Such a pin is never written in the commit that changes the sibling: this lane publishes from the first later change that pins the tagged version." \
+        "${code}" "${dir}" "${pin:-a module}" "${first}"
+      ;;
+    resolve.sum-incomplete)
+      gha_annotate warning "[%s] lane %s: held back, because its go.sum lacks an entry for a version its go.mod pins (%s). Run go mod tidy in %s with GOWORK=off and commit go.sum: this lane publishes from that change." \
+        "${code}" "${dir}" "${first}" "${dir}"
+      ;;
+    resolve.code-mismatch)
+      gha_annotate warning "[%s] lane %s: held back, because it does not build against the versions its go.mod pins (%s). go reports two causes alike, and their remedies are opposite, so read the sibling's history for what the error names. If a sibling removed or changed it inside the same module path, port this lane in the same commit as that change. If this lane was ported to a sibling's untagged change, such as a path raise (/vN to /vN+1) or a version not tagged yet, do not repin it in that commit: the repin comes in a later change, once the sibling's tag exists, and this lane publishes from it." \
+        "${code}" "${dir}" "${first}"
+      ;;
+    *)
+      die "[${code}] lane ${dir}: go failed in a way this check cannot read (${first}), so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+      ;;
+  esac
+  out "held=true" "code=${code}"
 }
 
 # A dev build is numbered as the next promotion, so a build of a library lane
@@ -1734,6 +1804,10 @@ case "${1:-}" in
     [ "$#" -eq 4 ] || die "usage: release-state.sh half-free <lane> <tag> <commit>"
     cmd_half_free "$2" "$3" "$4"
     ;;
+  resolve)
+    [ "$#" -eq 3 ] || die "usage: release-state.sh resolve <lane> <owner/repo>"
+    cmd_resolve "$2" "$3"
+    ;;
   handoff-read) cmd_handoff_read "${2:?usage: release-state.sh handoff-read <file>}" ;;
   dev-line)
     [ "$#" -eq 4 ] || die "usage: release-state.sh dev-line <lane> <stable tag> <commit>"
@@ -1748,5 +1822,5 @@ case "${1:-}" in
     shift
     "$cmd" "$@"
     ;;
-  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
+  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|resolve|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
 esac
