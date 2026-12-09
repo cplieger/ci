@@ -20,7 +20,7 @@ RS="$ROOT/scripts/release-state.sh"
 COMPUTE="$ROOT/actions/git-cliff-version/compute.sh"
 WORK="$(mktemp -d /tmp/release-detect-probe.XXXXXX)"
 # go leaves its module cache read-only.
-trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+trap 'kill "${RPX:-}" 2>/dev/null || true; chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 PASS=0
 fail() {
@@ -2319,8 +2319,18 @@ chk_has "GR3 the removal inside the same path, ported in its commit" "$(cat "$WO
   "If a sibling removed or changed it inside the same module path, port this lane in the same commit as that change."
 chk_has "GR3 the untagged change, repinned only later" "$(cat "$WORK/resolve.log")" \
   "do not repin it in that commit: the repin comes in a later change, once the sibling's tag exists"
-chk "GR4 a module whose relative replace resolves only inside the checkout builds in place" \
-  "$(resolve liba/internal/gen)" "0|false|"
+# resolve_go, the go invocation the check makes, read out of release-state.sh.
+sed -n '/^resolve_go() {/,/^}/p' "$RS" >"$WORK/resolve-go.sh"
+[ "$(grep -c '^resolve_go() {' "$WORK/resolve-go.sh")" = 1 ] || fail "GR4 fixture: no resolve_go in $RS"
+gen_rc=0
+(cd "$RV" && env "${RGO[@]}" bash -c '. "$1" && resolve_go liba/internal/gen "$2" github.com/o/r build -o /dev/null ./...' \
+  _ "$WORK/resolve-go.sh" "$RV") >"$WORK/gen-in.log" 2>&1 || gen_rc=$?
+chk "GR4 the check's go builds a module whose relative replace resolves only inside the checkout, in place" \
+  "$gen_rc|$(git -C "$RV" status --porcelain)" "0|"
+chk "GR4 while the check holds that module, since a consumer ignores its replace" "$(resolve liba/internal/gen)" \
+  "0|true|resolve.local-directive"
+chk_has "GR4 naming the replace" "$(cat "$WORK/resolve.log")" \
+  "::warning::[resolve.local-directive] lane liba/internal/gen: held back, because its go.mod carries replace github.com/o/r/liba => ../.."
 mkdir -p "$WORK/gen-out/internal"
 cp -R "$RV/liba/internal/gen" "$WORK/gen-out/internal/gen"
 gen_rc=0
@@ -2378,6 +2388,93 @@ chk_has "GR11 saying why" "$(cat "$WORK/hpub.log")" \
   "::notice::lane alpha was held back [resolve.code-mismatch], so its TS half is not published."
 chk "GR11 while a lane that was not held still needs its tag" "$(HELD_TEMP="$WORK/hold-off" hpub "$L3" dev)" "EXIT=1"
 chk_has "GR11 as before" "$(cat "$WORK/hpub.log")" "::error::lane alpha has no dev tag at"
+# libc/v2.0.0 is tagged while libc's go.mod still names the v1 path, and
+# badpath/v1.0.0 on a go.mod naming another path: tags that exist, cut wrong.
+commit_in "$RV" "feat: libc and badpath" libc/go.mod=$'module github.com/o/r/libc\n\ngo 1.22' \
+  libc/c.go=$'package libc\n\nfunc C() int { return 1 }' \
+  badpath/go.mod=$'module github.com/o/r/not-badpath\n\ngo 1.22' badpath/p.go=$'package badpath\n\nfunc P() int { return 1 }' >/dev/null
+git -C "$RV" tag libc/v2.0.0
+git -C "$RV" tag badpath/v1.0.0
+commit_in "$RV" "feat: more consumers" \
+  miscut/go.mod="$(rv_mod miscut 'github.com/o/r/libc/v2 v2.0.0')" miscut/c.go="$(rv_go miscut github.com/o/r/libc/v2 'libc.C()')" \
+  wrongpath/go.mod="$(rv_mod wrongpath 'github.com/o/r/badpath v1.0.0')" wrongpath/go.sum="$(cat "$RV/good/go.sum")" \
+  wrongpath/c.go="$(rv_go wrongpath github.com/o/r/badpath 'badpath.P()')" \
+  masked/go.mod="$(rv_mod masked 'github.com/o/r/liba v1.1.0')"$'\n\nreplace github.com/o/r/liba => ../liba' \
+  masked/go.sum="$(cat "$RV/good/go.sum")" masked/c.go="$(rv_go masked github.com/o/r/liba 'liba.Newer()')" \
+  verrep/go.mod="$(rv_mod verrep 'github.com/o/r/liba v1.2.0')"$'\n\nreplace (\n\tgithub.com/o/r/liba => github.com/o/r/liba v1.1.0\n)' \
+  verrep/go.sum="$(cat "$RV/good/go.sum")" verrep/c.go="$(rv_go verrep github.com/o/r/liba 'liba.New()')" \
+  excluded/go.mod="$(rv_mod excluded 'github.com/o/r/liba v1.1.0')"$'\n\nexclude (\n\tgithub.com/o/r/liba v1.1.0\n)' \
+  excluded/go.sum="$(cat "$RV/good/go.sum")" excluded/c.go="$(rv_go excluded github.com/o/r/liba 'liba.New()')" \
+  unpinned/go.mod="$(rv_mod unpinned 'github.com/o/r/liba v1.1.0')" unpinned/go.sum="$(cat "$RV/good/go.sum")" \
+  unpinned/c.go="$(rv_go unpinned github.com/o/r/libb/v2 'libb.B()')" \
+  untidy3/go.mod="$(rv_mod untidy3 'github.com/o/r/liba v1.1.0')" untidy3/go.sum="$(cat "$RV/good/go.sum")" \
+  untidy3/c.go="$(rv_go untidy3 example.invalid/y 'y.Y')" \
+  vcs/go.mod="$(rv_mod vcs 'github.com/google/uuid v1.6.0')" vcs/c.go="$(rv_go vcs github.com/google/uuid 'uuid.New()')" >/dev/null
+chk "GR12 a lane pinning a sibling tag cut from another major path is held, not told to wait for a tag" \
+  "$(resolve miscut)" "0|true|resolve.tag-path-mismatch"
+chk_has "GR12 naming the pin and go's reason" "$(cat "$WORK/resolve.log")" \
+  "::warning::[resolve.tag-path-mismatch] lane miscut: held back, because its go.mod pins github.com/o/r/libc/v2@v2.0.0, a tag that exists but was cut from another module path (go: github.com/o/r/libc/v2@v2.0.0: invalid version: libc/go.mod has non-.../v2 module path"
+chk_has "GR12 and the repair, a new version" "$(cat "$WORK/resolve.log")" \
+  "A published version cannot change: the sibling retracts it and publishes a version cut from the path this lane imports"
+chk "GR12 the same when its go.sum lacks the entry, and the check writes none" \
+  "$(resolve wrongpath)|$(git -C "$RV" status --porcelain)" "0|true|resolve.tag-path-mismatch|"
+chk_has "GR12 naming the path the tag's go.mod declares" "$(cat "$WORK/resolve.log")" \
+  "(go mod download github.com/o/r/badpath@v1.0.0: its go.mod declares module github.com/o/r/not-badpath)"
+chk "GR13 a lane importing a sibling's raised path its go.mod does not require is held with that case alone" \
+  "$(resolve unpinned)|$(grep -c 'go reports two causes alike' "$WORK/resolve.log")" "0|true|resolve.require-missing|0"
+chk_has "GR13 naming the import and its remedy" "$(cat "$WORK/resolve.log")" \
+  "::warning::[resolve.require-missing] lane unpinned: held back, because it imports github.com/o/r/libb/v2, which no module its go.mod requires provides ("
+chk_has "GR13 which is never written in the sibling's commit" "$(cat "$WORK/resolve.log")" \
+  "so it is never written in the commit that changes the sibling: once the sibling's tag exists, a later change adds the require"
+chk "GR13 another repository's package it does not require is held with go mod tidy as the repair" \
+  "$(resolve untidy3)|$(grep -c 'go reports two causes alike' "$WORK/resolve.log")" "0|true|resolve.require-missing|0"
+chk_has "GR13 saying so" "$(cat "$WORK/resolve.log")" \
+  "lane untidy3: held back, because it imports example.invalid/y, which no module its go.mod requires provides (c.go:3:8: cannot find module providing package example.invalid/y: import lookup disabled by -mod=readonly). Run go mod tidy in untidy3 with GOWORK=off"
+for l in "masked|replace github.com/o/r/liba => ../liba" "verrep|replace github.com/o/r/liba => github.com/o/r/liba v1.1.0" \
+  "excluded|exclude github.com/o/r/liba v1.1.0"; do
+  chk "GR16 a lane whose go.mod carries a directive consumers ignore is held: ${l%%|*}" "$(resolve "${l%%|*}")" \
+    "0|true|resolve.local-directive"
+  chk_has "GR16 naming it: ${l%%|*}" "$(cat "$WORK/resolve.log")" \
+    "::warning::[resolve.local-directive] lane ${l%%|*}: held back, because its go.mod carries ${l#*|}. go applies replace and exclude only to the module it builds, and a consumer ignores them"
+done
+# A proxy that answers 404 to every GET, and refuses a CONNECT, so git's
+# fetch through it fails as a network fault does.
+python3 -c 'import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): self.send_error(404)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".tmp", "w").write(str(s.server_port))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()' "$WORK/rv-proxy.port" &
+RPX=$!
+for _ in $(seq 50); do
+  [ -f "$WORK/rv-proxy.port" ] && break
+  sleep 0.1
+done
+[ -f "$WORK/rv-proxy.port" ] || fail "GR14 fixture: the 404 proxy did not start"
+RPU="http://127.0.0.1:$(cat "$WORK/rv-proxy.port")"
+chk "GR14 a proxy's 404 for another repository's version fails the leg rather than holding the lane" \
+  "$(resolve vcs GOPROXY="$RPU" GOSUMDB=off)" "1||"
+chk_has "GR14 quoting it" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane vcs: go failed in a way this check cannot read (go: github.com/google/uuid@v1.6.0: reading $RPU/github.com/google/uuid/@v/v1.6.0.info: 404 Not Found)"
+chk "GR14 so does a git fetch that fails" \
+  "$(resolve vcs GOPROXY=direct GOSUMDB=off HTTPS_PROXY="$RPU" https_proxy="$RPU" NO_PROXY= no_proxy=)" "1||"
+chk_has "GR14 quoting git" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane vcs: go failed in a way this check cannot read (go: github.com/google/uuid@v1.6.0: invalid version: git ls-remote -q --end-of-options https://github.com/google/uuid in "
+kill "$RPX"
+wait "$RPX" 2>/dev/null || true
+RPX=
+# go is replaced by a script that prints where git would fetch each URL from.
+mkdir -p "$WORK/rv-bin"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'for u in https://github.com/o/r https://github.com/o/r/x https://github.com/o/rx https://github.com/o/r-x; do' \
+  '  echo "$u -> $(git ls-remote --get-url "$u")"' 'done' 'exit 1' >"$WORK/rv-bin/go"
+chmod +x "$WORK/rv-bin/go"
+resolve good PATH="$WORK/rv-bin:$PATH" >/dev/null
+chk "GR15 the checkout answers this repository's URL and no URL that only begins with it" \
+  "$(sed -n 's/^- \(https[^ ]* -> .*\)/\1/p' "$WORK/resolve.log" | tr '\n' ' ')" \
+  "https://github.com/o/r -> file://$RV/.git https://github.com/o/r/x -> file://$RV/.git/x https://github.com/o/rx -> https://github.com/o/rx https://github.com/o/r-x -> https://github.com/o/r-x "
 
 # ── The dev barrier ──────────────────────────────────────────────────────────
 rm -rf "$W"

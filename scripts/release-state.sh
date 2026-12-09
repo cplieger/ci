@@ -370,62 +370,135 @@ cmd_hold() {
 # sibling from its directory and passes the graphs this check exists to hold;
 # in place, since a relative replace resolves only inside the checkout. This
 # repository's modules resolve from the checkout's own tags, so a tag created
-# after the checkout, a sibling leg's included, is never read.
+# after the checkout, a sibling leg's included, is never read. insteadOf
+# rewrites a prefix, so each character a repository name can go on with maps
+# to itself: a repository whose name extends this one's is fetched as itself.
 resolve_go() { # <lane dir> <repo top> <module prefix> <go args...>
-  (cd "$1" && GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=auto GOPRIVATE="$3" GIT_TERMINAL_PROMPT=0 \
-    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$2/.git.insteadOf" GIT_CONFIG_VALUE_0="https://$3" \
-    go "${@:4}")
+  local url="https://$3" n=1 c
+  local cfg=("GIT_CONFIG_KEY_0=url.file://$2/.git.insteadOf" "GIT_CONFIG_VALUE_0=$url")
+  for c in {A..Z} {a..z} {0..9} . _ -; do
+    cfg+=("GIT_CONFIG_KEY_$n=url.$url$c.insteadOf" "GIT_CONFIG_VALUE_$n=$url$c")
+    n=$((n + 1))
+  done
+  (cd "$1" && env GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=auto GOPRIVATE="$3" GIT_TERMINAL_PROMPT=0 \
+    GIT_CONFIG_COUNT="$n" "${cfg[@]}" go "${@:4}")
+}
+resolve_own() { # <module prefix> -> the ERE of a go line naming one of this repository's modules at a version
+  printf '^go: %s(/[^@ ]*)?@[^ :]+: ' "${1//./\\.}"
 }
 # go prints a missing go.sum line beside any fetch failure, an outage's
 # included, so that line means sum-incomplete only when nothing else failed.
-# A compile error is read only from the build, which mod download leaves
-# nothing to fetch.
-resolve_class() { # <go log> <code for a compile error, '' when none can occur> -> the refusal code
-  local rest
-  if grep -qE 'unknown revision|invalid version|404 Not Found|410 Gone' "$1"; then
+# A missing or mis-cut tag is read only off this repository's modules, which
+# come from the checkout's own git, so a fetch failure is never one. A compile
+# error is read only from the build, which mod download leaves nothing to fetch.
+resolve_class() { # <go log> <module prefix> <code for a compile error, '' when none can occur> -> the refusal code
+  local own rest
+  own=$(resolve_own "$2")
+  if grep -qE "${own}(invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision " "$1"; then
     echo resolve.version-missing
-    return
-  fi
-  rest=$(grep -vE '^(go: downloading |go: finding |'$'\t'')|missing go\.sum entry' "$1" || true)
-  if [ -z "$rest" ] && grep -q 'missing go.sum entry' "$1"; then
-    echo resolve.sum-incomplete
-  elif [ -n "$2" ] && ! grep -q '^go: ' <<<"$rest" \
-    && grep -qE '^# |\.go:[0-9]+:[0-9]+: |no required module provides package' <<<"$rest"; then
-    echo "$2"
+  elif grep -qE "${own}(parsing go\.mod:|invalid version: .*(has (non-\.\.\./v[0-9]+|post-v[0-9]+|malformed) module path|missing [^ ]*go\.mod( and [^ ]*go\.mod)? at revision))" "$1"; then
+    echo resolve.tag-path-mismatch
   else
-    echo resolve.unclassified
+    rest=$(grep -vE '^(go: downloading |go: finding |'$'\t'')|missing go\.sum entry' "$1" || true)
+    if [ -z "$rest" ] && grep -q 'missing go.sum entry' "$1"; then
+      echo resolve.sum-incomplete
+    elif [ -n "$3" ] && ! grep -q '^go: ' <<<"$rest" && grep -qE '^# |\.go:[0-9]+:[0-9]+: ' <<<"$rest"; then
+      if grep -vqE '\.go:[0-9]+:[0-9]+: cannot find module providing package ' <<<"$rest"; then
+        echo "$3"
+      else
+        echo resolve.require-missing
+      fi
+    else
+      echo resolve.unclassified
+    fi
   fi
 }
+resolve_first() { # <go log> <ERE of the line to quote> -> that line, its indented continuation joined on
+  { grep -vE '^(go: downloading|go: finding|# )' "$1" || true; } | RE=$2 awk '!f && $0 ~ ENVIRON["RE"] { f = 1; s = $0; next }
+    f && /^\t/ { s = s " " $0; next } f { exit } END { gsub(/[ \t]+/, " ", s); print s }'
+}
+# go stops at a missing go.sum entry before it reads the go.mod the entry
+# covers, so a tag cut from another module path reads as untidy. mod download
+# with a version reads that go.mod, and always writes go.sum, which is put back.
+resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> <path its go.mod declares>" for the first pin that differs
+  local back pin gomod path rc=1
+  back=$(mktemp -d)
+  [ ! -f "$1/go.sum" ] || cp -p "$1/go.sum" "$back/go.sum"
+  while read -r pin; do
+    gomod=$(resolve_go "$1" "$2" "$3" mod download -json "$pin" 2>/dev/null | jq -r '.GoMod // empty') || continue
+    path=$(resolve_go "$1" "$2" "$3" mod edit -json "$gomod" 2>/dev/null | jq -r '.Module.Path') || continue
+    if [ "$path" != "${pin%@*}" ]; then
+      printf '%s %s\n' "$pin" "$path"
+      rc=0
+      break
+    fi
+  done < <(grep -E "$(resolve_own "$3")missing go\.sum entry" "$4" | sed -E 's/^go: ([^ :]+): .*/\1/' | sort -u)
+  if [ -f "$back/go.sum" ]; then cp -p "$back/go.sum" "$1/go.sum"; else rm -f "$1/go.sum"; fi
+  return "$rc"
+}
 # A lane that does not resolve is held back: this run does not tag it, and
-# its siblings publish. A go failure the check cannot read holds nothing and
-# fails the leg, so an outage never passes for a verdict.
+# its siblings publish. A go failure the check cannot classify fails the leg.
 cmd_resolve() { # <lane dir> <owner/repo>
-  local dir=$1 prefix="github.com/$2" top log code first pin
+  local dir=$1 prefix="github.com/$2" top log code first pin pkg directives declared=
   top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
   log=$(mktemp)
-  if ! resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 \
+  # go applies replace and exclude only in the main module, so with either
+  # this build judges code a consumer never builds.
+  directives=$(resolve_go "$dir" "$top" "$prefix" mod edit -json 2>/dev/null | jq -r 'def at: if .Version then "\(.Path) \(.Version)" else .Path end;
+    [((.Replace // [])[] | "replace \(.Old | at) => \(.New | at)"), ((.Exclude // [])[] | "exclude \(. | at)")] | join("; ")' 2>/dev/null || true)
+  if [ -n "$directives" ]; then
+    code=resolve.local-directive
+  elif ! resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 \
     || ! resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1; then
-    code=$(resolve_class "$log" '')
+    code=$(resolve_class "$log" "$prefix" '')
   # -o /dev/null: a lane that is one main package would get its binary
   # written into the checkout.
   elif ! resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1; then
-    code=$(resolve_class "$log" resolve.code-mismatch)
+    code=$(resolve_class "$log" "$prefix" resolve.code-mismatch)
   else
     gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
     out "held=false" "code="
     return 0
   fi
-  cat "$log" >&2
-  first=$(grep -m1 -vE '^(go: downloading|go: finding|# )' "$log" || true)
-  pin=$(sed -nE 's/^go: ([^ :]+@[^ :]+): .*/\1/p' "$log" | head -n1)
+  if [ "$code" = resolve.sum-incomplete ] && declared=$(resolve_declared "$dir" "$top" "$prefix" "$log"); then
+    code=resolve.tag-path-mismatch
+  fi
+  gha_say_lines <"$log" >&2
   case "$code" in
+    resolve.version-missing | resolve.tag-path-mismatch) first=$(resolve_first "$log" "$(resolve_own "$prefix")") ;;
+    *) first=$(resolve_first "$log" .) ;;
+  esac
+  pin=$(sed -nE 's/^go: ([^ :]+@[^ :]+): .*/\1/p' <<<"$first")
+  if [ -n "$declared" ]; then
+    pin=${declared%% *}
+    first="go mod download ${pin}: its go.mod declares module ${declared#* }"
+  fi
+  pkg=$(sed -nE 's/.*cannot find module providing package ([^ :]+).*/\1/p' <<<"$first")
+  case "$code" in
+    resolve.local-directive)
+      gha_annotate warning "[%s] lane %s: held back, because its go.mod carries %s. go applies replace and exclude only to the module it builds, and a consumer ignores them, so this lane would publish code its consumers do not build. Drop them from %s/go.mod: this lane publishes from that change." \
+        "${code}" "${dir}" "${directives}" "${dir}"
+      ;;
     resolve.version-missing)
       gha_annotate warning "[%s] lane %s: held back, because its go.mod pins %s, a version no tag publishes yet (%s). That is a sibling's untagged version or path raise (/vN to /vN+1), whose go.sum entry cannot be written until its tag exists. Such a pin is never written in the commit that changes the sibling: this lane publishes from the first later change that pins the tagged version." \
-        "${code}" "${dir}" "${pin:-a module}" "${first}"
+        "${code}" "${dir}" "${pin}" "${first}"
+      ;;
+    resolve.tag-path-mismatch)
+      gha_annotate warning "[%s] lane %s: held back, because its go.mod pins %s, a tag that exists but was cut from another module path (%s). A published version cannot change: the sibling retracts it and publishes a version cut from the path this lane imports, and this lane publishes from the first later change that pins that version." \
+        "${code}" "${dir}" "${pin}" "${first}"
       ;;
     resolve.sum-incomplete)
       gha_annotate warning "[%s] lane %s: held back, because its go.sum lacks an entry for a version its go.mod pins (%s). Run go mod tidy in %s with GOWORK=off and commit go.sum: this lane publishes from that change." \
         "${code}" "${dir}" "${first}" "${dir}"
+      ;;
+    resolve.require-missing)
+      if [ "$pkg" = "$prefix" ] || [ "${pkg#"$prefix"/}" != "$pkg" ]; then
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, which no module its go.mod requires provides (%s). That is a sibling's path raise (/vN to /vN+1) or a sibling module, whose require may name only a tagged version, so it is never written in the commit that changes the sibling: once the sibling's tag exists, a later change adds the require, and this lane publishes from it." \
+          "${code}" "${dir}" "${pkg}" "${first}"
+      else
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, which no module its go.mod requires provides (%s). Run go mod tidy in %s with GOWORK=off and commit go.mod and go.sum: this lane publishes from that change." \
+          "${code}" "${dir}" "${pkg}" "${first}" "${dir}"
+      fi
       ;;
     resolve.code-mismatch)
       gha_annotate warning "[%s] lane %s: held back, because it does not build against the versions its go.mod pins (%s). go reports two causes alike, and their remedies are opposite, so read the sibling's history for what the error names. If a sibling removed or changed it inside the same module path, port this lane in the same commit as that change. If this lane was ported to a sibling's untagged change, such as a path raise (/vN to /vN+1) or a version not tagged yet, do not repin it in that commit: the repin comes in a later change, once the sibling's tag exists, and this lane publishes from it." \
