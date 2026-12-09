@@ -1,6 +1,6 @@
 module github.com/cplieger/ci/actions/dashboard-check/promql-check
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/prometheus/common v0.74.0
