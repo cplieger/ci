@@ -51,10 +51,10 @@ jobs:
           go-version-file: ${{ inputs.working-directory }}/go.mod
           cache: false
 
-      # The ubuntu-26.04 kernel builds device-mapper (with its linear target)
-      # and loop in, and ships dm-log-writes as a module. dm-linear has no
-      # module of its own, so `modprobe dm-linear` fails even where the target
-      # works; dm-mod is the module that carries it.
+      # The ubuntu-26.04 kernel builds device-mapper (with its linear and error
+      # targets) and loop in, and ships dm-log-writes as a module. dm-linear has
+      # no module of its own, so `modprobe dm-linear` fails even where the
+      # target works; dm-mod is the module that carries it.
       - name: Load the kernel modules
         run: |
           set -euo pipefail

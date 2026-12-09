@@ -382,7 +382,7 @@ The `module-path.` codes read a path and refuse what it can publish, so lane dis
 
 ## The crash suite
 
-`crash-suite.yaml` runs a Go module's block-device crash suite, `go run ./internal/crashload suite -work <dir>`, as root on `ubuntu-26.04`. The suite builds and removes its own loop devices, `dm-linear` and `dm-log-writes` targets and ext4 filesystem, and that runner's kernel carries all three. The caller decides when it runs, such as weekly and on the pull requests that change the code the suite covers. A call grants `contents: read` and passes no secret:
+`crash-suite.yaml` runs a Go module's block-device crash suite, `go run ./internal/crashload suite -work <dir>`, as root on `ubuntu-26.04`. The suite builds and removes its own loop devices, its `dm-linear`, `dm-error` and `dm-log-writes` targets and an ext4 filesystem, and that runner's kernel carries loop devices, all three targets and ext4. The caller decides when it runs, such as weekly and on the pull requests that change the code the suite covers. A call grants `contents: read` and passes no secret:
 
 ```yaml
 jobs:

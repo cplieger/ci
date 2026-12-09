@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Replay one job of a GitHub Actions workflow locally, for the shell probes.
 
-Runs the job's steps in --cwd (a step's `working-directory` under it): `run:`
-bodies with bash and composite actions, with every `${{ }}` and `if:` evaluated
-against --context (github, inputs, needs, secrets, matrix, job;
-github.workspace is --cwd and runner.temp the replay's temp dir, or --runner-temp
-where one job must read a file another wrote there) and the steps
-so far. `actions/checkout` of the job's own repository is a no-op (the caller
-prepares --cwd); a checkout of `job.workflow_repository` into a `path` links
-that path to --actions-root, the ci source under test. A local action
+Runs the job's steps in --cwd (a step's `working-directory` under it, else the
+job's or the workflow's `defaults.run` one): `run:` bodies with bash and
+composite actions, with every `${{ }}` and `if:` evaluated against --context
+(github, inputs, needs, secrets, matrix, job; github.workspace is --cwd and
+runner.temp the replay's temp dir, or --runner-temp where one job must read a
+file another wrote there) and the steps so far. `actions/checkout` of the job's
+own repository is a no-op (the caller prepares --cwd); a checkout of
+`job.workflow_repository` into a `path` links that path to --actions-root, the
+ci source under test. A local action
 (`./<path>`) runs from --cwd, and a `cplieger/ci/actions/<name>@<ref>` one from
 --actions-root, which replays an older revision's workflow. Any other action
 fails unless --skip names its step. Writes the job's and steps' outputs and
@@ -385,9 +386,9 @@ def read_kv_file(path: Path) -> dict[str, str]:
     return out
 
 
-def require_replayable(label: str, step: dict) -> None:
+def require_replayable(label: str, step: dict, default_shell: str = 'bash') -> None:
     """A step whose failure the job tolerates, or that runs another shell, is not replayed."""
-    if step.get('continue-on-error') or str(step.get('shell', 'bash')) != 'bash':
+    if step.get('continue-on-error') or str(step.get('shell', default_shell)) != 'bash':
         raise ReplayError(f'{label}: continue-on-error and non-bash shells are not replayed')
 
 
@@ -408,6 +409,7 @@ class Job:
         self.log: list[str] = []
         self.ran: list[str] = []
         self.context = context
+        self.default_workdir = ''
 
     def run_bash(
         self, name: str, body: str, env: dict[str, str], workdir: str = ''
@@ -532,6 +534,14 @@ class Job:
             return result
         job_env = {**wf_env, **{k: scope.render(v) for k, v in (job.get('env') or {}).items()}}
         contexts['env'] = dict(job_env)
+        # A job's `defaults.run` replaces the workflow's, key by key, and a step's own
+        # `working-directory` replaces both.
+        defaults = {
+            **((workflow.get('defaults') or {}).get('run') or {}),
+            **((job.get('defaults') or {}).get('run') or {}),
+        }
+        self.default_workdir = defaults.get('working-directory', '')
+        default_shell = str(defaults.get('shell', 'bash'))
         for step in job['steps']:
             name = step.get('name') or step.get('id') or step.get('uses')
             if name == self.args.stop_before:
@@ -546,7 +556,7 @@ class Job:
             if not scope.condition(step.get('if')):
                 self.ran.append(f'{name} (if false)')
                 continue
-            require_replayable(name, step)
+            require_replayable(name, step, default_shell)
             try:
                 outs = self.step(name, step, job_env, scope)
             except StepFailedError as exc:
@@ -571,7 +581,7 @@ class Job:
         env = {**job_env, **{k: scope.render(v) for k, v in (step.get('env') or {}).items()}}
         uses = step.get('uses', '')
         if 'run' in step:
-            workdir = scope.render(step.get('working-directory', ''))
+            workdir = scope.render(step.get('working-directory', self.default_workdir))
             return self.run_bash(name, scope.render(step['run']), env, workdir)
         if uses.startswith(CHECKOUT):
             self.checkout(name, step.get('with') or {}, scope)
