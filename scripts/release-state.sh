@@ -481,11 +481,55 @@ resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> 
   if [ -f "$back/go.sum" ]; then cp -p "$back/go.sum" "$1/go.sum"; else rm -f "$1/go.sum"; fi
   return "$rc"
 }
+# A consumer builds the module zip go cuts from the tag, which drops a link
+# and refuses a name that collides by case, so a lane can build in place and
+# not from its tag. GO_ZIP_CHECK (scripts/go-zip-check) applies go's rules.
+resolve_zip() { # <lane dir> <scratch file> -> "<path>: <reason>" per committed file the module zip refuses or leaves out; fails when the files cannot be read, its stderr in <scratch file>
+  local list rc=0
+  list=$(mktemp)
+  git -C "$1" ls-files -z >"$list" 2>"$2" || return 1
+  (cd "$1" && "$GO_ZIP_CHECK" <"$list" 2>"$2") || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 1 ]
+}
+# The builds besides the host's that ci's own checks give a lane: each OS
+# GO_OS_FILES (scripts/go-os-files, the matcher go-os-ci.yaml's runners come
+# from) names for a lane file, at both GOARCHes it weighs and without cgo, as
+# go-os-ci.yaml's cross-vet builds; then the noui tag and the lane's
+# .go-test-tags, the tags go-ci.yaml builds it with. The walk keeps the files
+# the lane's go build reads, as ci.yaml's go_os_inputs does for a CI module.
+resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when the matcher or .go-test-tags cannot be read
+  local oses tags
+  oses=$(git ls-files -z -- "$1/*.go" "$1/*/go.mod" | LANE=$1 awk '
+    BEGIN { RS = "\0"; l = ENVIRON["LANE"] "/" }
+    { rel = substr($0, length(l) + 1) }
+    ("/" rel) ~ /\/[_.]/ || rel ~ /(^|\/)(node_modules|vendor|testdata)\// { next }
+    rel ~ /\/go\.mod$/ { bound[substr(rel, 1, length(rel) - 7)] = 1; next }
+    rel !~ /_test\.go$/ { file[++nf] = rel }
+    END {
+      for (i = 1; i <= nf; i++) {
+        d = file[i]
+        while (index(d, "/")) { sub(/\/[^\/]*$/, "", d); if (d in bound) break }
+        if (!(d in bound)) printf "%s\t%s%s\n", ENVIRON["LANE"], l, file[i]
+      }
+    }' | "$GO_OS_FILES" | cut -f1) || return 1
+  awk 'NF && !seen[$0]++ { print $0 "/amd64"; print $0 "/arm64" }' <<<"$oses"
+  echo "-tags noui"
+  [ -f "$1/.go-test-tags" ] || return 0
+  tags=$(grep -v '^[[:space:]]*$' "$1/.go-test-tags" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+  if ! grep -Eqx '[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*' <<<"$tags" || [ "$(wc -l <<<"$tags")" -ne 1 ]; then
+    echo "${1}/.go-test-tags holds no one line of comma-separated Go build tags, which go-ci.yaml requires" >&2
+    return 1
+  fi
+  [ "$tags" = noui ] || echo "-tags ${tags}"
+}
 # A lane that does not resolve is held back: this run does not tag it, and
 # its siblings publish. A go failure the check cannot classify fails the leg.
 cmd_resolve() { # <lane dir> <owner/repo>
   local dir=$1 prefix="github.com/$2" top log json code pkg directives cls rc=0 compile='' declared='' first='' pin=''
+  local zipped='' builds b label=''
   top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
+  [ -x "${GO_OS_FILES:-}" ] || die "the go-os file matcher '${GO_OS_FILES:-}' was not built"
+  [ -x "${GO_ZIP_CHECK:-}" ] || die "the module zip checker '${GO_ZIP_CHECK:-}' was not built"
   log=$(mktemp)
   # go applies replace and exclude only in the main module, so with either
   # this build judges code a consumer never builds.
@@ -496,9 +540,21 @@ cmd_resolve() { # <lane dir> <owner/repo>
     gha_say_lines <"$log" >&2
     die "[resolve.unclassified] lane ${dir}: go mod edit -json gave no go.mod this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
   fi
+  if [ -z "$directives" ]; then
+    zipped=$(resolve_zip "$dir" "$log") || {
+      gha_say_lines <"$log" >&2
+      die "[resolve.unclassified] lane ${dir}: the module zip check could not read its committed files, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+    }
+  fi
   if [ -n "$directives" ]; then
     code=resolve.local-directive
+  elif [ -n "$zipped" ]; then
+    code=resolve.zip-invalid first=$(paste -sd';' <<<"$zipped" | sed 's/;/; /g')
   else
+    builds=$(resolve_builds "$dir" 2>"$log") || {
+      gha_say_lines <"$log" >&2
+      die "[resolve.unclassified] lane ${dir}: ci's go-os matcher or the lane's .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+    }
     resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 || rc=$?
     if [ "$rc" = 0 ]; then resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1 || rc=$?; fi
     if [ "$rc" = 0 ]; then
@@ -507,6 +563,17 @@ cmd_resolve() { # <lane dir> <owner/repo>
       # written into the checkout.
       resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1 || rc=$?
     fi
+    while [ "$rc" = 0 ] && IFS= read -r b; do
+      [ -n "$b" ] || continue
+      if [ "${b#-tags }" != "$b" ]; then
+        label="with ${b}"
+        resolve_go "$dir" "$top" "$prefix" build -tags "${b#-tags }" -o /dev/null ./... >"$log" 2>&1 || rc=$?
+      else
+        label="for ${b} with CGO_ENABLED=0"
+        GOOS=${b%/*} GOARCH=${b#*/} CGO_ENABLED=0 resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1 || rc=$?
+      fi
+      [ "$rc" != 0 ] || gha_say 'lane %s: its packages also build %s' "${dir}" "${label}"
+    done <<<"$builds"
     if [ "$rc" = 0 ]; then
       gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
       out "held=false" "code="
@@ -520,6 +587,7 @@ cmd_resolve() { # <lane dir> <owner/repo>
     elif [ -z "$first" ]; then
       first="go exited with status ${rc} and printed nothing"
     fi
+    [ -z "$label" ] || first="built ${label}: ${first}"
   fi
   gha_say_lines <"$log" >&2
   if [ "$code" = resolve.sum-incomplete ]; then
@@ -535,6 +603,10 @@ cmd_resolve() { # <lane dir> <owner/repo>
     resolve.local-directive)
       gha_annotate warning "[%s] lane %s: held back, because its go.mod carries %s. go applies replace and exclude only to the module it builds, and a consumer ignores them, so this lane would publish code its consumers do not build. Drop them from %s/go.mod: this lane publishes from that change." \
         "${code}" "${dir}" "${directives}" "${dir}"
+      ;;
+    resolve.zip-invalid)
+      gha_annotate warning "[%s] lane %s: held back, because the module zip go cuts from its tag would refuse or leave out committed files (%s). A consumer builds that zip, not this checkout, so it would not get the code this check builds. Rename the files whose names collide or break go's rules, and commit each file a link points to in place of the link: this lane publishes from that change." \
+        "${code}" "${dir}" "${first}"
       ;;
     resolve.version-missing)
       gha_annotate warning "[%s] lane %s: held back, because its go.mod pins %s, a version no tag publishes yet (%s). That is a sibling's untagged version or path raise (/vN to /vN+1), whose go.sum entry cannot be written until its tag exists. Such a pin is never written in the commit that changes the sibling: this lane publishes from the first later change that pins the tagged version." \
