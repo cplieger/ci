@@ -2232,7 +2232,7 @@ chk "H7 with OIDC and no write scope, since it runs the package's scripts" "$(fa
   '{"contents":"read","id-token":"write"}'
 chk "H7 through the shared script, in the half's directory" \
   "$(fact '."lh-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/half-publish.sh")|$(fact '."lh-wd"')" \
-  "Checkout,Setup Node.js,Check out the ci source,Name the lane's verdict,Fetch the lane's verdict,Read the lane's verdict,Find the lane's tag,Publish the lane's TS half|1|\${{ matrix.lane }}/web"
+  "Checkout,Setup Node.js,Check out the ci source,Setup Python,Name the lane's verdict,Fetch the lane's verdict,Read the lane's verdict,Find the lane's tag,Publish the lane's TS half|1|\${{ matrix.lane }}/web"
 git -C "$L" checkout -q main
 LG=$(commit_in "$L" "fix(alpha): go only, stable" alpha/a.go=v4)
 git -C "$L" tag alpha/v1.1.1 "$LG"
@@ -2284,7 +2284,11 @@ chk "H10 verify-publish waits on the halves, so a failed one leaves its lane unr
 # release-state.sh resolve points it there; GOPROXY=off makes any other fetch
 # an error, never a download.
 command -v go >/dev/null || fail "GR: the resolve check runs go, which is not on PATH"
-RGO=(GOMODCACHE="$WORK/gomod" GOCACHE="$WORK/gocache" GOPATH="$WORK/gopath" GOENV=off GOPROXY=off GOFLAGS= GOTOOLCHAIN=local)
+for c in go-os-files go-zip-check; do
+  GOWORK=off GOFLAGS='' go build -C "$ROOT/scripts/$c" -o "$WORK/lane-checks/$c" . || fail "GR fixture: scripts/$c does not build"
+done
+RGO=(GOMODCACHE="$WORK/gomod" GOCACHE="$WORK/gocache" GOPATH="$WORK/gopath" GOENV=off GOPROXY=off GOFLAGS= GOTOOLCHAIN=local
+  GO_OS_FILES="$WORK/lane-checks/go-os-files" GO_ZIP_CHECK="$WORK/lane-checks/go-zip-check")
 RV="$WORK/resolve"
 git init -q -b main "$RV"
 rv_mod() { printf 'module github.com/o/r/%s\n\ngo 1.22\n\nrequire %s' "$1" "$2"; }
@@ -2409,7 +2413,7 @@ chk "GR8 one resolve leg per lane, read-only, before the barrier and go-nested" 
   "{\"fail-fast\":false,\"matrix\":{\"dir\":\"\${{ fromJSON(needs.detect.outputs.resolve_lanes) }}\"}}|{\"contents\":\"read\"}|detect|\${{ needs.detect.outputs.resolve_lanes != '' && needs.detect.outputs.resolve_lanes != '[]' }}|detect resolve|detect repair barrier resolve"
 chk "GR8 checking the lane, then recording and handing its verdict on" \
   "$(fact '."resolve-steps" | join(",")')" \
-  "Checkout,Check out the ci source,Setup Go,Check the lane resolves,Record the verdict,Hand the verdict on"
+  "Checkout,Check out the ci source,Setup Go,Build the lane checks,Setup Python,Check the lane resolves,Record the verdict,Hand the verdict on"
 chk "GR8 its failure failing the leg" \
   "$(fact '."gn-resolve" | "\(.id)|\(.if)|\(.continue)|\(.DIR)|\(.REPO)"')" \
   "resolve||false|\${{ matrix.dir }}|\${{ github.repository }}"
@@ -2610,6 +2614,60 @@ chk_has "GR18 naming the pin and go's answer" "$(cat "$WORK/resolve.log")" \
 chk_has "GR18 with go's answer" "$(cat "$WORK/resolve.log")" '"Error":"verifying module: checksum mismatch"'
 rv_wrap 'mod download -json' "echo '{\"Path\":\"github.com/o/r/badpath\",\"Version\":\"v1.0.0\"}'; exit 0"
 chk "GR18 as does an answer that names no go.mod" "$(resolve wrongpath PATH="$WORK/rv-wrap:$PATH")" "1||"
+# Lanes that build for linux/amd64 and fail from their tag, or on a target or
+# tag ci's checks build them for.
+commit_in "$RV" "feat: lanes the host build passes" \
+  zipcase/go.mod="$(rv_mod zipcase 'github.com/o/r/liba v1.1.0')" zipcase/go.sum="$(cat "$RV/good/go.sum")" \
+  zipcase/c.go="$(rv_go zipcase github.com/o/r/liba 'liba.New()')" zipcase/README.md=one zipcase/readme.md=two \
+  shared/s.go=$'package zipsym\n\nfunc S() int { return 1 }' \
+  zipsym/go.mod=$'module github.com/o/r/zipsym\n\ngo 1.22' zipsym/c.go=$'package zipsym\n\nvar X = S()' \
+  winonly/go.mod="$(rv_mod winonly 'github.com/o/r/liba v1.1.0')" winonly/go.sum="$(cat "$RV/good/go.sum")" \
+  winonly/c.go="$(rv_go winonly github.com/o/r/liba 'liba.New()')" \
+  winonly/w_windows.go=$'package winonly\n\nimport "github.com/o/r/liba"\n\nvar W = liba.Old()' \
+  outer/go.mod="$(rv_mod outer 'github.com/o/r/liba v1.1.0')" outer/go.sum="$(cat "$RV/good/go.sum")" \
+  outer/c.go="$(rv_go outer github.com/o/r/liba 'liba.New()')" outer/w_windows_test.go=$'package outer' \
+  outer/inner/go.mod=$'module github.com/o/r/outer/inner\n\ngo 1.22' outer/inner/w_windows.go=$'package inner' \
+  nouilane/go.mod="$(rv_mod nouilane 'github.com/o/r/liba v1.1.0')" nouilane/go.sum="$(cat "$RV/good/go.sum")" \
+  nouilane/c.go="$(rv_go nouilane github.com/o/r/liba 'liba.New()')" \
+  nouilane/n.go=$'//go:build noui\n\npackage nouilane\n\nimport "github.com/o/r/liba"\n\nvar N = liba.Old()' \
+  tagged/go.mod="$(rv_mod tagged 'github.com/o/r/liba v1.1.0')" tagged/go.sum="$(cat "$RV/good/go.sum")" \
+  tagged/c.go="$(rv_go tagged github.com/o/r/liba 'liba.New()')" tagged/.go-test-tags=' integration ' \
+  tagged/t.go=$'//go:build integration\n\npackage tagged\n\nimport "github.com/o/r/liba"\n\nvar T = liba.Old()' \
+  badtags/go.mod="$(rv_mod badtags 'github.com/o/r/liba v1.1.0')" badtags/go.sum="$(cat "$RV/good/go.sum")" \
+  badtags/c.go="$(rv_go badtags github.com/o/r/liba 'liba.New()')" badtags/.go-test-tags='a b' >/dev/null
+ln -s ../shared/s.go "$RV/zipsym/s.go"
+git -C "$RV" add zipsym/s.go
+git -C "$RV" commit -q -m "feat: zipsym's linked source"
+chk "GR19 a lane whose committed names collide by case is held, since go cuts no module zip from its tag" \
+  "$(resolve zipcase)|$(git -C "$RV" status --porcelain)" "0|true|resolve.zip-invalid|"
+chk_has "GR19 naming the file and go's reason" "$(cat "$WORK/resolve.log")" \
+  '::warning::[resolve.zip-invalid] lane zipcase: held back, because the module zip go cuts from its tag would refuse or leave out committed files (readme.md: case-insensitive file name collision: "README.md" and "readme.md").'
+chk "GR19 a lane whose source is a link is held, since the module zip leaves the link out" "$(resolve zipsym)" \
+  "0|true|resolve.zip-invalid"
+chk_has "GR19 naming the link" "$(cat "$WORK/resolve.log")" "(s.go: file is a symbolic link)"
+chk_has "GR19 with the repair" "$(cat "$WORK/resolve.log")" \
+  "commit each file a link points to in place of the link: this lane publishes from that change."
+printf '%s\n' '#!/bin/sh' 'echo "simulated read failure" >&2' 'exit 2' >"$WORK/rv-wrap/zip-fails"
+chmod +x "$WORK/rv-wrap/zip-fails"
+chk "GR19 a zip check that cannot read the files fails the leg" \
+  "$(resolve good GO_ZIP_CHECK="$WORK/rv-wrap/zip-fails")" "1||"
+chk_has "GR19 replaying its line" "$(cat "$WORK/resolve.log")" "- simulated read failure"
+chk "GR19 as does a missing checker or go-os matcher" \
+  "$(resolve good GO_ZIP_CHECK=)|$(resolve good GO_OS_FILES="$WORK/none")" "1|||1||"
+chk "GR20 a lane whose windows file does not build against its pin is held, though linux/amd64 builds" \
+  "$(resolve winonly)" "0|true|resolve.code-mismatch"
+chk_has "GR20 naming the build" "$(cat "$WORK/resolve.log")" \
+  "lane winonly: held back, because it does not build against the versions its go.mod pins (built for windows/amd64 with CGO_ENABLED=0: ./w_windows.go:5:14: undefined: liba.Old)"
+chk "GR20 a windows test file, or one in a module below the lane, adds no build" \
+  "$(resolve outer)|$(grep -c 'also builds for' "$WORK/resolve.log")" "0|false||0"
+chk_has "GR20 the lane building with the noui tag too" "$(cat "$WORK/resolve.log")" \
+  "- lane outer: its packages also build with -tags noui"
+chk "GR20 a lane whose noui file does not build is held" "$(resolve nouilane)" "0|true|resolve.code-mismatch"
+chk_has "GR20 naming the tag" "$(cat "$WORK/resolve.log")" "(built with -tags noui: ./n.go:7:14: undefined: liba.Old)"
+chk "GR20 so is one whose .go-test-tags file does not build" "$(resolve tagged)" "0|true|resolve.code-mismatch"
+chk_has "GR20 naming its tags" "$(cat "$WORK/resolve.log")" "(built with -tags integration: ./t.go:7:14: undefined: liba.Old)"
+chk "GR20 a .go-test-tags go-ci.yaml refuses fails the leg" "$(resolve badtags)" "1||"
+chk_has "GR20 saying so" "$(cat "$WORK/resolve.log")" "- badtags/.go-test-tags holds no one line of comma-separated Go build tags, which go-ci.yaml requires"
 # A proxy that answers 404 to every GET, and refuses a CONNECT, so git's
 # fetch through it fails as a network fault does.
 python3 -c 'import http.server, os, sys

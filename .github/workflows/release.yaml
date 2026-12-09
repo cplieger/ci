@@ -1047,11 +1047,31 @@ jobs:
           go-version: stable
           cache: false
 
+      # The check runs ci's go-os matcher and its module zip checker. Like the
+      # check's go, with GOTOOLCHAIN=auto, since each go.mod may name a newer Go.
+      - name: Build the lane checks
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          GOTOOLCHAIN: auto
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          for c in go-os-files go-zip-check; do
+            go build -C "$CI_TOOLS/$c" -trimpath -o "$RUNNER_TEMP/lane-checks/$c" .
+          done
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Check the lane resolves
         id: resolve
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
+          GO_OS_FILES: ${{ runner.temp }}/lane-checks/go-os-files
+          GO_ZIP_CHECK: ${{ runner.temp }}/lane-checks/go-zip-check
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -1224,12 +1244,28 @@ jobs:
           go-version: stable
           cache: false
 
+      # The check runs ci's go-os matcher and its module zip checker. Like the
+      # check's go, with GOTOOLCHAIN=auto, since each go.mod may name a newer Go.
+      - name: Build the lane checks
+        if: ${{ steps.target.outputs.commit != '' && matrix.key != '.' }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          GOTOOLCHAIN: auto
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          for c in go-os-files go-zip-check; do
+            go build -C "$CI_TOOLS/$c" -trimpath -o "$RUNNER_TEMP/lane-checks/$c" .
+          done
+
       - name: Check the lane resolves
         id: resolve
         if: ${{ steps.target.outputs.commit != '' && matrix.key != '.' }}
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.lane }}
+          GO_OS_FILES: ${{ runner.temp }}/lane-checks/go-os-files
+          GO_ZIP_CHECK: ${{ runner.temp }}/lane-checks/go-zip-check
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -2634,6 +2670,11 @@ jobs:
           ver="${VERSION#"$DIR"/v}"
           verify_module_path "$DIR/go.mod" "github.com/${GITHUB_REPOSITORY}/${DIR}" "$VERSION" "${ver%%.*}"
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Name the lane's verdict
         id: vname
         if: ${{ steps.lane.outputs.release == 'true' }}
@@ -2663,11 +2704,6 @@ jobs:
         run: |
           set -euo pipefail
           bash "$CI_TOOLS/release-state.sh" verdict "$DIR" "$RUNNER_TEMP/verdict/held.json" "$GITHUB_SHA"
-
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
 
       # Before the tag, which reserves the version for the lane's TS half too.
       - name: Check the half's npm versions
@@ -2781,6 +2817,11 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .cplieger-ci
           persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Name the lane's verdict
         id: vname
