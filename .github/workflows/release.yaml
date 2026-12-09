@@ -2371,7 +2371,7 @@ jobs:
       && needs.detect.outputs.mode != 'renumber'
       && needs.detect.outputs.go_modules_to_release != '' && needs.detect.outputs.go_modules_to_release != '[]'
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
       statuses: write
@@ -2458,6 +2458,56 @@ jobs:
           ver="${VERSION#"$DIR"/v}"
           verify_module_path "$DIR/go.mod" "github.com/${GITHUB_REPOSITORY}/${DIR}" "$VERSION" "${ver%%.*}"
 
+      # setup-go exports GOTOOLCHAIN=local and lags each patch release by
+      # hours; release-state.sh resolve runs go with GOTOOLCHAIN=auto.
+      - name: Setup Go
+        if: ${{ steps.lane.outputs.release == 'true' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      # Before the tag, because a published Go version cannot be withdrawn. A
+      # lane that does not resolve is held back and its siblings publish.
+      - name: Check the lane resolves
+        id: resolve
+        if: ${{ steps.lane.outputs.release == 'true' }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          DIR: ${{ matrix.dir }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/release-state.sh" resolve "$DIR" "$REPO"
+
+      # lane-halves reads this, so a held lane's TS half publishes nothing.
+      # Written held or not and overwritten, so a rerun's verdict replaces an
+      # earlier attempt's.
+      - name: Record the hold
+        id: held
+        if: ${{ steps.resolve.outcome == 'success' }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          DIR: ${{ matrix.dir }}
+          HELD: ${{ steps.resolve.outputs.held }}
+          CODE: ${{ steps.resolve.outputs.code }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/held"
+          jq -n --arg lane "$DIR" --arg held "$HELD" --arg code "$CODE" \
+            '{lane: $lane, held: ($held == "true"), code: $code}' >"$RUNNER_TEMP/held/held.json"
+          bash "$CI_TOOLS/release-state.sh" handoff-name held "$DIR" | sed 's/^/artifact=/' >>"$GITHUB_OUTPUT"
+
+      - name: Hand the hold on
+        if: ${{ steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.held.outputs.artifact }}
+          path: ${{ runner.temp }}/held/held.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -2465,7 +2515,7 @@ jobs:
 
       # Before the tag, which reserves the version for the lane's TS half too.
       - name: Check the half's npm versions
-        if: ${{ steps.lane.outputs.release == 'true' }}
+        if: ${{ steps.lane.outputs.release == 'true' && steps.resolve.outputs.held != 'true' }}
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
@@ -2478,7 +2528,7 @@ jobs:
         # Stable only. Deliberately token-free — this step executes the
         # git-cliff binary the compute action installed; see the go job's
         # identical split.
-        if: ${{ steps.lane.outputs.release == 'true' && needs.detect.outputs.channel == 'stable' }}
+        if: ${{ steps.lane.outputs.release == 'true' && steps.resolve.outputs.held != 'true' && needs.detect.outputs.channel == 'stable' }}
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
@@ -2495,7 +2545,7 @@ jobs:
           bash "$CI_TOOLS/render-notes.sh" "${args[@]}"
 
       - name: Tag + GitHub Release (lane)
-        if: ${{ steps.lane.outputs.release == 'true' }}
+        if: ${{ steps.lane.outputs.release == 'true' && steps.resolve.outputs.held != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
@@ -2576,6 +2626,23 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
+      - name: Name the lane's hold
+        id: held
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/release-state.sh" handoff-name held "$LANE" | sed 's/^/artifact=/' >>"$GITHUB_OUTPUT"
+
+      # A pattern, not a name: a lane whose check did not run left no
+      # artifact, and a name that matches none fails the download.
+      - name: Fetch the lane's hold
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ steps.held.outputs.artifact }}
+          path: ${{ runner.temp }}/held
+
       # The lane's tag at HEAD is the version: a matrix job's outputs are
       # last-writer-wins across its legs, so go-nested cannot hand it on. A
       # lane whose claim handed off (tag-ref.sh claim_version) leaves none;
@@ -2590,6 +2657,11 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
+          if [ -f "$RUNNER_TEMP/held/held.json" ] && [ "$(jq -r .held "$RUNNER_TEMP/held/held.json")" = true ]; then
+            gha_annotate notice "lane %s was held back [%s], so its TS half is not published." "${LANE}" "$(jq -r .code "$RUNNER_TEMP/held/held.json")"
+            echo "tag=" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$CHANNEL" = stable ]; then
             tags=$(git tag --points-at HEAD --list "$LANE/v[0-9]*" | grep -E "^${LANE}/v[0-9]+\.[0-9]+\.[0-9]+\$" || true)
           else
