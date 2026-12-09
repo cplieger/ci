@@ -124,7 +124,7 @@ class WithCommits(unittest.TestCase):
         return ''.join(lines)
 
     def run_mode(self, *args, owned=None):
-        """The printed messages and the --skips lines of HEAD~3..HEAD."""
+        """The printed (sha, message) records and the --skips lines of HEAD~3..HEAD."""
         owned_file, skips = self.repo / 'owned.tsv', self.repo / 'skips.txt'
         owned_file.write_text(self.owned_by_all() if owned is None else owned)
         proc = subprocess.run(
@@ -145,21 +145,27 @@ class WithCommits(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        return [m for m in proc.stdout.split('\0') if m], skips.read_text().split()
+        records = [tuple(r.split('\n', 1)) for r in proc.stdout.split('\0') if r]
+        return records, skips.read_text().split()
 
     def test_config_include_paths_scope_the_embedded_commits(self):
         help_sha = self.commit('fix: reword the help', 'help.md')
         manual = self.commit('fix: reword the manual', 'cli/manual.md')
         kept = self.commit('fix: a kept change', 'cli/run.go')
         self.write('cliff.toml', '[git]\nexclude_paths = ["**/*.md"]\n')
+        # Each record pairs the commit with its sha, which is what decides
+        # whose break a re-handed message carries (scope-attribution.sh).
         self.assertEqual(
             self.run_mode('--config', 'cliff.toml'),
-            (['fix: reword the help', 'fix: reword the manual'], [help_sha, manual]),
+            (
+                [(help_sha, 'fix: reword the help'), (manual, 'fix: reword the manual')],
+                [help_sha, manual],
+            ),
         )
         self.write('cliff.toml', '[git]\nexclude_paths = ["**/*.md"]\ninclude_paths = ["cli/**"]\n')
         self.assertEqual(
             self.run_mode('--config', 'cliff.toml'),
-            (['fix: reword the manual'], [help_sha, manual]),
+            ([(manual, 'fix: reword the manual')], [help_sha, manual]),
         )
         self.assertNotIn(kept, self.run_mode('--config', 'cliff.toml')[1])
 
@@ -170,7 +176,8 @@ class WithCommits(unittest.TestCase):
         self.write('cliff.toml', '[git]\nexclude_paths = ["**/*.md"]\n')
         owned = f'{both}\thelp.md\n{mine}\tcli/run.go\n'
         self.assertEqual(
-            self.run_mode('--config', 'cliff.toml', owned=owned), (['fix: both'], [both, other])
+            self.run_mode('--config', 'cliff.toml', owned=owned),
+            ([(both, 'fix: both')], [both, other]),
         )
 
     def test_positions_give_the_range_order_by_sha_and_message(self):
@@ -181,7 +188,7 @@ class WithCommits(unittest.TestCase):
         out = self.repo / 'positions.json'
         self.assertEqual(
             self.run_mode('--config', 'cliff.toml', '--positions', str(out)),
-            (['fix: one', 'fix: three'], [one, three]),
+            ([(one, 'fix: one'), (three, 'fix: three')], [one, three]),
         )
         self.assertEqual(
             json.loads(out.read_text()),

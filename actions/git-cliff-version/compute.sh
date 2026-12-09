@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Version arithmetic for the release channels, configured by environment
-# (CHANNEL, LANE, GO_LANES_JSON and REPO_TYPE for the root, CLIFF_BIN,
+# (CHANNEL, LANE, GO_LANES_JSON, REPO_TYPE for the root, CLIFF_BIN,
 # PENDING_VERSION, PENDING_COMMIT, PENDING_IN_RANGE, UNPROVEN); results go to
 # $GITHUB_OUTPUT.
 # `compute.sh pending-version <commit> [lane]` prints a pending promotion's
@@ -12,6 +12,8 @@ set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/gha-log.sh"
 # shellcheck source=SCRIPTDIR/../../scripts/go-module-path.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/go-module-path.sh"
+# shellcheck source=SCRIPTDIR/../../scripts/scope-attribution.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/scope-attribution.sh"
 
 PENDING_OF=""
 case "${1:-}" in
@@ -90,7 +92,7 @@ fi
 git fetch --tags --quiet origin 2>/dev/null || true
 
 err="$(mktemp)"
-trap 'rm -f "$err" "$err.embeds" "$err.owned" "$err.skips"' EXIT
+trap 'rm -f "$err" "$err.embeds" "$err.owned" "$err.skips" "$err.msgs"' EXIT
 
 nearest_tag() { # <regex> -> the tag matching it on the commit nearest HEAD, or nothing; fails when git cannot list the tags or walk HEAD
   local -A tag_at=()
@@ -199,6 +201,28 @@ is_ancestor() { # <a> <b> -> 0 when a is an ancestor of b, 1 when not; exits whe
   fi
   return "$rc"
 }
+# A break the scope hands another lane is withdrawn from this unit's range. A
+# scope naming a lane whose own release counts nothing from the commit names no
+# lane the break can reach, so it stays attributed by path, as for no scope.
+withhold() { # <message> <unit> <sha> <from> <to>: HELD_SUBJECT holds the subject this unit takes in place of <message>, or nothing; exits when the scope's lane cannot be asked whether it counts the commit
+  local rc=0
+  withheld_break "$@" || rc=$?
+  case "$rc" in
+    0)
+      gha_annotate notice '%s marks a break its scope gives %s, so %s counts it as a change without the break' \
+        "$3" "$HELD_SCOPE" "${LANE:-the root}" >&2
+      ;;
+    2)
+      gha_annotate notice '%s declares a break scoped to %s, whose own release counts no change from it, so the break stays attributed by path and %s takes it' \
+        "$3" "$HELD_SCOPE" "${LANE:-the root}" >&2
+      ;;
+    3)
+      gha_annotate error 'cannot tell whether %s is a change %s counts, so the break it declares cannot be attributed' \
+        "$3" "$HELD_SCOPE"
+      exit 1
+      ;;
+  esac
+}
 # git-cliff supplies the change level only, read as its proposal against its
 # own base under the repo's [bump] rules (a 0.x breaking change is a minor on
 # cliff-alpha). An empty <from> means no stable tag, so git-cliff reads <to>'s
@@ -228,11 +252,16 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   # git-cliff counts only the commits go-modules.sh commits gives this module,
   # and one changing only an embedded doc of it ships (go-embeds.py).
   local -a with=() skip=()
-  local msg sha unit=. lanes="$GO_LANES_JSON"
+  local msg sha rec unit=. lanes="$GO_LANES_JSON"
+  local -A skipped=()
   if [ -n "$LANE" ]; then
     unit="$LANE"
     lanes="$(jq -cn --arg l "$LANE" '[$l]')"
   fi
+  load_lane_scopes "$GO_LANES_JSON" "${GIT_CLIFF_CONFIG:-cliff.toml}" || {
+    gha_annotate error "GO_LANES_JSON must be a JSON array of lane dirs, got '%s'" "${GO_LANES_JSON}"
+    exit 1
+  }
   if ! GO_LANES_JSON="$lanes" REPO_TYPE="$REPO_TYPE" bash "$(dirname "${BASH_SOURCE[0]}")/../../scripts/go-modules.sh" \
     commits "$1" "$to" "$unit" >"$err.owned"; then
     gha_annotate error 'cannot tell which commits of %s belong to %s' "${range[*]}" "${LANE:-the root}"
@@ -243,12 +272,41 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
     gha_annotate error 'cannot read the //go:embed directives over %s' "${range[*]}"
     exit 1
   }
-  while IFS= read -r -d '' msg; do
-    with+=(--with-commit "$msg")
-  done <"$err.embeds"
   while IFS= read -r sha; do
     skip+=(--skip-commit "$sha")
+    skipped["$sha"]=1
   done <"$err.skips"
+  if ! read_cliff_breaks "$err.embeds" "$CLIFF_BIN" "${ARGS[@]}" "${skip[@]}" "${range[@]}" 2>"$err"; then
+    gha_annotate error 'git-cliff --context failed over %s, so which commits declare a break is unknown:' "${range[*]}"
+    sed 's/^/  /' "$err" >&2 || true
+    exit 1
+  fi
+  # Each go-embeds.py record is a sha and then the message: git-cliff takes the
+  # message, withhold the sha to ask whose break it carries.
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}" msg="${rec#*$'\n'}"
+    withhold "$msg" "$unit" "$sha" "$1" "$to"
+    with+=(--with-commit "${HELD_SUBJECT:-$msg}")
+  done <"$err.embeds"
+  if ! git log -z --reverse --format='%H%n%B' "${range[@]}" -- >"$err.msgs"; then
+    gha_annotate error 'git cannot read the commit messages of %s' "${range[*]}"
+    exit 1
+  fi
+  # The rest of the range git-cliff reads for itself, so a break this unit must
+  # not take is withdrawn here: the commit is skipped and handed back without
+  # its marker, still a change for this unit at its own type's level. Only the
+  # shas go-embeds.py left out of the skips reach this, and a re-handed subject
+  # carries no sha for the config's path filters to reject: were those skips
+  # narrowed to doc-only commits, another lane's breaking commits would be added
+  # here as changes of this unit, at their own type's level.
+  while IFS= read -r -d '' rec; do
+    sha="${rec%%$'\n'*}"
+    [ -z "${skipped[$sha]:-}" ] || continue
+    withhold "${rec#*$'\n'}" "$unit" "$sha" "$1" "$to"
+    [ -n "$HELD_SUBJECT" ] || continue
+    skip+=(--skip-commit "$sha")
+    with+=(--with-commit "$HELD_SUBJECT")
+  done <"$err.msgs"
   if ! ctx="$("$CLIFF_BIN" --bump --context "${ARGS[@]}" "${skip[@]}" "${with[@]}" "${range[@]}" 2>"$err")"; then
     gha_annotate error 'git-cliff --bump --context failed over %s:' "${range[*]}"
     sed 's/^/  /' "$err" >&2 || true

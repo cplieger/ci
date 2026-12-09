@@ -4,7 +4,7 @@
 # --unreleased --bumped-version base anchoring self-release.yaml runs, the
 # stable tag_pattern and the nested-module lane scoping (states A to J), the
 # synced notes template (T0 to T4), and the channels and release arithmetic of
-# actions/git-cliff-version/compute.sh (M to R, S1 to S15). Runs in the scripts
+# actions/git-cliff-version/compute.sh (M to R, S1 to S19). Runs in the scripts
 # CI job, so a git-cliff pin bump re-runs it against the new binary.
 # CLIFF_BIN=/path/to/git-cliff skips the download.
 set -euo pipefail
@@ -412,6 +412,16 @@ fc() { # <repo> <path> <message>
   git -C "$1" add -A
   git -C "$1" commit -qm "$3"
 }
+fcm() { # <repo> <message> <path>...: one commit changing every path
+  local repo="$1" message="$2" p
+  shift 2
+  for p in "$@"; do
+    mkdir -p "$repo/$(dirname "$p")"
+    echo "x$RANDOM" >>"$repo/$p"
+  done
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm "$message"
+}
 # refs/remotes/origin/main stands in for the remote-tracking ref a fetch-depth 0
 # checkout carries, which a dev run needs.
 publish_main() { git -C "$1" update-ref refs/remotes/origin/main refs/heads/main; }
@@ -505,7 +515,7 @@ git -C "$ZN" branch dev
 git -C "$ZN" checkout -q dev
 fc "$ZN" envx/b.go "feat!: drop the old loader"
 MAJOR_CODE="module-path.major-outside"
-ZN_REFUSAL="envx/go.mod module path 'github.com/cplieger/go/envx/v2' must end in /v3 to release envx/v3.0.0 (Go semantic import versioning). Add the /v3 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
+ZN_REFUSAL="envx/go.mod module path 'github.com/cplieger/go/envx/v2' must end in /v3 to release envx/v3.0.0 (Go semantic import versioning). Add the /v3 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker whose conventional-commit scope names no lane, or names a lane whose own release counts no change from that commit, raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
 # A prerelease numbered on that same base is outside the declared path too, so the dev channel
 # carries the refusal rather than leaving it for the promotion to discover. A lane whose stable
 # tag is still below the declared major hides it (ZM5), which is why the stable channel alone
@@ -522,7 +532,7 @@ compute_tb "$ZN" stable "" true "" envx '["envx"]'
 assert_eq "$OUT_LEVEL" "major" "ZN4: the promoted range's change level is major"
 assert_eq "$OUT_BASE" "envx/v3.0.0" "ZN5: the computed version stands, since clamping it into /v2 would publish a break as a minor"
 assert_eq "$OUT_REFUSAL" "$ZN_REFUSAL" \
-  "ZN6: the refusal names the file, the declared path, the major it must end in, the import rewrite, and that a marker scoped to another module raises this version too"
+  "ZN6: the refusal names the file, the declared path, the major it must end in, the import rewrite, and the two cases where a breaking marker not scoped to this lane still raises this version"
 assert_eq "$OUT_REFUSAL_CODE" "$MAJOR_CODE" "ZN6: and the stable channel carries the same code"
 assert_log "::warning::[${MAJOR_CODE}] ${ZN_REFUSAL}" "ZN7: the stable run annotates it too, rather than leaving the log silent until the tag step"
 
@@ -545,8 +555,8 @@ git -C "$ZQ" branch dev
 git -C "$ZQ" checkout -q dev
 fc "$ZQ" chartdata/b.go "feat!: drop the old series type"
 fc "$ZQ" main.go "feat!: rename the flag"
-ZQ_LANE_REFUSAL="chartdata/go.mod module path 'github.com/cplieger/app/chartdata' must end in /v2 to release chartdata/v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
-ZQ_ROOT_REFUSAL="go.mod module path 'github.com/cplieger/app' must end in /v2 to release v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker on a commit whose conventional-commit scope names another module raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
+ZQ_LANE_REFUSAL="chartdata/go.mod module path 'github.com/cplieger/app/chartdata' must end in /v2 to release chartdata/v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker whose conventional-commit scope names no lane, or names a lane whose own release counts no change from that commit, raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
+ZQ_ROOT_REFUSAL="go.mod module path 'github.com/cplieger/app' must end in /v2 to release v2.0.0 (Go semantic import versioning). Add the /v2 suffix to the module directive and rewrite internal imports, then re-release. A breaking marker whose conventional-commit scope names no lane, or names a lane whose own release counts no change from that commit, raises this version too, and where that is the subject in the range, this module's own API may be unchanged and the path move is not the fix."
 compute_tb "$ZQ" dev "" false "" chartdata '["chartdata"]'
 assert_eq "$OUT_DEV" "chartdata/v2.0.0-dev.1" "ZQ1: the dev build is numbered on the v2 base"
 assert_eq "$OUT_REFUSAL" "$ZQ_LANE_REFUSAL" "ZQ2: and the dev channel carries the refusal the plain path earns"
@@ -1015,6 +1025,8 @@ N13_AHEAD=$(cd "$N13" && GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$WORK/cliff-argv" ba
   || fail "S13: pending-version failed: $(cat "$WORK/pending.log")"
 assert_eq "$(grep -c -- "--bump --context .* ${N13R}\$" "$WORK/cliff-argv.log")" "1" \
   "S13a: with no stable tag git-cliff is still bounded by R"
+assert_eq "$(grep -c -- " --context ${N13R}\$" "$WORK/cliff-argv.log")" "1" \
+  "S13a: and the read of which commits declare a break takes R last too"
 git -C "$N13" checkout -q --detach "$N13R"
 assert_eq "$N13_AHEAD" "$(pending_of "$N13" "$N13R")" "S13b: the version does not depend on how far the checkout is past R"
 compute_tb "$N13" stable "" true ""
@@ -1096,6 +1108,8 @@ git_refused "S15p: a stable run whose HEAD git cannot resolve" 'rev-parse HEAD' 
   "git cannot resolve HEAD, so the stable tag on HEAD is unknown" "$G" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
 git_refused "S15q: a stable run whose range end git cannot resolve" 'rev-parse --verify HEAD^{commit}' 1 \
   "git cannot resolve HEAD to a commit, so git-cliff has no revision to read" "$G" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
+git_refused "S15r: a stable run whose commit messages git cannot read" 'log -z --reverse --format=%H%n%B *' 1 \
+  "git cannot read the commit messages of" "$G" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
 git_refused "S15g: pending-version where git cannot list the tags" "$TAG_LIST" 1 \
   "so the stable tags on ${GR} are unknown" "$G" bash "$ACTION" pending-version "$GR"
 git_refused "S15h: pending-version where git cannot tell whether a tag is on R" 'merge-base --is-ancestor *' 1 \
@@ -1297,5 +1311,298 @@ fc "$LC" pkg/split/s.go "feat(split)!: a lane-only break"
 publish_main "$LC"
 compute "$LC" stable "" '["pkg/split"]'
 assert_eq "$OUT_LEVEL" "none" "S18e: a later lane-only commit sets no root level"
+
+# ── S19: a break belongs to the lane its conventional scope names ──────────
+# From cplieger/go's `feat(wiregen)!: generate the API document and client from
+# an httpwire table`: one commit over both wiregen/ and chartdata/, because
+# chartdata's contract is generated by wiregen. The marker breaks wiregen's
+# exported surface and not chartdata's, while path ownership alone handed the
+# major to both lanes.
+SC_LANES='["wiregen","chartdata"]'
+SC_BREAK='feat(wiregen)!: generate the client from an httpwire table
+
+BREAKING CHANGE: wiregen takes its routes from an httpwire table only.'
+# Each lane keeps a plain module path, so on either channel a major can only
+# come from the marker and never from inside_declared_major. At the live commit
+# itself the dev channel would prove nothing: wiregen's own module path moved to
+# /v3 there, so the clamp carries the major whatever the marker is attributed to.
+sc_fixture() { # <name> <message> [root tag] [wiregen tag] [chartdata tag] -> a repo where <message>'s commit, promoted into main, changes both lanes and the root
+  local d t
+  d=$(mkfixture "$1")
+  mkdir -p "$d/wiregen" "$d/chartdata"
+  printf 'module example.com/sc/wiregen\n\ngo 1.26\n' >"$d/wiregen/go.mod"
+  printf 'module example.com/sc/chartdata\n\ngo 1.26\n' >"$d/chartdata/go.mod"
+  fcm "$d" "feat: initial" wiregen/a.go chartdata/a.go root.go
+  git -C "$d" tag "${3:-v1.0.0}"
+  git -C "$d" tag "${4:-wiregen/v1.4.0}"
+  git -C "$d" tag "${5:-chartdata/v1.1.0}"
+  git -C "$d" branch dev
+  git -C "$d" checkout -q dev
+  fcm "$d" "$2" wiregen/b.go chartdata/contract.go root.go
+  t=$(git -C "$d" rev-parse dev)
+  promote "$d" "$t" >/dev/null
+  printf '%s\n' "$d"
+}
+# A lane's notes withhold a break by the same rule its version is computed
+# from, so the two are read together: a published minor headed by a breaking
+# section, or a major whose notes drop the break, is the half-fixed state.
+sc_notes() { # <repo> <lane> <version> -> "<breaking sections>|<lines listing the generating commit>" in that lane's notes
+  local out
+  out="$(mktemp "$WORK/sc-notes.XXXXXX")"
+  # render-notes refuses a forge token in its environment, which the CI job
+  # running this probe carries.
+  (cd "$1" && env -u GITHUB_TOKEN -u GH_TOKEN CLIFF_BIN="$CLIFF" \
+    bash "$ROOT/scripts/render-notes.sh" --site lane --lane "$2" \
+    --version "$3" --release-commit HEAD --repo owner/app --go-lanes "$SC_LANES" \
+    --config "$CFG" --out "$out") >"$WORK/sc-notes.log" 2>&1 \
+    || fail "render-notes failed for ${2} at ${3}: $(cat "$WORK/sc-notes.log")"
+  printf '%s|%s' "$(grep -c '^### Breaking changes$' "$out" || true)" \
+    "$(grep -cxF -- '- Generate the client from an httpwire table' "$out" || true)"
+}
+SCB=$(sc_fixture scope-break "$SC_BREAK")
+compute_tb "$SCB" stable "" true "" wiregen "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(sc_notes "$SCB" wiregen "$OUT_BASE")" "major|wiregen/v2.0.0|1|0" \
+  "S19a: the lane the scope names takes the break, in its version and in its notes"
+compute_tb "$SCB" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(sc_notes "$SCB" chartdata "$OUT_BASE")" "minor|chartdata/v1.2.0|0|1" \
+  "S19b: a lane the scope does not name counts the commit as a change, its notes listing it with no breaking section"
+compute_tb "$SCB" stable "" true "" "" "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "minor|v1.1.0" "S19c: and the root is not the lane the scope names either"
+
+# A scope that names no lane is read as before: no lane is inferred from a
+# path, a module name or a package name.
+SCN=$(sc_fixture scope-outside "feat(httpwire)!: replace the error envelope")
+compute_tb "$SCN" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL" "major" "S19d: a scope naming no lane breaks every lane the commit changed"
+SCU=$(sc_fixture scope-none "feat!: replace the error envelope")
+compute_tb "$SCU" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL" "major" "S19e: and so does a commit carrying no scope"
+
+# The marker and the footer are the two spellings of a break, so the footer
+# alone is attributed the same way.
+SCF=$(sc_fixture scope-footer "feat(wiregen): generate the client from an httpwire table
+
+BREAKING CHANGE: wiregen takes its routes from an httpwire table only.")
+compute_tb "$SCF" stable "" true "" wiregen "$SC_LANES"
+assert_eq "$OUT_LEVEL" "major" "S19f: a break declared in the footer alone still breaks the lane the scope names"
+compute_tb "$SCF" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL" "minor" "S19g: and is withheld from the lane it does not name"
+
+# Only the break is withheld, never the commit, so the level is the one the
+# commit's type carries on its own.
+SCX=$(sc_fixture scope-fix "fix(wiregen)!: drop the untyped route table")
+compute_tb "$SCX" stable "" true "" wiregen "$SC_LANES"
+assert_eq "$OUT_LEVEL" "major" "S19h: the named lane's break stands whatever the commit's type"
+compute_tb "$SCX" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL" "patch" "S19i: elsewhere the commit counts at the level of its type, not at a minor floor"
+
+# The dev channel reads the same level through promotion_version, and it is the
+# channel a generated lane's builds fail on until the break is attributed.
+SCD=$(sc_fixture scope-dev "$SC_BREAK")
+git -C "$SCD" checkout -q dev
+compute_tb "$SCD" dev "" false "" chartdata "$SC_LANES"
+assert_eq "$OUT_BASE|$OUT_DEV" "chartdata/v1.2.0|chartdata/v1.2.0-dev.1" \
+  "S19k: a dev build of the lane the scope does not name is numbered a minor"
+compute_tb "$SCD" dev "" false "" wiregen "$SC_LANES"
+assert_eq "$OUT_BASE|$OUT_DEV" "wiregen/v2.0.0|wiregen/v2.0.0-dev.1" \
+  "S19l: and the lane it names crosses the major on dev too"
+
+# cliff-alpha levels the re-handed subject by its own [bump] rules, neither of
+# which bumps for the type alone, so this is where the withheld commit could
+# stop counting as a change at all.
+CFG_SC="$CFG"
+CFG="$ROOT/configs/cliff-alpha.toml"
+SCA=$(sc_fixture scope-alpha "$SC_BREAK" v0.1.0 wiregen/v0.4.0 chartdata/v0.2.0)
+compute_tb "$SCA" stable "" true "" wiregen "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "minor|wiregen/v0.5.0" \
+  "S19m: on cliff-alpha the named lane's break takes the next minor, staying inside 0.x"
+compute_tb "$SCA" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "patch|chartdata/v0.3.0" \
+  "S19n: and the lane it does not name takes alpha's level for a feature, a patch rather than nothing"
+CFG="$CFG_SC"
+
+# The hyphen spelling of the footer is the same declaration, and git-cliff
+# 2.14.2 reads both, so the lane the scope does not name withholds both.
+SCH=$(sc_fixture scope-hyphen "feat(wiregen): generate the client from an httpwire table
+
+BREAKING-CHANGE: wiregen takes its routes from an httpwire table only.")
+compute_tb "$SCH" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL" "minor" "S19o: a break declared under the hyphen spelling is withheld too"
+
+# Whether a commit declares a break is git-cliff's reading, so a commit it
+# reads no break in is never re-handed: were it, the run would announce a break
+# withheld from a commit that declares none. Each range holds such a commit
+# and then the marked one, both changing both lanes.
+sc_pair() { # <name> <first commit's message> -> a repo whose promoted range is that commit, then SC_BREAK's
+  local d
+  d=$(mkfixture "$1")
+  mkdir -p "$d/wiregen" "$d/chartdata"
+  printf 'module example.com/%s/wiregen\n\ngo 1.26\n' "$1" >"$d/wiregen/go.mod"
+  printf 'module example.com/%s/chartdata\n\ngo 1.26\n' "$1" >"$d/chartdata/go.mod"
+  fcm "$d" "feat: initial" wiregen/a.go chartdata/a.go
+  git -C "$d" tag v1.0.0
+  git -C "$d" tag wiregen/v1.4.0
+  git -C "$d" tag chartdata/v1.1.0
+  git -C "$d" branch dev
+  git -C "$d" checkout -q dev
+  fcm "$d" "$2" wiregen/b.go chartdata/contract.go
+  fcm "$d" "$SC_BREAK" wiregen/c.go chartdata/series.go
+  promote "$d" "$(git -C "$d" rev-parse dev)" >/dev/null
+  printf '%s\n' "$d"
+}
+SCC=$(sc_pair scope-colonless "fix(wiregen): tighten the table parse
+
+BREAKING CHANGE the routes come from an httpwire table")
+compute_tb "$SCC" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'marks a break its scope gives wiregen' "$WORK/compute.log" || true)" \
+  "minor|chartdata/v1.2.0|1" \
+  "S19x: a colonless BREAKING CHANGE line is no footer, so that commit keeps its own level and only the marked commit is withheld"
+# A token line inside the body paragraph, with no blank line above it, opens
+# no footer to git-cliff 2.14.2.
+SCY=$(sc_pair scope-body-line "fix(wiregen): tighten the table parse
+
+The old table goes.
+BREAKING CHANGE: the routes come from an httpwire table")
+compute_tb "$SCY" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'marks a break its scope gives wiregen' "$WORK/compute.log" || true)" \
+  "minor|chartdata/v1.2.0|1" \
+  "S19y: a BREAKING CHANGE line inside the body is no footer, so that commit keeps its own level and only the marked commit is withheld"
+# With no blank line after the subject git-cliff reads no conventional commit
+# at all, so no scope and no break: the commit keeps git-cliff's own level.
+SCZ=$(sc_fixture scope-no-blank "feat(wiregen): generate the client from an httpwire table
+BREAKING CHANGE: wiregen takes its routes from an httpwire table only.")
+compute_tb "$SCZ" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'marks a break its scope gives' "$WORK/compute.log" || true)" \
+  "patch|chartdata/v1.2.0|0" \
+  "S19z: a message git-cliff reads as unconventional is not withheld and keeps git-cliff's level"
+# A footer followed by a later paragraph is still a footer to git-cliff.
+SCW=$(sc_fixture scope-later-paragraph "$SC_BREAK
+
+The old route table is gone.")
+compute_tb "$SCW" stable "" true "" wiregen "$SC_LANES"
+SCW_NAMED="$OUT_LEVEL"
+compute_tb "$SCW" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$SCW_NAMED|$OUT_LEVEL" "major|minor" \
+  "S19w: a break whose footer a later paragraph follows is withheld from the lane the scope does not name, and kept by the one it names"
+
+# A lane that owns nothing of the commit but a document it embeds already
+# reaches git-cliff as a re-handed message, so the break is withheld on that
+# path too: chartdata's only changed file here is the contract document
+# wiregen regenerated, which the cliff config drops as a doc and the embed
+# directive puts back.
+SCE=$(mkfixture scope-embedded)
+mkdir -p "$SCE/wiregen" "$SCE/chartdata"
+printf 'module example.com/sce/wiregen\n\ngo 1.26\n' >"$SCE/wiregen/go.mod"
+printf 'module example.com/sce/chartdata\n\ngo 1.26\n' >"$SCE/chartdata/go.mod"
+printf 'package chartdata\n\nimport _ "embed"\n\n//go:embed contract.md\nvar C string\n' >"$SCE/chartdata/chartdata.go"
+fcm "$SCE" "feat: initial" wiregen/a.go chartdata/contract.md
+git -C "$SCE" tag v1.0.0
+git -C "$SCE" tag chartdata/v1.1.0
+git -C "$SCE" branch dev
+git -C "$SCE" checkout -q dev
+fcm "$SCE" "feat(wiregen)!: regenerate the contract document" wiregen/b.go chartdata/contract.md
+promote "$SCE" "$(git -C "$SCE" rev-parse dev)" >/dev/null
+compute_tb "$SCE" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "minor|chartdata/v1.2.0" \
+  "S19p: a break is withheld from a lane that counts the commit through an embedded doc"
+
+# A scope naming a lane the commit changes no file of names no lane the commit
+# can release, so the break stays where the paths put it, as for a commit with
+# no scope, and the run says which commit and which scope: withholding it there
+# would drop the break from every lane's arithmetic.
+SCT=$(mkfixture scope-untouched)
+mkdir -p "$SCT/wiregen" "$SCT/chartdata"
+printf 'module example.com/sct/wiregen\n\ngo 1.26\n' >"$SCT/wiregen/go.mod"
+printf 'module example.com/sct/chartdata\n\ngo 1.26\n' >"$SCT/chartdata/go.mod"
+fcm "$SCT" "feat: initial" wiregen/a.go chartdata/a.go root.go
+git -C "$SCT" tag v1.0.0
+git -C "$SCT" tag wiregen/v1.4.0
+git -C "$SCT" tag chartdata/v1.1.0
+git -C "$SCT" branch dev
+git -C "$SCT" checkout -q dev
+fcm "$SCT" "$SC_BREAK" chartdata/contract.go root.go
+promote "$SCT" "$(git -C "$SCT" rev-parse dev)" >/dev/null
+compute_tb "$SCT" stable "" true "" "" "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'break scoped to wiregen, whose own release counts no change from it' "$WORK/compute.log" || true)" \
+  "major|v2.0.0|1" "S19q: a break scoped to a lane the commit leaves alone breaks the lanes it changed, under a notice naming that scope"
+
+# The lane a scope names takes the break only where that lane's own release
+# counts the commit, which is not the question of which files it owns: a commit
+# changing wiregen/README.md and chartdata/contract.go ships nothing from
+# wiregen, so a break withheld from chartdata there would reach no lane's
+# arithmetic, and chartdata keeps it under the same notice.
+SCS=$(mkfixture scope-doc-only)
+mkdir -p "$SCS/wiregen" "$SCS/chartdata"
+printf 'module example.com/scs/wiregen\n\ngo 1.26\n' >"$SCS/wiregen/go.mod"
+printf 'module example.com/scs/chartdata\n\ngo 1.26\n' >"$SCS/chartdata/go.mod"
+fcm "$SCS" "feat: initial" wiregen/a.go chartdata/a.go
+git -C "$SCS" tag v1.0.0
+git -C "$SCS" tag wiregen/v1.4.0
+git -C "$SCS" tag chartdata/v1.1.0
+git -C "$SCS" branch dev
+git -C "$SCS" checkout -q dev
+fcm "$SCS" "$SC_BREAK" wiregen/README.md chartdata/contract.go
+promote "$SCS" "$(git -C "$SCS" rev-parse dev)" >/dev/null
+compute_tb "$SCS" stable "" true "" wiregen "$SC_LANES"
+assert_eq "$OUT_LEVEL" "none" "S19r precondition: the lane the scope names counts no change from that commit"
+compute_tb "$SCS" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'break scoped to wiregen, whose own release counts no change from it' "$WORK/compute.log" || true)" \
+  "major|chartdata/v2.0.0|1" "S19r: a break scoped to a lane that releases nothing from the commit stays with the lane that counts it"
+
+# The named lane counts a commit whose only path it owns is a document it ships
+# through a non-test //go:embed, which is the second half of its own release
+# rule, so the break reaches that lane and is withheld from the other.
+SCG=$(mkfixture scope-embedded-scope)
+mkdir -p "$SCG/wiregen" "$SCG/chartdata"
+printf 'module example.com/scg/wiregen\n\ngo 1.26\n' >"$SCG/wiregen/go.mod"
+printf 'module example.com/scg/chartdata\n\ngo 1.26\n' >"$SCG/chartdata/go.mod"
+printf 'package wiregen\n\nimport _ "embed"\n\n//go:embed manual.md\nvar M string\n' >"$SCG/wiregen/wiregen.go"
+fcm "$SCG" "feat: initial" wiregen/manual.md chartdata/a.go
+git -C "$SCG" tag v1.0.0
+git -C "$SCG" tag wiregen/v1.4.0
+git -C "$SCG" tag chartdata/v1.1.0
+git -C "$SCG" branch dev
+git -C "$SCG" checkout -q dev
+fcm "$SCG" "$SC_BREAK" wiregen/manual.md chartdata/contract.go
+promote "$SCG" "$(git -C "$SCG" rev-parse dev)" >/dev/null
+compute_tb "$SCG" stable "" true "" wiregen "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "major|wiregen/v2.0.0" \
+  "S19u precondition: the named lane counts that commit, through the document it embeds"
+compute_tb "$SCG" stable "" true "" chartdata "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE" "minor|chartdata/v1.2.0" \
+  "S19u: so the break is withheld from the lane the scope does not name"
+
+# Two breaks in one range, scoped to two lanes whose answers differ, so the
+# second answer cannot be the first's: wiregen releases b.go from the earlier
+# commit, chartdata releases nothing from the later one, whose only chartdata
+# path is a document, and wiregen releases that one's x.go.
+SCK=$(mkfixture scope-two-lanes)
+mkdir -p "$SCK/wiregen" "$SCK/chartdata"
+printf 'module example.com/sck/wiregen\n\ngo 1.26\n' >"$SCK/wiregen/go.mod"
+printf 'module example.com/sck/chartdata\n\ngo 1.26\n' >"$SCK/chartdata/go.mod"
+fcm "$SCK" "feat: initial" wiregen/a.go chartdata/a.go root.go
+git -C "$SCK" tag v1.0.0
+git -C "$SCK" branch dev
+git -C "$SCK" checkout -q dev
+fcm "$SCK" "$SC_BREAK" wiregen/b.go root.go
+fcm "$SCK" "feat(chartdata)!: settle the series shape" wiregen/x.go chartdata/README.md root.go
+promote "$SCK" "$(git -C "$SCK" rev-parse dev)" >/dev/null
+compute_tb "$SCK" stable "" true "" "" "$SC_LANES"
+assert_eq "$OUT_LEVEL|$OUT_BASE|$(grep -c 'marks a break its scope gives wiregen' "$WORK/compute.log" || true)|$(grep -c 'break scoped to chartdata, whose own release counts no change from it' "$WORK/compute.log" || true)" \
+  "major|v2.0.0|1|1" "S19v: each lane-scoped break in a range is answered by its own lane's walks"
+
+# The scope's lane is asked by the walks its own run makes, so a run that
+# cannot make them refuses rather than picking an arm. The unit's own walk is
+# the first call matching the glob, the scope's lane the second.
+git_refused "S19s: a run where git cannot walk the range for the scope's lane" \
+  '*log --no-merges --root --no-renames *' 2 \
+  "is a change wiregen counts" "$SCB" \
+  CHANNEL=stable PENDING_IN_RANGE=true LANE=chartdata GO_LANES_JSON="$SC_LANES" bash "$ACTION"
+
+# The lane scopes are read out of GO_LANES_JSON, so a value that is not a list
+# of dirs is refused rather than read as naming no lane at all.
+refused "S19j: a GO_LANES_JSON that is not an array of lane dirs" \
+  "GO_LANES_JSON must be a JSON array of lane dirs" "$SCB" \
+  CHANNEL=stable PENDING_IN_RANGE=true LANE=chartdata GO_LANES_JSON='{"wiregen":"1"}' bash "$ACTION"
 
 echo "PASS: git-cliff $VERSION semantics match the release-gate contract"

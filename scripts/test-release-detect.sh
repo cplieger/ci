@@ -138,6 +138,13 @@ notes = {
 }
 facts["token-free"] = {k: sorted(set(s.get("env", {})) & {"GH_TOKEN", "GITHUB_TOKEN"}) for k, s in notes.items()}
 facts["renders"] = {k: "render-notes.sh" in s["run"] for k, s in notes.items() if k not in ("pending", "number", "publish")}
+# Every notes site hands render-notes.sh detect's lane list, which decides
+# whose breaking marker the notes carry; dropping it silently reverts a lane's
+# notes to path-based attribution while its version keeps the new one.
+facts["notes-lanes"] = {
+    k: ('--go-lanes "$GO_LANES_JSON"' in s["run"]
+        and s.get("env", {}).get("GO_LANES_JSON") == "${{ needs.detect.outputs.go_modules }}")
+    for k, s in notes.items() if k not in ("pending", "number", "publish")}
 facts["outputs"] = jobs["detect"]["outputs"]
 facts["if:publish"] = " ".join(d["Add pending promotions to the publication"].get("if", "").split())
 facts["select-env"] = step(jobs, "detect", "Select version")["env"]
@@ -153,7 +160,7 @@ facts["gomodules-env"] = d["Detect nested Go modules"].get("env", {})
 facts["cliff-scopes"] = sorted(
     "|".join((name, s.get("with", {}).get("go-lanes", ""), s.get("with", {}).get("repo-type", "")))
     for name, j in jobs.items() for s in j.get("steps", [])
-    if s.get("uses") == "./.cplieger-ci/actions/git-cliff-version" and name != "go-nested")
+    if s.get("uses") == "./.cplieger-ci/actions/git-cliff-version")
 facts["gomodules-order"] = facts["names"].index("Check out the ci source") < facts["names"].index("Detect nested Go modules")
 hd = d.get("Hold back lanes that pin a dev version", {})
 facts["hold-if"] = " ".join(hd.get("if", "").split())
@@ -1987,9 +1994,9 @@ chk "H11 discovery runs the ci source's scripts, so the checkout comes first" "$
 chk "H11 with that copy's scripts" "$(fact '."gomodules-env" | tojson')" \
   '{"CI_TOOLS":"${{ github.workspace }}/.cplieger-ci/scripts"}'
 # shellcheck disable=SC2016 # literal workflow expressions
-chk "H11 every compute that can number the root scopes it by detect's lanes and type" \
+chk "H11 every compute reads detect's lane list, and every one that can number the root its type too" \
   "$(fact '."cliff-scopes" | join(" ")')" \
-  'detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} renumber-ts|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} renumber|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} repair-notes|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }}'
+  'detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} detect|${{ steps.gomodules.outputs.go_modules }}|${{ steps.type.outputs.type }} go-nested|${{ needs.detect.outputs.go_modules }}| renumber-ts|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} renumber|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }} repair-notes|${{ needs.detect.outputs.go_modules }}|${{ needs.detect.outputs.type }}'
 root_scope() { # <repo> <disc output> <type> -> the dirs the root's version leaves out, for the lanes disc found
   (cd "$1" && GO_LANES_JSON="$(cut -d'|' -f2 <<<"$2")" REPO_TYPE="$3" bash "$ROOT/scripts/go-modules.sh" boundaries HEAD) | tr '\n' ' '
 }
@@ -4155,6 +4162,8 @@ chk "W27 only repair-assets passes repair-tag, which docker-release.yaml's repai
 chk_has "W27 and the docker receipt job runs on stable alone" "$(fact '."dr-receipt-if"')" "&& inputs.channel == 'stable' &&"
 chk "W9 every git-cliff step is token-free" "$(fact '."token-free" | [.[] | length] | add')" "0"
 chk "W9 every notes site renders through render-notes.sh" "$(fact '.renders | [.[]] | all')" "true"
+chk "W9 and hands it detect's lane list, which decides whose break the notes carry" \
+  "$(fact '."notes-lanes" | [.[]] | all')" "true"
 chk "W10 the root kind line replaces the promotion note, read from pending" "$(fact '.outputs | has("promotion_note")')|$(fact '.outputs.release_kind_note')" \
   'false|${{ steps.pending.outputs.root_kind_note }}'
 chk "W11 pending promotions join the publication on stable runs with one in range" "$(fact '."if:publish"')" \

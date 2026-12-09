@@ -130,9 +130,12 @@ sys.exit(0 if hashlib.sha256(open(args[-1], 'rb').read()).hexdigest() == bundle[
 """
 
 # Records its argv and prints FAKE_CLIFF_OUT, standing in for the pinned binary.
+# A --context read answers an empty context: render-notes.sh asks it which
+# commits declare a break before rendering.
 FAKE_CLIFF = """\
 #!/bin/sh
 printf '%s\\n' "$*" >>"$FAKE_GH_DIR/cliff.argv"
+case " $* " in *" --context "*) printf '[]'; exit 0 ;; esac
 printf '%s' "$FAKE_CLIFF_OUT"
 """
 

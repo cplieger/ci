@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Probe for scripts/render-notes.sh against the pinned git-cliff and the synced
-# cliff config: states N1 to N19 pin the explicit-range notes, their
+# cliff config: states N1 to N29 pin the explicit-range notes, their
 # dependency and system-package parts, and the embedded files' lines.
 # CLIFF_BIN=/path/to/git-cliff skips the download.
 # shellcheck disable=SC2016 # the expected notes carry literal markdown backticks
@@ -532,4 +532,199 @@ expect "N22 a lane's first notes list a breaking carve-out" <<'EOF'
 - Initial (#1)
 - [**breaking**] Move gen into its own module (#2)
 EOF
+
+# A break belongs to the lane its conventional scope names, in the notes as in
+# the version: the lane it does not name lists the commit under its own type,
+# in the range's order, and the lane it names keeps the break. One commit over
+# both lanes is the shape, a generator and the module whose files it generates.
+SA="$WORK/scope-attribution"
+new_repo "$SA"
+mkdir -p "$SA/wiregen" "$SA/chartdata"
+printf 'module example.com/sa/wiregen\n\ngo 1.26\n' >"$SA/wiregen/go.mod"
+printf 'module example.com/sa/chartdata\n\ngo 1.26\n' >"$SA/chartdata/go.mod"
+echo w >"$SA/wiregen/a.go"
+c "$SA" chartdata/a.go "feat: initial (#1)"
+git -C "$SA" tag wiregen/v1.4.0
+git -C "$SA" tag chartdata/v1.1.0
+c "$SA" chartdata/b.go "feat(chartdata): an earlier capability (#2)"
+echo w >>"$SA/wiregen/w.go"
+echo g >>"$SA/chartdata/contract.go"
+git -C "$SA" add -A
+git -C "$SA" commit -qm "feat(wiregen)!: generate the contract (#3)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+c "$SA" chartdata/d.go "feat(chartdata): a later capability (#4)"
+SA_LANES='["wiregen","chartdata"]'
+rn "$SA" --repo owner/sa --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v1.2.0 --go-lanes "$SA_LANES"
+expect "N23 the lane the scope does not name lists the break's commit under its own type, in the range's order" <<'EOF'
+### Added
+
+- An earlier capability (#2)
+- Generate the contract (#3)
+- A later capability (#4)
+
+**Full changelog**: https://github.com/owner/sa/compare/chartdata/v1.1.0...chartdata/v1.2.0
+EOF
+rn "$SA" --repo owner/sa --release-commit HEAD --site lane --lane wiregen \
+  --version wiregen/v2.0.0 --go-lanes "$SA_LANES"
+expect "N24 and the lane it names renders the break, footer and all" <<'EOF'
+### Breaking changes
+
+#### Generate the contract (#3)
+
+Wiregen takes its routes from a table
+
+**Full changelog**: https://github.com/owner/sa/compare/wiregen/v1.4.0...wiregen/v2.0.0
+EOF
+
+# A lane that owns nothing of such a commit but a document it embeds already
+# reaches git-cliff as a re-handed message, so the withheld break travels that
+# path too and the merge has to find the commit's place in the range by the
+# message its stripped subject replaced.
+SE="$WORK/scope-embedded"
+new_repo "$SE"
+mkdir -p "$SE/wiregen" "$SE/chartdata"
+printf 'module example.com/se/wiregen\n\ngo 1.26\n' >"$SE/wiregen/go.mod"
+printf 'module example.com/se/chartdata\n\ngo 1.26\n' >"$SE/chartdata/go.mod"
+printf 'package chartdata\n\nimport _ "embed"\n\n//go:embed contract.md\nvar C string\n' >"$SE/chartdata/chartdata.go"
+c "$SE" chartdata/contract.md "feat: initial (#1)"
+git -C "$SE" tag chartdata/v1.1.0
+c "$SE" chartdata/a.go "feat(chartdata): an earlier capability (#2)"
+echo w >>"$SE/wiregen/b.go"
+echo g >>"$SE/chartdata/contract.md"
+git -C "$SE" add -A
+git -C "$SE" commit -qm "feat(wiregen)!: regenerate the contract document (#3)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+c "$SE" chartdata/d.go "feat(chartdata): a later capability (#4)"
+rn "$SE" --repo owner/se --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v1.2.0 --go-lanes "$SA_LANES"
+expect "N25 a withheld break on an embedded doc's commit is listed under its own type, in the range's order" <<'EOF'
+### Added
+
+- An earlier capability (#2)
+- Regenerate the contract document (#3)
+- A later capability (#4)
+
+**Full changelog**: https://github.com/owner/se/compare/chartdata/v1.1.0...chartdata/v1.2.0
+EOF
+
+# Where the scope names a lane the commit changes no file of, the break stays
+# in the notes of a lane it did change, as it stays in that lane's version: the
+# named lane publishes nothing from the commit, so withholding the break here
+# would drop it from every lane's notes.
+SU="$WORK/scope-untouched"
+new_repo "$SU"
+mkdir -p "$SU/wiregen" "$SU/chartdata"
+printf 'module example.com/su/wiregen\n\ngo 1.26\n' >"$SU/wiregen/go.mod"
+printf 'module example.com/su/chartdata\n\ngo 1.26\n' >"$SU/chartdata/go.mod"
+echo w >"$SU/wiregen/a.go"
+c "$SU" chartdata/a.go "feat: initial (#1)"
+git -C "$SU" tag chartdata/v1.1.0
+c "$SU" chartdata/contract.go "feat(wiregen)!: generate the contract (#2)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+rn "$SU" --repo owner/su --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v2.0.0 --go-lanes "$SA_LANES"
+expect "N26 a break scoped to a lane the commit changes no file of stays in the notes of a lane it did change" <<'EOF'
+### Breaking changes
+
+#### Generate the contract (#2)
+
+Wiregen takes its routes from a table
+
+**Full changelog**: https://github.com/owner/su/compare/chartdata/v1.1.0...chartdata/v2.0.0
+EOF
+
+# The lane a scope names takes the break only where that lane's own release
+# counts the commit: a commit changing wiregen/README.md and
+# chartdata/contract.go ships nothing from wiregen, so withholding the break
+# from chartdata would drop it from every lane's notes, and the run says which
+# commit it kept it for.
+SD="$WORK/scope-doc-only"
+new_repo "$SD"
+mkdir -p "$SD/wiregen" "$SD/chartdata"
+printf 'module example.com/sd/wiregen\n\ngo 1.26\n' >"$SD/wiregen/go.mod"
+printf 'module example.com/sd/chartdata\n\ngo 1.26\n' >"$SD/chartdata/go.mod"
+echo w >"$SD/wiregen/a.go"
+c "$SD" chartdata/a.go "feat: initial (#1)"
+git -C "$SD" tag chartdata/v1.1.0
+echo d >>"$SD/wiregen/README.md"
+c "$SD" chartdata/contract.go "feat(wiregen)!: generate the contract (#2)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+rn "$SD" --repo owner/sd --release-commit HEAD --site lane --lane chartdata \
+  --version chartdata/v2.0.0 --go-lanes "$SA_LANES"
+expect "N27 a break scoped to a lane that releases nothing from the commit stays in the notes of the lane that counts it" <<'EOF'
+### Breaking changes
+
+#### Generate the contract (#2)
+
+Wiregen takes its routes from a table
+
+**Full changelog**: https://github.com/owner/sd/compare/chartdata/v1.1.0...chartdata/v2.0.0
+EOF
+grep -qF 'counts no change from it, so these notes keep the break' "$WORK/rn.log" \
+  || fail "N27 the run says nothing about the break these notes kept"
+ok "N27 and the run names the commit whose break it kept"
+
+# The scope's lane is asked by the walks its own run makes, so a notes run that
+# cannot make them refuses rather than picking an arm. The lane's own walk is
+# the first git call of that shape, the scope's lane the second.
+mkdir -p "$WORK/sd-stub"
+cat >"$WORK/sd-stub/git" <<SH
+#!/usr/bin/env bash
+if [[ "\$*" == *"log --no-merges --root --no-renames"* ]]; then
+  n=\$((\$(cat "$WORK/sd-stub/n" 2>/dev/null || echo 0) + 1))
+  echo "\$n" >"$WORK/sd-stub/n"
+  [ "\$n" -ne 2 ] || exit 92
+fi
+exec "$(command -v git)" "\$@"
+SH
+chmod 755 "$WORK/sd-stub/git"
+rm -f "$WORK/sd-stub/n"
+PATH="$WORK/sd-stub:$PATH" refused "N28 a notes run that cannot ask whether the scope's lane counts the commit" \
+  "is a change wiregen counts" "$SD" --repo owner/sd --release-commit HEAD --site lane \
+  --lane chartdata --version chartdata/v2.0.0 --go-lanes "$SA_LANES" --out "$WORK/out"
+[ "$(cat "$WORK/sd-stub/n" 2>/dev/null || echo 0)" -ge 2 ] \
+  || fail "N28 the scope's lane was never walked, so the second call never failed"
+
+# The root takes the same rule: --site go, docker and ts render the root as the
+# unit, so a commit the root ships whose scope names a lane is listed under its
+# own type here too, and only a lane's own notes carry the break.
+SR="$WORK/scope-root"
+new_repo "$SR"
+mkdir -p "$SR/wiregen"
+printf 'module example.com/sr\n\ngo 1.26\n' >"$SR/go.mod"
+printf 'module example.com/sr/wiregen\n\ngo 1.26\n' >"$SR/wiregen/go.mod"
+c "$SR" root.go "feat: initial (#1)"
+git -C "$SR" tag v1.0.0
+echo w >>"$SR/wiregen/b.go"
+c "$SR" root.go "feat(wiregen)!: generate the contract (#2)
+
+BREAKING CHANGE: wiregen takes its routes from a table"
+rn "$SR" --repo owner/sr --release-commit HEAD --site go --version v1.1.0 --go-lanes '["wiregen"]'
+expect "N29 the root lists a break its scope gives a lane under the commit's own type" <<'EOF'
+### Added
+
+- Generate the contract (#2)
+
+**Full changelog**: https://github.com/owner/sr/compare/v1.0.0...v1.1.0
+EOF
+
+# The rest of the range is read from git too, so a run that cannot read those
+# messages refuses rather than rendering notes that may carry another lane's
+# break, as compute.sh refuses the version.
+mkdir -p "$WORK/ml-stub"
+cat >"$WORK/ml-stub/git" <<SH
+#!/usr/bin/env bash
+[[ "\$*" != *"log -z --reverse --format=%H%n%B"* ]] || exit 92
+exec "$(command -v git)" "\$@"
+SH
+chmod 755 "$WORK/ml-stub/git"
+PATH="$WORK/ml-stub:$PATH" refused "N30 a notes run whose commit messages git cannot read" \
+  "cannot read the commit messages of" "$SR" --repo owner/sr --release-commit HEAD --site go \
+  --version v1.1.0 --go-lanes '["wiregen"]' --out "$WORK/out"
+
 echo "PASS: render-notes ($CHECKS checks)"
