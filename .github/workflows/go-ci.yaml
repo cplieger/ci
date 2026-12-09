@@ -108,7 +108,7 @@ jobs:
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
           # renovate: datasource=github-releases depName=golangci/golangci-lint
-          VERSION=v2.15.0
+          VERSION=v2.16.0
           bin="$RUNNER_TEMP/bin"
           # install.sh downloads the release tarball from GitHub internally,
           # and that fetch intermittently returns HTTP 504. `curl --retry` only
