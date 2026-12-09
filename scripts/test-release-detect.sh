@@ -19,7 +19,8 @@ TEMPLATE="$ROOT/.github/workflow-templates/release.yml"
 RS="$ROOT/scripts/release-state.sh"
 COMPUTE="$ROOT/actions/git-cliff-version/compute.sh"
 WORK="$(mktemp -d /tmp/release-detect-probe.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+# go leaves its module cache read-only.
+trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 PASS=0
 fail() {
@@ -107,6 +108,18 @@ facts["renumber-cliff-with"] = step(jobs, "renumber", "Compute lane version (cli
 facts["renumber-ts-cliff-with"] = step(jobs, "renumber-ts", "Compute version (cliff)")["with"]
 open(f"{out}/lane-select.sh", "w").write(step(jobs, "go-nested", "Select lane version")["run"])
 facts["gn-steps"] = [s.get("name") for s in jobs["go-nested"]["steps"]]
+gns = {s.get("name"): s for s in jobs["go-nested"]["steps"]}
+gnr = gns.get("Check the lane resolves", {"run": "exit 99"})
+open(f"{out}/gn-resolve.sh", "w").write(gnr["run"])
+facts["gn-resolve"] = {"id": gnr.get("id", ""), "if": gnr.get("if", ""), "continue": gnr.get("continue-on-error", False),
+                       **gnr.get("env", {})}
+gnh = gns.get("Record the hold", {"run": "exit 99"})
+open(f"{out}/gn-held.sh", "w").write(gnh["run"])
+facts["gn-held"] = {"id": gnh.get("id", ""), "if": gnh.get("if", ""), **gnh.get("env", {})}
+gnu = gns.get("Hand the hold on", {})
+facts["gn-held-upload"] = {"if": gnu.get("if", ""), **gnu.get("with", {})}
+facts["gn-publish-ifs"] = {n: gns.get(n, {}).get("if", "") for n in (
+    "Check the half's npm versions", "Generate lane release notes", "Tag + GitHub Release (lane)")}
 gnf = next((s for s in jobs["go-nested"]["steps"] if s.get("name") == "Check the half's npm versions"), {"run": "exit 99"})
 open(f"{out}/gn-free.sh", "w").write(gnf["run"])
 facts["gn-free-if"] = gnf.get("if", "")
@@ -184,6 +197,9 @@ lhp = next((s for s in lh["steps"] if s.get("name") == "Publish the lane's TS ha
 open(f"{out}/half-publish.sh", "w").write(lhp["run"])
 lht = next((s for s in lh["steps"] if s.get("name") == "Find the lane's tag"), {"run": "exit 99"})
 open(f"{out}/half-tag.sh", "w").write(lht["run"])
+lhn = next((s for s in lh["steps"] if s.get("name") == "Name the lane's hold"), {"run": "exit 99"})
+open(f"{out}/half-held.sh", "w").write(lhn["run"])
+facts["lh-held-fetch"] = next((s for s in lh["steps"] if s.get("name") == "Fetch the lane's hold"), {}).get("with", {})
 facts["lh-publish-if"] = str(lhp.get("if", ""))
 facts["lh-env"] = lhp.get("env", {})
 facts["lh-wd"] = lhp.get("working-directory", "")
@@ -2224,6 +2240,140 @@ chk "H9 the repair publishes the half from the lane tag's tree at the lane's ver
 chk "H10 verify-publish waits on the halves, so a failed one leaves its lane unreceipted for the repair" \
   "$(fact '."needs:verify-publish" | index("lane-halves") != null')|$(fact '."jobif:verify-publish"' | grep -c "!contains(needs.\*.result, 'failure')")" \
   "true|1"
+
+# ── A nested lane's resolve check: held back rather than tagged unbuildable ──
+# go reaches this fixture's own modules only through the checkout's .git, as
+# release-state.sh resolve points it there; GOPROXY=off makes any other fetch
+# an error, never a download.
+command -v go >/dev/null || fail "GR: the resolve check runs go, which is not on PATH"
+RGO=(GOMODCACHE="$WORK/gomod" GOCACHE="$WORK/gocache" GOPATH="$WORK/gopath" GOENV=off GOPROXY=off GOFLAGS= GOTOOLCHAIN=local)
+RV="$WORK/resolve"
+git init -q -b main "$RV"
+rv_mod() { printf 'module github.com/o/r/%s\n\ngo 1.22\n\nrequire %s' "$1" "$2"; }
+rv_go() { printf 'package %s\n\nimport "%s"\n\nvar X = %s' "$1" "$2" "$3"; }
+commit_in "$RV" "feat(liba): add liba and libb" liba/go.mod=$'module github.com/o/r/liba\n\ngo 1.22' \
+  liba/a.go=$'package liba\n\nfunc New() int { return 1 }\n\nfunc Old() int { return 0 }' \
+  libb/go.mod=$'module github.com/o/r/libb\n\ngo 1.22' libb/b.go=$'package libb\n\nfunc B() int { return 1 }' >/dev/null
+git -C "$RV" tag liba/v1.0.0
+git -C "$RV" tag libb/v1.0.0
+commit_in "$RV" "feat(liba): drop Old" liba/a.go=$'package liba\n\nfunc New() int { return 1 }' >/dev/null
+git -C "$RV" tag liba/v1.1.0
+# Head only: liba gains Newer and libb raises its path to /v2, neither tagged.
+commit_in "$RV" "feat: liba's Newer and libb's v2 path" \
+  liba/a.go=$'package liba\n\nfunc New() int { return 1 }\n\nfunc Newer() int { return 2 }' \
+  libb/go.mod=$'module github.com/o/r/libb/v2\n\ngo 1.22' >/dev/null
+commit_in "$RV" "feat: the consumers" \
+  go.work=$'go 1.22\n\nuse (\n\t./future\n\t./good\n\t./liba\n\t./libb\n\t./ported\n\t./raise\n\t./removed\n)' \
+  good/go.mod="$(rv_mod good 'github.com/o/r/liba v1.1.0')" good/c.go="$(rv_go good github.com/o/r/liba 'liba.New()')" \
+  future/go.mod="$(rv_mod future 'github.com/o/r/liba v1.2.0')" future/c.go="$(rv_go future github.com/o/r/liba 'liba.Newer()')" \
+  raise/go.mod="$(rv_mod raise 'github.com/o/r/libb/v2 v2.0.0')" raise/c.go="$(rv_go raise github.com/o/r/libb/v2 'libb.B()')" \
+  removed/go.mod="$(rv_mod removed 'github.com/o/r/liba v1.1.0')" removed/c.go="$(rv_go removed github.com/o/r/liba 'liba.Old()')" \
+  ported/go.mod="$(rv_mod ported 'github.com/o/r/liba v1.1.0')" ported/c.go="$(rv_go ported github.com/o/r/liba 'liba.Newer()')" \
+  liba/internal/gen/go.mod="$(rv_mod liba/internal/gen 'github.com/o/r/liba v0.0.0')"$'\n\nreplace github.com/o/r/liba => ../..' \
+  liba/internal/gen/g.go="$(rv_go gen github.com/o/r/liba 'liba.Newer()')" \
+  untidy/go.mod="$(rv_mod untidy 'github.com/o/r/liba v1.1.0')" untidy/c.go="$(rv_go untidy github.com/o/r/liba 'liba.New()')" \
+  outside/go.mod="$(rv_mod outside 'example.invalid/x v1.0.0')" outside/c.go="$(rv_go outside example.invalid/x 'x.X')" >/dev/null
+(cd "$RV/good" && env "${RGO[@]}" GOWORK=off GOPRIVATE=github.com/o/r GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0="url.file://$RV/.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/o/r go mod tidy) \
+  >"$WORK/rv-tidy.log" 2>&1 || fail "GR fixture: go mod tidy failed: $(cat "$WORK/rv-tidy.log")"
+for d in future removed ported; do cp "$RV/good/go.sum" "$RV/$d/go.sum"; done
+commit_in "$RV" "chore: go.sum" good/go.sum="$(cat "$RV/good/go.sum")" future/go.sum="$(cat "$RV/good/go.sum")" \
+  removed/go.sum="$(cat "$RV/good/go.sum")" ported/go.sum="$(cat "$RV/good/go.sum")" >/dev/null
+resolve() { # <lane> [VAR=value ...] -> rc|held|code of release-state.sh resolve at the fixture's head, its log in WORK/resolve.log
+  local rc=0 lane=$1
+  shift
+  : >"$WORK/resolve.out"
+  (cd "$RV" && env "${RGO[@]}" "$@" GITHUB_OUTPUT="$WORK/resolve.out" bash "$RS" resolve "$lane" o/r) >"$WORK/resolve.log" 2>&1 || rc=$?
+  echo "$rc|$(sed -n 's/^held=//p' "$WORK/resolve.out")|$(sed -n 's/^code=//p' "$WORK/resolve.out")"
+}
+live_build() { # <dir> -> the exit code of go build ./... there under the fixture's go.work
+  local rc=0
+  (cd "$RV/$1" && env -u GOWORK "${RGO[@]}" go build ./...) >"$WORK/live.log" 2>&1 || rc=$?
+  echo "$rc"
+}
+chk "GR1 a lane whose pins resolve and whose code builds against them is not held" "$(resolve good)" "0|false|"
+chk_has "GR1 and says it builds" "$(cat "$WORK/resolve.log")" \
+  "- lane good: its module graph resolves and its packages build at this commit with GOWORK=off"
+chk "GR2 a lane pinning a sibling version no tag publishes is held, and the leg passes" "$(resolve future)" \
+  "0|true|resolve.version-missing"
+chk_has "GR2 naming the pin and its remedy" "$(cat "$WORK/resolve.log")" \
+  "::warning::[resolve.version-missing] lane future: held back, because its go.mod pins github.com/o/r/liba@v1.2.0, a version no tag publishes yet"
+chk_has "GR2 which is never to repin in the sibling's commit" "$(cat "$WORK/resolve.log")" \
+  "Such a pin is never written in the commit that changes the sibling: this lane publishes from the first later change that pins the tagged version."
+chk "GR2 a lane pinning a sibling's raised path before its first tag is held the same way" "$(resolve raise)" \
+  "0|true|resolve.version-missing"
+chk_has "GR2 naming the raised path" "$(cat "$WORK/resolve.log")" \
+  "lane raise: held back, because its go.mod pins github.com/o/r/libb/v2@v2.0.0, a version no tag publishes yet"
+chk "GR3 a lane calling a symbol its pinned sibling version removed is held" "$(resolve removed)" \
+  "0|true|resolve.code-mismatch"
+chk_has "GR3 naming what go reports" "$(cat "$WORK/resolve.log")" \
+  "::warning::[resolve.code-mismatch] lane removed: held back, because it does not build against the versions its go.mod pins ("
+chk_has "GR3 with the missing symbol" "$(cat "$WORK/resolve.log")" "undefined: liba.Old"
+chk_has "GR3 and both readings, since go reports them alike" "$(cat "$WORK/resolve.log")" \
+  "go reports two causes alike, and their remedies are opposite"
+chk_has "GR3 the removal inside the same path, ported in its commit" "$(cat "$WORK/resolve.log")" \
+  "If a sibling removed or changed it inside the same module path, port this lane in the same commit as that change."
+chk_has "GR3 the untagged change, repinned only later" "$(cat "$WORK/resolve.log")" \
+  "do not repin it in that commit: the repin comes in a later change, once the sibling's tag exists"
+chk "GR4 a module whose relative replace resolves only inside the checkout builds in place" \
+  "$(resolve liba/internal/gen)" "0|false|"
+mkdir -p "$WORK/gen-out/internal"
+cp -R "$RV/liba/internal/gen" "$WORK/gen-out/internal/gen"
+gen_rc=0
+(cd "$WORK/gen-out/internal/gen" && env "${RGO[@]}" GOWORK=off go build ./...) >"$WORK/gen-out.log" 2>&1 || gen_rc=$?
+chk "GR4 which a copy of the module alone cannot build" "$([ "$gen_rc" -ne 0 ] && echo refused)" "refused"
+chk_has "GR4 since its replace names a folder only the checkout holds" "$(cat "$WORK/gen-out.log")" \
+  "$WORK/gen-out/go.mod: no such file or directory"
+chk "GR5 the fixture's go.work builds the lanes a consumer cannot" \
+  "$(live_build ported) $(live_build future) $(live_build raise)" "0 0 0"
+chk "GR5 the check holds a lane ported to its sibling's untagged head" "$(resolve ported)" "0|true|resolve.code-mismatch"
+chk_has "GR5 for the symbol only that head has" "$(cat "$WORK/resolve.log")" "undefined: liba.Newer"
+chk "GR5 even when the caller names the go.work" "$(resolve ported GOWORK="$RV/go.work")" "0|true|resolve.code-mismatch"
+chk "GR6 a lane whose go.sum lacks a pinned version that exists is held" "$(resolve untidy)" "0|true|resolve.sum-incomplete"
+chk_has "GR6 with the edit that repairs it" "$(cat "$WORK/resolve.log")" \
+  "::warning::[resolve.sum-incomplete] lane untidy: held back, because its go.sum lacks an entry for a version its go.mod pins"
+chk "GR6 a caller's -mod=mod neither lets go write the entry nor passes the lane" \
+  "$(resolve untidy GOFLAGS=-mod=mod)|$(git -C "$RV" status --porcelain)" "0|true|resolve.sum-incomplete|"
+chk "GR7 a go failure the check cannot read fails the leg and holds nothing" "$(resolve outside)" "1||"
+chk_has "GR7 saying so" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane outside: go failed in a way this check cannot read"
+chk "GR8 go-nested checks after the module path and before anything that publishes" \
+  "$(fact '."gn-steps" | [index("Verify lane module path"), index("Setup Go"), index("Check the lane resolves"), index("Record the hold"), index("Hand the hold on"), index("Check the half'"'"'s npm versions"), index("Generate lane release notes"), index("Tag + GitHub Release (lane)")] | . == sort and all(. != null)')" \
+  "true"
+chk "GR8 for a releasing lane, its failure failing the leg" \
+  "$(fact '."gn-resolve" | "\(.id)|\(.if)|\(.continue)|\(.DIR)|\(.REPO)"')" \
+  "resolve|\${{ steps.lane.outputs.release == 'true' }}|false|\${{ matrix.dir }}|\${{ github.repository }}"
+: >"$WORK/out"
+(cd "$RV" && env "${RGO[@]}" GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" DIR=removed REPO=o/r bash "$WORK/gn-resolve.sh") \
+  >"$WORK/gn-resolve.log" 2>&1 || fail "GR9 the resolve step failed on a held lane: $(cat "$WORK/gn-resolve.log")"
+chk "GR9 the step passes on a held lane and hands its verdict on" "$(outkey held)|$(outkey code)" "true|resolve.code-mismatch"
+for n in "Check the half's npm versions" "Generate lane release notes" "Tag + GitHub Release (lane)"; do
+  chk_has "GR9 a held lane skips '$n'" "$(fact ".\"gn-publish-ifs\"[\"$n\"]")" "steps.resolve.outputs.held != 'true'"
+done
+chk "GR10 the hold is recorded whenever the check ran, held or not" \
+  "$(fact '."gn-held" | "\(.id)|\(.if)|\(.HELD)|\(.CODE)"')|$(fact '."gn-held-upload" | "\(.if)|\(.name)|\(.path)|\(.overwrite)"')" \
+  "held|\${{ steps.resolve.outcome == 'success' }}|\${{ steps.resolve.outputs.held }}|\${{ steps.resolve.outputs.code }}|\${{ steps.resolve.outcome == 'success' }}|\${{ steps.held.outputs.artifact }}|\${{ runner.temp }}/held/held.json|true"
+hold_at() { # <dir> <held> <code> -> the artifact Record the hold names, its record in <dir>/held/held.json
+  : >"$WORK/out"
+  (GITHUB_OUTPUT="$WORK/out" RUNNER_TEMP="$1" CI_TOOLS="$ROOT/scripts" DIR=alpha HELD="$2" CODE="$3" bash "$WORK/gn-held.sh") \
+    >"$WORK/gn-held.log" 2>&1 || fail "GR10 Record the hold failed: $(cat "$WORK/gn-held.log")"
+  outkey artifact
+}
+art=$(hold_at "$WORK/hold-on" "$(outkey held)" "$(outkey code)")
+hold_at "$WORK/hold-off" false "" >/dev/null
+chk "GR10 as the lane, whether held, and the code" \
+  "$(jq -c . "$WORK/hold-on/held/held.json")|$(jq -c . "$WORK/hold-off/held/held.json")" \
+  '{"lane":"alpha","held":true,"code":"resolve.code-mismatch"}|{"lane":"alpha","held":false,"code":""}'
+: >"$WORK/out"
+(GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" LANE=alpha bash "$WORK/half-held.sh") >/dev/null 2>&1 || fail "GR11 Name the lane's hold failed"
+chk "GR11 lane-halves fetches the artifact its lane's leg wrote" \
+  "$(outkey artifact)|$art|$(fact '."lh-held-fetch" | "\(.pattern)|\(.path)"')" \
+  "$art|$(bash "$RS" handoff-name held alpha)|\${{ steps.held.outputs.artifact }}|\${{ runner.temp }}/held"
+chk "GR11 and publishes no half for a held lane" "$(HELD_TEMP="$WORK/hold-on" hpub "$L3" dev)" "HANDOFF"
+chk_has "GR11 saying why" "$(cat "$WORK/hpub.log")" \
+  "::notice::lane alpha was held back [resolve.code-mismatch], so its TS half is not published."
+chk "GR11 while a lane that was not held still needs its tag" "$(HELD_TEMP="$WORK/hold-off" hpub "$L3" dev)" "EXIT=1"
+chk_has "GR11 as before" "$(cat "$WORK/hpub.log")" "::error::lane alpha has no dev tag at"
 
 # ── The dev barrier ──────────────────────────────────────────────────────────
 rm -rf "$W"
