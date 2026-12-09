@@ -2269,6 +2269,8 @@ commit_in "$RV" "feat: the consumers" \
   raise/go.mod="$(rv_mod raise 'github.com/o/r/libb/v2 v2.0.0')" raise/c.go="$(rv_go raise github.com/o/r/libb/v2 'libb.B()')" \
   removed/go.mod="$(rv_mod removed 'github.com/o/r/liba v1.1.0')" removed/c.go="$(rv_go removed github.com/o/r/liba 'liba.Old()')" \
   ported/go.mod="$(rv_mod ported 'github.com/o/r/liba v1.1.0')" ported/c.go="$(rv_go ported github.com/o/r/liba 'liba.Newer()')" \
+  tool/go.mod="$(rv_mod tool 'github.com/o/r/liba v1.1.0')" \
+  tool/main.go="$(rv_go main github.com/o/r/liba 'liba.New()')"$'\n\nfunc main() { _ = X }' \
   liba/internal/gen/go.mod="$(rv_mod liba/internal/gen 'github.com/o/r/liba v0.0.0')"$'\n\nreplace github.com/o/r/liba => ../..' \
   liba/internal/gen/g.go="$(rv_go gen github.com/o/r/liba 'liba.Newer()')" \
   untidy/go.mod="$(rv_mod untidy 'github.com/o/r/liba v1.1.0')" untidy/c.go="$(rv_go untidy github.com/o/r/liba 'liba.New()')" \
@@ -2276,9 +2278,9 @@ commit_in "$RV" "feat: the consumers" \
 (cd "$RV/good" && env "${RGO[@]}" GOWORK=off GOPRIVATE=github.com/o/r GIT_CONFIG_COUNT=1 \
   GIT_CONFIG_KEY_0="url.file://$RV/.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/o/r go mod tidy) \
   >"$WORK/rv-tidy.log" 2>&1 || fail "GR fixture: go mod tidy failed: $(cat "$WORK/rv-tidy.log")"
-for d in future removed ported; do cp "$RV/good/go.sum" "$RV/$d/go.sum"; done
+for d in future removed ported tool; do cp "$RV/good/go.sum" "$RV/$d/go.sum"; done
 commit_in "$RV" "chore: go.sum" good/go.sum="$(cat "$RV/good/go.sum")" future/go.sum="$(cat "$RV/good/go.sum")" \
-  removed/go.sum="$(cat "$RV/good/go.sum")" ported/go.sum="$(cat "$RV/good/go.sum")" >/dev/null
+  removed/go.sum="$(cat "$RV/good/go.sum")" ported/go.sum="$(cat "$RV/good/go.sum")" tool/go.sum="$(cat "$RV/good/go.sum")" >/dev/null
 resolve() { # <lane> [VAR=value ...] -> rc|held|code of release-state.sh resolve at the fixture's head, its log in WORK/resolve.log
   local rc=0 lane=$1
   shift
@@ -2294,6 +2296,8 @@ live_build() { # <dir> -> the exit code of go build ./... there under the fixtur
 chk "GR1 a lane whose pins resolve and whose code builds against them is not held" "$(resolve good)" "0|false|"
 chk_has "GR1 and says it builds" "$(cat "$WORK/resolve.log")" \
   "- lane good: its module graph resolves and its packages build at this commit with GOWORK=off"
+chk "GR1 a lane that is one main package builds and leaves the checkout as it was" \
+  "$(resolve tool)|$(git -C "$RV" status --porcelain)" "0|false||"
 chk "GR2 a lane pinning a sibling version no tag publishes is held, and the leg passes" "$(resolve future)" \
   "0|true|resolve.version-missing"
 chk_has "GR2 naming the pin and its remedy" "$(cat "$WORK/resolve.log")" \

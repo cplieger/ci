@@ -406,7 +406,9 @@ cmd_resolve() { # <lane dir> <owner/repo>
   if ! resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 \
     || ! resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1; then
     code=$(resolve_class "$log" '')
-  elif ! resolve_go "$dir" "$top" "$prefix" build ./... >"$log" 2>&1; then
+  # -o /dev/null: a lane that is one main package would get its binary
+  # written into the checkout.
+  elif ! resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1; then
     code=$(resolve_class "$log" resolve.code-mismatch)
   else
     gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
