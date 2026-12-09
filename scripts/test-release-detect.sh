@@ -99,7 +99,7 @@ facts["names"] = [s.get("name") for s in jobs["detect"]["steps"]]
 facts["channel-continue"] = f'{str(d["Select channel"].get("continue-on-error", False)).lower()} {str(jobs["detect"].get("continue-on-error", False)).lower()}'
 facts["detect-status-ifs"] = [s.get("name") for s in jobs["detect"]["steps"][facts["names"].index("Select channel") + 1:]
                               if re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(s.get("if", "")))]
-for job in ("repair-notes", "repair-assets", "repair-release", "repair-publish", "repair", "barrier", "renumber", "renumber-tag", "renumber-ts", "renumber-npm", "renumber-subpackages", "docker", "go", "ts", "subpackage", "go-nested", "verify-publish", "receipts"):
+for job in ("repair-notes", "repair-assets", "repair-release", "repair-publish", "repair", "resolve", "barrier", "renumber", "renumber-tag", "renumber-ts", "renumber-npm", "renumber-subpackages", "docker", "go", "ts", "subpackage", "go-nested", "verify-publish", "receipts"):
     facts[f"needs:{job}"] = jobs[job].get("needs")
     facts[f"jobif:{job}"] = " ".join(str(jobs[job].get("if", "")).split())
     facts[f"perms:{job}"] = jobs[job].get("permissions")
@@ -109,17 +109,46 @@ facts["renumber-ts-cliff-with"] = step(jobs, "renumber-ts", "Compute version (cl
 open(f"{out}/lane-select.sh", "w").write(step(jobs, "go-nested", "Select lane version")["run"])
 facts["gn-steps"] = [s.get("name") for s in jobs["go-nested"]["steps"]]
 gns = {s.get("name"): s for s in jobs["go-nested"]["steps"]}
-gnr = gns.get("Check the lane resolves", {"run": "exit 99"})
+rs = jobs.get("resolve", {"steps": []})
+facts["resolve-steps"] = [s.get("name") for s in rs["steps"]]
+facts["resolve-strategy"] = rs.get("strategy")
+rss = {s.get("name"): s for s in rs["steps"]}
+gnr = rss.get("Check the lane resolves", {"run": "exit 99"})
 open(f"{out}/gn-resolve.sh", "w").write(gnr["run"])
 facts["gn-resolve"] = {"id": gnr.get("id", ""), "if": gnr.get("if", ""), "continue": gnr.get("continue-on-error", False),
                        **gnr.get("env", {})}
-gnh = gns.get("Record the hold", {"run": "exit 99"})
+gnh = rss.get("Record the verdict", {"run": "exit 99"})
 open(f"{out}/gn-held.sh", "w").write(gnh["run"])
 facts["gn-held"] = {"id": gnh.get("id", ""), "if": gnh.get("if", ""), **gnh.get("env", {})}
-gnu = gns.get("Hand the hold on", {})
+gnu = rss.get("Hand the verdict on", {})
 facts["gn-held-upload"] = {"if": gnu.get("if", ""), **gnu.get("with", {})}
+# Each consumer of a lane's verdict, by job: its three steps' ifs, env and the fetch.
+for job, key in (("go-nested", "gn"), ("lane-halves", "lh"), ("renumber-halves", "rh")):
+    vs = {s.get("name"): s for s in jobs.get(job, {"steps": []})["steps"]}
+    vr = vs.get("Read the lane's verdict", {"run": "exit 99"})
+    open(f"{out}/{key}-verdict.sh", "w").write(vr["run"])
+    vn = vs.get("Name the lane's verdict", {"run": "exit 99"})
+    open(f"{out}/{key}-vname.sh", "w").write(vn["run"])
+    facts[f"{key}-verdict"] = {"id": vr.get("id", ""), "if": vr.get("if", ""), "name-if": vn.get("if", ""),
+                               "fetch": vs.get("Fetch the lane's verdict", {}).get("with", {}),
+                               "fetch-if": vs.get("Fetch the lane's verdict", {}).get("if", ""), **vr.get("env", {})}
 facts["gn-publish-ifs"] = {n: gns.get(n, {}).get("if", "") for n in (
     "Check the half's npm versions", "Generate lane release notes", "Tag + GitHub Release (lane)")}
+rns = {s.get("name"): s for s in jobs["renumber"]["steps"]}
+open(f"{out}/rn-resolve.sh", "w").write(rns.get("Check the lane resolves", {"run": "exit 99"})["run"])
+facts["rn-resolve"] = {n: {"id": rns.get(n, {}).get("id", ""), "if": rns.get(n, {}).get("if", ""), **rns.get(n, {}).get("env", {}),
+                           **rns.get(n, {}).get("with", {})}
+                       for n in ("Setup Go", "Check the lane resolves", "Record the verdict", "Hand the verdict on")}
+open(f"{out}/rn-held.sh", "w").write(rns.get("Record the verdict", {"run": "exit 99"})["run"])
+bs = {s.get("name"): s for s in jobs["barrier"]["steps"]}
+facts["barrier-fetch"] = bs.get("Fetch the lanes' verdicts", {}).get("with", {})
+facts["barrier-steps"] = [s.get("name") for s in jobs["barrier"]["steps"]]
+facts["barrier-outputs"] = jobs["barrier"].get("outputs", {})
+facts["barrier-hold-id"] = bs.get("Hold for dev", {}).get("id", "")
+rl = d.get("Find the lanes to resolve", {})
+facts["resolvelanes"] = {"id": rl.get("id", ""), "if": rl.get("if", ""), "run": " ".join(rl.get("run", "").split()), **rl.get("env", {})}
+facts["resolvelanes-order"] = bool(rl) and facts["names"].index("Find the lane halves to publish") < facts["names"].index(
+    "Find the lanes to resolve") < facts["names"].index("Select version")
 gnf = next((s for s in jobs["go-nested"]["steps"] if s.get("name") == "Check the half's npm versions"), {"run": "exit 99"})
 open(f"{out}/gn-free.sh", "w").write(gnf["run"])
 facts["gn-free-if"] = gnf.get("if", "")
@@ -197,9 +226,7 @@ lhp = next((s for s in lh["steps"] if s.get("name") == "Publish the lane's TS ha
 open(f"{out}/half-publish.sh", "w").write(lhp["run"])
 lht = next((s for s in lh["steps"] if s.get("name") == "Find the lane's tag"), {"run": "exit 99"})
 open(f"{out}/half-tag.sh", "w").write(lht["run"])
-lhn = next((s for s in lh["steps"] if s.get("name") == "Name the lane's hold"), {"run": "exit 99"})
-open(f"{out}/half-held.sh", "w").write(lhn["run"])
-facts["lh-held-fetch"] = next((s for s in lh["steps"] if s.get("name") == "Fetch the lane's hold"), {}).get("with", {})
+facts["lh-tag-if"] = lht.get("if", "")
 facts["lh-publish-if"] = str(lhp.get("if", ""))
 facts["lh-env"] = lhp.get("env", {})
 facts["lh-wd"] = lhp.get("working-directory", "")
@@ -701,6 +728,17 @@ case "$method $ep" in
       f=$(awk -v q="$q" '$1 <= q { f = $2 } END { print f }' "$GH_DIR/runs-seq")
     fi
     paged "$f" runs_shape "select(.status == \"$st\")" ;;
+  # A run's verdict artifacts, $GH_DIR/artifacts-<run>.json (none without
+  # one), and an artifact's zip, $GH_DIR/artifact-<id>.zip.
+  "GET $R/actions/runs/"*"/artifacts?name="*)
+    [ ! -f "$GH_DIR/fail-artifacts" ] || { echo "gh: HTTP 502" >&2; exit 1; }
+    id=${ep#"$R"/actions/runs/}
+    f="$GH_DIR/artifacts-${id%%/*}.json"
+    [ -f "$f" ] || { echo '{"artifacts":[]}' >"$GH_DIR/artifacts-none.json"; f="$GH_DIR/artifacts-none.json"; }
+    serve "$f" ;;
+  "GET $R/actions/artifacts/"*"/zip")
+    id=${ep#"$R"/actions/artifacts/}
+    cat "$GH_DIR/artifact-${id%%/*}.zip" ;;
   "GET $R/actions/runs/"*) serve "$GH_DIR/run-${ep##*/}.json" ;;
   "GET $R/git/ref/tags/"*)
     tag=${ep#"$R"/git/ref/tags/}
@@ -2189,12 +2227,12 @@ chk "H6 and hands them on" "$(fact '.outputs.go_halves')|$(fact '.outputs.halves
   "\${{ steps.gomodules.outputs.go_halves }}|\${{ steps.halves.outputs.halves_to_publish || '[]' }}"
 chk "H7 the half publishes after its lane's tag, one leg per lane" \
   "$(fact '."lh-needs" | join(" ")')|$(fact '."lh-if"')|$(fact '."lh-strategy" | tojson')" \
-  "detect go-nested|!cancelled() && needs.go-nested.result == 'success' && needs.detect.outputs.halves_to_publish != '[]'|{\"fail-fast\":false,\"matrix\":{\"lane\":\"\${{ fromJSON(needs.detect.outputs.halves_to_publish) }}\"}}"
+  "detect barrier go-nested|!cancelled() && needs.go-nested.result == 'success' && needs.detect.outputs.halves_to_publish != '[]'|{\"fail-fast\":false,\"matrix\":{\"lane\":\"\${{ fromJSON(needs.detect.outputs.halves_to_publish) }}\"}}"
 chk "H7 with OIDC and no write scope, since it runs the package's scripts" "$(fact '."lh-perms" | tojson')" \
   '{"contents":"read","id-token":"write"}'
 chk "H7 through the shared script, in the half's directory" \
   "$(fact '."lh-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/half-publish.sh")|$(fact '."lh-wd"')" \
-  "Checkout,Setup Node.js,Check out the ci source,Name the lane's hold,Fetch the lane's hold,Find the lane's tag,Publish the lane's TS half|1|\${{ matrix.lane }}/web"
+  "Checkout,Setup Node.js,Check out the ci source,Name the lane's verdict,Fetch the lane's verdict,Read the lane's verdict,Find the lane's tag,Publish the lane's TS half|1|\${{ matrix.lane }}/web"
 git -C "$L" checkout -q main
 LG=$(commit_in "$L" "fix(alpha): go only, stable" alpha/a.go=v4)
 git -C "$L" tag alpha/v1.1.1 "$LG"
@@ -2351,42 +2389,97 @@ chk "GR6 a caller's -mod=mod neither lets go write the entry nor passes the lane
 chk "GR7 a go failure the check cannot read fails the leg and holds nothing" "$(resolve outside)" "1||"
 chk_has "GR7 saying so" "$(cat "$WORK/resolve.log")" \
   "::error::[resolve.unclassified] lane outside: go failed in a way this check cannot read"
-chk "GR8 go-nested checks after the module path and before anything that publishes" \
-  "$(fact '."gn-steps" | [index("Verify lane module path"), index("Setup Go"), index("Check the lane resolves"), index("Record the hold"), index("Hand the hold on"), index("Check the half'"'"'s npm versions"), index("Generate lane release notes"), index("Tag + GitHub Release (lane)")] | . == sort and all(. != null)')" \
-  "true"
-chk "GR8 for a releasing lane, its failure failing the leg" \
+chk "GR8 detect lists every lane this run may tag and every nested lane the barrier plans, after the holds" \
+  "$(fact '.resolvelanes | "\(.id)|\(.if)|\(.run)|\(.GO_MODULES_TO_RELEASE)|\(.STATE)"')|$(fact '."resolvelanes-order"')|$(fact '.outputs.resolve_lanes')" \
+  "resolvelanes|\${{ steps.channel.outputs.mode != 'renumber' && steps.gomodules.outputs.go_modules != '[]' }}|set -euo pipefail bash \"\$CI_TOOLS/release-state.sh\" resolve-lanes|$(fact '.outputs.go_modules_to_release')|\${{ steps.number.outputs.state || steps.pending.outputs.state }}|true|\${{ steps.resolvelanes.outputs.resolve_lanes || '[]' }}"
+rlanes() { # <modules> <state> -> resolve-lanes' answer, or EXIT=n
+  : >"$WORK/out"
+  (GITHUB_OUTPUT="$WORK/out" GO_MODULES_TO_RELEASE="$1" STATE="$2" bash "$RS" resolve-lanes) >"$WORK/rlanes.log" 2>&1 || {
+    echo "EXIT=$?"
+    return 0
+  }
+  outkey resolve_lanes
+}
+chk "GR8 the lanes are those released and those in range, the root left out, each once" \
+  "$(rlanes '["beta","alpha"]' '{".":{"in_range":true},"alpha":{"in_range":true},"gamma":{"in_range":true},"delta":{"in_range":false}}')|$(rlanes '[]' '')" \
+  '["alpha","beta","gamma"]|[]'
+chk "GR8 a list that is not one fails detect" "$(rlanes '{"a":1}' '{}')|$(rlanes '[]' 'nope')" "EXIT=1|EXIT=1"
+chk "GR8 one resolve leg per lane, read-only, before the barrier and go-nested" \
+  "$(fact '."resolve-strategy" | tojson')|$(fact '."perms:resolve" | tojson')|$(fact '."needs:resolve"')|$(fact '."jobif:resolve"')|$(fact '."needs:barrier" | join(" ")')|$(fact '."needs:go-nested" | join(" ")')" \
+  "{\"fail-fast\":false,\"matrix\":{\"dir\":\"\${{ fromJSON(needs.detect.outputs.resolve_lanes) }}\"}}|{\"contents\":\"read\"}|detect|\${{ needs.detect.outputs.resolve_lanes != '' && needs.detect.outputs.resolve_lanes != '[]' }}|detect resolve|detect repair barrier resolve"
+chk "GR8 checking the lane, then recording and handing its verdict on" \
+  "$(fact '."resolve-steps" | join(",")')" \
+  "Checkout,Check out the ci source,Setup Go,Check the lane resolves,Record the verdict,Hand the verdict on"
+chk "GR8 its failure failing the leg" \
   "$(fact '."gn-resolve" | "\(.id)|\(.if)|\(.continue)|\(.DIR)|\(.REPO)"')" \
-  "resolve|\${{ steps.lane.outputs.release == 'true' }}|false|\${{ matrix.dir }}|\${{ github.repository }}"
+  "resolve||false|\${{ matrix.dir }}|\${{ github.repository }}"
+chk "GR8 go-nested reads the verdict after the module path and before anything that publishes" \
+  "$(fact '."gn-steps" | [index("Verify lane module path"), index("Name the lane'"'"'s verdict"), index("Fetch the lane'"'"'s verdict"), index("Read the lane'"'"'s verdict"), index("Check the half'"'"'s npm versions"), index("Generate lane release notes"), index("Tag + GitHub Release (lane)")] | . == sort and all(. != null)')|$(fact '."gn-steps" | index("Check the lane resolves")')" \
+  "true|null"
 : >"$WORK/out"
 (cd "$RV" && env "${RGO[@]}" GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" DIR=removed REPO=o/r bash "$WORK/gn-resolve.sh") \
   >"$WORK/gn-resolve.log" 2>&1 || fail "GR9 the resolve step failed on a held lane: $(cat "$WORK/gn-resolve.log")"
 chk "GR9 the step passes on a held lane and hands its verdict on" "$(outkey held)|$(outkey code)" "true|resolve.code-mismatch"
 for n in "Check the half's npm versions" "Generate lane release notes" "Tag + GitHub Release (lane)"; do
-  chk_has "GR9 a held lane skips '$n'" "$(fact ".\"gn-publish-ifs\"[\"$n\"]")" "steps.resolve.outputs.held != 'true'"
+  chk_has "GR9 only an explicit verdict that the lane resolves runs '$n'" "$(fact ".\"gn-publish-ifs\"[\"$n\"]")" \
+    "steps.verdict.outputs.held == 'false'"
 done
-chk "GR10 the hold is recorded whenever the check ran, held or not" \
+chk "GR10 the verdict is recorded and handed on whenever the check passed, held or not" \
   "$(fact '."gn-held" | "\(.id)|\(.if)|\(.HELD)|\(.CODE)"')|$(fact '."gn-held-upload" | "\(.if)|\(.name)|\(.path)|\(.overwrite)"')" \
-  "held|\${{ steps.resolve.outcome == 'success' }}|\${{ steps.resolve.outputs.held }}|\${{ steps.resolve.outputs.code }}|\${{ steps.resolve.outcome == 'success' }}|\${{ steps.held.outputs.artifact }}|\${{ runner.temp }}/held/held.json|true"
-hold_at() { # <dir> <held> <code> -> the artifact Record the hold names, its record in <dir>/held/held.json
+  "held||\${{ steps.resolve.outputs.held }}|\${{ steps.resolve.outputs.code }}||\${{ steps.held.outputs.artifact }}|\${{ runner.temp }}/held/held.json|true"
+RVH=$(git -C "$RV" rev-parse HEAD)
+hold_at() { # <dir> <held> <code> [lane] -> the artifact Record the verdict names, its record in <dir>/held/held.json
   : >"$WORK/out"
-  (GITHUB_OUTPUT="$WORK/out" RUNNER_TEMP="$1" CI_TOOLS="$ROOT/scripts" DIR=alpha HELD="$2" CODE="$3" bash "$WORK/gn-held.sh") \
-    >"$WORK/gn-held.log" 2>&1 || fail "GR10 Record the hold failed: $(cat "$WORK/gn-held.log")"
+  (cd "$RV" && GITHUB_OUTPUT="$WORK/out" RUNNER_TEMP="$1" CI_TOOLS="$ROOT/scripts" DIR="${4:-alpha}" HELD="$2" CODE="$3" bash "$WORK/gn-held.sh") \
+    >"$WORK/gn-held.log" 2>&1 || fail "GR10 Record the verdict failed: $(cat "$WORK/gn-held.log")"
   outkey artifact
 }
 art=$(hold_at "$WORK/hold-on" "$(outkey held)" "$(outkey code)")
 hold_at "$WORK/hold-off" false "" >/dev/null
-chk "GR10 as the lane, whether held, and the code" \
+chk "GR10 as the lane, the commit it checked, whether held, and the code" \
   "$(jq -c . "$WORK/hold-on/held/held.json")|$(jq -c . "$WORK/hold-off/held/held.json")" \
-  '{"lane":"alpha","held":true,"code":"resolve.code-mismatch"}|{"lane":"alpha","held":false,"code":""}'
-: >"$WORK/out"
-(GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" LANE=alpha bash "$WORK/half-held.sh") >/dev/null 2>&1 || fail "GR11 Name the lane's hold failed"
-chk "GR11 lane-halves fetches the artifact its lane's leg wrote" \
-  "$(outkey artifact)|$art|$(fact '."lh-held-fetch" | "\(.pattern)|\(.path)"')" \
-  "$art|$(bash "$RS" handoff-name held alpha)|\${{ steps.held.outputs.artifact }}|\${{ runner.temp }}/held"
-chk "GR11 and publishes no half for a held lane" "$(HELD_TEMP="$WORK/hold-on" hpub "$L3" dev)" "HANDOFF"
-chk_has "GR11 saying why" "$(cat "$WORK/hpub.log")" \
-  "::notice::lane alpha was held back [resolve.code-mismatch], so its TS half is not published."
-chk "GR11 while a lane that was not held still needs its tag" "$(HELD_TEMP="$WORK/hold-off" hpub "$L3" dev)" "EXIT=1"
+  "{\"lane\":\"alpha\",\"commit\":\"$RVH\",\"held\":true,\"code\":\"resolve.code-mismatch\"}|{\"lane\":\"alpha\",\"commit\":\"$RVH\",\"held\":false,\"code\":\"\"}"
+for k in gn lh rh; do
+  : >"$WORK/out"
+  (GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" LANE=alpha DIR=alpha bash "$WORK/$k-vname.sh") >/dev/null 2>&1 \
+    || fail "GR11 $k: Name the lane's verdict failed"
+  chk "GR11 $k fetches the artifact the lane's resolve leg wrote" \
+    "$(outkey artifact)|$(fact ".\"$k-verdict\".fetch | \"\(.pattern)|\(.path)\"")|$(fact ".\"$k-verdict\".id")" \
+    "$art|\${{ steps.vname.outputs.artifact }}|\${{ runner.temp }}/verdict|verdict"
+done
+chk "GR11 go-nested and lane-halves read the verdict for the commit they publish, the barrier's holds beside it" \
+  "$(fact '."gn-verdict" | "\(.if)|\(.DIR)|\(.BARRIER_HELD)"')|$(fact '."lh-verdict" | "\(.if)|\(.LANE)|\(.BARRIER_HELD)"')|$(grep -c '"$GITHUB_SHA"' "$WORK/gn-verdict.sh" "$WORK/lh-verdict.sh" | tr '\n' ' ')" \
+  "\${{ steps.lane.outputs.release == 'true' }}|\${{ matrix.dir }}|\${{ needs.barrier.outputs.held }}||\${{ matrix.lane }}|\${{ needs.barrier.outputs.held }}|$WORK/gn-verdict.sh:1 $WORK/lh-verdict.sh:1 "
+verdict_at() { # <verdict file or ''> <commit> [BARRIER_HELD] -> held|code of lane-halves' verdict step, or EXIT=n
+  local t
+  t=$(mktemp -d "$WORK/vt.XXXXXX")
+  mkdir -p "$t/verdict"
+  [ -z "$1" ] || cp "$1" "$t/verdict/held.json"
+  : >"$WORK/out"
+  (GITHUB_OUTPUT="$WORK/out" RUNNER_TEMP="$t" CI_TOOLS="$ROOT/scripts" LANE=alpha GITHUB_SHA="$2" BARRIER_HELD="${3:-}" \
+    bash "$WORK/lh-verdict.sh") >"$WORK/verdict.log" 2>&1 || {
+      echo "EXIT=$?"
+      return 0
+    }
+  echo "$(outkey held)|$(outkey code)"
+}
+chk "GR11 a lane held back at its commit publishes no half, saying why" \
+  "$(verdict_at "$WORK/hold-on/held/held.json" "$RVH")|$(grep -c 'lane alpha: held back at this commit \[resolve.code-mismatch\]' "$WORK/verdict.log")" \
+  "true|resolve.code-mismatch|1"
+chk "GR11 one that resolves publishes" "$(verdict_at "$WORK/hold-off/held/held.json" "$RVH")" "false|"
+chk "GR11 unless the barrier held it back" \
+  "$(verdict_at "$WORK/hold-off/held/held.json" "$RVH" '{"alpha":"resolve.version-missing","beta":"x"}')|$(grep -c 'held back by the barrier \[resolve.version-missing\]' "$WORK/verdict.log")" \
+  "true|resolve.version-missing|1"
+hold_at "$WORK/hold-beta" false "" beta >/dev/null
+chk "GR11 no verdict, another commit's, or another lane's fails the leg rather than publishing" \
+  "$(verdict_at "" "$RVH")|$(verdict_at "$WORK/hold-off/held/held.json" "$L3")|$(verdict_at "$WORK/hold-beta/held/held.json" "$RVH")" \
+  "EXIT=1|EXIT=1|EXIT=1"
+printf '{"lane":"alpha","commit":"%s","held":"false","code":""}\n' "$RVH" >"$WORK/hold-bad.json"
+chk "GR11 as does a verdict whose fields are not their types, or a barrier list that is no object" \
+  "$(verdict_at "$WORK/hold-bad.json" "$RVH")|$(verdict_at "$WORK/hold-off/held/held.json" "$RVH" '["alpha"]')" "EXIT=1|EXIT=1"
+chk "GR11 lane-halves looks for the lane's tag only on a verdict that it resolves" "$(fact '."lh-tag-if"')" \
+  "\${{ steps.verdict.outputs.held == 'false' }}"
+chk "GR11 and a lane that resolves still needs its tag" "$(hpub "$L3" dev)" "EXIT=1"
 chk_has "GR11 as before" "$(cat "$WORK/hpub.log")" "::error::lane alpha has no dev tag at"
 # libc/v2.0.0 is tagged while libc's go.mod still names the v1 path, and
 # badpath/v1.0.0 on a go.mod naming another path: tags that exist, cut wrong.
@@ -3654,13 +3747,28 @@ LBC="$WORK/lane-barrier-clone"
 git clone -q "$LB" "$LBC"
 git -C "$LBC" checkout -q --detach "$LBR1"
 NPM_ALPHA=https://registry.npmjs.org/@o/alpha
-lbarrier() { # <R> -> runs the barrier for lane alpha's promotion R; prints EXIT=n on failure
+lbarrier() { # <R> [verdicts dir] -> runs the barrier for lane alpha's promotion R; prints EXIT=n on failure, its outputs in WORK/out
   : >"$GH_LOG"
   : >"$CURL_DIR/log"
+  : >"$WORK/out"
   rm -f "$GH_DIR/runs-calls" "$GH_DIR/runs-queries"
   (cd "$LBC" && STATE="$(jq -nc --arg r "$1" --arg h "$LB0" '{alpha: {commit: $r, h_commit: $h, in_range: true, version: "alpha/v1.1.0"}}')" \
-    ROOT_VERSION="" WORKFLOW=release.yaml REPO_TYPE=none BARRIER_POLLS=12 RENUMBER_POLLS=4 bash "$RS" barrier) \
-    >"$WORK/barrier.log" 2>&1 || echo "EXIT=$?"
+    ROOT_VERSION="" WORKFLOW=release.yaml REPO_TYPE=none BARRIER_POLLS=12 RENUMBER_POLLS=4 VERDICTS="${2:-}" GITHUB_OUTPUT="$WORK/out" \
+    bash "$RS" barrier) >"$WORK/barrier.log" 2>&1 || echo "EXIT=$?"
+}
+lverdicts() { # <dir> <commit> <held> [code] -> a verdicts folder as download-artifact leaves it, alpha's verdict in its own artifact folder
+  mkdir -p "$1/$(bash "$RS" handoff-name held alpha)"
+  jq -n --arg c "$2" --argjson h "$3" --arg code "${4:-}" '{lane: "alpha", commit: $c, held: $h, code: $code}' \
+    >"$1/$(bash "$RS" handoff-name held alpha)/held.json"
+  echo "$1"
+}
+lrun_held() { # <run> <held> [code] -> run <run> handed on alpha's verdict, artifact 501
+  jq -n --arg n "$(bash "$RS" handoff-name held alpha)" '{artifacts: [{id: 500, name: $n, expired: true}, {id: 501, name: $n, expired: false}]}' \
+    >"$GH_DIR/artifacts-$1.json"
+  python3 -c 'import json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], "w")
+z.writestr("held.json", json.dumps({"lane": "alpha", "commit": "0" * 40, "held": sys.argv[2] == "true", "code": sys.argv[3]}))
+z.close()' "$GH_DIR/artifact-501.zip" "$2" "${3:-}"
 }
 NPM_PKG=$NPM_ALPHA xweb
 NPM_PKG=$NPM_ALPHA xhook success
@@ -3668,6 +3776,31 @@ out_b=$(lbarrier "$LBR1")
 chk "B38 a lane's half whose newest dev change has no dev build holds the publish behind a renumber" "$out_b|$(dispatched)" "EXIT=1|1"
 chk_has "B38 naming the half and its change" "$(cat "$WORK/barrier.log")" \
   "subpackage alpha/web: renumber run 99 left dev's change $LBW with no dev build on npm, so the stable publish stays held"
+chk "B40 a lane held back at the stable commit plans nothing, so its half's missing dev build holds no sibling" \
+  "$(lbarrier "$LBR1" "$(lverdicts "$WORK/lbv-held" "$LBR1" true resolve.code-mismatch)")|$(dispatched)|$(grep -c "^$NPM_ALPHA" "$CURL_DIR/log" || true)|$(outkey held)" \
+  "|0|0|"
+chk_has "B40 saying so" "$(cat "$WORK/barrier.log")" \
+  "::notice::lane alpha: held back at this commit [resolve.code-mismatch], so the barrier waits for nothing of it"
+chk "B40 a verdict that it resolves there, or one of another commit, is held for as before" \
+  "$(lbarrier "$LBR1" "$(lverdicts "$WORK/lbv-free" "$LBR1" false)")|$(dispatched)|$(lbarrier "$LBR1" "$(lverdicts "$WORK/lbv-old" "$LBW" true resolve.code-mismatch)")|$(dispatched)" \
+  "EXIT=1|1|EXIT=1|1"
+mkdir -p "$WORK/lbv-bad/x"
+echo '{"lane":"alpha"}' >"$WORK/lbv-bad/x/held.json"
+chk "B40 a verdict that is no verdict holds the publish, read before any wait" \
+  "$(lbarrier "$LBR1" "$WORK/lbv-bad")|$(grep -c 'actions/' "$GH_LOG" || true)" "EXIT=1|0"
+lrun_held 99 true resolve.version-missing
+chk "B41 a lane the renumber run held back at its build is held back here too, and the barrier passes" \
+  "$(lbarrier "$LBR1")|$(dispatched)|$(outkey held)" '|1|{"alpha":"resolve.version-missing"}'
+chk_has "B41 saying why" "$(cat "$WORK/barrier.log")" \
+  "::warning::[resolve.version-missing] lane alpha: held back, because dev run 99 held its build back, so no dev build of it ranks above this run's version."
+chk "B41 reading the live artifact of that run" \
+  "$(grep -c "^api repos/o/app/actions/runs/99/artifacts?name=$(bash "$RS" handoff-name held alpha) --jq " "$GH_LOG")|$(grep -c '^api repos/o/app/actions/artifacts/501/zip$' "$GH_LOG")" "1|1"
+lrun_held 99 false
+chk "B41 one it did not hold back is held for as before" "$(lbarrier "$LBR1")|$(dispatched)|$(outkey held)" "EXIT=1|1|"
+: >"$GH_DIR/fail-artifacts"
+chk "B41 and one whose verdict GitHub cannot tell holds the publish" "$(lbarrier "$LBR1")|$(dispatched)" "EXIT=1|1"
+chk_has "B41 saying so" "$(cat "$WORK/barrier.log")" "lane alpha: cannot read run 99's resolve verdict for it, so the stable publish stays held"
+rm -f "$GH_DIR/fail-artifacts" "$GH_DIR/artifacts-99.json" "$GH_DIR/artifact-501.zip"
 NPM_PKG=$NPM_ALPHA xweb
 NPM_PKG=$NPM_ALPHA xhook success 1.1.0-dev.1 "$LBW"
 out_b=$(lbarrier "$LBR1")
@@ -3772,7 +3905,7 @@ gn_free() { # <version> -> the extracted go-nested guard step at LBW, ok or EXIT
 chk "G8 go-nested checks the lane's version against its half's npm package" "$(gn_free alpha/v1.0.0)|$(gn_free alpha/v1.1.0)" "EXIT=1|ok"
 chk "G8 after the lane's version is selected and before its tag, holding no token" \
   "$(fact '."gn-steps" | (index("Select lane version") < index("Check the half'"'"'s npm versions")) and (index("Check the half'"'"'s npm versions") < index("Tag + GitHub Release (lane)"))')|$(fact '."gn-free-if"')|$(fact '."gn-free-env" | has("GH_TOKEN")')" \
-  "true|\${{ steps.lane.outputs.release == 'true' && steps.resolve.outputs.held != 'true' }}|false"
+  "true|\${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}|false"
 git -C "$LB" tag alpha/v1.3.0-dev.2 "$LBP"
 git -C "$LBC" fetch -q --tags origin '+refs/heads/dev:refs/remotes/origin/dev'
 NPM_PKG=$NPM_ALPHA xweb
@@ -4047,8 +4180,8 @@ chk_has "W6 as does its notes job" "$(fact '."jobif:repair-notes"')" "needs.dete
 GATE="!cancelled() && needs.detect.result == 'success' && (needs.repair.result == 'success' || needs.repair.result == 'skipped') && (needs.barrier.result == 'success' || needs.barrier.result == 'skipped')"
 for job in docker go ts go-nested; do
   want="detect claim repair barrier"
-  case "$job" in go | go-nested) want="detect repair barrier" ;; esac
-  chk "W7 $job waits for the repair and the barrier, an image or TS root job for the claim too" "$(fact ".\"needs:$job\" | join(\" \")")" "$want"
+  case "$job" in go) want="detect repair barrier" ;; go-nested) want="detect repair barrier resolve" ;; esac
+  chk "W7 $job waits for the repair and the barrier, an image or TS root job for the claim too, go-nested for its lanes' verdicts" "$(fact ".\"needs:$job\" | join(\" \")")" "$want"
   chk_has "W7 $job runs when both were skipped" "$(fact ".\"jobif:$job\"")" "$GATE"
 done
 chk_has "W7 go-nested publishes nothing in renumber mode" "$(fact '."jobif:go-nested"')" "needs.detect.outputs.mode != 'renumber'"
@@ -4090,10 +4223,10 @@ chk "W30 once the lane renumber succeeded or had nothing to do, in renumber mode
   "$(fact '."rh-gate" | map(tostring) | join(" ")')" "true true false false false"
 chk "W30 checking the lane's newest build out, selecting, then publishing through the shared script" \
   "$(fact '."rh-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/rh-publish.sh")" \
-  "Checkout,Check out the ci source,Setup Python,Check out the newest build,Select the half,Setup Node.js,Publish the half|1"
+  "Checkout,Check out the ci source,Setup Python,Check out the newest build,Name the lane's verdict,Fetch the lane's verdict,Read the lane's verdict,Select the half,Setup Node.js,Publish the half|1"
 chk "W30 for the leg's lane, selecting only at a build and publishing only what was selected, on the dev channel" \
   "$(fact '."rh-env"."Check out the newest build".LANE_KEY')|$(fact '."rh-env"."Select the half".LANE_KEY')|$(fact '."rh-if"."Select the half"')|$(fact '."rh-if"."Publish the half"')|$(fact '."rh-env"."Publish the half" | "\(.CHANNEL) \(.VERSION) \(.DIRS)"')" \
-  "\${{ matrix.lane }}|\${{ matrix.lane }}|\${{ steps.target.outputs.commit != '' }}|\${{ steps.plan.outputs.dirs != '' && steps.plan.outputs.dirs != '[]' }}|dev \${{ steps.plan.outputs.version }} \${{ steps.plan.outputs.dirs }}"
+  "\${{ matrix.lane }}|\${{ matrix.lane }}|\${{ steps.verdict.outputs.held == 'false' }}|\${{ steps.plan.outputs.dirs != '' && steps.plan.outputs.dirs != '[]' }}|dev \${{ steps.plan.outputs.version }} \${{ steps.plan.outputs.dirs }}"
 chk "W13 checking that build out and installing before it tags" \
   "$(fact '."renumber-npm-steps" | join(",")')" "Checkout,Check out the ci source,Move the ci source out of the package,Setup Python,Check out the numbered build,Setup Node.js,Install dependencies,Renumber"
 chk "W14 an image repair installs the pinned cosign" "$(fact '."repair-if"."Install Cosign"')|$(fact '."repair-cosign"')" \
@@ -4435,9 +4568,18 @@ chk "A10 from the path diff's own sets" \
   '${{ steps.changes.outputs.root_changed }}|${{ steps.changes.outputs.subpackages_to_publish }}|${{ steps.changes.outputs.go_modules_to_release }}'
 chk "W12 renumber checks the build out before computing its version" \
   "$(fact '."renumber-steps" | (index("Check out the newest build") < index("Compute lane version (cliff)"))')" "true"
-chk "W12 and computes and hands on only when there is a build" \
+chk "W12 and computes and hands on only when there is a build, of a nested lane only on its verdict that it resolves" \
   "$(fact '."renumber-if"."Compute lane version (cliff)"')|$(fact '."renumber-if"."Hand the version on"')" \
-  "\${{ steps.target.outputs.commit != '' }}|\${{ steps.target.outputs.commit != '' }}"
+  "\${{ steps.target.outputs.commit != '' && (matrix.key == '.' || steps.resolve.outputs.held == 'false') }}|\${{ steps.target.outputs.commit != '' && (matrix.key == '.' || steps.resolve.outputs.held == 'false') }}"
+chk "W12 a nested lane's build is checked, at the commit renumber-target checked out, before its version" \
+  "$(fact '."renumber-steps" | [index("Check out the newest build"), index("Setup Go"), index("Check the lane resolves"), index("Record the verdict"), index("Hand the verdict on"), index("Compute lane version (cliff)"), index("Hand the version on")] | . == sort and all(. != null)')|$(fact '."rn-resolve"."Check the lane resolves" | "\(.id)|\(.if)|\(.DIR)|\(.REPO)"')|$(fact '."rn-resolve"."Setup Go".if')" \
+  "true|resolve|\${{ steps.target.outputs.commit != '' && matrix.key != '.' }}|\${{ matrix.lane }}|\${{ github.repository }}|\${{ steps.target.outputs.commit != '' && matrix.key != '.' }}"
+chk "W12 and its verdict handed on as a release run's is, for the barrier and renumber-halves" \
+  "$(fact '."rn-resolve"."Hand the verdict on" | "\(.if)|\(.name)|\(.path)|\(.overwrite)"')|$(fact '."rn-resolve"."Record the verdict" | "\(.if)|\(.HELD)|\(.CODE)"')|$(cmp -s "$WORK/rn-held.sh" "$WORK/gn-held.sh" && echo same)|$(cmp -s "$WORK/rn-resolve.sh" "$WORK/gn-resolve.sh" && echo same)" \
+  "\${{ steps.resolve.outcome == 'success' }}|\${{ steps.held.outputs.artifact }}|\${{ runner.temp }}/held/held.json|true|\${{ steps.resolve.outcome == 'success' }}|\${{ steps.resolve.outputs.held }}|\${{ steps.resolve.outputs.code }}|same|same"
+chk "W30 renumber-halves reads that verdict for the build it checked out" \
+  "$(fact '."rh-verdict" | "\(.if)|\(."fetch-if")|\(."name-if")|\(.LANE)|\(.COMMIT)"')|$(grep -c '"$COMMIT"' "$WORK/rh-verdict.sh")" \
+  "\${{ steps.target.outputs.commit != '' }}|\${{ steps.target.outputs.commit != '' }}|\${{ steps.target.outputs.commit != '' }}|\${{ matrix.lane }}|\${{ steps.target.outputs.commit }}|1"
 chk "W12 renumber-tag re-selects, then tags, only the build handed on" \
   "$(fact '."renumber-tag-if"."Check out the numbered build"')|$(fact '."renumber-tag-if".Renumber')|$(fact '."renumber-tag-env"."Check out the numbered build".EXPECT_COMMIT')|$(fact '."renumber-tag-env".Renumber.DEV_VERSION')" \
   "\${{ steps.handoff.outputs.commit != '' }}|\${{ steps.handoff.outputs.commit != '' }}|\${{ steps.handoff.outputs.commit }}|\${{ steps.handoff.outputs.version }}"

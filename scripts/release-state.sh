@@ -366,6 +366,17 @@ cmd_hold() {
   out "go_modules_to_release=${kept}"
 }
 
+# Every lane the barrier plans, beside every lane this run may tag: the
+# barrier leaves a held lane out of its plan, so its verdict comes first.
+cmd_resolve_lanes() {
+  local mods="${GO_MODULES_TO_RELEASE:-[]}" state="${STATE:-}" lanes
+  [ -n "$state" ] || state='{}'
+  lanes=$(jq -cn --argjson m "$mods" --argjson s "$state" \
+    '$m + ($s | to_entries | map(select(.key != "." and .value.in_range) | .key)) | unique') \
+    || die "GO_MODULES_TO_RELEASE '${mods}' must be a JSON array of lane dirs, and STATE a JSON object of lanes"
+  out "resolve_lanes=${lanes}"
+}
+
 # go as a consumer of the lane runs it: GOWORK=off, since a go.work answers a
 # sibling from its directory and passes the graphs this check exists to hold;
 # in place, since a relative replace resolves only inside the checkout. This
@@ -509,6 +520,27 @@ cmd_resolve() { # <lane dir> <owner/repo>
       ;;
   esac
   out "held=true" "code=${code}"
+}
+
+# A lane is tagged, and its half published, only on an explicit verdict that
+# it resolves at the commit at hand: a missing or unreadable one is no answer.
+cmd_verdict() { # <lane> <verdict file> <commit>; BARRIER_HELD: the barrier's {lane: code}
+  local lane=$1 f=$2 commit=$3 barrier="${BARRIER_HELD:-}" v held code by
+  [ -n "$barrier" ] || barrier='{}'
+  [ -f "$f" ] || die "lane ${lane}: no resolve verdict for ${commit}, so it is neither tagged nor published. Rerun the run's failed jobs."
+  v=$(jq -r --arg l "$lane" --arg c "$commit" 'if type == "object" and .lane == $l and .commit == $c
+    and (.held | type) == "boolean" and (.code | type) == "string" then "\(.held) \(.code)" else error("no verdict") end' "$f") \
+    || die "lane ${lane}: ${f} is no resolve verdict of this lane at ${commit}, so it is neither tagged nor published"
+  held=${v%% *} code=${v#* }
+  by=$(jq -r --arg l "$lane" 'if type == "object" then .[$l] // "" | strings else error("no object") end' <<<"$barrier") \
+    || die "BARRIER_HELD '${barrier}' is not a JSON object of lanes"
+  if [ "$held" = true ]; then
+    note "lane ${lane}: held back at this commit [${code}], so it is neither tagged nor its half published"
+  elif [ -n "$by" ]; then
+    held=true code=$by
+    note "lane ${lane}: held back by the barrier [${code}], so it is neither tagged nor its half published"
+  fi
+  out "held=${held}" "code=${code}"
 }
 
 # A dev build is numbered as the next promotion, so a build of a library lane
@@ -1429,8 +1461,8 @@ head_unfinished() { # <commit> -> how many push release runs of the commit are u
 # head) is dispatched and its own run waited for. A dev tag at the head proves
 # one lane only. A newer queued run cancels the dispatched one, so a cancelled
 # one is dispatched again for dev's head as it then stands. dev_moved is set
-# when it waited.
-settled="" dev_moved=""
+# when it waited, and settled_run names the run that succeeded.
+settled="" settled_run="" dev_moved=""
 settle_dev_head() {
   local head runs
   dev_moved=""
@@ -1439,9 +1471,10 @@ settle_dev_head() {
     head=$(git rev-parse refs/remotes/origin/dev)
     [ "$head" != "$settled" ] || return 0
     runs=$(runs_of "&head_sha=${head}" \
-      | jq -r 'select(.event == "push") | if .status != "completed" then "live" elif .conclusion == "success" then "ok" else "failed" end') \
+      | jq -r 'select(.event == "push") | if .status != "completed" then "live" elif .conclusion == "success" then "ok \(.id)" else "failed" end') \
       || die "could not list the dev release runs of ${head}. Rerun this run."
-    if grep -qx ok <<<"$runs"; then return 0; fi
+    settled_run=$(sed -n 's/^ok //p' <<<"$runs" | head -n1)
+    [ -z "$settled_run" ] || return 0
     dev_moved=1
     if grep -qx live <<<"$runs"; then
       poll "the push release run of dev's head ${head}" 1 head_unfinished "$head"
@@ -1452,12 +1485,39 @@ settle_dev_head() {
     case "$run_conclusion" in
       success)
         [[ $run_head =~ ^[0-9a-f]{40}$ ]] || die "dev release run ${run_id} names no commit it built, so the stable publish stays held"
-        settled=$run_head
+        settled=$run_head settled_run=$run_id
         ;;
       cancelled) echo "dev release run ${run_id} was cancelled; settling dev's head again" ;;
       *) die "dev release run ${run_id} of dev's head ${head} concluded '${run_conclusion}', so the stable publish stays held" ;;
     esac
   done
+}
+
+# download-artifact extracts each verdict artifact into a folder of its name,
+# or a lone one at the top.
+verdicts_in() { # <dir or ''> -> JSON {lane: verdict} of the verdict files there; fails on one that is no verdict
+  local f fs=()
+  [ -n "$1" ] || {
+    echo '{}'
+    return 0
+  }
+  for f in "$1/held.json" "$1"/*/held.json; do [ ! -f "$f" ] || fs+=("$f"); done
+  [ "${#fs[@]}" -gt 0 ] || {
+    echo '{}'
+    return 0
+  }
+  jq -sc 'if all(.[]; type == "object" and (.lane | type) == "string" and (.commit | type) == "string"
+    and (.held | type) == "boolean" and (.code | type) == "string") then map({(.lane): .}) | add else error("no verdict") end' "${fs[@]}"
+}
+run_held() { # <run id> <lane> -> the code that run held the lane back with, nothing when it did not; fails when GitHub cannot tell
+  local id zip
+  id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=$(handoff_name held "$2")" \
+    --jq '[.artifacts[] | select(.expired | not) | .id] | max // ""') || return 1
+  [ -n "$id" ] || return 0
+  zip=$(mktemp)
+  gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"$zip" || return 1
+  python3 -c 'import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read("held.json").decode())' "$zip" \
+    | jq -r --arg l "$2" 'if .lane == $l and (.held | type) == "boolean" then if .held then .code else "" end else error("no verdict") end'
 }
 
 # Invariant: a stable release never outranks newer dev content, so nothing is
@@ -1467,11 +1527,31 @@ settle_dev_head() {
 # already counts: compute.sh numbers dev above the pending promotion's version.
 cmd_barrier() {
   local state="${STATE:?}" plan cutoff key r v c p need="" subrows="" subs s t st lacking waited="" recs rows
+  local verdicts head="" kept="" renumber_run verdict_run="" holds='{}' code
   : "${GITHUB_REPOSITORY:?}" "${WORKFLOW:?}" "${GITHUB_RUN_ID:?}"
   plan=$(jq -r --arg root "${ROOT_VERSION:-}" \
     'to_entries[] | select(.value.in_range) | [.key, .value.commit, (if .key == "." then $root else .value.version end)] | @tsv' <<<"$state")
   [ -n "$plan" ] || {
     echo "no pending promotion in range; nothing to hold"
+    return 0
+  }
+  # A lane held back at this commit publishes nothing this barrier could hold
+  # for; one with no verdict is held for as before, since its leg fails.
+  verdicts=$(verdicts_in "${VERDICTS:-}") || die "${VERDICTS} holds a file that is no lane's resolve verdict"
+  while IFS=$'\t' read -r key r v; do
+    if [ "$key" != . ]; then
+      [ -n "$head" ] || head=$(git rev-parse HEAD) || die "cannot read the commit this run publishes"
+      code=$(jq -r --arg k "$key" --arg c "$head" '.[$k] | select(. != null and .commit == $c and .held) | .code' <<<"$verdicts")
+      if [ -n "$code" ]; then
+        note "lane ${key}: held back at this commit [${code}], so the barrier waits for nothing of it"
+        continue
+      fi
+    fi
+    kept+="${key}"$'\t'"${r}"$'\t'"${v}"$'\n'
+  done <<<"$plan"
+  plan=${kept%$'\n'}
+  [ -n "$plan" ] || {
+    echo "every lane in range is held back; nothing to hold"
     return 0
   }
   while IFS=$'\t' read -r key r v; do
@@ -1566,8 +1646,9 @@ cmd_barrier() {
   done
   read_floor=0
   dispatch_wait renumber mode=renumber
+  renumber_run=$run_id
   case "$run_conclusion" in
-    success) ;;
+    success) verdict_run=$run_id ;;
     # A dev run queued behind the renumber run replaced it in the group, and
     # numbers dev's head itself.
     cancelled) poll "every dev release run, as renumber run ${run_id} was cancelled" 2 pending_runs ;;
@@ -1576,12 +1657,50 @@ cmd_barrier() {
   # The renumber run's publish starts a propagation of its own.
   REGISTRY_WAITED=0
   settle_dev_head
+  [ -n "$verdict_run" ] || verdict_run=$settled_run
+  # A lane the run that numbered dev held back at its build gets no dev build
+  # above the version, so this run holds it back too and its siblings publish.
+  held_by_dev() { # <lane> -> 0 once the lane is in holds, 1 when that run did not hold it back
+    [ "$1" != . ] && [ -n "$verdict_run" ] || return 1
+    [ "$(jq -r --arg k "$1" 'has($k)' <<<"$holds")" = false ] || return 0
+    code=$(run_held "$verdict_run" "$1") || die "lane ${1}: cannot read run ${verdict_run}'s resolve verdict for it, so the stable publish stays held"
+    [ -n "$code" ] || return 1
+    gha_annotate warning "[%s] lane %s: held back, because dev run %s held its build back, so no dev build of it ranks above this run's version. The lane publishes from the first stable run after a dev build of it resolves." \
+      "${code}" "${1}" "${verdict_run}"
+    holds=$(jq -c --arg k "$1" --arg c "$code" '. + {($k): $c}' <<<"$holds")
+  }
+  half_lane() { # <subpackage dir> -> the planned nested lane whose half it is, nothing for a root subpackage
+    local k
+    while IFS=$'\t' read -r k _; do
+      if [ "$k" != . ] && [ "$1" = "$k/web" ]; then
+        echo "$k"
+        return 0
+      fi
+    done <<<"$plan"
+  }
   while IFS=$'\t' read -r key r v; do
     p=$(git rev-parse "$r^2") || die "lane ${key}: cannot read the commit ${r} promoted"
     built_past "$key" "$p" || continue
-    has_dev_above "$key" "$(core "$v")" || die "lane ${key}: renumber run ${run_id} left no dev build above ${v}"
-    gha_say 'lane %s: dev now ranks above %s' "${key}" "${v}"
+    if has_dev_above "$key" "$(core "$v")"; then
+      gha_say 'lane %s: dev now ranks above %s' "${key}" "${v}"
+    else
+      held_by_dev "$key" || die "lane ${key}: renumber run ${renumber_run} left no dev build above ${v}"
+    fi
   done <<<"$plan"
+  # Before the npm wait, which a held lane's half would only run out.
+  if [ -n "$verdict_run" ] && [ -n "$(while IFS=$'\t' read -r s t v; do half_lane "$s"; done <<<"$subrows")" ]; then
+    lacking=$(subs_lacking "$subrows")
+    while read -r s st c; do
+      [ -z "$s" ] || [ -z "$(half_lane "$s")" ] || held_by_dev "$(half_lane "$s")" || true
+    done <<<"$lacking"
+  fi
+  if [ "$holds" != '{}' ]; then
+    subrows=$(while IFS=$'\t' read -r s t v; do
+      [ -n "$s" ] || continue
+      key=$(half_lane "$s")
+      [ -n "$key" ] && [ "$(jq -r --arg k "$key" 'has($k)' <<<"$holds")" = true ] || printf '%s\t%s\t%s\n' "$s" "$t" "$v"
+    done <<<"$subrows")
+  fi
   # npm's packument can trail a publish by minutes. A subs_lacking that
   # cannot tell ends the wait, and the call after it dies saying so.
   subs_served() { [ -z "$(subs_lacking "$subrows")" ]; }
@@ -1589,8 +1708,9 @@ cmd_barrier() {
   lacking=$(subs_lacking "$subrows")
   while read -r s st c; do
     [ -n "$s" ] || continue
-    die "subpackage ${s}: renumber run ${run_id} left dev's change ${c} with no dev build on npm$([ "$st" = incomplete ] || echo " above the version"), so the stable publish stays held"
+    die "subpackage ${s}: renumber run ${renumber_run} left dev's change ${c} with no dev build on npm$([ "$st" = incomplete ] || echo " above the version"), so the stable publish stays held"
   done <<<"$lacking"
+  [ "$holds" = '{}' ] || out "held=${holds}"
 }
 
 # The commit a renumber run numbers and tags must be the same one, so this
@@ -1883,6 +2003,11 @@ case "${1:-}" in
     [ "$#" -eq 3 ] || die "usage: release-state.sh resolve <lane> <owner/repo>"
     cmd_resolve "$2" "$3"
     ;;
+  resolve-lanes) cmd_resolve_lanes ;;
+  verdict)
+    [ "$#" -eq 4 ] || die "usage: release-state.sh verdict <lane> <verdict file> <commit>"
+    cmd_verdict "$2" "$3" "$4"
+    ;;
   handoff-read) cmd_handoff_read "${2:?usage: release-state.sh handoff-read <file>}" ;;
   dev-line)
     [ "$#" -eq 4 ] || die "usage: release-state.sh dev-line <lane> <stable tag> <commit>"
@@ -1897,5 +2022,5 @@ case "${1:-}" in
     shift
     "$cmd" "$@"
     ;;
-  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|resolve|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
+  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|resolve|resolve-lanes|verdict|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
 esac
