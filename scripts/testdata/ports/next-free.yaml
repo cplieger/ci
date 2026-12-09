@@ -1,0 +1,18 @@
+# valid.yaml with a new app at the next free n, 5.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: bravo
+    repository: example/bravo
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    retired: true
+  - n: 4
+    name: delta
+    repository: example/delta
+  - n: 5
+    name: echo
+    repository: example/echo

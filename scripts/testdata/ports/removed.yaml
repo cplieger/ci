@@ -1,0 +1,11 @@
+# valid.yaml with the retired charlie dropped.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: bravo
+    repository: example/bravo
+  - n: 4
+    name: delta
+    repository: example/delta

@@ -1,0 +1,10 @@
+apps:
+  - n: 1
+    name: Alpha
+    repository: alpha
+    retired: "true"
+  - n: 2
+    repository: example/bravo
+    retierd: true
+  - n: 3
+    name: charlie

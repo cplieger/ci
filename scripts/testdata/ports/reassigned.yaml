@@ -1,0 +1,15 @@
+# valid.yaml with n 2 handed to a new app.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: echo
+    repository: example/echo
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    retired: true
+  - n: 4
+    name: delta
+    repository: example/delta

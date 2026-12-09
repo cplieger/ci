@@ -1,0 +1,14 @@
+# valid.yaml with the retired charlie renamed and its retired key dropped.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: bravo
+    repository: example/bravo
+  - n: 3
+    name: newapp
+    repository: example/charlie
+  - n: 4
+    name: delta
+    repository: example/delta

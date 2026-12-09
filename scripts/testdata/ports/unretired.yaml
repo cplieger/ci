@@ -1,0 +1,15 @@
+# valid.yaml with charlie, the same app, brought back from retirement.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: bravo
+    repository: example/bravo
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    retired: false
+  - n: 4
+    name: delta
+    repository: example/delta

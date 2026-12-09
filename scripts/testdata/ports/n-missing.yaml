@@ -1,0 +1,6 @@
+apps:
+  - name: alpha
+    repository: example/alpha
+  - n:
+    name: bravo
+    repository: example/bravo

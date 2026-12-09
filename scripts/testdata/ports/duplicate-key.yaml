@@ -1,0 +1,7 @@
+# The repeated n is this fixture's subject.
+# yamllint disable rule:key-duplicates
+apps:
+  - n: 1
+    name: alpha
+    n: 2
+    repository: example/alpha

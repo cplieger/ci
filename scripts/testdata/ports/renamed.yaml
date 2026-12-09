@@ -1,0 +1,15 @@
+# valid.yaml with bravo renamed in its repository, and delta's repository moved.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: bravo-two
+    repository: example/bravo
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    retired: true
+  - n: 4
+    name: delta
+    repository: other/delta

@@ -1408,6 +1408,14 @@ jobs:
         with:
           python-version: "3.15"
 
+      # ports-check.py and its probe read YAML; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.4
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
       - name: Install yamllint
         run: |
           # renovate: datasource=pypi depName=yamllint
@@ -1729,6 +1737,46 @@ jobs:
             fi
           ) || { echo "Probe NOTICE gate" >> /tmp/_ci_failures; exit 1; }
 
+      - name: Probe port registry check
+        id: probe-port-registry-check
+        continue-on-error: true
+        run: |
+          (
+            if [ -f scripts/test-ports-check.py ]; then
+              python3 scripts/test-ports-check.py
+            else
+              echo "no port registry probe in this repo - skipping"
+            fi
+          ) || { echo "Probe port registry check" >> /tmp/_ci_failures; exit 1; }
+
+      # ports.yaml is cplieger/ci's own. The never-reused rule compares it with
+      # the file at the pull request's base, or the pushed range's start, which
+      # this depth-1 checkout lacks. A base with no ports.yaml leaves nothing to
+      # compare. errexit does not reach inside a subshell left of ||, so each
+      # command fails it by hand.
+      - name: Check port registry
+        id: check-port-registry
+        continue-on-error: true
+        env:
+          BASE: ${{ needs.detect.outputs.pr_base || github.event.before }}
+        run: |
+          (
+            if [ ! -f scripts/ports-check.py ]; then
+              echo "no port registry in this repo - skipping"
+              exit 0
+            fi
+            base_args=()
+            if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ]; then
+              . scripts/retry.sh || exit 1
+              retry git fetch --quiet --no-tags --depth 1 origin "$BASE" || exit 1
+              if git cat-file -e "$BASE:ports.yaml" 2> /dev/null; then
+                git show "$BASE:ports.yaml" > "$RUNNER_TEMP/ports-base.yaml" || exit 1
+                base_args=(--base "$RUNNER_TEMP/ports-base.yaml")
+              fi
+            fi
+            python3 scripts/ports-check.py --github ports.yaml "${base_args[@]}"
+          ) || { echo "Check port registry" >> /tmp/_ci_failures; exit 1; }
+
       # configs/collect-licenses.sh runs in consumers' image builds and never
       # in this repo, so its fail-closed contract is measured here or nowhere.
       # Go is on the runner image; the fixture module needs no network.
@@ -1805,6 +1853,8 @@ jobs:
             probe-shell-unit-test-harness ${{ steps.probe-shell-unit-test-harness.outcome }}
             probe-comment-ratio-gate ${{ steps.probe-comment-ratio-gate.outcome }}
             probe-notice-gate ${{ steps.probe-notice-gate.outcome }}
+            probe-port-registry-check ${{ steps.probe-port-registry-check.outcome }}
+            check-port-registry ${{ steps.check-port-registry.outcome }}
             probe-license-collector ${{ steps.probe-license-collector.outcome }}
             probe-wiregen-drift ${{ steps.probe-wiregen-drift.outcome }}
             probe-dashboard-check ${{ steps.probe-dashboard-check.outcome }}
