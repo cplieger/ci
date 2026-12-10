@@ -2064,6 +2064,9 @@ class Issue(unittest.TestCase):
             rm.sync_issue(R, self.row(), 'RUN', self.tracker, self.work), 'closed if open'
         )
         self.assertEqual(self.modes(), ['close-when-clean'])
+        self.assertEqual(
+            (self.work / f'{R}.comment.md').read_text(), 'Every blocker is clear as of RUN\n'
+        )
         self.calls = []
         failed = {**self.row(), 'errors': ['scan of main: x']}
         self.assertEqual(
@@ -2071,6 +2074,16 @@ class Issue(unittest.TestCase):
             'left as is: a read or a planned action failed',
         )
         self.assertEqual(self.calls, [])
+
+    def test_a_dev_only_repository_closes_saying_main_is_no_longer_tracked(self):
+        self.assertEqual(
+            rm.sync_issue('marotte', self.row(), 'RUN', self.tracker, self.work),
+            'closed if open',
+        )
+        self.assertEqual(
+            (self.work / 'marotte.comment.md').read_text(),
+            '`main` is dev-only and no longer tracked as of RUN\n',
+        )
 
     def test_a_section_a_failed_read_left_unknown_keeps_its_earlier_text(self):
         self.existing = (

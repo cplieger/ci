@@ -1476,6 +1476,16 @@ class OpenPr(unittest.TestCase):
         self.assertIn('cplieger/marotte is dev-only', res.stderr)
         self.assertEqual(h.calls(), [])
 
+    def test_a_failed_dev_only_read_refuses_main_before_any_call(self):
+        h = Harness(self)
+        stub = h.bin / 'python3'
+        stub.write_text('#!/bin/sh\nexit 1\n')
+        stub.chmod(0o755)
+        res = h.run(['bash', str(SCRIPT), 'open-pr', 'tb', 'main', 'Because.'], pr_fixture())
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('could not read DEV_ONLY_REPOS for cplieger/tb', res.stderr)
+        self.assertEqual(h.calls(), [])
+
 
 class StalePr(unittest.TestCase):
     def body(self, *args):

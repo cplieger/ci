@@ -1397,7 +1397,10 @@ def sync_issue(repo: str, row: dict, run_url: str, tracker, work: Path) -> str:
         if row['errors']:
             return 'left as is: a read or a planned action failed'
         comment = work / f'{repo}.comment.md'
-        comment.write_text(f'Every blocker is clear as of {run_url}\n')
+        if repo in rc.DEV_ONLY_REPOS:
+            comment.write_text(f'`main` is dev-only and no longer tracked as of {run_url}\n')
+        else:
+            comment.write_text(f'Every blocker is clear as of {run_url}\n')
         rc_ = tracker([*common, '--mode', 'close-when-clean', '--comment-file', str(comment)])
         return 'closed if open' if rc_ == 0 else 'failed: close'
     current = work / f'{repo}.current.md'

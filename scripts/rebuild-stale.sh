@@ -125,9 +125,21 @@ open_pr() { # <repo> <base> <reason> [since]
     exit 2
     ;;
   esac
-  if [ "$base" = main ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; sys.exit(0 if sys.argv[2] in rc.DEV_ONLY_REPOS else 1)' "$TOOLS" "$repo"; then
-    gha_annotate error "open-pr: cplieger/%s is dev-only, so its main takes no rebuild" "${repo}" >&2
-    exit 2
+  if [ "$base" = main ]; then
+    # Exit 3 means dev-only; any other failure refuses too, so a broken read never opens one.
+    rc=0
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; sys.exit(3 if sys.argv[2] in rc.DEV_ONLY_REPOS else 0)' "$TOOLS" "$repo" || rc=$?
+    case $rc in
+      0) ;;
+      3)
+        gha_annotate error "open-pr: cplieger/%s is dev-only, so its main takes no rebuild" "${repo}" >&2
+        exit 2
+        ;;
+      *)
+        gha_annotate error "open-pr: could not read DEV_ONLY_REPOS for cplieger/%s" "${repo}" >&2
+        exit 2
+        ;;
+    esac
   fi
   # The pull request is armed, or merged once GitHub refuses to arm a merge-ready one,
   # only after a fresh read of its base and head: a dev pull request retargeted to main
