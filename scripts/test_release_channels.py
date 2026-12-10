@@ -7,6 +7,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from typing import ClassVar
 
@@ -392,6 +393,44 @@ class TwoBranch(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual((proc.returncode, proc.stdout), (0, want))
+
+    def test_the_dev_only_command_line_verb(self):
+        source = (self.ROOT / 'scripts' / 'release_channels.py').read_text()
+        patched, n = re.subn(
+            r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',
+            "DEV_ONLY_REPOS = frozenset({'devonly-app'})",
+            source,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(n, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = pathlib.Path(tmp) / 'release_channels.py'
+            script.write_text(patched)
+
+            def run(*argv):
+                return subprocess.run(
+                    [sys.executable, str(script), *argv],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            for name, want in (('devonly-app', 'true\n'), ('knell', 'false\n')):
+                with self.subTest(name):
+                    proc = run('dev-only', name)
+                    self.assertEqual((proc.returncode, proc.stdout), (0, want))
+            for argv in (
+                ['dev-only'],
+                ['dev-only', 'a', 'b'],
+                ['dev-only', 'a b'],
+                ['dev-only', ''],
+            ):
+                with self.subTest(argv=argv):
+                    proc = run(*argv)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(proc.stdout, '')
+                    self.assertIn('dev-only <repository name>', proc.stderr)
 
     def test_a_private_fork_or_archived_dev_default_repo_is_not_enrolled(self):
         for over in (

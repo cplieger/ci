@@ -314,9 +314,17 @@ if __name__ == '__main__':
     import sys
 
     filters = {'two-branch': two_branch_names, 'main-channel': main_channel_names}
-    if len(sys.argv) != 2 or sys.argv[1] not in filters:
-        sys.exit(
-            'usage: release_channels.py two-branch|main-channel'
-            ' < REST repository objects, one per line'
-        )
-    print('\n'.join(filters[sys.argv[1]](sys.stdin)))
+    usage = (
+        'usage: release_channels.py two-branch|main-channel'
+        ' < REST repository objects, one per line\n'
+        '       release_channels.py dev-only <repository name>'
+    )
+    if len(sys.argv) == 3 and sys.argv[1] == 'dev-only':
+        # By name alone: a workflow caller holds no REST repository object to pass.
+        if not re.fullmatch(r'[A-Za-z0-9._-]+', sys.argv[2]):
+            sys.exit(usage)
+        print('true' if sys.argv[2] in DEV_ONLY_REPOS else 'false')
+    elif len(sys.argv) == 2 and sys.argv[1] in filters:
+        print('\n'.join(filters[sys.argv[1]](sys.stdin)))
+    else:
+        sys.exit(usage)
