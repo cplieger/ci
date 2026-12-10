@@ -101,10 +101,10 @@ class Discovery(unittest.TestCase):
 
     def test_a_dev_only_repo_gets_a_dev_row_and_no_main_row(self):
         client, _, _ = api(reply(200, {'id': 1}), reply(200, {'id': 2}))
-        rows, refused = ds.plan(client, [repo('marotte'), repo('knell')], workers=1)
+        rows, refused = ds.plan(client, [repo('subflux'), repo('knell')], workers=1)
         self.assertEqual(
             rows,
-            [ds.Target('marotte', 'dev'), ds.Target('knell', 'dev'), ds.Target('knell', 'main')],
+            [ds.Target('subflux', 'dev'), ds.Target('knell', 'dev'), ds.Target('knell', 'main')],
         )
         self.assertEqual(refused, [])
 

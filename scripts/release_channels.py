@@ -54,7 +54,7 @@ SINGLE_MAIN_REPOS = frozenset(
 
 # Two-branch repos that publish `dev` pre-releases only. Any merge into their
 # `main` publishes a stable release, so no ci job or promotion targets it.
-DEV_ONLY_REPOS = frozenset({'marotte', 'subflux'})
+DEV_ONLY_REPOS = frozenset({'subflux'})
 
 # A commit merged from a pull request whose head branch starts with one of these
 # is a machine change; every other head, and a commit with no pull request, is human.

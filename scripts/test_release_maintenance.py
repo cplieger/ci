@@ -318,15 +318,15 @@ class Discovery(unittest.TestCase):
             pr(12, 'rebuild/main-20261010', 'main'),
         ]
         for p in prs:
-            p['head']['repo']['full_name'] = 'cplieger/marotte'
-        mp = 'repos/cplieger/marotte'
+            p['head']['repo']['full_name'] = 'cplieger/subflux'
+        mp = 'repos/cplieger/subflux'
         gh = FakeGh(
             {
                 f'GET {mp}/pulls?state=open&per_page=100&page=1': prs,
                 f'GET {mp}/commits/{SHA}/{CHECKS}': GREEN,
             }
         )
-        row = rm.plan_repo(rm.Api(gh), 'marotte', NOW)
+        row = rm.plan_repo(rm.Api(gh), 'subflux', NOW)
         self.assertEqual(row['errors'], [])
         self.assertEqual(
             row['merge'], [{'number': 10, 'base': 'dev', 'sha': SHA, 'labels': ['security-minor']}]
@@ -2077,11 +2077,11 @@ class Issue(unittest.TestCase):
 
     def test_a_dev_only_repository_closes_saying_main_is_no_longer_tracked(self):
         self.assertEqual(
-            rm.sync_issue('marotte', self.row(), 'RUN', self.tracker, self.work),
+            rm.sync_issue('subflux', self.row(), 'RUN', self.tracker, self.work),
             'closed if open',
         )
         self.assertEqual(
-            (self.work / 'marotte.comment.md').read_text(),
+            (self.work / 'subflux.comment.md').read_text(),
             '`main` is dev-only and no longer tracked as of RUN\n',
         )
 

@@ -386,30 +386,30 @@ class TwoBranchFanout(unittest.TestCase):
     def test_a_dev_only_repo_gets_a_dev_row_and_its_main_is_never_read(self):
         fx = two_branch_fixture()
         fx['api']['GET user/repos?per_page=100&affiliation=owner']['body'].insert(
-            0, repo('marotte', 'dev')
+            0, repo('subflux', 'dev')
         )
         for base in ('main', 'dev'):
-            fx['api'][f'GET repos/cplieger/marotte/contents/Dockerfile?ref={base}'] = {
+            fx['api'][f'GET repos/cplieger/subflux/contents/Dockerfile?ref={base}'] = {
                 'body': {'content': b64(APK_REFRESH)}
             }
         since = iso(NOW - 7 * DAY)
-        fx['api'][f'GET repos/cplieger/marotte/commits?sha=dev&since={since}&per_page=100'] = {
+        fx['api'][f'GET repos/cplieger/subflux/commits?sha=dev&since={since}&per_page=100'] = {
             'body': []
         }
-        ghcr(fx['curl'], 'marotte', 'latest', iso(NOW - 9 * DAY))
-        ghcr(fx['curl'], 'marotte', 'dev', iso(NOW - 8 * DAY))
+        ghcr(fx['curl'], 'subflux', 'latest', iso(NOW - 9 * DAY))
+        ghcr(fx['curl'], 'subflux', 'dev', iso(NOW - 8 * DAY))
         ghcr(fx['curl'], 'tb', 'dev', iso(NOW - 8 * DAY))
         h, res = self.fanout(fx)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(
             [(leg['repo'], [r['base'] for r in leg['bases']]) for leg in h.matrix()],
-            [('marotte', ['dev']), ('tb', ['main', 'dev'])],
+            [('subflux', ['dev']), ('tb', ['main', 'dev'])],
         )
         self.assertFalse(
-            [c for c in h.calls() if 'marotte' in json.dumps(c) and 'main' in json.dumps(c)]
+            [c for c in h.calls() if 'subflux' in json.dumps(c) and 'main' in json.dumps(c)]
         )
         self.assertFalse(
-            [c for c in h.calls() if c[0] == 'curl' and 'marotte' in c[1] and 'latest' in c[1]]
+            [c for c in h.calls() if c[0] == 'curl' and 'subflux' in c[1] and 'latest' in c[1]]
         )
 
     def test_each_repository_is_one_leg_in_discovery_order(self):
@@ -1471,9 +1471,9 @@ class OpenPr(unittest.TestCase):
 
     def test_a_dev_only_repo_s_main_is_refused_before_any_call(self):
         h = Harness(self)
-        res = h.run(['bash', str(SCRIPT), 'open-pr', 'marotte', 'main', 'Because.'], pr_fixture())
+        res = h.run(['bash', str(SCRIPT), 'open-pr', 'subflux', 'main', 'Because.'], pr_fixture())
         self.assertEqual(res.returncode, 2)
-        self.assertIn('cplieger/marotte is dev-only', res.stderr)
+        self.assertIn('cplieger/subflux is dev-only', res.stderr)
         self.assertEqual(h.calls(), [])
 
     def test_a_failed_dev_only_read_refuses_main_before_any_call(self):

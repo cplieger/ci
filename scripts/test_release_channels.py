@@ -365,7 +365,7 @@ class TwoBranch(unittest.TestCase):
         self.assertFalse(rc.is_two_branch(self.repo('tool-catalog')))
 
     def test_a_dev_only_repo_is_two_branch_with_no_main_channel(self):
-        self.assertEqual(rc.DEV_ONLY_REPOS, {'marotte', 'subflux'})
+        self.assertEqual(rc.DEV_ONLY_REPOS, {'subflux'})
         self.assertFalse(rc.DEV_ONLY_REPOS & rc.SINGLE_MAIN_REPOS)
         for name in rc.DEV_ONLY_REPOS:
             with self.subTest(name):
@@ -380,9 +380,9 @@ class TwoBranch(unittest.TestCase):
         script = self.ROOT / 'scripts' / 'release_channels.py'
         listing = ''.join(
             json.dumps(r) + '\n'
-            for r in (self.repo('marotte'), self.repo('knell'), self.repo('docker-age', 'main'))
+            for r in (self.repo('subflux'), self.repo('knell'), self.repo('docker-age', 'main'))
         )
-        for argv, want in (('two-branch', 'marotte\nknell\n'), ('main-channel', 'knell\n')):
+        for argv, want in (('two-branch', 'subflux\nknell\n'), ('main-channel', 'knell\n')):
             with self.subTest(argv):
                 proc = subprocess.run(
                     [sys.executable, str(script), argv],
