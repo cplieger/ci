@@ -1,0 +1,538 @@
+-- addparam --
+# example.com/app/addparam
+addparam/a.go:5:20: not enough arguments in call to lib.Add
+	have (number)
+	want (int, int)
+-- addreturn --
+# example.com/app/addreturn
+addreturn/a.go:5:21: assignment mismatch: 1 variable but lib.One returns 2 values
+-- ambiguous --
+# example.com/app/ambiguous
+ambiguous/a.go:5:33: ambiguous selector lib.Emb{}.Z
+-- appendnonslice --
+# example.com/app/appendnonslice
+appendnonslice/a.go:5:23: invalid append: argument must be a slice; have lib.Ap (variable of type struct{A int})
+-- arrindex --
+# example.com/app/arrindex
+arrindex/a.go:5:34: invalid argument: index 4 out of bounds [0:3]
+-- assertimpossible --
+# example.com/app/assertimpossible
+assertimpossible/a.go:9:64: impossible type assertion: i.(X)
+	X does not implement lib.IA (missing method N)
+-- assignconst --
+# example.com/app/assignconst
+assignconst/a.go:5:12: use of package lib not in selector
+assignconst/a.go:5:12: cannot assign to lib.W (neither addressable nor a map index expression)
+-- cannotinfer --
+# example.com/app/cannotinfer
+cannotinfer/a.go:5:30: in call to lib.Inf, cannot infer U (declared at ../lib2/l.go:13:13)
+-- compare --
+# example.com/app/compare
+compare/a.go:5:24: invalid operation: lib.Cmp{} == lib.Cmp{} (struct containing []int cannot be compared)
+-- complit --
+# example.com/app/complit
+complit/a.go:5:9: invalid composite literal type lib.Lit
+-- dropparam --
+# example.com/app/dropparam
+dropparam/a.go:5:24: too many arguments in call to lib.Drop
+	have (number, number)
+	want (int)
+-- fewvalues --
+# example.com/app/fewvalues
+fewvalues/a.go:5:19: too few values in struct literal of type lib.P
+-- genfuncvalue --
+# example.com/app/genfuncvalue
+genfuncvalue/a.go:5:9: cannot use generic function lib.Gen without instantiation
+-- gentype --
+# example.com/app/gentype
+gentype/a.go:5:7: cannot use generic type lib.GT[P any] without instantiation
+-- keyedlit --
+# example.com/app/keyedlit
+keyedlit/a.go:5:15: unknown field Field in struct literal of type lib.K
+-- lenbuiltin --
+# example.com/app/lenbuiltin
+lenbuiltin/a.go:5:27: invalid argument: lib.L (variable of type struct{A int}) for built-in len
+-- manyvalues --
+# example.com/app/manyvalues
+manyvalues/a.go:5:22: too many values in struct literal of type lib.P3
+-- mapkey --
+# example.com/app/mapkey
+mapkey/a.go:5:11: invalid map key type lib.MK
+-- missingmethod --
+# example.com/app/missingmethod
+missingmethod/a.go:9:15: cannot use X{} (value of struct type X) as lib.I value in variable declaration: X does not implement lib.I (missing method N)
+-- multivalue --
+# example.com/app/multivalue
+multivalue/a.go:5:23: multiple-value lib.Two() (value of type (int, error)) in single-value context
+-- nonfunc --
+# example.com/app/nonfunc
+nonfunc/a.go:5:12: invalid operation: cannot call lib.Fn (variable of type int): int is not a function
+-- notatype --
+# example.com/app/notatype
+notatype/a.go:5:7: lib.TV (variable of type int) is not a type
+-- notexpr --
+# example.com/app/notexpr
+notexpr/a.go:5:23: lib.V (type) is not an expression
+-- notgeneric --
+# example.com/app/notgeneric
+notgeneric/a.go:5:7: invalid operation: lib.NG[int] (lib.NG is not a generic type)
+-- novalue --
+# example.com/app/novalue
+novalue/a.go:5:23: lib.Void() (no value) used as value
+-- overflow --
+# example.com/app/overflow
+overflow/a.go:5:14: cannot use lib.Over (untyped int constant 300) as byte value in variable declaration (overflows)
+-- paramtype --
+# example.com/app/paramtype
+paramtype/a.go:5:19: cannot use 1 (untyped int constant) as string value in argument to lib.Ty
+-- promoted --
+# example.com/app/promoted
+promoted/a.go:5:18: use of promoted field PI.F in struct literal of type lib.Prom requires go1.27 or later (-lang was set to go1.22; check go.mod)
+-- ptrmethod --
+# example.com/app/ptrmethod
+ptrmethod/a.go:5:20: cannot call pointer method VM on lib.T
+ptrmethod/a.go:5:37: cannot call pointer method PM on lib.PtrR
+-- rangeover --
+# example.com/app/rangeover
+rangeover/a.go:5:22: cannot range over lib.R (variable of type struct{A int})
+-- removedfunc --
+# example.com/app/removedfunc
+removedfunc/a.go:5:16: undefined: lib.Gone
+-- removedmethod --
+# example.com/app/removedmethod
+removedmethod/a.go:5:20: lib.T{}.M undefined (type lib.T has no field or method M)
+-- renamedsel --
+# example.com/app/renamedsel
+renamedsel/a.go:5:31: lib.T{}.F undefined (type lib.T has no field or method F)
+-- satisfy --
+# example.com/app/satisfy
+satisfy/a.go:5:19: int does not satisfy lib.C (int missing in ~string)
+-- switchcase --
+# example.com/app/switchcase
+switchcase/a.go:7:7: cannot convert lib.Ca (untyped string constant "a") to type int
+-- switchimpossible --
+# example.com/app/switchimpossible
+switchimpossible/a.go:11:7: impossible type switch case: X
+	i (variable of interface type lib.IS) cannot have dynamic type X (missing method N)
+-- typeargsfew --
+# example.com/app/typeargsfew
+typeargsfew/a.go:5:10: not enough type arguments for type G: have 1, want 2
+-- typeargsmany --
+# example.com/app/typeargsmany
+typeargsmany/a.go:5:10: too many type arguments for type G2: have 2, want 1
+-- unexported --
+# example.com/app/unexported
+unexported/a.go:5:20: too few values in struct literal of type lib.Unexp (type has unexported fields - use key:value pairs)
+-- variadic --
+# example.com/app/variadic
+variadic/a.go:5:20: cannot use ... in call to non-variadic lib.Var
+-- wrongmethod --
+# example.com/app/wrongmethod
+wrongmethod/a.go:9:16: cannot use X{} (value of struct type X) as lib.IW value in variable declaration: X does not implement lib.IW (wrong type for method M)
+		have M()
+		want M(int)
+-- bigarith --
+# example.com/app/bigarith
+bigarith/a.go:5:42: lib.Big (untyped int constant 1099511627776) overflows int32
+-- bigconv --
+# example.com/app/bigconv
+bigconv/a.go:5:15: constant 1099511627776 overflows int32
+-- callvar --
+# example.com/app/callvar
+callvar/a.go:5:9: invalid operation: cannot call lib.F2 (variable of type int): int is not a function
+-- convfunc --
+# example.com/app/convfunc
+convfunc/a.go:5:18: not enough arguments in call to lib.Conv
+	have (number)
+	want (int, int)
+-- copyx --
+# example.com/app/copyx
+copyx/a.go:5:17: invalid copy: argument must be a slice; have lib.Cp (variable of type int)
+-- dot --
+# example.com/app/dot
+dot/a.go:3:8: "example.com/lib" imported and not used
+dot/a.go:7:6: Pick already declared through dot-import of package lib ("example.com/lib")
+	../lib2/l.go:22:6: other declaration of Pick
+-- dupcase --
+# example.com/app/dupcase
+dupcase/a.go:7:14: duplicate case lib.B (constant 1 of type int) in expression switch
+	dupcase/a.go:7:10: previous case
+-- fltint --
+# example.com/app/fltint
+fltint/a.go:5:13: cannot use lib.Fl (untyped float constant 1.5) as int value in variable declaration (truncated)
+-- index --
+# example.com/app/index
+index/a.go:5:29: cannot index lib.Ix (variable of type int)
+-- inferarg --
+# example.com/app/inferarg
+inferarg/a.go:7:20: in call to lib.Pick, cannot infer U (declared at ../lib2/l.go:22:14)
+-- nonbool --
+# example.com/app/nonbool
+nonbool/a.go:5:15: non-boolean condition in if statement
+-- notexp --
+# example.com/app/notexp
+notexp/a.go:5:13: undefined: lib.Name
+-- ptrrecv --
+# example.com/app/ptrrecv
+ptrrecv/a.go:5:16: cannot use lib.R{} (value of struct type lib.R) as lib.RR value in variable declaration: lib.R does not implement lib.RR (method Read has pointer receiver)
+-- satisfy2 --
+# example.com/app/satisfy2
+satisfy2/a.go:5:19: int does not satisfy lib.Num (int missing in ~string)
+-- switchdyn --
+# example.com/app/switchdyn
+switchdyn/a.go:7:7: impossible type switch case: lib.R
+	e (variable of interface type lib.RR) cannot have dynamic type lib.R (method Read has pointer receiver)
+-- truncated --
+# example.com/app/truncated
+truncated/a.go:5:35: lib.F (untyped float constant 1.5) truncated to int
+-- unexpimpl --
+# example.com/app/unexpimpl
+unexpimpl/a.go:5:16: too few values in struct literal of type lib.E (type has unexported fields - use key:value pairs)
+-- unexpkey --
+# example.com/app/unexpkey
+unexpkey/a.go:5:15: unknown field X in struct literal of type lib.S
+-- unexppos --
+# example.com/app/unexppos
+unexppos/a.go:5:15: implicit assignment to unexported field x in struct literal of type lib.S
+-- convarg --
+# example.com/app/convarg
+convarg/a.go:5:9: missing argument in conversion to lib.Mk
+-- gotargs --
+# example.com/app/gotargs
+gotargs/a.go:5:27: got 3 type arguments but want 2
+-- inferfn --
+# example.com/app/inferfn
+inferfn/a.go:7:20: in call to lib.Arg, type func(int, int) of g does not match inferred type func(int, []int) for func(T, []T)
+-- mismatch --
+# example.com/app/mismatch
+mismatch/a.go:5:23: cannot use 2 (untyped int constant) as []int value in argument to lib.Two
+-- notfield --
+# example.com/app/notfield
+notfield/a.go:5:15: unknown field F in struct literal of type lib.K
+-- permits --
+# example.com/app/permits
+permits/a.go:5:16: range over lib.Seq (value of type func(yield func() bool)) permits no iteration variables
+-- unexpname --
+# example.com/app/unexpname
+unexpname/a.go:5:13: undefined: lib.Exported
+-- unexpref --
+# example.com/app/unexpref
+unexpref/a.go:5:15: unknown field Hidden in struct literal of type lib.S, but does have unexported hidden
+-- convmany --
+# example.com/app/convmany
+convmany/a.go:5:19: too many arguments in call to lib.Mk
+	have (number, number)
+	want (int)
+-- dotclash --
+# example.com/app/dotclash
+dotclash/a.go:3:8: "example.com/lib" imported and not used
+dotclash/a.go:5:9: undefined: Gone
+dotclash/a.go:7:6: Local already declared through dot-import of package lib ("example.com/lib")
+	../lib2/l.go:3:6: other declaration of Local
+-- dotgone --
+# example.com/app/dotgone
+dotgone/a.go:3:8: "example.com/lib" imported and not used
+dotgone/a.go:5:12: undefined: Gone
+-- tparam --
+# example.com/app/tparam
+tparam/a.go:5:40: cannot use x (variable of type T constrained by ~string) as lib.St value in return statement
+tparam/a.go:7:50: cannot use x (variable of type T constrained by interface{lib.W}) as lib.I value in return statement
+-- uf --
+# example.com/app
+./a.go:3:46: unknown field B in struct literal of type lib.Opts
+./a.go:5:15: cannot use T{} (value of struct type T) as lib.I value in variable declaration: T does not implement lib.I (missing method M)
+-- uf-2 --
+# example.com/app
+./a.go:3:41: too few values in struct literal of type lib.Opts
+./a.go:4:30: in call to lib.Map, cannot infer T (declared at ../lib/l.go:4:10)
+-- consumer --
+# example.com/consumer
+./c.go:3:22: too many arguments in call to liba.Keep
+	have (number)
+	want ()
+-- consumer-2 --
+# example.com/consumer
+./c.go:3:25: unknown field Missing in struct literal of type liba.Box
+-- consumer-3 --
+# example.com/consumer
+./c.go:4:22: cannot use T{} (value of struct type T) as liba.R value in argument to F: T does not implement liba.R (missing method Read)
+-- consumer-4 --
+# example.com/consumer
+./c.go:3:17: undefined: liba.Gone
+-- convmany-2 --
+# example.com/app/convmany
+convmany/a.go:5:20: too many arguments in conversion to lib.Mk2
+-- convnone --
+# example.com/app/convnone
+convnone/a.go:5:9: missing argument in conversion to lib.Mk0
+-- fieldkey --
+# example.com/app/fieldkey
+fieldkey/a.go:5:9: invalid operation: cannot call lib.Gm{}.M (value of type int): int is not a function
+-- gottargs --
+# example.com/app/gottargs
+gottargs/a.go:5:22: got 2 type arguments but want 1
+-- methexpr --
+# example.com/app/methexpr
+methexpr/a.go:5:15: invalid method expression lib.K.M (needs pointer receiver (*lib.K).M)
+-- slice --
+# example.com/app/slice
+slice/a.go:5:16: cannot slice lib.Sl (variable of type int)
+-- arrlenconst --
+# example.com/app/arrlenconst
+arrlenconst/a.go:4:8: array length lib.N (variable of type int) must be constant
+-- arrlendot --
+# example.com/app/arrlendot
+arrlendot/a.go:5:8: undefined array length N or missing type constraint
+-- arrlenint --
+# example.com/app/arrlenint
+arrlenint/a.go:4:8: array length lib.N (untyped float constant 4.5) must be integer
+-- arrlenneg --
+# example.com/app/arrlenneg
+arrlenneg/a.go:4:8: invalid array length lib.N (constant -1 of type int)
+-- arrlit --
+# example.com/app/arrlit
+arrlit/a.go:4:30: index 2 is out of bounds (>= 2)
+-- casemismatch --
+# example.com/app/casemismatch
+casemismatch/a.go:6:7: cannot convert lib.C (untyped string constant "x") to type int
+-- constdecl --
+# example.com/app/constdecl
+constdecl/a.go:4:11: lib.V (variable of type int) is not constant
+-- constoverflow --
+# example.com/app/constoverflow
+constoverflow/a.go:4:19: constant shift overflow
+-- consttype --
+# example.com/app/consttype
+consttype/a.go:4:9: invalid constant type lib.T
+-- constunknown --
+# example.com/app/constunknown
+constunknown/a.go:4:17: constant result is not representable
+-- ddd --
+# example.com/app/ddd
+ddd/a.go:5:2: cannot use ... with 2-valued lib.G()
+-- dddconv --
+# example.com/app/dddconv
+dddconv/a.go:5:15: invalid use of ... in conversion to lib.F
+-- deferconv --
+# example.com/app/deferconv
+deferconv/a.go:5:8: defer requires function call, not conversion lib.F(1) (constant 1 of int type lib.F)
+-- divzero --
+# example.com/app/divzero
+divzero/a.go:4:15: invalid operation: division by zero
+-- dupindex --
+# example.com/app/dupindex
+dupindex/a.go:4:25: duplicate index 1 in array or slice literal
+-- dupmethod --
+# example.com/app/dupmethod
+dupmethod/a.go:6:2: duplicate method M
+	dupmethod/a.go:5:2: other declaration of method M
+-- embeddedlit --
+# example.com/app/embeddedlit
+embeddedlit/a.go:4:21: cannot specify embedded field E and enclosed promoted field F
+-- embedifaceptr --
+# example.com/app/embedifaceptr
+embedifaceptr/a.go:4:16: embedded field type cannot be a pointer to an interface
+-- embedptr --
+# example.com/app/embedptr
+embedptr/a.go:4:16: embedded field type cannot be a pointer
+-- embedunsafe --
+# example.com/app/embedunsafe
+embedunsafe/a.go:4:16: embedded field type cannot be unsafe.Pointer
+-- emptyset --
+# example.com/app/emptyset
+emptyset/a.go:5:8: cannot satisfy lib.C (empty type set)
+-- fieldname --
+# example.com/app/fieldname
+fieldname/a.go:4:15: invalid field name "k" in struct literal
+-- fieldsel --
+# example.com/app/fieldsel
+fieldsel/a.go:4:9: operand for field selector M must be value of type lib.T
+-- gobuild --
+# example.com/app/gobuild
+gobuild/a.go:7:15: use of promoted field E.F in struct literal of type lib.S requires go1.27 or later (file declares //go:build go1.22)
+-- goconv --
+# example.com/app/goconv
+goconv/a.go:5:5: go requires function call, not conversion lib.F(1) (constant 1 of int type lib.F)
+-- inferassign --
+# example.com/app/inferassign
+inferassign/a.go:4:26: type func(int) int of f does not match func(x T, y T) T (cannot infer T)
+-- inferassign2 --
+# example.com/app/inferassign2
+inferassign2/a.go:4:26: cannot infer U (declared at ../lib-pin/l.go:3:11)
+-- inferassign3 --
+# example.com/app/inferassign3
+inferassign3/a.go:4:28: type func([]int) int of f does not match func(x map[string]T) T (cannot infer T)
+-- inferrev --
+# example.com/app/inferrev
+inferrev/a.go:4:27: inferred type func(x int, y []int) for func(x T, y []T) does not match type func(int, int) of f
+-- invalidcase --
+# example.com/app/invalidcase
+invalidcase/a.go:6:7: invalid case lib.W in switch on lib.V (mismatched types string and int)
+-- iotaconst --
+# example.com/app/iotaconst
+iotaconst/a.go:5:6: iota + lib.V (value of type int) is not constant
+-- litindex --
+# example.com/app/litindex
+litindex/a.go:4:15: index lib.I must be integer constant
+-- mapkey-2 --
+# example.com/app/mapkey
+mapkey/a.go:4:31: duplicate key 1 in map literal
+-- mapnokey --
+# example.com/app/mapnokey
+mapnokey/a.go:4:15: missing key in map literal
+-- mixture --
+# example.com/app/mixture
+mixture/a.go:4:18: mixture of field:value and value elements in struct literal
+-- notused --
+# example.com/app/notused
+notused/a.go:5:2: lib.Fn(1) (constant 1 of int type lib.Fn) is not used
+-- overlap --
+# example.com/app/overlap
+overlap/a.go:4:26: overlapping terms example.com/lib.T and ~int
+-- promotedlit --
+# example.com/app/promotedlit
+promotedlit/a.go:4:27: cannot specify promoted field F and enclosing embedded field E
+-- ptrindirect --
+# example.com/app/ptrindirect
+ptrindirect/a.go:4:15: invalid implicit pointer indirection to reach F
+-- recursive --
+# example.com/app/recursive
+recursive/a.go:4:6: invalid recursive type T
+	recursive/a.go:4:6: T refers to lib.Box[T]
+	recursive/a.go:4:21: lib.Box[T] refers to T
+-- recvtype --
+# example.com/app/recvtype
+recvtype/a.go:6:7: invalid receiver type R (pointer or interface type)
+-- sliceidx --
+# example.com/app/sliceidx
+sliceidx/a.go:4:30: invalid slice indices: 1 < 2
+-- switchnotcmp --
+# example.com/app/switchnotcmp
+switchnotcmp/a.go:5:9: cannot switch on lib.V (variable of type struct{S []int}) (struct{S []int} is not comparable)
+-- tilde --
+# example.com/app/tilde
+tilde/a.go:4:19: invalid use of ~ (underlying type of lib.T is int)
+-- tildeiface --
+# example.com/app/tildeiface
+tildeiface/a.go:4:19: invalid use of ~ (lib.T is an interface)
+-- api --
+# example.com/lib
+../lib-pin/l.go:3:6: type [1099511627776][1073741824]byte larger than address space
+-- typeswitch --
+# example.com/app/typeswitch
+typeswitch/a.go:5:9: lib.I (variable of type int) is not an interface
+-- unionlimit --
+# example.com/app/unionlimit
+unionlimit/a.go:4:19: cannot handle more than 100 union terms (implementation limitation)
+-- round2-claude --
+# example.com/app
+./a.go:3:22: too few values in struct literal of type lib.Opts
+-- round2-claude-2 --
+# example.com/app
+./a_arm64.go:3:27: undefined: lib.Gone
+-- round2-claude-3 --
+# example.com/app
+./a.go:5:15: cannot use T{} (value of struct type T) as lib.I value in variable declaration: T does not implement lib.I (missing method M)
+-- round2-claude-4 --
+# example.com/app
+./a.go:3:22: in call to lib.Map, cannot infer T (declared at ../lib/l.go:4:10)
+-- round2-claude-5 --
+# example.com/app
+./a.go:3:46: unknown field B in struct literal of type lib.Opts
+-- arrlit-2 --
+# example.com/app/arrlit
+arrlit/a.go:5:32: index 2 is out of bounds (>= 2)
+-- deferv --
+# example.com/app/deferv
+deferv/a.go:5:18: expression in defer must be function call
+-- nongeneric --
+# example.com/app/nongeneric
+nongeneric/a.go:5:9: invalid operation: lib.T[int] (lib.T is not a generic type)
+-- mapkey-3 --
+# example.com/app/mapkey
+mapkey/a.go:5:35: duplicate key 1 in map literal
+-- embiface --
+# example.com/app/embiface
+embiface/a.go:7:7: cannot use type I outside a type constraint: interface contains type constraints
+-- arrlen --
+# example.com/app/arrlen
+arrlen/a.go:5:8: array length lib.N (variable of type int) must be constant
+-- r2 --
+# example.com/app/a
+a/a.go:3:8: "fmt" imported and not used
+-- assignop --
+# example.com/app/assignop
+assignop/a.go:7:7: multiple-value lib.Two() (value of type (int, error)) in single-value context
+-- notused-2 --
+# example.com/app/notused
+notused/a.go:6:2: lib.Fn(1) (constant 1 of int type lib.Fn) is not used
+-- switchcase-2 --
+# example.com/app/switchcase
+switchcase/a.go:7:7: cannot convert 1 (untyped int constant) to type string
+-- iotaconst-2 --
+# example.com/app/iotaconst
+iotaconst/a.go:6:6: iota + lib.V (value of type int) is not constant
+-- typeswitch-2 --
+# example.com/app/typeswitch
+typeswitch/a.go:6:9: lib.I (variable of type int) is not an interface
+-- nongenfunc --
+# example.com/app/nongenfunc
+nongenfunc/a.go:5:14: cannot index lib.F (value of type func(x int) int)
+-- constdecl-2 --
+# example.com/app/constdecl
+constdecl/a.go:5:11: lib.V (variable of type int) is not constant
+-- multiassign --
+# example.com/app/multiassign
+./a.go:7:7: multiple-value lib.Multi() (value of type (int, int)) in single-value context
+-- makechan --
+# example.com/app/makechan
+./a.go:6:12: lib.ToChan() is not a type
+-- mapelide --
+# example.com/app/mapelide
+./a.go:5:25: invalid composite literal element type int
+-- arraylen --
+# example.com/app/arraylen
+./a.go:5:8: invalid array length lib.N (untyped int constant -1)
+-- sliceindices --
+# example.com/app/sliceindices
+./a.go:6:15: invalid slice indices: 1 < 2
+-- send --
+# example.com/app/send
+./a.go:7:2: invalid operation: cannot send to non-channel int c (variable of type int)
+-- assertleft --
+# example.com/app/assertleft
+./a.go:6:6: invalid operation: x (variable of struct type lib.Assert) is not an interface
+-- nested --
+# example.com/app/nested
+./a.go:5:20: invalid composite literal element type int
+-- indirection --
+# example.com/app/indirection
+./a.go:5:21: invalid implicit pointer indirection to reach F
+-- elided --
+# example.com/app/elided
+./a.go:5:27: missing type in composite literal
+-- unsafeoffset --
+# example.com/app/unsafeoffset
+./a.go:8:25: invalid argument: lib.T has no single field F
+-- makekind --
+# example.com/app/makekind
+./a.go:5:14: invalid argument: cannot make lib.MakeSlice: type must be slice, map, or channel
+-- selectcase --
+# example.com/app/selectcase
+./a.go:8:9: invalid operation: cannot receive from non-channel lib.Chan c (variable of int type lib.Chan)
+-- shiftcount --
+# example.com/app/shiftcount
+./a.go:5:14: invalid operation: negative shift count lib.ShiftN (untyped int constant -1)
+-- deletemap --
+# example.com/app/deletemap
+./a.go:7:9: invalid argument: m (variable of int type lib.DelMap) is not a map
+-- arraylit --
+# example.com/app/arraylit
+./a.go:5:26: index 3 is out of bounds (>= 3)
+./a.go:5:29: index 4 is out of bounds (>= 3)
+-- rangevar --
+# example.com/app/rangevar
+./a.go:7:9: cannot use v (value of type string) as int value in assignment
+-- typeswitch-3 --
+# example.com/app/typeswitch
+./a.go:6:9: x (variable of struct type lib.Sw) is not an interface

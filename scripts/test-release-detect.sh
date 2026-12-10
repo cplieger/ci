@@ -2386,10 +2386,10 @@ chk_has "GR2 naming the raised path" "$(cat "$WORK/resolve.log")" \
 chk "GR3 a lane calling a symbol its pinned sibling version removed is held" "$(resolve removed)" \
   "0|true|resolve.code-mismatch"
 chk_has "GR3 naming what go reports" "$(cat "$WORK/resolve.log")" \
-  "::warning::[resolve.code-mismatch] lane removed: held back, because it does not build against the versions its go.mod pins ("
+  "::warning::[resolve.code-mismatch] lane removed: held back, because its code does not build against the sibling versions its go.mod pins ("
 chk_has "GR3 with the missing symbol" "$(cat "$WORK/resolve.log")" "undefined: liba.Old"
 chk_has "GR3 and both readings, since go reports them alike" "$(cat "$WORK/resolve.log")" \
-  "go reports two causes alike, and their remedies are opposite"
+  "go's output cannot tell a sibling's API change from an error in this lane's own code"
 chk_has "GR3 the removal inside the same path, ported in its commit" "$(cat "$WORK/resolve.log")" \
   "If a sibling removed or changed it inside the same module path, port this lane in the same commit as that change."
 chk_has "GR3 the untagged change, repinned only later" "$(cat "$WORK/resolve.log")" \
@@ -2555,13 +2555,13 @@ chk "GR12 the same when its go.sum lacks the entry, and the check writes none" \
 chk_has "GR12 naming the path the tag's go.mod declares" "$(cat "$WORK/resolve.log")" \
   "(go mod download github.com/o/r/badpath@v1.0.0: its go.mod declares module github.com/o/r/not-badpath)"
 chk "GR13 a lane importing a sibling's raised path its go.mod does not require is held with that case alone" \
-  "$(resolve unpinned)|$(grep -c 'go reports two causes alike' "$WORK/resolve.log")" "0|true|resolve.require-missing|0"
+  "$(resolve unpinned)|$(grep -c 'cannot tell a sibling' "$WORK/resolve.log")" "0|true|resolve.require-missing|0"
 chk_has "GR13 naming the import and its remedy" "$(cat "$WORK/resolve.log")" \
   "::warning::[resolve.require-missing] lane unpinned: held back, because it imports github.com/o/r/libb/v2, which no module its go.mod requires provides ("
 chk_has "GR13 which is never written in the sibling's commit" "$(cat "$WORK/resolve.log")" \
   "so it is never written in the commit that changes the sibling: once the sibling's tag exists, a later change adds the require"
 chk "GR13 another repository's package it does not require is held with go mod tidy as the repair" \
-  "$(resolve untidy3)|$(grep -c 'go reports two causes alike' "$WORK/resolve.log")" "0|true|resolve.require-missing|0"
+  "$(resolve untidy3)|$(grep -c 'cannot tell a sibling' "$WORK/resolve.log")" "0|true|resolve.require-missing|0"
 chk_has "GR13 saying so" "$(cat "$WORK/resolve.log")" \
   "lane untidy3: held back, because it imports example.invalid/y, which no module its go.mod requires provides (c.go:3:8: cannot find module providing package example.invalid/y: import lookup disabled by -mod=readonly). Run go mod tidy in untidy3 with GOWORK=off"
 for l in "masked|replace github.com/o/r/liba => ../liba" "verrep|replace github.com/o/r/liba => github.com/o/r/liba v1.1.0" \
@@ -2599,61 +2599,33 @@ chk "GR17 nor an own go.mod that go could not read off the disk" \
   "resolve.unclassified"
 chk "GR17 nor a missing go.sum line with a timeout indented under it" \
   "$(rclass '' "$ms" $'\tgo mod download github.com/o/r/liba' $'\tdial tcp 142.250.0.1:443: i/o timeout' | cut -d'|' -f1)" "resolve.unclassified"
-chk "GR17 nor a package header over a full disk, alone, or over an error no changed API gives" \
-  "$(rclass "$cm" '# github.com/o/r/good' 'compile: writing output: write $WORK/b001/_pkg_.a: no space left on device' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: syntax error: unexpected x' | cut -d'|' -f1)" \
-  "resolve.unclassified|resolve.unclassified|resolve.unclassified"
+chk "GR17 nor a package header over a full disk, or alone" \
+  "$(rclass "$cm" '# github.com/o/r/good' 'compile: writing output: write $WORK/b001/_pkg_.a: no space left on device' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' | cut -d'|' -f1)" \
+  "resolve.unclassified|resolve.unclassified"
 chk "GR17 nor a compile error outside the build" "$(rclass '' '# github.com/o/r/good' './c.go:5:14: undefined: liba.Old' | cut -d'|' -f1)" "resolve.unclassified"
-chk "GR17 a header over an error it cannot read quotes that error, not the header" \
-  "$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: syntax error: unexpected x')" "resolve.unclassified|./c.go:5:9: syntax error: unexpected x|"
-gr17_api() { # <what the API change was> <go's log, one line per argument>: held as a code mismatch, quoting the first error
-  local got
-  got=$(rclass "$cm" "${@:2}")
+chk "GR17 nor one outside a package's header" "$(rclass "$cm" './c.go:5:14: undefined: liba.Old' | cut -d'|' -f1)" "resolve.unclassified"
+chk "GR17 nor compile errors beside an outage's line, or beside a line of no known shape" \
+  "$(rclass "$cm" '# github.com/o/r/good' './c.go:5:14: undefined: liba.Old' 'go: example.com/z@v1.0.0: reading https://proxy.golang.org/example.com/z/@v/v1.0.0.mod: 503 Service Unavailable' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: undefined: lib.Gone' 'something the classifier does not know' | cut -d'|' -f1)" \
+  "resolve.unclassified|resolve.unclassified"
+chk "GR17 a header over a line it cannot read quotes that line, not the header" \
+  "$(rclass "$cm" '# github.com/o/r/good' 'compile: writing output: write $WORK/b001/_pkg_.a: no space left on device')" \
+  "resolve.unclassified|compile: writing output: write \$WORK/b001/_pkg_.a: no space left on device|"
+chk "GR17 the lane's own syntax error or unused variable is held too, being a compile error" \
+  "$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: syntax error: unexpected x' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' './c.go:4:2: declared and not used: x' | cut -d'|' -f1)" \
+  "$cm|$cm"
+# go 1.27.5's own logs of consumers that build against a sibling at one
+# version and fail at another, one log per section.
+held=$ROOT/scripts/testdata/resolve-compile/held.txt
+[ "$(grep -c '^-- [^ ]* --$' "$held")" -ge 169 ] || fail "GR17 fixture: fewer than 169 logs in $held"
+while IFS= read -r name; do
+  awk -v n="-- $name --" '$0 == n { on = 1; next } /^-- [^ ]* --$/ { on = 0 } on' "$held" >"$WORK/held.log"
+  got=$(bash -c '. "$1" && resolve_class "$2" github.com/o/r "$3"' _ "$WORK/resolve-class.sh" "$WORK/held.log" "$cm" | paste -sd'|')
+  first=$(sed -n 2p "$WORK/held.log")
   case "${got#*|}" in
-    "$3"*) got="${got%%|*}|quoted" ;;
+    "$first"*) got="${got%%|*}|quoted" ;;
   esac
-  chk "GR17 a use a changed API no longer fits is a code mismatch: $1" "$got" "$cm|quoted"
-}
-# go 1.27.5's own logs, one per kind of message.
-gr17_api 'a renamed field in a keyed literal' '# example.com/app/keyedlit' 'keyedlit/a.go:5:15: unknown field Field in struct literal of type lib.K'
-gr17_api 'a field made unexported' '# example.com/app/unexpref' 'unexpref/a.go:5:15: unknown field Hidden in struct literal of type lib.S, but does have unexported hidden'
-gr17_api 'a field added to a positional literal' '# example.com/app/fewvalues' 'fewvalues/a.go:5:19: too few values in struct literal of type lib.P'
-gr17_api 'a field removed from a positional literal' '# example.com/app/manyvalues' 'manyvalues/a.go:5:22: too many values in struct literal of type lib.P3'
-gr17_api 'an unexported field in a positional literal' '# example.com/app/unexppos' 'unexppos/a.go:5:15: implicit assignment to unexported field x in struct literal of type lib.S'
-gr17_api 'an added type parameter' '# example.com/app/cannotinfer' 'cannotinfer/a.go:5:30: in call to lib.Inf, cannot infer U (declared at ../lib2/l.go:13:13)'
-gr17_api 'a generic parameter type changed' '# example.com/app/inferfn' 'inferfn/a.go:7:20: in call to lib.Arg, type func(int, int) of g does not match inferred type func(int, []int) for func(T, []T)'
-gr17_api 'a type given fewer type arguments than it takes' '# example.com/app/typeargsfew' 'typeargsfew/a.go:5:10: not enough type arguments for type G: have 1, want 2'
-gr17_api 'a type given more type arguments than it takes' '# example.com/app/typeargsmany' 'typeargsmany/a.go:5:10: too many type arguments for type G2: have 2, want 1'
-gr17_api 'a function given more type arguments than it takes' '# example.com/app/gottargs' 'gottargs/a.go:5:22: got 2 type arguments but want 1'
-gr17_api 'a function that became a type, called with none' '# example.com/app/convnone' 'convnone/a.go:5:9: missing argument in conversion to lib.Mk0'
-gr17_api 'a function that became a type, called with two' '# example.com/app/convmany' 'convmany/a.go:5:20: too many arguments in conversion to lib.Mk2'
-gr17_api 'a narrowed constraint' '# example.com/app/satisfy' 'satisfy/a.go:5:19: int does not satisfy lib.C (int missing in ~string)'
-gr17_api 'an added result' '# example.com/app/multivalue' 'multivalue/a.go:5:23: multiple-value lib.Two() (value of type (int, error)) in single-value context'
-gr17_api 'a removed result' '# example.com/app/novalue' 'novalue/a.go:5:23: lib.Void() (no value) used as value'
-gr17_api 'a variable that became a type' '# example.com/app/notexpr' 'notexpr/a.go:5:23: lib.V (type) is not an expression'
-gr17_api 'a type that became a variable' '# example.com/app/notatype' 'notatype/a.go:5:7: lib.TV (variable of type int) is not a type'
-gr17_api 'a slice that became a struct, in a builtin' '# example.com/app/lenbuiltin' 'lenbuiltin/a.go:5:27: invalid argument: lib.L (variable of type struct{A int}) for built-in len'
-gr17_api 'a slice that became a struct, appended to' '# example.com/app/appendnonslice' 'appendnonslice/a.go:5:23: invalid append: argument must be a slice; have lib.Ap (variable of type struct{A int})'
-gr17_api 'a slice that became an int, copied to' '# example.com/app/copyx' 'copyx/a.go:5:17: invalid copy: argument must be a slice; have lib.Cp (variable of type int)'
-gr17_api 'a struct that became an interface' '# example.com/app/complit' 'complit/a.go:5:9: invalid composite literal type lib.Lit'
-gr17_api 'a map key no longer comparable' '# example.com/app/mapkey' 'mapkey/a.go:5:11: invalid map key type lib.MK'
-gr17_api 'a promoted field made ambiguous' '# example.com/app/ambiguous' 'ambiguous/a.go:5:33: ambiguous selector lib.Emb{}.Z'
-gr17_api 'a variable that became a constant' '# example.com/app/assignconst' 'assignconst/a.go:5:12: use of package lib not in selector' 'assignconst/a.go:5:12: cannot assign to lib.W (neither addressable nor a map index expression)'
-gr17_api 'a method moved to a pointer receiver' '# example.com/app/ptrmethod' 'ptrmethod/a.go:5:20: cannot call pointer method VM on lib.T' 'ptrmethod/a.go:5:37: cannot call pointer method PM on lib.PtrR'
-gr17_api 'a method expression after that move' '# example.com/app/methexpr' 'methexpr/a.go:5:15: invalid method expression lib.K.M (needs pointer receiver (*lib.K).M)'
-gr17_api 'a slice that became a struct, ranged over' '# example.com/app/rangeover' 'rangeover/a.go:5:22: cannot range over lib.R (variable of type struct{A int})'
-gr17_api 'an iterator that yields less' '# example.com/app/permits' 'permits/a.go:5:16: range over lib.Seq (value of type func(yield func() bool)) permits no iteration variables'
-gr17_api 'a slice that became an int, indexed' '# example.com/app/index' 'index/a.go:5:29: cannot index lib.Ix (variable of type int)'
-gr17_api 'a slice that became an int, sliced' '# example.com/app/slice' 'slice/a.go:5:16: cannot slice lib.Sl (variable of type int)'
-gr17_api 'a bool that became an int' '# example.com/app/nonbool' 'nonbool/a.go:5:15: non-boolean condition in if statement'
-gr17_api 'a method added to an interface, asserted' '# example.com/app/assertimpossible' 'assertimpossible/a.go:9:64: impossible type assertion: i.(X)' $'\tX does not implement lib.IA (missing method N)'
-gr17_api 'a method added to an interface, switched on' '# example.com/app/switchimpossible' 'switchimpossible/a.go:11:7: impossible type switch case: X' $'\ti (variable of interface type lib.IS) cannot have dynamic type X (missing method N)'
-gr17_api 'a method signature changed in an interface' '# example.com/app/wrongmethod' 'wrongmethod/a.go:9:16: cannot use X{} (value of struct type X) as lib.IW value in variable declaration: X does not implement lib.IW (wrong type for method M)' $'\t\thave M()' $'\t\twant M(int)'
-gr17_api 'constants that became equal' '# example.com/app/dupcase' 'dupcase/a.go:7:14: duplicate case lib.B (constant 1 of type int) in expression switch' $'\tdupcase/a.go:7:10: previous case'
-gr17_api 'an int constant that became a float' '# example.com/app/truncated' 'truncated/a.go:5:35: lib.F (untyped float constant 1.5) truncated to int'
-gr17_api 'a constant that grew past its use' '# example.com/app/bigarith' 'bigarith/a.go:5:42: lib.Big (untyped int constant 1099511627776) overflows int32'
-gr17_api 'a name added under a dot import' '# example.com/app/dotclash' 'dotclash/a.go:3:8: "example.com/lib" imported and not used' 'dotclash/a.go:5:9: undefined: Gone' \
-  'dotclash/a.go:7:6: Local already declared through dot-import of package lib ("example.com/lib")' $'\t../lib2/l.go:3:6: other declaration of Local'
-gr17_api 'a field moved into an embedded struct' '# example.com/app/promoted' 'promoted/a.go:5:18: use of promoted field PI.F in struct literal of type lib.Prom requires go1.27 or later (-lang was set to go1.22; check go.mod)'
+  chk "GR17 a build that does not compile at its pins is held, its first error quoted: $name" "$got" "$cm|quoted"
+done < <(sed -n 's/^-- \([^ ]*\) --$/\1/p' "$held")
 chk "GR17 a path go.mod declares otherwise is a mis-cut tag, quoted whole" \
   "$(rclass '' 'go: github.com/o/r/badpath@v1.0.0: parsing go.mod:' $'\tmodule declares its path as: github.com/o/r/not-badpath' $'\t        but was required as: github.com/o/r/badpath')" \
   "resolve.tag-path-mismatch|go: github.com/o/r/badpath@v1.0.0: parsing go.mod: module declares its path as: github.com/o/r/not-badpath but was required as: github.com/o/r/badpath|github.com/o/r/badpath@v1.0.0"
@@ -2680,6 +2652,12 @@ chk_has "GR17 naming the status" "$(cat "$WORK/resolve.log")" \
 rv_wrap 'build -o /dev/null' 'exit 2'
 chk "GR17 as does one that failed and printed nothing" "$(resolve good PATH="$WORK/rv-wrap:$PATH")" "1||"
 chk_has "GR17 saying so" "$(cat "$WORK/resolve.log")" "(go exited with status 2 and printed nothing)"
+for e in './c.go:5:9: syntax error: unexpected x' './c.go:4:2: declared and not used: x'; do
+  rv_wrap 'build -o /dev/null' "printf '# github.com/o/r/good\\n%s\\n' '$e' >&2; exit 1"
+  chk "GR17 the lane's own error is held: ${e#*: }" "$(resolve good PATH="$WORK/rv-wrap:$PATH")" "0|true|$cm"
+  chk_has "GR17 saying go cannot tell it from a sibling's change" "$(cat "$WORK/resolve.log")" \
+    "::warning::[resolve.code-mismatch] lane good: held back, because its code does not build against the sibling versions its go.mod pins (${e}). go's output cannot tell a sibling's API change from an error in this lane's own code"
+done
 rv_wrap 'mod edit -json' "echo 'go: simulated read failure' >&2; exit 1"
 chk "GR18 a go.mod go mod edit cannot read fails the leg rather than reading as no directive" \
   "$(resolve masked PATH="$WORK/rv-wrap:$PATH")" "1||"
@@ -2741,7 +2719,7 @@ chk "GR19 as does a missing checker or go-os matcher" \
 chk "GR20 a lane whose windows file does not build against its pin is held, though linux/amd64 builds" \
   "$(resolve winonly)" "0|true|resolve.code-mismatch"
 chk_has "GR20 naming the build" "$(cat "$WORK/resolve.log")" \
-  "lane winonly: held back, because it does not build against the versions its go.mod pins (built for windows/amd64 with CGO_ENABLED=0: ./w_windows.go:5:14: undefined: liba.Old)"
+  "lane winonly: held back, because its code does not build against the sibling versions its go.mod pins (built for windows/amd64 with CGO_ENABLED=0: ./w_windows.go:5:14: undefined: liba.Old)"
 chk "GR20 a windows test file, or one in a module below the lane, adds no build" \
   "$(resolve outer)|$(grep -c 'also builds for' "$WORK/resolve.log")" "0|false||0"
 chk_has "GR20 the lane building with the noui tag too" "$(cat "$WORK/resolve.log")" \
