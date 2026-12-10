@@ -36,6 +36,8 @@ On a pull request in a repository with no root `go.mod`, `go-nested`, `go-os` an
 
 A changed file outside every module folder keeps every module, unless its path ends in `.md` or is `LICENSE` or `.gitignore` at the root. So does a `replace` that names no module folder of the repository, when it replaces another module of the repository or points at a folder of the repository that a change would count for another module or for none, or a symlink into another module. A push, such as the merge into `dev`, runs every module.
 
+A module that runs only on Linux says so in its code, with `//go:build linux` on each of its Go files, test files included. Detection then schedules no `go-os` leg for it, so it needs no stub file for Windows or macOS. `//go:build unix` is not Linux-only: macOS builds those files too, so they schedule a macOS leg, whose `go vet` for Windows then fails on any symbol only they define. ci reads no platform list of its own.
+
 In `cplieger/ci` itself, a `go-os-canary` job runs `go-os-ci.yaml` over public Go modules that track Windows or macOS files, at fixed commits, on each runner detection selects for them. A change to that workflow or its pins that breaks a real module's Windows or macOS leg fails that job before a release carries it.
 
 After the `amd64` build, the `docker` job runs two optional image tests. The shared smoke harness runs when the repository has `tests/image-smoke.conf`. A repository's own `tests/image-test.sh` runs with the image reference as its first argument, and it must be committed as executable. The release workflow runs both again on the app image it builds, as [the release workflow](#the-release-workflow) describes.
