@@ -2613,8 +2613,9 @@ chk "GR17 a header over a line it cannot read quotes that line, not the header" 
 chk "GR17 the lane's own syntax error or unused variable is held too, being a compile error" \
   "$(rclass "$cm" '# github.com/o/r/good' './c.go:5:9: syntax error: unexpected x' | cut -d'|' -f1)|$(rclass "$cm" '# github.com/o/r/good' './c.go:4:2: declared and not used: x' | cut -d'|' -f1)" \
   "$cm|$cm"
-# go 1.27.5's own logs of consumers that build against a sibling at one
-# version and fail at another, one log per section.
+# go 1.27.5's own logs of builds that do not compile, one per section: mostly
+# consumers that build against a sibling at one version and fail at another,
+# plus an error in a lane's own code.
 held=$ROOT/scripts/testdata/resolve-compile/held.txt
 [ "$(grep -c '^-- [^ ]* --$' "$held")" -ge 169 ] || fail "GR17 fixture: fewer than 169 logs in $held"
 while IFS= read -r name; do
@@ -4018,13 +4019,15 @@ LBC="$WORK/lane-barrier-clone"
 git clone -q "$LB" "$LBC"
 git -C "$LBC" checkout -q --detach "$LBR1"
 NPM_ALPHA=https://registry.npmjs.org/@o/alpha
-lbarrier() { # <R> [verdicts dir] -> runs the barrier for lane alpha's promotion R; prints EXIT=n on failure, its outputs in WORK/out
+lbarrier() { # <R> [verdicts dir] -> runs the barrier for lane alpha's promotion R, by default with alpha resolving at the checkout; prints EXIT=n on failure, its outputs in WORK/out
+  local verdicts=${2:-}
+  [ -n "$verdicts" ] || verdicts=$(lverdicts "$WORK/lbv-resolves" "$(git -C "$LBC" rev-parse HEAD)" false)
   : >"$GH_LOG"
   : >"$CURL_DIR/log"
   : >"$WORK/out"
   rm -f "$GH_DIR/runs-calls" "$GH_DIR/runs-queries"
   (cd "$LBC" && STATE="$(jq -nc --arg r "$1" --arg h "$LB0" '{alpha: {commit: $r, h_commit: $h, in_range: true, version: "alpha/v1.1.0"}}')" \
-    ROOT_VERSION="" WORKFLOW=release.yaml REPO_TYPE=none BARRIER_POLLS=12 RENUMBER_POLLS=4 VERDICTS="${2:-}" GITHUB_OUTPUT="$WORK/out" \
+    ROOT_VERSION="" WORKFLOW=release.yaml REPO_TYPE=none BARRIER_POLLS=12 RENUMBER_POLLS=4 VERDICTS="$verdicts" GITHUB_OUTPUT="$WORK/out" \
     bash "$RS" barrier) >"$WORK/barrier.log" 2>&1 || echo "EXIT=$?"
 }
 lverdicts() { # <dir> <commit> <held> [code] -> a verdicts folder as download-artifact leaves it, alpha's verdict in its own artifact folder
@@ -4055,6 +4058,12 @@ chk_has "B40 saying so" "$(cat "$WORK/barrier.log")" \
 chk "B40 a verdict that it resolves there, or one of another commit, is held for as before" \
   "$(lbarrier "$LBR1" "$(lverdicts "$WORK/lbv-free" "$LBR1" false)")|$(dispatched)|$(lbarrier "$LBR1" "$(lverdicts "$WORK/lbv-old" "$LBW" true resolve.code-mismatch)")|$(dispatched)" \
   "EXIT=1|1|EXIT=1|1"
+mkdir -p "$WORK/lbv-none"
+chk "B40 a lane whose resolve leg left no verdict plans nothing either, and is no hold" \
+  "$(lbarrier "$LBR1" "$WORK/lbv-none")|$(dispatched)|$(grep -c "^$NPM_ALPHA" "$CURL_DIR/log" || true)|$(outkey held)" \
+  "|0|0|"
+chk_has "B40 saying it has none" "$(cat "$WORK/barrier.log")" \
+  "::notice::lane alpha: no resolve verdict, so it is neither tagged nor published and the barrier waits for nothing of it"
 mkdir -p "$WORK/lbv-bad/x"
 echo '{"lane":"alpha"}' >"$WORK/lbv-bad/x/held.json"
 chk "B40 a verdict that is no verdict holds the publish, read before any wait" \

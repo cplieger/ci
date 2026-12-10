@@ -522,12 +522,12 @@ resolve_zip() { # <lane dir> <scratch file> -> "<path>: <reason>" per committed 
   (cd "$1" && "$GO_ZIP_CHECK" <"$list" 2>"$2") || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 1 ]
 }
-# The builds besides the host's that ci's own checks give a lane: each OS
-# GO_OS_FILES (scripts/go-os-files, the matcher go-os-ci.yaml's runners come
-# from) names for a lane file, at both GOARCHes it weighs and without cgo, as
-# go-os-ci.yaml's cross-vet builds; then the noui tag and the lane's
-# .go-test-tags, the tags go-ci.yaml builds it with. The walk keeps the files
-# the lane's go build reads, as ci.yaml's go_os_inputs does for a CI module.
+# The builds besides linux/amd64: darwin or windows, each one GO_OS_FILES
+# (scripts/go-os-files, go-os-ci.yaml's matcher) names for a lane file, at
+# amd64 and arm64 without cgo; then the noui tag and the lane's .go-test-tags,
+# as go-ci.yaml builds it. A file only linux/arm64 builds is not compiled.
+# The walk keeps the files the lane's go build reads, as ci.yaml's
+# go_os_inputs does for a CI module.
 resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when the matcher or .go-test-tags cannot be read
   local oses tags
   oses=$(git ls-files -z -- "$1/*.go" "$1/*/go.mod" | LANE=$1 awk '
@@ -1695,13 +1695,18 @@ cmd_barrier() {
     echo "no pending promotion in range; nothing to hold"
     return 0
   }
-  # A lane held back at this commit publishes nothing this barrier could hold
-  # for; one with no verdict is held for as before, since its leg fails.
+  # A lane held back at this commit, or with no verdict because its resolve
+  # leg died, publishes nothing this barrier could hold for: every job that
+  # tags it or publishes its half needs its verdict.
   verdicts=$(verdicts_in "${VERDICTS:-}") || die "${VERDICTS} holds a file that is no lane's resolve verdict"
   while IFS=$'\t' read -r key r v; do
     if [ "$key" != . ]; then
       [ -n "$head" ] || head=$(git rev-parse HEAD) || die "cannot read the commit this run publishes"
-      code=$(jq -r --arg k "$key" --arg c "$head" '.[$k] | select(. != null and .commit == $c and .held) | .code' <<<"$verdicts")
+      if [ "$(jq --arg k "$key" 'has($k)' <<<"$verdicts")" = false ]; then
+        note "lane ${key}: no resolve verdict, so it is neither tagged nor published and the barrier waits for nothing of it"
+        continue
+      fi
+      code=$(jq -r --arg k "$key" --arg c "$head" '.[$k] | select(.commit == $c and .held) | .code' <<<"$verdicts")
       if [ -n "$code" ]; then
         note "lane ${key}: held back at this commit [${code}], so the barrier waits for nothing of it"
         continue
