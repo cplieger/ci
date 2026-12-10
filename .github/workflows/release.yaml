@@ -2387,6 +2387,13 @@ jobs:
           pending-commit: ${{ needs.detect.outputs.channel == 'dev' && fromJSON(needs.detect.outputs.lane_state || '{}')[matrix.dir].commit || '' }}
           pending-in-range: ${{ fromJSON(needs.detect.outputs.lane_state || '{}')[matrix.dir].in_range && 'true' || 'false' }}
 
+      # After the cliff action, which runs from the checkout's path: gorelease
+      # refuses a tree `git status --porcelain` calls dirty.
+      - name: Move the ci source out of the module
+        run: |
+          set -euo pipefail
+          mv .cplieger-ci "$RUNNER_TEMP/cplieger-ci"
+
       # The lane's copy of detect's "Select version": detect emits the lane
       # only when a shipped path under it changed since its own channel tag,
       # so the anchor test alone decides the release here. A lane tag missing
@@ -2424,7 +2431,7 @@ jobs:
       - name: Verify lane module path
         if: ${{ steps.lane.outputs.release == 'true' }}
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
         run: |
@@ -2447,7 +2454,7 @@ jobs:
         id: vname
         if: ${{ steps.lane.outputs.release == 'true' }}
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
         run: |
           set -euo pipefail
@@ -2466,18 +2473,35 @@ jobs:
         id: verdict
         if: ${{ steps.lane.outputs.release == 'true' }}
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           BARRIER_HELD: ${{ needs.barrier.outputs.held }}
         run: |
           set -euo pipefail
           bash "$CI_TOOLS/release-state.sh" verdict "$DIR" "$RUNNER_TEMP/verdict/held.json" "$GITHUB_SHA"
 
+      # After the verdict, so a held lane is not checked, and before the tag;
+      # scripts/gorelease-check.sh owns the check. A refusal fails this leg
+      # only: the matrix does not fail fast.
+      - name: API compatibility (gorelease)
+        if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
+        working-directory: ${{ matrix.dir }}
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          DIR: ${{ matrix.dir }}
+          # The stable base on both channels, as the go job's step.
+          VERSION: ${{ steps.lanecliff.outputs.base }}
+          # A go.work would type-check the lane against its siblings' trees.
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/gorelease-check.sh" "$DIR"
+
       # Before the tag, which reserves the version for the lane's TS half too.
       - name: Check the half's npm versions
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
         run: |
@@ -2490,7 +2514,7 @@ jobs:
         # identical split.
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' && needs.detect.outputs.channel == 'stable' }}
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
           GO_LANES_JSON: ${{ needs.detect.outputs.go_modules }}
@@ -2508,7 +2532,7 @@ jobs:
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           VERSION: ${{ steps.lane.outputs.version }}
           CHANNEL: ${{ needs.detect.outputs.channel }}
         run: |
