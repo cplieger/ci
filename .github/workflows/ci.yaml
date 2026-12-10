@@ -86,32 +86,6 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
-      - name: Restore the go-os matcher
-        id: go-os-files-cache
-        if: ${{ steps.go.outputs.found == 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/go-os-files
-          key: go-os-files-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.cplieger-ci/scripts/go-os-files/**') }}
-
-      - name: Setup Go for the go-os matcher
-        if: ${{ steps.go.outputs.found == 'true' && steps.go-os-files-cache.outputs.cache-hit != 'true' }}
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: .cplieger-ci/scripts/go-os-files/go.mod
-          cache: false
-
-      - name: Build the go-os matcher
-        if: ${{ steps.go.outputs.found == 'true' }}
-        env:
-          CACHE_HIT: ${{ steps.go-os-files-cache.outputs.cache-hit }}
-          GOWORK: 'off'
-        run: |
-          set -euo pipefail
-          if [ "$CACHE_HIT" != true ]; then
-            go build -C .cplieger-ci/scripts/go-os-files -trimpath -o "$RUNNER_TEMP/go-os-files/go-os-files" .
-          fi
-
       # detect's sibling-head map runs Python, and only for a pull request in a
       # repository that has a Go module.
       - name: Setup Python for the sibling-head map
@@ -130,7 +104,6 @@ jobs:
         id: detect
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
-          GO_OS_FILES: ${{ runner.temp }}/go-os-files/go-os-files
         run: |
           . "$CI_TOOLS/gha-log.sh"
           run_go=false
@@ -337,50 +310,45 @@ jobs:
               gha_say 'pull request: building the changed siblings from this head %s' "$go_sibling_heads"
             fi
 
-            # A module gets a windows or darwin runner for each file GO_OS_FILES
-            # (scripts/go-os-files) schedules: go-ci vets the Linux GOOS only. Like Go,
-            # the walk gives a file to the deepest folder above it holding a tracked
-            # go.mod, a CI module or not, and skips it when a name below that folder
-            # starts with _ or ., so only the files a CI module's Go reads reach the
-            # matcher.
-            # scripts/test-lane-semantics.sh runs this block, to the matrix dedup.
-            go_os_inputs() {
-              git ls-files -z go.mod '*/go.mod' '*.go' | MOD_DIRS="$mod_dirs" awk '
-                BEGIN { RS = "\0"; n = split(ENVIRON["MOD_DIRS"], m, "\n"); for (i = 1; i <= n; i++) if (m[i] != "") mod[m[i]] = 1 }
-                /(^|\/)(node_modules|vendor|testdata)\// { next }
-                $0 == "go.mod" { bound["."] = 1; next }
-                /\/go\.mod$/ { bound[substr($0, 1, length($0) - 7)] = 1; next }
-                { file[++nf] = $0 }
-                END {
-                  for (i = 1; i <= nf; i++) {
-                    d = file[i]
-                    do {
-                      if (index(d, "/")) sub(/\/[^\/]*$/, "", d); else d = "."
-                    } while (d != "." && !(d in bound))
-                    if (!(d in mod)) continue
-                    rel = d == "." ? file[i] : substr(file[i], length(d) + 2)
-                    if (("/" rel) ~ /\/[_.]/) continue
-                    printf "%s\t%s\n", d, file[i]
-                  }
-                }'
-            }
-            os_files=""
-            if [ -n "$mod_dirs" ]; then
-              if [ ! -x "${GO_OS_FILES:-}" ]; then
-                gha_annotate error "the go-os file matcher '%s' was not built" "${GO_OS_FILES:-}"
+            # A module gets a darwin or windows leg only for an OS its .go-os file
+            # declares: one line of comma-separated GOOS names, blank lines and the
+            # line's outer whitespace ignored. It is read from the index, so a symlink
+            # is refused rather than followed, and never echoed: a `::` line in it
+            # would run as a workflow command. A byte outside printable ASCII and
+            # whitespace fails first, as grep under a UTF-8 locale drops such a line.
+            # scripts/test-lane-semantics.sh runs this block.
+            while IFS= read -r d; do
+              [ -z "$d" ] && continue
+              f=.go-os
+              [ "$d" = . ] || f="$d/.go-os"
+              mode=$(git ls-files -s -- "$f" | awk -F'\t' -v f="$f" '$2 == f { print substr($1, 1, 6) }')
+              [ -z "$mode" ] && continue
+              if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
+                gha_annotate error -p file="$f" '%s must be a regular file, not a symlink' "$f"
                 exit 1
               fi
-              os_files=$(go_os_inputs | "$GO_OS_FILES")
-            fi
-            while IFS=$'\t' read -r os d f; do
-              [ -z "$f" ] && continue
-              case "$os" in
-                windows) runner=windows-latest ;;
-                *) runner=macos-latest ;;
-              esac
-              go_os_matrix=$(jq -c --arg d "$d" --arg r "$runner" '. + [{dir: $d, runner: $r}]' <<< "$go_os_matrix")
-            done <<< "$os_files"
-            go_os_matrix=$(jq -c 'unique_by([.dir, .runner])' <<< "$go_os_matrix")
+              goos=""
+              if [ "$(git show ":$f" | LC_ALL=C tr -d '[:print:][:space:]' | wc -c)" -eq 0 ]; then
+                goos=$(git show ":$f" | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+              fi
+              if ! grep -Eqx '(darwin|windows)(,(darwin|windows))*' <<< "$goos" \
+                || [ "$(printf '%s\n' "$goos" | wc -l)" -ne 1 ] \
+                || [ -n "$(tr , '\n' <<< "$goos" | sort | uniq -d)" ]; then
+                gha_annotate error -p file="$f" '%s must hold one line of comma-separated GOOS names, %s' "$f" \
+                  'each darwin or windows and none twice, such as windows or darwin,windows'
+                exit 1
+              fi
+              goos=$(tr , '\n' <<< "$goos" | sort | paste -sd, -)
+              IFS=, read -ra oses <<< "$goos"
+              for os in "${oses[@]}"; do
+                case "$os" in
+                  windows) runner=windows-latest ;;
+                  *) runner=macos-latest ;;
+                esac
+                go_os_matrix=$(jq -c --arg d "$d" --arg r "$runner" --arg g "$goos" \
+                  '. + [{dir: $d, runner: $r, goos: $g}]' <<< "$go_os_matrix")
+              done
+            done <<< "$mod_dirs"
             if [ "$go_os_matrix" != "[]" ]; then
               run_go_os=true
             fi
@@ -671,6 +639,7 @@ jobs:
     uses: ./.github/workflows/go-os-ci.yaml
     with:
       runner: ${{ matrix.runner }}
+      goos: ${{ matrix.goos }}
       working-directory: ${{ matrix.dir }}
       go-version-file: ${{ matrix.dir }}/go.mod
       go-test-timeout: ${{ inputs.go-test-timeout }}
@@ -789,11 +758,12 @@ jobs:
       exit-code: 'off'
       runner: ${{ inputs.runner }}
 
-  # go-os-ci.yaml over public modules with windows or darwin Go files, at fixed
-  # commits, on each runner detect selects for them, so a change to that
-  # workflow or its pins that breaks a real module's leg fails here before a
-  # release carries it. Refresh a ref only when its module stops tracking such
-  # files, or when the pinned commit fails a lint ci's own pins now enforce.
+  # go-os-ci.yaml over public modules that run on Windows or macOS, at fixed
+  # commits, one row per leg, so a change to that workflow or its pins that
+  # breaks a real module's leg fails here before a release carries it. Each row
+  # passes the OSes its module runs on, as detect passes a module's .go-os, so a
+  # pinned commit needs no .go-os of its own. Refresh a ref when the pinned
+  # commit fails a lint ci's own pins now enforce.
   go-os-canary:
     needs: detect
     if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.code_changed == 'true' }}
@@ -801,36 +771,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - repository: cplieger/deadset-go
-            ref: 3afdc00277e118a4d5e38c2e3e2b498ca68b0d0c
-            dir: '.'
-            runner: windows-latest
-          - repository: cplieger/deadset-go
-            ref: 3afdc00277e118a4d5e38c2e3e2b498ca68b0d0c
-            dir: '.'
-            runner: macos-latest
           - repository: cplieger/bolttable
             ref: 41fffbc67f3a87baf2d626c661b863a2ae25bdb1
             dir: '.'
             runner: macos-latest
+            goos: darwin
           - repository: cplieger/grelot
             ref: 42744a0873c9e98bc8684bab0937cfe252bd52c2
             dir: '.'
             runner: windows-latest
+            goos: darwin,windows
           - repository: cplieger/grelot
             ref: 42744a0873c9e98bc8684bab0937cfe252bd52c2
             dir: '.'
             runner: macos-latest
+            goos: darwin,windows
           # cplieger/go filesafe: the Windows POSIX-rename and sharing tests.
           - repository: cplieger/go
             ref: 8a4da7700fc6413d58f7cace2cd11c48282c2510
             dir: filesafe
             runner: windows-latest
+            goos: windows
     uses: ./.github/workflows/go-os-ci.yaml
     with:
       repository: ${{ matrix.repository }}
       ref: ${{ matrix.ref }}
       runner: ${{ matrix.runner }}
+      goos: ${{ matrix.goos }}
       working-directory: ${{ matrix.dir }}
       # setup-go reads this path from the repository root.
       go-version-file: ${{ matrix.dir }}/go.mod
@@ -1565,13 +1532,14 @@ jobs:
             fi
           ) || { echo "Probe git-cliff bump semantics" >> /tmp/_ci_failures; exit 1; }
 
-      # The lane probe builds scripts/go-os-files; ubuntu-26.04 keeps Go only in
-      # the tool cache, off PATH.
-      - name: Setup Go for the lane probe
-        if: ${{ hashFiles('scripts/go-os-files/go.mod') != '' }}
+      # The license and wiregen probes build Go fixture modules; ubuntu-26.04
+      # keeps Go only in the tool cache, off PATH. Any Go will do, so the version
+      # is the one Renovate keeps current in promql-check's go.mod.
+      - name: Setup Go for the fixture probes
+        if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh') != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: scripts/go-os-files/go.mod
+          go-version-file: actions/dashboard-check/promql-check/go.mod
           cache: false
 
       # Lane and web-probe shell-semantics probe (opt-in by file presence).
@@ -1579,8 +1547,8 @@ jobs:
       # this one pins the SHELL side that release.yaml and the meta ci.yaml
       # embed inline (lane discovery eligibility, changed-path classification,
       # module-path verification, version guards, escaping, the web-frontend
-      # probe's folder order and the go-os runner detection), so an edit to the
-      # prune list, the classification loop, the probe folders or the OS file
+      # probe's folder order and the go-os leg detection), so an edit to the
+      # prune list, the classification loop, the probe folders or the .go-os
       # rule cannot merge if it breaks the pinned contract.
       - name: Probe lane and web-probe shell semantics
         id: probe-lane-and-web-probe-shell-semantics

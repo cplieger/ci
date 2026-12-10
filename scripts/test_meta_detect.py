@@ -164,6 +164,24 @@ class GoWorkDetect(Harness):
                 self.assertFalse(job_runs('go-work', out))
 
 
+class GoOsDetect(Harness):
+    def test_a_declared_module_gets_its_legs_and_an_undeclared_one_none(self):
+        declared = run_detect(self, {**module('.', 'example.com/r'), '.go-os': 'windows,darwin\n'})
+        self.assertEqual(declared['run_go_os'], 'true')
+        self.assertEqual(
+            json.loads(declared['go_os_matrix']),
+            [
+                {'dir': '.', 'runner': 'macos-latest', 'goos': 'darwin,windows'},
+                {'dir': '.', 'runner': 'windows-latest', 'goos': 'darwin,windows'},
+            ],
+        )
+        self.assertTrue(job_runs('go-os', declared))
+        undeclared = run_detect(self, module('.', 'example.com/r'))
+        self.assertEqual(undeclared['run_go_os'], 'false')
+        self.assertEqual(undeclared['go_os_matrix'], '[]')
+        self.assertFalse(job_runs('go-os', undeclared))
+
+
 def module_tree(alpha_api: str) -> dict[str, str]:
     alpha = f'module {ALPHA}\n\ngo 1.22\n'
     beta = f'module example.com/r/beta\n\ngo 1.22\n{REQUIRES_ALPHA}'
@@ -355,6 +373,12 @@ class SiblingHeadDetect(Harness):
                 self.assertEqual(jobs[name]['with']['workspace-dirs'], key % 'matrix.dir')
         # The canary builds other repositories at fixed commits, which no pull request changes.
         self.assertNotIn('workspace-dirs', jobs['go-os-canary']['with'])
+
+    def test_each_go_os_leg_passes_its_row_s_declared_oses(self):
+        jobs = workflow()['jobs']
+        for name in ('go-os', 'go-os-canary'):
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]['with']['goos'], '${{ matrix.goos }}')
 
 
 # CI must run these, so a runner without Go fails them instead of skipping.

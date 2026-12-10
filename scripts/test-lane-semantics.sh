@@ -113,8 +113,8 @@ start = next(i for i, l in enumerate(lines) if l.strip().startswith("# Probe kno
 end = next(i for i in range(start, len(lines)) if lines[i].strip() == "done")
 open(f"{out}/web-probe.sh", "w").write(textwrap.dedent("\n".join(lines[start : end + 1])) + "\n")
 
-start = next(i for i, l in enumerate(lines) if l.strip().startswith("# A module gets a windows or darwin runner for each file GO_OS_FILES"))
-end = next(i for i in range(start, len(lines)) if lines[i].strip().startswith("go_os_matrix=$(jq -c 'unique_by"))
+start = next(i for i, l in enumerate(lines) if l.strip().startswith("# A module gets a darwin or windows leg only for an OS its .go-os file"))
+end = next(i for i in range(start, len(lines)) if lines[i].strip() == 'done <<< "$mod_dirs"')
 open(f"{out}/go-os.sh", "w").write(textwrap.dedent("\n".join(lines[start : end + 1])) + "\n")
 
 start = next(i for i, l in enumerate(lines) if l.strip().startswith("# A module requiring a sibling by version"))
@@ -298,20 +298,12 @@ mkweb bare internal/webui/static-src/app.ts
 chk "L-W3 a folder with neither package.json nor jsr.json is no frontend" \
   "$(web_probe "$W")" "web_dir= run_web=false"
 
-# ── go-os runner detection states ────────────────────────────────────────────
-# Expected rows follow Go's build constraints (go help buildconstraint): a module
-# gets an OS's leg for a file Go builds for that OS, darwin or windows, at a
-# GOARCH, amd64 or arm64, where linux, darwin or windows excludes it; Go ignores
-# a name starting with _ or . below the module folder (go help packages). mod_dirs is MIRRORED from ci.yaml's detect (nested
-# validation discovery plus the root go.mod).
-# The block runs in a fresh bash with the runner's options (bash -e, no
-# pipefail), because a command substitution here would run it with errexit off.
-command -v go >/dev/null || fail "no go on PATH to build scripts/go-os-files"
-GOWORK=off GOFLAGS='' go build -C "$ROOT/scripts/go-os-files" -o "$WORK/go-os-files" . \
-  || fail "scripts/go-os-files does not build"
-export GO_OS_FILES="$WORK/go-os-files"
-helper_go=$(go version "$GO_OS_FILES" | awk '{ print $2 }')
-case "$helper_go" in go1.*) ;; *) fail "no Go release in the matcher's version: '$helper_go'" ;; esac
+# ── go-os leg declarations ───────────────────────────────────────────────────
+# A module gets a darwin or windows leg only for an OS its tracked .go-os file
+# declares. mod_dirs is MIRRORED from ci.yaml's detect (nested validation
+# discovery plus the root go.mod). The block runs in a fresh bash with the
+# runner's options (bash -e, no pipefail) and locale (C.UTF-8), because a
+# command substitution here would run it with errexit off.
 cat >"$WORK/go-os-run.sh" <<'SH'
 mod_dirs=$1
 go_os_matrix="[]"
@@ -319,231 +311,123 @@ go_os_matrix="[]"
 . "$CI_TOOLS/gha-log.sh" # as the detect step does before the block
 # shellcheck source=/dev/null
 . "$2"
-jq -r 'sort_by([.dir, .runner]) | map("\(.dir)=\(.runner)") | join(" ")' <<<"$go_os_matrix"
+if [ "${3:-}" = json ]; then
+  printf '%s\n' "$go_os_matrix"
+else
+  jq -r 'sort_by([.dir, .runner]) | map("\(.dir)=\(.runner):\(.goos)") | join(" ")' <<<"$go_os_matrix"
+fi
 SH
-os_rows() { # sets rows to <dir>=<runner>... for the repo at $R
+os_run() { # [json] -> the go-os block's output for the repo at $R; its exit status is the block's
   local mod_dirs
   mod_dirs=$(cd "$R" && discover_ci | jq -r '.[]')
   if [ -f "$R/go.mod" ]; then mod_dirs=$(printf '.\n%s' "$mod_dirs"); fi
-  rows=$(cd "$R" && CI_TOOLS="$ROOT/scripts" bash -e "$WORK/go-os-run.sh" "$mod_dirs" "$WORK/go-os.sh") \
-    || fail "ci.yaml's go-os block failed in $R"
+  (cd "$R" && LC_ALL=C.UTF-8 CI_TOOLS="$ROOT/scripts" bash -e "$WORK/go-os-run.sh" "$mod_dirs" "$WORK/go-os.sh" "${1:-}")
+}
+os_rows() { # sets rows to <dir>=<runner>:<goos>... for the repo at $R
+  rows=$(os_run) || fail "ci.yaml's go-os block failed in $R"
 }
 commit_all() {
   git -C "$R" add -A
   git -C "$R" commit -qm init
 }
-
-mkrepo goos
-put go.mod "module github.com/cplieger/goos" "go 1.26.5"
-put root.go "package goos"
-put root_darwin.go "package goos"
-put win/go.mod "module github.com/cplieger/goos/win" "go 1.26.5"
-put win/w_windows.go "package win"
-put win/sub/deep_windows.go "package sub"
-put mac/go.mod "module github.com/cplieger/goos/mac" "go 1.26.5"
-put mac/m.go "package mac"
-put mac/m_darwin_test.go "package mac"
-put arch/go.mod "module github.com/cplieger/goos/arch" "go 1.26.5"
-put arch/a.go "package arch"
-put arch/a_windows_arm64.go "package arch"
-put archtest/go.mod "module github.com/cplieger/goos/archtest" "go 1.26.5"
-put archtest/a.go "package archtest"
-put archtest/a_darwin_arm64_test.go "package archtest"
-put tag/go.mod "module github.com/cplieger/goos/tag" "go 1.26.5"
-put tag/t.go "//go:build windows" "" "package tag"
-put both/go.mod "module github.com/cplieger/goos/both" "go 1.26.5"
-put both/b.go "//go:build (darwin && arm64) || windows" "" "package both"
-commit_all
-os_rows
-chk "L-O1 each module gets the runner of the OS files it tracks; a nested module's file stays its own" \
-  "$rows" \
-  ".=macos-latest arch=windows-latest archtest=macos-latest both=macos-latest both=windows-latest mac=macos-latest tag=windows-latest win=windows-latest"
+gomods() { # <dir>...: a module with one Go file in each dir
+  local d
+  for d in "$@"; do
+    put "$d/go.mod" "module github.com/cplieger/goos/$d" "go 1.26.5"
+    put "$d/x.go" "package x"
+  done
+}
 
 mkrepo goos-none
-put go.mod "module github.com/cplieger/none" "go 1.26.5"
+put go.mod "module github.com/cplieger/goos" "go 1.26.5"
 put main.go "package main"
-put main_linux.go "package main"
-put main_test.go "package main"
-put windows.go "package main"
-put str.go "package main" "" 'const s = "//go:build windows"'
-put raw.go "package main" "" 'const r = `' "//go:build windows" '`'
-put x_windows_helper.go "package main"
-put x_darwin_cgo_test.go "package main"
-put b.c_windows.go "package main"
-put _x_windows.go "package main"
-put .y_darwin.go "package main"
-put _h.go "//go:build windows" "" "package main"
-put _gen/g_windows.go "package gen"
-put sub/_z_windows.go "package sub"
-put p/.cache/c.go "//go:build darwin" "" "package cache"
+put main_windows.go "//go:build windows" "" "package main"
+gomods mac
+put mac/m_darwin.go "package mac"
 commit_all
 os_rows
-chk "L-O2 no OS-named file or header constraint: no OS leg" "$rows" ""
+chk "L-O1 no .go-os: no leg, whatever the module's files build for" "$rows" ""
 
-mkrepo goos-cut
-put go.mod "module github.com/cplieger/cut" "go 1.26.5"
+mkrepo goos-declared
+put go.mod "module github.com/cplieger/goos" "go 1.26.5"
 put main.go "package main"
-put x_windows.pb.go "package main"
-put static/s_darwin.go "package static"
-put dist/d.go "//go:build windows" "" "package dist"
-put _tools/go.mod "module github.com/cplieger/cut/tools" "go 1.26.5"
-put _tools/t_darwin.go "package tools"
+put .go-os "windows,darwin"
+gomods win mac linux nested nested/deep
+put win/.go-os "windows"
+put mac/.go-os "darwin"
+put nested/deep/.go-os "windows"
 commit_all
 os_rows
-chk "L-O6 Go's name cut at the first dot, static and dist trees, and a module in a _ folder" \
-  "$rows" ".=macos-latest .=windows-latest _tools=macos-latest"
+chk "L-O2 each declared OS gets its leg and only those, a nested module's file staying its own" "$rows" \
+  ".=macos-latest:darwin,windows .=windows-latest:darwin,windows mac=macos-latest:darwin nested/deep=windows-latest:windows win=windows-latest:windows"
 
-mkrepo goos-negated
-put go.mod "module github.com/cplieger/negated" "go 1.26.5"
-put n.go "//go:build !windows" "" "package negated"
-put o.go "//go:build !(linux || darwin || windows)" "" "package negated"
-put k.go "//go:build unix && !darwin" "" "package negated"
-put l.go "//go:build linux && !(freebsd || (darwin && arm64))" "" "package negated"
+mkrepo goos-spacing
+gomods lead crlf blank
+printf '  darwin \t\n' >"$R/lead/.go-os"
+printf 'darwin,windows\r\n' >"$R/crlf/.go-os"
+printf '\n\nwindows\n\n' >"$R/blank/.go-os"
 commit_all
 os_rows
-chk "L-O3 a !windows file builds on darwin and linux alone; the other negations exclude every leg OS" \
-  "$rows" ".=macos-latest"
+chk "L-O3 blank lines, the line's outer whitespace and a CRLF ending are ignored" "$rows" \
+  "blank=windows-latest:windows crlf=macos-latest:darwin,windows crlf=windows-latest:darwin,windows lead=macos-latest:darwin"
 
-mkrepo goos-vendored
-put go.mod "module github.com/cplieger/vendored" "go 1.26.5"
-put main.go "package main"
-put vendor/x/v_windows.go "package x"
-put vendor/q/q.go "//go:build darwin" "" "package q"
-put testdata/t_windows.go "package t"
-put node_modules/y/go.mod "module github.com/vendored/y" "go 1.0"
-put node_modules/y/y_darwin.go "package y"
+mkrepo goos-elsewhere
+gomods mod late
+put mod/sub/.go-os "windows"
+put hack/.go-os "darwin"
+put mod/testdata/m/go.mod "module github.com/cplieger/goos/fixture" "go 1.26.5"
+put mod/testdata/m/x.go "package m"
+put mod/testdata/m/.go-os "linux"
 commit_all
+put late/.go-os "windows"
 os_rows
-chk "L-O4 vendored and testdata trees gain no leg" "$rows" ""
+chk "L-O4 a .go-os below a module, under no module, in a pruned module or untracked gains no leg" "$rows" ""
 
-mkrepo goos-orphan
-put tool/go.mod "module github.com/cplieger/orphan/tool" "go 1.26.5"
-put tool/t.go "package tool"
-put tool/t_darwin.go "package tool"
-put hack/x_windows.go "package hack"
-commit_all
-put tool/u_windows.go "package tool"
-os_rows
-chk "L-O5 a file under no module, or untracked, gains no leg" "$rows" "tool=macos-latest"
-
-mkrepo goos-eval
-put go.mod "module github.com/cplieger/eval" "go 1.26.5"
-put main.go "package main"
-case_mod_at() { # <go version> <module dir> <file> <line>...: a module whose one file holds the lines
-  put "$2/go.mod" "module github.com/cplieger/eval/$2" "go $1"
-  put "$2/$3" "${@:4}"
+os_fail() { # <label> <.go-os bytes, printf format> -> checks the block fails naming the file and echoing none of it
+  local out rc=0
+  mkrepo "goos-bad-$PASS"
+  gomods mod
+  # shellcheck disable=SC2059 # the fixture bytes are the format
+  printf "$2" >"$R/mod/.go-os"
+  commit_all
+  out=$(os_run 2>&1) || rc=$?
+  chk "$1 fails detect" "$rc" "1"
+  chk "$1 names the file" "$out" \
+    "::error file=mod/.go-os::mod/.go-os must hold one line of comma-separated GOOS names, each darwin or windows and none twice, such as windows or darwin,windows"
 }
-case_mod() { case_mod_at 1.26.5 "$@"; }
-case_mod notlinux n.go "//go:build !linux" "" "package p"
-case_mod notlinuxwin n.go "//go:build !linux && !windows" "" "package p"
-case_mod notunix n.go "//go:build !unix" "" "package p"
-case_mod darwinbsd n.go "//go:build darwin || freebsd" "" "package p"
-case_mod linux n.go "//go:build linux" "" "package p"
-case_mod notlinuxorwin n.go "//go:build !(linux || windows)" "" "package p"
-case_mod notunixordarwin n.go "//go:build !unix || darwin" "" "package p"
-case_mod notlinuxorbsd n.go "//go:build !(linux || freebsd)" "" "package p"
-case_mod name n_darwin.go "package p"
-case_mod ignore n.go "//go:build darwin && ignore" "" "package p"
-case_mod fixture testdata/n.go "//go:build !linux" "" "package p"
-case_mod armonly n.go "//go:build arm64" "" "package p"
-case_mod plusbuild n.go "// +build !linux" "" "package p"
-case_mod linuxdarwin n.go "//go:build linux || darwin" "" "package p"
-case_mod unix n.go "//go:build unix" "" "package p"
-case_mod notplan9 n.go "//go:build !plan9" "" "package p"
-case_mod nonascii café_darwin.go "package p"
-case_mod quote 'a"b_darwin.go' "package p"
-case_mod_at "${helper_go#go}" nodwarf n.go "//go:build !goexperiment.dwarf5 && !linux" "" "package p"
-case_mod_at "${helper_go#go}" dwarf n.go "//go:build goexperiment.dwarf5 && darwin" "" "package p"
-case_mod notjson n.go "//go:build !goexperiment.jsonv2 && !linux" "" "package p"
-case_mod mixexp n.go "//go:build goexperiment.greenteagc && !goexperiment.jsonv2 && !linux" "" "package p"
-case_mod json n.go "//go:build goexperiment.jsonv2 && darwin" "" "package p"
-case_mod newgo n.go "//go:build go1.27 && darwin" "" "package p"
-case_mod oldgo n.go "//go:build !go1.27 && darwin" "" "package p"
-put toolchain/go.mod "module github.com/cplieger/eval/toolchain" "go 1.26.5" "toolchain go1.27.4"
-put toolchain/n.go "//go:build go1.27 && darwin" "" "package p"
-case_mod race n.go "//go:build race && !linux" "" "package p"
-case_mod racealone n.go "//go:build race" "" "package p"
-case_mod nocgo n.go "//go:build !cgo && darwin" "" "package p"
-case_mod nocgoalone n.go "//go:build !cgo" "" "package p"
-commit_all
-os_rows
-legs() { # <module dir> -> its runners in $rows, space-separated
-  tr ' ' '\n' <<<"$rows" | awk -F= -v d="$1" '$1 == d { print $2 }' | paste -sd' ' -
-}
-chk "L-O7 !linux builds on darwin and windows" "$(legs notlinux)" "macos-latest windows-latest"
-chk "L-O7 !linux && !windows builds on darwin alone" "$(legs notlinuxwin)" "macos-latest"
-chk "L-O7 !unix builds on windows alone, darwin being unix" "$(legs notunix)" "windows-latest"
-chk "L-O7 darwin || freebsd builds on darwin" "$(legs darwinbsd)" "macos-latest"
-chk "L-O7 linux builds on neither" "$(legs linux)" ""
-chk "L-O7 !(linux || windows) builds on darwin alone" "$(legs notlinuxorwin)" "macos-latest"
-chk "L-O7 !unix || darwin builds on darwin and windows" "$(legs notunixordarwin)" "macos-latest windows-latest"
-chk "L-O7 !(linux || freebsd) builds on darwin and windows" "$(legs notlinuxorbsd)" "macos-latest windows-latest"
-chk "L-O7 a _darwin file name builds on darwin" "$(legs name)" "macos-latest"
-chk "L-O7 the ignore tag is never set" "$(legs ignore)" ""
-chk "L-O7 a testdata file is never built" "$(legs fixture)" ""
-chk "L-O7 an arch constraint alone builds on linux at that arch too" "$(legs armonly)" ""
-chk "L-O7 a +build line counts where no //go:build line does" "$(legs plusbuild)" "macos-latest windows-latest"
-chk "L-O7 linux || darwin builds on darwin, which windows excludes" "$(legs linuxdarwin)" "macos-latest"
-chk "L-O7 unix builds on darwin, which windows excludes" "$(legs unix)" "macos-latest"
-chk "L-O7 !plan9 builds on every runner OS" "$(legs notplan9)" ""
-chk "L-O7 a non-ASCII _darwin file name builds on darwin" "$(legs nonascii)" "macos-latest"
-chk "L-O7 a _darwin file name holding a double quote builds on darwin" "$(legs quote)" "macos-latest"
-chk "L-O7 darwin lacks the dwarf5 experiment, and windows has it" "$(legs nodwarf)" "macos-latest"
-chk "L-O7 goexperiment.dwarf5 && darwin builds nowhere" "$(legs dwarf)" ""
-chk "L-O7 a module on another Go minor tries a negated experiment on and off" "$(legs notjson)" "macos-latest windows-latest"
-chk "L-O7 a module on another Go minor tries a mix of experiments on and off" "$(legs mixexp)" "macos-latest windows-latest"
-chk "L-O7 a module on another Go minor tries each experiment its file names on and off: a leg too many, never one too few" "$(legs json)" "macos-latest"
-chk "L-O7 go1.27 is unset under a go 1.26.5 module" "$(legs newgo)" ""
-chk "L-O7 !go1.27 && darwin builds on darwin under a go 1.26.5 module" "$(legs oldgo)" "macos-latest"
-chk "L-O7 the toolchain line outranks the go line" "$(legs toolchain)" "macos-latest"
-chk "L-O7 the race leg sets the race tag" "$(legs race)" "macos-latest windows-latest"
-chk "L-O7 the race tag alone builds on every runner OS" "$(legs racealone)" ""
-chk "L-O7 the cross-vet leg turns cgo off" "$(legs nocgo)" "macos-latest"
-chk "L-O7 cgo off alone builds on every runner OS" "$(legs nocgoalone)" ""
-chk "L-O7 the root module's file builds everywhere" "$(legs .)" ""
+os_fail "L-O5 an empty file" ''
+os_fail "L-O5 a file of blank lines" '\n \t\n'
+os_fail "L-O5 linux, the default" 'linux\n'
+os_fail "L-O5 an OS with no leg" 'freebsd\n'
+os_fail "L-O5 a capitalised name" 'Windows\n'
+os_fail "L-O5 a space-separated list" 'darwin windows\n'
+os_fail "L-O5 a trailing comma" 'windows,\n'
+os_fail "L-O5 an empty name" 'darwin,,windows\n'
+os_fail "L-O5 a space inside the list" 'darwin, windows\n'
+os_fail "L-O5 two lines" 'darwin\nwindows\n'
+os_fail "L-O6 a duplicate" 'windows,darwin,windows\n'
+os_fail "L-O6 a workflow command, never echoed" '::warning::injected\n'
+os_fail "L-O6 a line that is not UTF-8 after a valid one" 'windows\n\377\376\n'
+os_fail "L-O6 a NUL byte" 'windows\000\n'
+os_fail "L-O6 a control byte" 'windows\033\n'
 
-os_status() { # -> the go-os block's exit status for the repo at $R
-  local mod_dirs rc=0
-  mod_dirs=$(cd "$R" && discover_ci | jq -r '.[]')
-  if [ -f "$R/go.mod" ]; then mod_dirs=$(printf '.\n%s' "$mod_dirs"); fi
-  (cd "$R" && CI_TOOLS="$ROOT/scripts" bash -e "$WORK/go-os-run.sh" "$mod_dirs" "$WORK/go-os.sh") >/dev/null 2>&1 || rc=$?
-  echo "$rc"
-}
-mkrepo goos-unreadable
-put go.mod "module github.com/cplieger/unreadable" "go 1.26.5"
-put main.go "package main"
-printf '//go:build !linux\n\npackage p\0\n' >"$R/bad.go" # go/build refuses a NUL byte
+mkrepo goos-symlink
+gomods mod
+put goos.txt "windows"
+ln -s ../goos.txt "$R/mod/.go-os"
 commit_all
-chk "L-O8 a file go/build cannot read fails detect" "$(os_status)" "1"
-chk "L-O8 and so does a missing matcher in a repo with a module" "$(GO_OS_FILES='' os_status)" "1"
-mkrepo goos-nomodule
-put x_windows.go "package x"
+rc=0
+out=$(os_run 2>&1) || rc=$?
+chk "L-O7 a symlinked .go-os fails detect" "$rc" "1"
+chk "L-O7 and names the file" "$out" "::error file=mod/.go-os::mod/.go-os must be a regular file, not a symlink"
+
+mkrepo goos-exec
+gomods mod
+put mod/.go-os "darwin"
+chmod +x "$R/mod/.go-os"
 commit_all
-chk "L-O8 a repo with no module needs no matcher" "$(GO_OS_FILES='' os_status)" "0"
-mkrepo goos-skipped
-put go.mod "module github.com/cplieger/skipped" "go 1.26.5"
-put main.go "package main"
-put _tmpl/x.go "//go:build {{.Tags}}" "" "package {{.Name}}"
-commit_all
-chk "L-O8 a template under a _ folder Go never reads passes detect" "$(os_status)" "0"
 os_rows
-chk "L-O8 and gains no leg" "$rows" ""
-mkrepo goos-outside
-put tool/go.mod "module github.com/cplieger/outside/tool" "go 1.26.5"
-put tool/t.go "package tool"
-printf '//go:build !linux\n\npackage p\0\n' >"$R/bad.go"
-commit_all
-chk "L-O8 an unreadable file outside every module passes detect" "$(os_status)" "0"
-mkrepo goos-pruned
-put go.mod "module github.com/cplieger/pruned" "go 1.26.5"
-put main.go "package main"
-put static/gen/go.mod "module github.com/cplieger/pruned/static/gen" "go 1.26.5"
-put static/gen/x.go "//go:build {{.Tags}}" "" "package {{.Name}}"
-put static/gen/n.go "//go:build !linux" "" "package gen"
-commit_all
-chk "L-O8 a module CI prunes is its own boundary, so its template passes detect" "$(os_status)" "0"
-os_rows
-chk "L-O8 and gives its parent no leg" "$rows" ""
+chk "L-O7 an executable .go-os is still a regular file" "$rows" "mod=macos-latest:darwin"
 
 # ── Classification states ────────────────────────────────────────────────────
 # No lane carries a tag yet, so every lane is judged on the root range: its
@@ -886,7 +770,7 @@ if [ "$4" = true ]; then
   # shellcheck source=/dev/null
   . "$(dirname "$3")/go-work.sh"
 fi
-go_os_matrix=${OSM:-'[{"dir":"filesafe","runner":"windows-latest"},{"dir":"measure","runner":"macos-latest"}]'}
+go_os_matrix=${OSM:-'[{"dir":"filesafe","runner":"windows-latest","goos":"windows"},{"dir":"measure","runner":"macos-latest","goos":"darwin"}]'}
 ts_nested_dirs='["keyenc/web"]'
 run_go_nested=true
 run_go_os=true
@@ -1040,7 +924,7 @@ chk "M-S10 and a replace block in a CRLF go.mod still keeps the module" \
   "$(scope true 'ssrf/ssrf.go' crlf)" 'nested=["measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
 
 GO_NESTED='["chartdata","chartdata/internal/gen","envx","filesafe","httpwire","masked","measure","ownersock","sse","sse/internal/ssefixture","textsafe","wiregen"]'
-GO_OSM='[{"dir":"envx","runner":"windows-latest"},{"dir":"filesafe","runner":"windows-latest"},{"dir":"ownersock","runner":"windows-latest"}]'
+GO_OSM='[{"dir":"envx","runner":"windows-latest","goos":"windows"},{"dir":"filesafe","runner":"windows-latest","goos":"windows"},{"dir":"ownersock","runner":"windows-latest","goos":"windows"}]'
 goscope() { NESTED=$GO_NESTED OSM=$GO_OSM scope true "$1" "${2:-go}"; }
 chk "M-S17 a module no other module reaches is validated alone beside internal replaces" \
   "$(goscope 'ownersock/ownersock.go')" 'nested=["ownersock"] os=["ownersock"] ts=[] run=true,true,false'
@@ -1061,5 +945,21 @@ chk "M-S18 and a module replaced from a repository folder that is no module keep
   "$(goscope 'filesafe/testdata/fake/fake.go' go-external)" "$GO_ALL"
 chk "M-S18 and a module replaced from a folder inside a module nested in it keeps every module" \
   "$(goscope 'chartdata/internal/gen/testdata/fake/fake.go' go-nested-folder)" "$GO_ALL"
+
+# The go-os block's own matrix, scoped: only a changed module, or one reaching
+# it, keeps the legs it declares.
+mkrepo goos-scope
+gomods envx filesafe ownersock
+put envx/.go-os "darwin,windows"
+put filesafe/.go-os "windows"
+commit_all
+OS_JSON=$(os_run json) || fail "ci.yaml's go-os block failed in $R"
+osscope() { NESTED='["envx","filesafe","ownersock"]' OSM=$OS_JSON scope "$@"; }
+chk "M-S19 a changed module that declares no OS gets no leg, nor do unchanged ones that declare" \
+  "$(osscope true 'ownersock/x.go')" 'nested=["ownersock"] os=[] ts=[] run=true,false,false'
+chk "M-S19 and a changed module keeps each leg it declares" \
+  "$(osscope true 'envx/x.go')" 'nested=["envx"] os=["envx","envx"] ts=[] run=true,true,false'
+chk "M-S19 and a push keeps every declared leg" \
+  "$(osscope false 'envx/x.go')" 'nested=["envx","filesafe","ownersock"] os=["envx","envx","filesafe"] ts=["keyenc/web"] run=true,true,true'
 
 echo "PASS: nested-module lane, web-probe, go-os detection and module-scope shell semantics match the pinned contract (${PASS} checks)"
