@@ -1363,7 +1363,7 @@ jobs:
       - name: Install ruff
         run: |
           # renovate: datasource=pypi depName=ruff
-          VERSION=0.17.6
+          VERSION=0.17.7
           pip install -q --break-system-packages "ruff==${VERSION}"
 
       - name: Lint Python (ruff check)
