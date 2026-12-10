@@ -410,15 +410,29 @@ resolve_own() { # <module prefix> -> the ERE of a go line naming one of this rep
 # are read only from the build, under their package's header, and only of the
 # kinds a sibling's changed API gives.
 resolve_class() { # <go log> <module prefix> <code for a compile error, '' when none can occur> -> code, the lines it quotes, the pins they name
-  local own
+  local own ce
   own=$(resolve_own "$2")
+  # The messages go's type checker (src/cmd/compile/internal/types2) gives a
+  # use that a changed exported API no longer fits. Those only the lane's own
+  # code can cause (a syntax error, an unused variable, a missing return) are
+  # left out, since no pin explains them.
+  ce='undefined: |.+ undefined \(|cannot use |cannot convert |assignment mismatch: |invalid (operation|argument|append|copy): '
+  ce+='|(not enough|too many) (arguments in call to |return values|type arguments for type )|got [0-9]+ type arguments but want [0-9]+$'
+  ce+='|(missing argument|too many arguments) in conversion to |in call to .+, |.+ does not satisfy |multiple-value .+ in single-value context$'
+  ce+='|.+ (is not a type|used as type|is not an expression|used as value( or type)?)$|too (few|many) values in struct literal of type '
+  ce+='|unknown field [^ ]+ in struct literal of type |(cannot refer to|implicit assignment to) unexported field |[^ ]+ is not a field$'
+  ce+='|invalid composite literal |invalid map key type |ambiguous selector |cannot assign to |use of package [^ ]+ not in selector$'
+  ce+='|cannot call pointer method |invalid method expression |cannot range over |range over .+ permits |cannot (index|slice) '
+  ce+='|non-boolean condition in |impossible type (assertion|switch case): |duplicate case |.+ (truncated to|overflows) [^ ]+$'
+  ce+='|[^ ]+ already declared through dot-import of |"[^"]+" imported (as [^ ]+ )?and not used$'
+  ce+='|.+ requires go[0-9.]+ or later \(-lang was set to go[0-9.]+; check go\.mod\)$|too many errors$'
   BUILD=$3 \
     VM="${own}(invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ :]+\$" \
     TP="${own}invalid version: ([^ ]+ has (non-\\.\\.\\./v[0-9]+|post-v[0-9]+|malformed) module path \"[^\"]*\"( \\(and \\.\\.\\./v[0-9]+/go\\.mod does not exist\\))?|missing [^ ]*go\\.mod( and \\.\\.\\./v[0-9]+/go\\.mod)?) at revision [^ ]+\$" \
     PG="${own}parsing go\\.mod:\$" PGC=$'^\n\tmodule declares its path as: [^ \t\n]+\n\t        but was required as: [^ \t\n]+$' \
     MS='^go: [^ @]+@[^ :]+: missing go\.sum entry for go\.mod file; to add it:$' \
-    CE=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: (undefined: |[^ ]+ undefined \\(|cannot use |(not enough|too many) (arguments in call|return values)|assignment mismatch: |cannot convert |invalid operation: |[^ ]+ is not a type$|too many errors$)' \
-    CEC=$'^(\n\t(have|want) [^\n]*)+$' \
+    CE=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: ('"$ce)" \
+    CEC=$'^(\n\t(\t?(have|want) [^\n]*|[^\n]* (does not implement|cannot have dynamic type) [^\n]*|[^ \t\n]+\\.go:[0-9]+:[0-9]+: (previous case|other declaration of [^\n]+)))+$' \
     SB=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: missing go\\.sum entry (for module providing package [^ ]+( \\(imported by [^ )]+\\))?|needed to verify package [^ ]+( \\(imported by [^ )]+\\))? is provided by exactly one module)(; to add:)?$' \
     SBC=$'^\n\t(go get( -t)? |go mod download )[^\t\n]+$' \
     RM=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: cannot find module providing package [^ :]+: import lookup disabled by -mod=readonly$' \
@@ -452,7 +466,11 @@ resolve_class() { # <go log> <module prefix> <code for a compile error, '' when 
         if (t[i] == "bad") { if (!bad) bad = i }
         else if (t[i] in E && !(t[i] in seen)) { seen[t[i]] = 1; cls = t[i]; ncls++ }
       }
-      if (bad || ncls != 1) { print "resolve.unclassified"; print text(bad ? bad : 1); print ""; exit }
+      if (bad || ncls != 1) {
+        q = bad ? bad : 1
+        if (t[q] == "bad" && h[q] ~ /^# [^ ]+$/ && q < n) q++
+        print "resolve.unclassified"; print text(q); print ""; exit
+      }
       for (i = 1; i <= n; i++) if (t[i] == cls) {
         q = q (q == "" ? "" : "; ") text(i)
         if (h[i] ~ /^go: / && !(at(i) in named)) { named[at(i)] = 1; p = p (p == "" ? "" : ", ") at(i) }
