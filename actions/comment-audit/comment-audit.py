@@ -17,6 +17,7 @@ import tokenize
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import workflow_commands as wc
@@ -149,6 +150,8 @@ POINTER_RULES: dict[str, re.Pattern[str]] = {
 }
 # A Go test string literal holding only a plan id is test data naming the plan.
 PLAN_ID_LITERAL = re.compile(rf'(?<![\w\\])(["`])({PLAN_ID})\1')
+# A slash after one of these, or after nothing, opens a JS regex literal.
+REGEX_AFTER = re.compile(r'(?:[(,=:\[!&|?{};*%~^]|(?<!\+)\+|(?<!-)-|=>|(?<![\w$])return)$')
 HEREDOC_RE = re.compile(
     r"""(?<!<)<<-?\s*(?:
         \\(?P<escaped>[A-Za-z_][A-Za-z0-9_]*)
@@ -160,13 +163,20 @@ HEREDOC_RE = re.compile(
 )
 
 
+class Note(NamedTuple):
+    line: int
+    text: str
+    # The line also holds code: a trailing comment, which joins no other comment.
+    beside_code: bool = False
+
+
 @dataclass(frozen=True)
 class FileCount:
     path: str
     comments: int
     code: int
-    # (line, comment text), trailing comments and Python docstrings included.
-    notes: tuple[tuple[int, str], ...] = ()
+    # Comment text, trailing comments and Python docstrings included.
+    notes: tuple[Note, ...] = ()
     # (line, value) of each Go test string literal shaped as a plan id.
     literals: tuple[tuple[int, str], ...] = ()
 
@@ -371,13 +381,12 @@ def heredoc_delimiters(text: str) -> list[str]:
     return delimiters
 
 
-def regex_literal_end(text: str, index: int) -> int:
+def regex_literal_end(text: str, index: int, prior: str = '') -> int:
     """Index after the JS regex literal opening at text[index], a slash, or -1 when the
-    slash divides or opens a comment. A slash opens one where no operand precedes it."""
-    before = text[:index].rstrip()
-    if text.startswith(('//', '/*'), index) or (
-        before and before[-1] not in '(,=:[!&|?{};+-*%~^' and not before.endswith(('=>', 'return'))
-    ):
+    slash divides or opens a comment. A slash opens one where no operand precedes it;
+    prior, the code before text, decides when text holds none before the slash."""
+    before = text[:index].rstrip() or prior.rstrip()
+    if text.startswith(('//', '/*'), index) or (before and not REGEX_AFTER.search(before)):
         return -1
     in_class = False
     position = index + 1
@@ -396,7 +405,7 @@ def regex_literal_end(text: str, index: int) -> int:
     return -1
 
 
-def unquoted_backtick_count(text: str, *, raw: bool) -> int:
+def unquoted_backtick_count(text: str, *, raw: bool, prior: str = '') -> int:
     """Backticks outside a ' or " quote or a regex literal on this line. Inside a backtick
     string a quote is literal, and a backslash escapes only where raw is false (a JS
     template literal); raw (Go) has no regex literals."""
@@ -422,7 +431,7 @@ def unquoted_backtick_count(text: str, *, raw: bool) -> int:
                 break
             index = closing + 2
             continue
-        if char == '/' and not raw and (end := regex_literal_end(text, index)) >= 0:
+        if char == '/' and not raw and (end := regex_literal_end(text, index, prior)) >= 0:
             index = end
             continue
         if char in '\'"`':
@@ -434,15 +443,15 @@ def unquoted_backtick_count(text: str, *, raw: bool) -> int:
     return count
 
 
-def slash_comment_start(text: str, *, raw: bool) -> int:
+def slash_comment_start(text: str, *, raw: bool, prior: str = '') -> int:
     """Index of the first // or /* outside a quote or a JS regex literal on this line, or
-    -1; raw (Go) has no regex literals."""
+    -1; raw (Go) has no regex literals, and a backslash escapes nothing in its raw strings."""
     quote = ''
     index = 0
     while index < len(text):
         char = text[index]
         if quote:
-            if char == '\\' and quote != '`':
+            if char == '\\' and not (quote == '`' and raw):
                 index += 2
                 continue
             if char == quote:
@@ -451,7 +460,7 @@ def slash_comment_start(text: str, *, raw: bool) -> int:
             continue
         if text.startswith(('//', '/*'), index):
             return index
-        if char == '/' and not raw and (end := regex_literal_end(text, index)) >= 0:
+        if char == '/' and not raw and (end := regex_literal_end(text, index, prior)) >= 0:
             index = end
             continue
         if char in '\'"`':
@@ -460,29 +469,30 @@ def slash_comment_start(text: str, *, raw: bool) -> int:
     return -1
 
 
-def open_block_start(text: str, *, raw: bool) -> int:
-    """Index of a /* outside a quote that this line leaves open, or -1."""
-    offset = 0
-    while (start := slash_comment_start(text[offset:], raw=raw)) >= 0:
-        start += offset
-        if text.startswith('//', start):
-            return -1
-        closing = text.find('*/', start + 2)
+def remainder(text: str, *, raw: bool, prior: str = '') -> tuple[str, str, bool, bool]:
+    """For a line's code, or its rest after a comment or string closed on it, with prior
+    the code before it: the comment text it holds, its code with each comment cut out,
+    and whether it leaves a /* block and a backtick string open."""
+    notes: list[str] = []
+    code: list[str] = []
+    rest = text
+    in_block = False
+    while (start := slash_comment_start(rest, raw=raw, prior=prior + ''.join(code))) >= 0:
+        code.append(rest[:start])
+        closing = -1 if rest.startswith('//', start) else rest.find('*/', start + 2)
         if closing < 0:
-            return start
-        offset = closing + 2
-    return -1
-
-
-def remainder(text: str, *, raw: bool) -> tuple[str, bool, bool]:
-    """For a line's code, or its rest after a comment or string closed on it: the comment
-    text it holds, and whether it leaves a /* block and a backtick string open."""
-    start = slash_comment_start(text, raw=raw)
-    note = '' if start < 0 else text[start + 2 :].removesuffix('*/')
+            notes.append(rest[start + 2 :])
+            in_block = rest.startswith('/*', start)
+            rest = ''
+            break
+        notes.append(rest[start + 2 : closing])
+        rest = rest[closing + 2 :]
+    code.append(rest)
     return (
-        note,
-        open_block_start(text, raw=raw) >= 0,
-        unquoted_backtick_count(text, raw=raw) % 2 == 1,
+        ' '.join(part.strip() for part in notes if part.strip()),
+        ''.join(code),
+        in_block,
+        unquoted_backtick_count(text, raw=raw, prior=prior) % 2 == 1,
     )
 
 
@@ -514,7 +524,7 @@ def hash_comment_start(text: str) -> int:
 def scan_python(path: Path, text: str) -> FileCount:
     comments: set[int] = set()
     code: set[int] = set()
-    notes: list[tuple[int, str]] = []
+    notes: list[Note] = []
     lines = text.splitlines()
     statement_start = {tokenize.ENCODING, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
     previous = tokenize.ENCODING
@@ -530,13 +540,14 @@ def scan_python(path: Path, text: str) -> FileCount:
         tokens = tokenize.generate_tokens(io.StringIO(text).readline)
         for token in tokens:
             if token.type == tokenize.COMMENT:
-                comments.add(token.start[0])
-                notes.append((token.start[0], token.string[1:]))
+                line, column = token.start
+                comments.add(line)
+                notes.append(Note(line, token.string[1:], bool(lines[line - 1][:column].strip())))
                 continue
             if token.type == tokenize.STRING and previous in statement_start:
                 body = token.string.lstrip('rRbBuU').strip('\'"')
                 for offset, part in enumerate(body.split('\n')):
-                    notes.append((token.start[0] + offset, part))
+                    notes.append(Note(token.start[0] + offset, part))
             if token.type != tokenize.NL:
                 previous = token.type
             if token.type in ignored:
@@ -554,7 +565,7 @@ def scan_python(path: Path, text: str) -> FileCount:
             directives.add(line)
     code |= directives
     comments -= directives
-    kept = tuple(note for note in notes if note[0] not in directives)
+    kept = tuple(note for note in notes if note.line not in directives)
     return FileCount(str(path), len(comments - code), len(code), kept)
 
 
@@ -564,7 +575,7 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
     in_block = False
     multiline_quote = ''
     heredocs: list[str] = []
-    notes: list[tuple[int, str]] = []
+    notes: list[Note] = []
     literals: list[tuple[int, str]] = []
     suffix = path.suffix.lower()
     if suffix == '.py':
@@ -573,6 +584,9 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
     shell_like = kind == 'hash' and suffix != '.py'
     go = suffix == '.go'
     go_test = go and test_source(path)
+    # The code of the last line holding any, which decides whether a slash opening the
+    # next code divides or opens a JS regex literal.
+    last_code = ''
     for index, raw in enumerate(text.splitlines()):
         number = index + 1
         stripped = raw.strip()
@@ -587,10 +601,13 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
                 code += 1
             closing = closing_backtick(raw, raw=go)
             if closing >= 0:
-                note, in_block, open_quote = remainder(raw[closing + 1 :], raw=go)
+                note, rest_code, in_block, open_quote = remainder(
+                    raw[closing + 1 :], raw=go, prior='`'
+                )
                 multiline_quote = '`' if open_quote else ''
+                last_code = '`' + rest_code
                 if note:
-                    notes.append((number, note))
+                    notes.append(Note(number, note, beside_code=True))
             continue
         if not stripped:
             continue
@@ -598,12 +615,21 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
             comments += 1
             closing = stripped.find('*/')
             if closing < 0:
-                notes.append((number, stripped))
+                notes.append(Note(number, stripped))
                 continue
             rest = stripped[closing + 2 :]
-            note, in_block, open_quote = remainder(rest, raw=go)
+            note, rest_code, in_block, open_quote = remainder(rest, raw=go, prior=last_code)
             multiline_quote = '`' if open_quote else ''
-            notes.append((number, f'{stripped[:closing]} {note}' if note else stripped[:closing]))
+            if rest_code.strip():
+                # The block's last line still joins the lines above it; the comment
+                # after the code, empty or not, ends the run.
+                last_code = rest_code
+                notes.append(Note(number, stripped[:closing]))
+                notes.append(Note(number, note, beside_code=True))
+            else:
+                notes.append(
+                    Note(number, f'{stripped[:closing]} {note}' if note else stripped[:closing])
+                )
             if rest.strip():
                 code += 1
             continue
@@ -615,31 +641,34 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
                 code += 1
             elif stripped.startswith('#'):
                 comments += 1
-                notes.append((number, stripped[1:]))
+                notes.append(Note(number, stripped[1:]))
                 continue
             else:
                 code += 1
                 start = hash_comment_start(raw)
                 if start >= 0:
-                    notes.append((number, raw[start + 1 :]))
+                    notes.append(Note(number, raw[start + 1 :], beside_code=True))
             if shell_like:
                 heredocs.extend(heredoc_delimiters(raw))
             continue
         if stripped.startswith('//'):
             comments += 1
-            notes.append((number, stripped[2:]))
+            notes.append(Note(number, stripped[2:]))
             continue
         if block_comments and stripped.startswith('/*'):
             comments += 1
             closing = stripped.find('*/', 2)
             if closing < 0:
-                notes.append((number, stripped[2:]))
+                notes.append(Note(number, stripped[2:]))
                 in_block = True
                 continue
             rest = stripped[closing + 2 :]
-            note, in_block, open_quote = remainder(rest, raw=go)
+            note, rest_code, in_block, open_quote = remainder(rest, raw=go, prior=last_code)
             multiline_quote = '`' if open_quote else ''
-            notes.append((number, f'{stripped[2:closing]} {note}' if note else stripped[2:closing]))
+            if rest_code.strip():
+                last_code = rest_code
+            body = f'{stripped[2:closing]} {note}' if note else stripped[2:closing]
+            notes.append(Note(number, body, beside_code=bool(rest_code.strip())))
             if rest.strip():
                 code += 1
             continue
@@ -648,26 +677,29 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
         if go_test:
             source = raw if start < 0 else raw[:start]
             literals.extend((number, match.group(2)) for match in PLAN_ID_LITERAL.finditer(source))
-        note, in_block, open_quote = remainder(raw, raw=go)
+        note, line_code, in_block, open_quote = remainder(raw, raw=go, prior=last_code)
+        last_code = line_code
         if note:
-            notes.append((number, note))
+            notes.append(Note(number, note, beside_code=True))
         if open_quote:
             multiline_quote = '`'
     return FileCount(str(path), comments, code, tuple(notes), tuple(literals))
 
 
-def comment_runs(
-    notes: tuple[tuple[int, str], ...],
-) -> list[tuple[list[int], list[int], str]]:
+def comment_runs(notes: tuple[Note, ...]) -> list[tuple[list[int], list[int], str]]:
     """Each run of comment lines on consecutive lines with no blank comment line between,
     as (line numbers, offset of each line in the text, the lines joined by newlines). A
-    block comment's leading * is dropped, so a phrase wrapped across lines reads whole."""
+    block comment's leading * is dropped, so a phrase wrapped across lines reads whole. A
+    note beside code is a run of its own and ends the run before it: trailing comments on
+    adjacent code lines are separate comments."""
     runs: list[tuple[list[int], list[int], str]] = []
     previous = None
-    for line, raw in notes:
+    for line, raw, beside_code in notes:
         piece = raw.strip().removeprefix('*').strip()
-        if not piece:
+        if not piece or beside_code:
             previous = None
+            if piece:
+                runs.append(([line], [0], piece))
             continue
         if previous is not None and line - previous <= 1:
             lines, offsets, text = runs[-1]

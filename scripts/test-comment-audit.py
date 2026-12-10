@@ -139,6 +139,38 @@ def test_ts_regex_literal_is_code() -> None:
     )
 
 
+def test_ts_division_is_not_a_regex() -> None:
+    body = (
+        'const n = i++ / 2; // AP1-23\n'
+        'const m = i-- / 2; /* SE2-16 */\n'
+        'const q = myreturn / 2; // CP12-3\n'
+        'i++ / 2; // a note with a `\n'
+        '// G4-1\n'
+        'const x = total\n'
+        "  / 2; // it's AP1-24\n"
+        'expect(s).toMatch(\n'
+        "  / it's$/u, // SE2-17\n"
+        ');\n'
+        'const t = `a\\`b`; // CP12-4\n'
+    )
+    got = pointer_lines('a.ts', body)
+    want = [
+        (1, 'AP1-23'),
+        (2, 'SE2-16'),
+        (3, 'CP12-3'),
+        (5, 'G4-1'),
+        (7, 'AP1-24'),
+        (9, 'SE2-17'),
+        (11, 'CP12-4'),
+    ]
+    check(
+        'a slash after ++, --, an identifier ending in return or a code line ending in an '
+        'operand divides, a line-start slash after ( opens a regex, and \\` escapes in a template',
+        ok=got == want,
+        detail=str(got),
+    )
+
+
 def test_go_url_in_code_is_not_a_comment() -> None:
     check(
         'a // inside a Go string is code',
@@ -370,7 +402,7 @@ POINTER_FALSE = [
 
 
 def pointer_rules_of(text: str) -> list[str]:
-    counted = CA.FileCount('a.go', 1, 0, ((1, text),))
+    counted = CA.FileCount('a.go', 1, 0, (CA.Note(1, text),))
     return [item.rule for item in CA.pointers(counted)]
 
 
@@ -440,6 +472,40 @@ def test_pointer_wrapped_across_comment_lines() -> None:
     body = 'package a\n// see the design\nvar x = 1\n// 5 retries\n'
     got = pointer_lines('a.go', body)
     check('a code line ends the run', ok=not got, detail=str(got))
+    cases = {
+        'a.go': (
+            'package a\n'
+            'type T struct {\n'
+            '\tMode    string // fixed by design\n'
+            '\tRetries int    // 3 by default\n'
+            '}\n'
+            'var x = 1 // fixed by design\n'
+            '// 3 retries follow\n'
+            'var a = 1 // per decision\n'
+            'var b = 2 // 5, the default\n'
+            '/* fixed by\n'
+            '   design */ f()\n'
+            '// 3 retries follow\n'
+            '/* by design */ g()\n'
+            '// 4 retries follow\n'
+        ),
+        'a.py': 'X = 1  # fixed by design\nY = 3  # 3 tries\n',
+        'a.sh': 'x=1 # fixed by design\ny=3 # 3 tries\n',
+    }
+    for name, body in cases.items():
+        got = pointer_lines(name, body)
+        check(
+            f'{name}: a comment beside code joins no comment above or below it',
+            ok=not got,
+            detail=str(got),
+        )
+    body = 'package a\n/* see design\n   section 4 */ f()\nvar x = 1 // by design\nvar y = 2 // AP1-23\n'
+    got = pointer_lines('a.go', body)
+    check(
+        'a block closed before code still joins its lines, and a trailing comment is read alone',
+        ok=got == [(2, 'design section 4'), (5, 'AP1-23')],
+        detail=str(got),
+    )
 
 
 def test_comment_text_after_a_closing_token_is_read() -> None:
@@ -458,6 +524,13 @@ def test_comment_text_after_a_closing_token_is_read() -> None:
             ok=got == want,
             detail=str(got),
         )
+    body = 'package a\nfunc f() { g(a /* n */, "PLAN.md") }\nvar s = `C:\\` // AP1-23\n'
+    got = pointer_lines('a.go', body)
+    check(
+        'code after an inline /* */ is not comment text, and a Go raw string has no escapes',
+        ok=got == [(3, 'AP1-23')],
+        detail=str(got),
+    )
     body = 'package a\nvar q = `\nC:\\`\n// AP1-23\nvar y = 1\n'
     got = (counts('a.go', body), pointer_lines('a.go', body))
     check(
@@ -468,7 +541,7 @@ def test_comment_text_after_a_closing_token_is_read() -> None:
 
 
 def test_private_file_the_repository_carries() -> None:
-    counted = CA.FileCount('a.go', 1, 0, ((1, 'the REPORT.md format, then PLAN.md'),))
+    counted = CA.FileCount('a.go', 1, 0, (CA.Note(1, 'the REPORT.md format, then PLAN.md'),))
     got = [(item.rule, item.token) for item in CA.pointers(counted)]
     check(
         'a private file name is refused', ok=got == [('private file', 'REPORT.md')], detail=str(got)
@@ -479,7 +552,7 @@ def test_private_file_the_repository_carries() -> None:
         ok=got == [('private file', 'PLAN.md')],
         detail=str(got),
     )
-    counted = CA.FileCount('a.go', 1, 0, ((1, 'as gate.json records'),))
+    counted = CA.FileCount('a.go', 1, 0, (CA.Note(1, 'as gate.json records'),))
     check(
         'a gate.json fixture of the repository makes gate.json public',
         ok=not CA.pointers(counted, frozenset({'gate.json'})),
@@ -849,6 +922,7 @@ def main() -> int:
         test_go_raw_string_holding_a_double_quote_closes,
         test_ts_template_with_escaped_backtick_closes,
         test_ts_regex_literal_is_code,
+        test_ts_division_is_not_a_regex,
         test_go_url_in_code_is_not_a_comment,
         test_shell_comments_and_shebang,
         test_shell_heredoc_body_is_code,
