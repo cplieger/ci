@@ -166,9 +166,8 @@ HEREDOC_RE = re.compile(
 class Note(NamedTuple):
     line: int
     text: str
-    # For comment_runs: no note above joins an opening note, and none below a closing one.
-    opens: bool = False
-    closes: bool = False
+    # A comment sharing its line with code or another comment: comment_runs joins no other.
+    alone: bool = False
 
 
 @dataclass(frozen=True)
@@ -497,17 +496,6 @@ def remainder(text: str, *, raw: bool, prior: str = '') -> tuple[list[str], str,
     )
 
 
-def line_notes(number: int, texts: list[str], *, code: bool, in_block: bool) -> list[Note]:
-    """Notes for the comments after a line's code or its first comment: each opens a run,
-    and on a line holding code each closes it, except a /* block left open, which the next
-    lines continue."""
-    last = len(texts) - 1
-    return [
-        Note(number, text, opens=True, closes=code and not (in_block and index == last))
-        for index, text in enumerate(texts)
-    ]
-
-
 def hash_comment_start(text: str) -> int:
     """Index of the first # that opens a comment outside a quote on this line, or -1."""
     quote = ''
@@ -555,7 +543,7 @@ def scan_python(path: Path, text: str) -> FileCount:
                 line, column = token.start
                 comments.add(line)
                 after_code = bool(lines[line - 1][:column].strip())
-                notes.append(Note(line, token.string[1:], after_code, after_code))
+                notes.append(Note(line, token.string[1:], after_code))
                 continue
             if token.type == tokenize.STRING and previous in statement_start:
                 body = token.string.lstrip('rRbBuU').strip('\'"')
@@ -586,6 +574,8 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
     comments = 0
     code = 0
     in_block = False
+    # The open /* block began beside code or another comment, so its lines are read alone.
+    block_alone = False
     multiline_quote = ''
     heredocs: list[str] = []
     notes: list[Note] = []
@@ -619,7 +609,8 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
                 )
                 multiline_quote = '`' if open_quote else ''
                 last_code = '`' + rest_code
-                notes.extend(line_notes(number, texts, code=True, in_block=in_block))
+                notes.extend(Note(number, text, alone=True) for text in texts)
+                block_alone = True
             continue
         if not stripped:
             continue
@@ -627,16 +618,16 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
             comments += 1
             closing = stripped.find('*/')
             if closing < 0:
-                notes.append(Note(number, stripped))
+                notes.append(Note(number, stripped, block_alone))
                 continue
             rest = stripped[closing + 2 :]
             texts, rest_code, in_block, open_quote = remainder(rest, raw=go, prior=last_code)
             multiline_quote = '`' if open_quote else ''
-            has_code = bool(rest_code.strip())
-            if has_code:
+            if rest_code.strip():
                 last_code = rest_code
-            notes.append(Note(number, stripped[:closing], closes=has_code))
-            notes.extend(line_notes(number, texts, code=has_code, in_block=in_block))
+            notes.append(Note(number, stripped[:closing], block_alone or bool(rest.strip())))
+            notes.extend(Note(number, text, alone=True) for text in texts)
+            block_alone = True
             if rest.strip():
                 code += 1
             continue
@@ -654,7 +645,7 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
                 code += 1
                 start = hash_comment_start(raw)
                 if start >= 0:
-                    notes.append(Note(number, raw[start + 1 :], opens=True, closes=True))
+                    notes.append(Note(number, raw[start + 1 :], alone=True))
             if shell_like:
                 heredocs.extend(heredoc_delimiters(raw))
             continue
@@ -668,15 +659,16 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
             if closing < 0:
                 notes.append(Note(number, stripped[2:]))
                 in_block = True
+                block_alone = False
                 continue
             rest = stripped[closing + 2 :]
             texts, rest_code, in_block, open_quote = remainder(rest, raw=go, prior=last_code)
             multiline_quote = '`' if open_quote else ''
-            has_code = bool(rest_code.strip())
-            if has_code:
+            if rest_code.strip():
                 last_code = rest_code
-            notes.append(Note(number, stripped[2:closing], opens=has_code, closes=has_code))
-            notes.extend(line_notes(number, texts, code=has_code, in_block=in_block))
+            notes.append(Note(number, stripped[2:closing], bool(rest.strip())))
+            notes.extend(Note(number, text, alone=True) for text in texts)
+            block_alone = True
             if rest.strip():
                 code += 1
             continue
@@ -687,33 +679,33 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
             literals.extend((number, match.group(2)) for match in PLAN_ID_LITERAL.finditer(source))
         texts, line_code, in_block, open_quote = remainder(raw, raw=go, prior=last_code)
         last_code = line_code
-        notes.extend(line_notes(number, texts, code=True, in_block=in_block))
+        notes.extend(Note(number, text, alone=True) for text in texts)
+        block_alone = True
         if open_quote:
             multiline_quote = '`'
     return FileCount(str(path), comments, code, tuple(notes), tuple(literals))
 
 
 def comment_runs(notes: tuple[Note, ...]) -> list[tuple[list[int], list[int], str]]:
-    """Each run of comment lines on consecutive lines with no blank comment line between,
-    as (line numbers, offset of each line in the text, the lines joined by newlines). A
-    block comment's leading * is dropped, so a phrase wrapped across lines reads whole. A
-    note that opens a comment starts a run and one that closes it ends the run, so two
-    comments on one line, or trailing comments on adjacent code lines, never join."""
+    """Each run of whole-line comments on consecutive lines with no blank comment line
+    between, as (line numbers, offset of each line in the text, the lines joined by
+    newlines). A block comment's leading * is dropped, so a phrase wrapped across lines
+    reads whole. A note marked alone is a run of its own."""
     runs: list[tuple[list[int], list[int], str]] = []
     previous = None
-    for line, raw, opens, closes in notes:
+    for line, raw, alone in notes:
         piece = raw.strip().removeprefix('*').strip()
         if not piece:
             previous = None
             continue
-        if not opens and previous is not None and line - previous <= 1:
+        if not alone and previous is not None and line - previous <= 1:
             lines, offsets, text = runs[-1]
             lines.append(line)
             offsets.append(len(text) + 1)
             runs[-1] = (lines, offsets, f'{text}\n{piece}')
         else:
             runs.append(([line], [0], piece))
-        previous = None if closes else line
+        previous = None if alone else line
     return runs
 
 

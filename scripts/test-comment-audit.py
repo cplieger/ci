@@ -491,35 +491,31 @@ def test_pointer_wrapped_across_comment_lines() -> None:
             'func h() { f(/* fixed by design */ x, /* 3 tries */ y) }\n'
             'func k() { f(x) /* fixed by design */ // 3 tries\n'
             '/* by design */ // 3 tries\n'
+            'x := f(/* fixed by design */ 1) /*\n'
+            '3 tries */\n'
+            '/* fixed by design */ /*\n'
+            '3 tries */\n'
+            '/* fixed by\n'
+            '   design */ /* 3 tries */\n'
+            'x := 1 /* see the design\n'
+            '   section 4 */\n'
+            '/* see design\n'
+            '   section 4 */ f()\n'
         ),
+        'a.ts': 'const t = `\nline\nend` /* see design\n   section 4 */\n',
         'a.py': 'X = 1  # fixed by design\nY = 3  # 3 tries\n',
         'a.sh': 'x=1 # fixed by design\ny=3 # 3 tries\n',
     }
     for name, body in cases.items():
         got = pointer_lines(name, body)
         check(
-            f'{name}: a comment beside code or a second one on its line joins no other',
+            f'{name}: a comment sharing its line with code or another comment joins no other',
             ok=not got,
             detail=str(got),
         )
-    body = 'package a\n/* see design\n   section 4 */ f()\nvar x = 1 // by design\nvar y = 2 // AP1-23\n'
+    body = 'package a\nvar x = 1 // by design\nvar y = 2 // AP1-23\n'
     got = pointer_lines('a.go', body)
-    check(
-        'a block closed before code still joins its lines, and a trailing comment is read alone',
-        ok=got == [(2, 'design section 4'), (5, 'AP1-23')],
-        detail=str(got),
-    )
-    cases = {
-        'a.go': 'package a\nx := 1 /* see the design\n   section 4 */\n',
-        'a.ts': 'const t = `\nline\nend` /* see design\n   section 4 */\n',
-    }
-    for name, body in cases.items():
-        got = pointer_lines(name, body)
-        check(
-            f'{name}: a block opened beside code joins the lines that continue it',
-            ok=got == [(len(body.splitlines()) - 1, 'design section 4')],
-            detail=str(got),
-        )
+    check('a trailing comment is read alone', ok=got == [(3, 'AP1-23')], detail=str(got))
 
 
 def test_comment_text_after_a_closing_token_is_read() -> None:
