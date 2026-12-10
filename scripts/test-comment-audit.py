@@ -121,6 +121,24 @@ def test_ts_template_with_escaped_backtick_closes() -> None:
     )
 
 
+def test_ts_regex_literal_is_code() -> None:
+    body = (
+        'const fence = /^(`{3,})$/u;\n'
+        '// a comment after it\n'
+        'const q = /["\']/g; // AP1-23\n'
+        'const half = total / 2; // SE2-16\n'
+        'const el = <a>x</a>; // CP12-3\n'
+        'const ok = (s) => /`/.test(s); // G4-1\n'
+    )
+    got = (counts('a.tsx', body), pointer_lines('a.tsx', body))
+    want = ((1, 5), [(3, 'AP1-23'), (4, 'SE2-16'), (5, 'CP12-3'), (6, 'G4-1')])
+    check(
+        'a regex literal opens no string, and a division or JSX closing tag no regex',
+        ok=got == want,
+        detail=str(got),
+    )
+
+
 def test_go_url_in_code_is_not_a_comment() -> None:
     check(
         'a // inside a Go string is code',
@@ -295,6 +313,8 @@ POINTER_TRUE = {
     'the boundary error (design 7).': 'design section',
     'design 5 names the error Failure': 'design section',
     'the tick (design section 6).': 'design section',
+    'keys and rows (design sections 4 and 9).': 'design section',
+    'DESIGN sections 1 and 2 hold the table': 'design section',
     "the case grammar of the design's section 7.2.": 'design section',
     'DESIGN §7.1: a lock write': 'design section',
     "one script per row of DESIGN section 3's table": 'design section',
@@ -344,6 +364,8 @@ POINTER_FALSE = [
     'the plan is REPORT-ONLY BY DESIGN',
     'the P-256 key, AES-256-CTR, BSD-3-Clause, MPEG-2',
     'UTC-4 to UTC-3, a DPR-3 phone',
+    'builds for X86-64 and arm64',
+    'an MD5-128 sum, IPV4-1 and IPV6-2 addresses',
 ]
 
 
@@ -390,6 +412,59 @@ def test_pointer_notes_per_language() -> None:
             ok=got == want[name],
             detail=str(got),
         )
+
+
+def pointer_lines(name: str, body: str) -> list[tuple[int, str]]:
+    path = Path(name)
+    counted = CA.scan(path, body, CA.pointer_kind(path))
+    return [(item.line, item.token) for item in CA.pointers(counted)]
+
+
+def test_pointer_wrapped_across_comment_lines() -> None:
+    cases = {
+        'reads the rows from design section\n6 alone': [(1, 'design section 6')],
+        "(the storage spec's design\n * sections 3 to 10).": [(1, 'design sections 3')],
+        'the bound is\nAP1-23 now': [(2, 'AP1-23')],
+    }
+    for text, want in cases.items():
+        body = 'package a\n/* ' + text + ' */\n'
+        got = [(line - 1, token) for line, token in pointer_lines('a.go', body)]
+        check(f'a pointer wrapped across lines: {text!r}', ok=got == want, detail=str(got))
+    body = 'package a\n// the "Decision\n// 3012" title\n// by design\n//\n// 5 retries\n'
+    got = pointer_lines('a.go', body)
+    check(
+        'joined comment lines add no hit: a title, and a blank comment line ends the run',
+        ok=not got,
+        detail=str(got),
+    )
+    body = 'package a\n// see the design\nvar x = 1\n// 5 retries\n'
+    got = pointer_lines('a.go', body)
+    check('a code line ends the run', ok=not got, detail=str(got))
+
+
+def test_comment_text_after_a_closing_token_is_read() -> None:
+    cases = {
+        'a.tsx': ('const a = (\n  <div>{/* AP1-23\n  SE2-16 */}</div>\n);\n', [2, 3]),
+        'a.go': (
+            'package a\n/* x\n*/ // AP1-23\n/* y */ x := 1 // SE2-16\nvar z = 1 /* w */ // CP12-3\n',
+            [3, 4, 5],
+        ),
+        'a.ts': ('const t = `\nline\n` // AP1-23\nconst u = 1;\n', [3]),
+    }
+    for name, (body, want) in cases.items():
+        got = sorted({line for line, _ in pointer_lines(name, body)})
+        check(
+            f'{name}: a mid-line block opener and a comment after */ or a closing backtick are read',
+            ok=got == want,
+            detail=str(got),
+        )
+    body = 'package a\nvar q = `\nC:\\`\n// AP1-23\nvar y = 1\n'
+    got = (counts('a.go', body), pointer_lines('a.go', body))
+    check(
+        'a Go raw string whose closing line ends in a backslash closes',
+        ok=got == ((1, 4), [(4, 'AP1-23')]),
+        detail=str(got),
+    )
 
 
 def test_private_file_the_repository_carries() -> None:
@@ -533,12 +608,26 @@ def test_denylisted_repo_skips(td: Path) -> None:
         ok=expected == CA.EXCLUDED_REPOSITORIES,
         detail=str(sorted(CA.EXCLUDED_REPOSITORIES)),
     )
-    make_repo(td, {'main.go': '// c\n' * 30 + 'package main\n'}, origin='cplieger/ci')
+    make_repo(td, {'README.md': 'no source here\n'}, origin='cplieger/ci')
     for repository in sorted(expected):
         got = run_audit(td, repository=repository)
         check(
-            f'{repository} skips with exit 0 despite being over the ratio',
+            f'{repository} with no source file skips with exit 0',
             ok=got.returncode == 0 and 'Comment ratio: SKIP' in got.stdout,
+            detail=got.stdout.strip(),
+        )
+    (td / 'main.go').write_text('// c\n' * 30 + 'package main\n')
+    for repository in sorted(expected):
+        got = run_audit(td, repository=repository)
+        check(
+            f'{repository} fails once it holds a source file, naming the entry to remove',
+            ok=(
+                got.returncode == 1
+                and 'Comment ratio: FAIL' in got.stdout
+                and 'holds 1 source file(s)' in got.stdout
+                and 'remove the entry' in got.stdout
+                and '::error title=Comment ratio::' in got.stdout
+            ),
             detail=got.stdout.strip(),
         )
     for repository in ('cplieger/ci', 'cplieger/some-app'):
@@ -552,7 +641,7 @@ def test_denylisted_repo_skips(td: Path) -> None:
 
 def test_repository_comes_from_the_git_remote(td: Path) -> None:
     # The step passes no repository name, so the denylist depends on this.
-    make_repo(td, {'main.go': '// c\n' * 30 + 'package main\n'}, origin='cplieger/.github')
+    make_repo(td, {'README.md': 'no source here\n'}, origin='cplieger/.github')
     got = run_audit(td)
     check(
         'the repository name is read from origin when GITHUB_REPOSITORY is unset',
@@ -616,6 +705,7 @@ def test_pointer_verdicts(td: Path) -> None:
             and 'Private pointers: FAIL' in got.stdout
             and '::error file=main.go,line=2,title=Private pointer::plan id AP1-23' in got.stdout
             and '"docs/example.go":2: decision' in got.stdout
+            and 'FAIL — 2 line(s)' in got.stdout
         ),
         detail=got.stdout.strip() + got.stderr.strip(),
     )
@@ -758,6 +848,7 @@ def main() -> int:
         test_go_raw_string_holding_comment_markers_is_code,
         test_go_raw_string_holding_a_double_quote_closes,
         test_ts_template_with_escaped_backtick_closes,
+        test_ts_regex_literal_is_code,
         test_go_url_in_code_is_not_a_comment,
         test_shell_comments_and_shebang,
         test_shell_heredoc_body_is_code,
@@ -774,6 +865,8 @@ def main() -> int:
         test_pointer_rules_catch_each_private_shape,
         test_pointer_rules_pass_public_text,
         test_pointer_notes_per_language,
+        test_pointer_wrapped_across_comment_lines,
+        test_comment_text_after_a_closing_token_is_read,
         test_private_file_the_repository_carries,
         test_go_test_literal_naming_a_plan_id,
         test_pointer_kind_covers_yaml_without_a_ratio_budget,

@@ -388,13 +388,14 @@ class ActionWriters(unittest.TestCase):
 
     def test_comment_audit(self):
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
+        subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
         with (
             unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {HOSTILE}),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': HOSTILE}),
         ):
             argv = ['--check', 'ratio', '--github', str(self.tmp)]
             out, _ = self.capture(lambda: self.assertEqual(ca.main(argv), 0))
-        want = f'::notice title=Comment ratio::{ESCAPED} is excluded because it is not an app repository'
+        want = f'::notice title=Comment ratio::{ESCAPED} holds no source file the ratio counts'
         self.assertIn(f'{want}\n', out)
 
     def test_comment_audit_pointer(self):
@@ -887,6 +888,7 @@ class PlainWriters(unittest.TestCase):
 
     def comment_audit(self) -> None:
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
+        subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
         with (
             unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {INJECT}),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': INJECT}),

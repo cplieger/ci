@@ -6,6 +6,7 @@ document a reader cannot open (--check pointers)."""
 from __future__ import annotations
 
 import argparse
+import bisect
 import io
 import json
 import os
@@ -24,8 +25,8 @@ COMMENT_CEILING = 0.5
 MARGIN = 1.1
 LIMIT = COMMENT_CEILING * MARGIN
 
-# It tracks no file source_kind() counts, and emit() fails a repository with no code
-# lines.
+# Repositories holding no file the ratio counts, which emit() would fail for having no
+# code lines. main() fails a listed repository once audit() counts a file in it.
 EXCLUDED_REPOSITORIES = {
     'cplieger/.github',
 }
@@ -101,8 +102,9 @@ POINTER_ONLY_SUFFIXES = {'.yaml', '.yml'}
 POINTER_EXEMPT = {'generated/vendor', 'synced from cplieger/ci'}
 # A plan id: an optional one- or two-letter prefix, up to four capitals ending in an
 # unpadded digit, a hyphen and a number; POINTER_TRUE in scripts/test-comment-audit.py
-# lists examples. SHA3-256 is FIPS 202's name; zero-padded pairs are episode ranges.
-PLAN_ID = r'(?:[A-Z]{1,2}-)?(?!SHA3-)[A-Z]{1,4}[1-9][0-9]?-[0-9]{1,3}[a-z]?'
+# lists examples. SHA3-256, X86-64, MD5-128 and IPV4-1 are public names; zero-padded
+# pairs are episode ranges.
+PLAN_ID = r'(?:[A-Z]{1,2}-)?(?!SHA3-|X86-|MD5-|IPV[46]-)[A-Z]{1,4}[1-9][0-9]?-[0-9]{1,3}[a-z]?'
 DESIGN_DOC = r"(?:'s)?(?:\s+doc(?:ument)?)?"
 POINTER_RULES: dict[str, re.Pattern[str]] = {
     'plan id': re.compile(rf'(?<![\w.\-/\\"\'`]){PLAN_ID}(?![\w\-])'),
@@ -119,20 +121,21 @@ POINTER_RULES: dict[str, re.Pattern[str]] = {
         r'\b(?:BRIEF|PLAN|DESIGN|DIGEST|REPORT|FINDING|GATE|TASK)-[0-9]+\b|\bADR-[0-9]{3,4}\b'
     ),
     'requirement id': re.compile(r"\bN?FR[0-9]{1,3}\b|\(AC[0-9]{1,3}\)|\bAC[0-9]{1,3}'s\b"),
-    # A singular decision number only before 's, punctuation or the line's end: a title
-    # ("Decision 3012") or a count ("for decision 5 too") runs on into words or quotes.
+    # A singular decision number only before 's, punctuation or a comment line's end: a
+    # title ("Decision 3012") or a count ("for decision 5 too") runs on into words or quotes.
     'decision': re.compile(
         r'\bDECISIONS\s+[0-9]+\b|\b[Dd]ecisions?\s*§\s*[0-9]'
-        r"|\b[Dd]ecision\s+[0-9]+(?:\.[0-9]+)*(?='s\b|[),;:]|\.(?![0-9])|\s*$)"
+        r"|\b[Dd]ecision\s+[0-9]+(?:\.[0-9]+)*(?='s\b|[),;:]|\.(?![0-9])|\s*$)",
+        re.MULTILINE,
     ),
     # A bare number only after lowercase design or DESIGN, and with no unit letter: a
     # capitalised Design before one is a product name (Material Design 3), and the
     # design's 2s is a duration.
     'design section': re.compile(
         rf'(?<!Material )\b(?:[Dd]esign|DESIGN){DESIGN_DOC}'
-        r'(?:(?:\s+section\s+|\s*§\s*)[0-9]+(?:\.[0-9]+)*[a-z]?\b|\s+[0-9]+(?:\.[0-9]+)+[a-z]?\b)'
+        r'(?:(?:\s+sections?\s+|\s*§\s*)[0-9]+(?:\.[0-9]+)*[a-z]?\b|\s+[0-9]+(?:\.[0-9]+)+[a-z]?\b)'
         rf'|\b(?:design|DESIGN){DESIGN_DOC}\s+[0-9]+\b'
-        r"|\b(?:DESIGN|REPORT|PLAN|research)(?:'s)?\s+(?:section\s+|§\s*)[0-9]"
+        r"|\b(?:DESIGN|REPORT|PLAN|research)(?:'s)?\s+(?:sections?\s+|§\s*)[0-9]"
     ),
     'private file': re.compile(
         r'\b(?:REPORT|PLAN|DESIGN|DECISIONS|FOLLOWUPS|FINDINGS|BRIEF|DIGEST|VERDICT)\.(?:md|jsonl?)\b'
@@ -319,17 +322,20 @@ def exclusion(path: Path, text: str) -> str | None:
     return None
 
 
-def unescaped_count(text: str, token: str) -> int:
-    count = 0
-    for match in re.finditer(re.escape(token), text):
-        backslashes = 0
-        index = match.start() - 1
-        while index >= 0 and text[index] == '\\':
-            backslashes += 1
-            index -= 1
-        if backslashes % 2 == 0:
-            count += 1
-    return count
+def closing_backtick(text: str, *, raw: bool) -> int:
+    """Index of the backtick closing a multi-line string on this line, or -1. Only a JS
+    template literal escapes one: a Go raw string has no escapes."""
+    if raw:
+        return text.find('`')
+    index = 0
+    while index < len(text):
+        if text[index] == '\\':
+            index += 2
+            continue
+        if text[index] == '`':
+            return index
+        index += 1
+    return -1
 
 
 def heredoc_delimiters(text: str) -> list[str]:
@@ -365,9 +371,35 @@ def heredoc_delimiters(text: str) -> list[str]:
     return delimiters
 
 
+def regex_literal_end(text: str, index: int) -> int:
+    """Index after the JS regex literal opening at text[index], a slash, or -1 when the
+    slash divides or opens a comment. A slash opens one where no operand precedes it."""
+    before = text[:index].rstrip()
+    if text.startswith(('//', '/*'), index) or (
+        before and before[-1] not in '(,=:[!&|?{};+-*%~^' and not before.endswith(('=>', 'return'))
+    ):
+        return -1
+    in_class = False
+    position = index + 1
+    while position < len(text):
+        char = text[position]
+        if char == '\\':
+            position += 2
+            continue
+        if char == '[':
+            in_class = True
+        elif char == ']':
+            in_class = False
+        elif char == '/' and not in_class:
+            return position + 1
+        position += 1
+    return -1
+
+
 def unquoted_backtick_count(text: str, *, raw: bool) -> int:
-    """Backticks outside a ' or " quote on this line. Inside a backtick string a quote is
-    literal, and a backslash escapes only where raw is false (a JS template literal)."""
+    """Backticks outside a ' or " quote or a regex literal on this line. Inside a backtick
+    string a quote is literal, and a backslash escapes only where raw is false (a JS
+    template literal); raw (Go) has no regex literals."""
     count = 0
     quote = ''
     index = 0
@@ -390,6 +422,9 @@ def unquoted_backtick_count(text: str, *, raw: bool) -> int:
                 break
             index = closing + 2
             continue
+        if char == '/' and not raw and (end := regex_literal_end(text, index)) >= 0:
+            index = end
+            continue
         if char in '\'"`':
             quote = char
             count += char == '`'
@@ -399,8 +434,9 @@ def unquoted_backtick_count(text: str, *, raw: bool) -> int:
     return count
 
 
-def slash_comment_start(text: str) -> int:
-    """Index of the first // or /* outside a quote on this line, or -1."""
+def slash_comment_start(text: str, *, raw: bool) -> int:
+    """Index of the first // or /* outside a quote or a JS regex literal on this line, or
+    -1; raw (Go) has no regex literals."""
     quote = ''
     index = 0
     while index < len(text):
@@ -415,10 +451,39 @@ def slash_comment_start(text: str) -> int:
             continue
         if text.startswith(('//', '/*'), index):
             return index
+        if char == '/' and not raw and (end := regex_literal_end(text, index)) >= 0:
+            index = end
+            continue
         if char in '\'"`':
             quote = char
         index += 1
     return -1
+
+
+def open_block_start(text: str, *, raw: bool) -> int:
+    """Index of a /* outside a quote that this line leaves open, or -1."""
+    offset = 0
+    while (start := slash_comment_start(text[offset:], raw=raw)) >= 0:
+        start += offset
+        if text.startswith('//', start):
+            return -1
+        closing = text.find('*/', start + 2)
+        if closing < 0:
+            return start
+        offset = closing + 2
+    return -1
+
+
+def remainder(text: str, *, raw: bool) -> tuple[str, bool, bool]:
+    """For a line's code, or its rest after a comment or string closed on it: the comment
+    text it holds, and whether it leaves a /* block and a backtick string open."""
+    start = slash_comment_start(text, raw=raw)
+    note = '' if start < 0 else text[start + 2 :].removesuffix('*/')
+    return (
+        note,
+        open_block_start(text, raw=raw) >= 0,
+        unquoted_backtick_count(text, raw=raw) % 2 == 1,
+    )
 
 
 def hash_comment_start(text: str) -> int:
@@ -506,7 +571,8 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
         return scan_python(path, text)
     block_comments = suffix in BLOCK_COMMENT_SUFFIXES
     shell_like = kind == 'hash' and suffix != '.py'
-    go_test = suffix == '.go' and test_source(path)
+    go = suffix == '.go'
+    go_test = go and test_source(path)
     for index, raw in enumerate(text.splitlines()):
         number = index + 1
         stripped = raw.strip()
@@ -519,19 +585,27 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
         if multiline_quote:
             if stripped:
                 code += 1
-            if unescaped_count(raw, multiline_quote) % 2:
-                multiline_quote = ''
+            closing = closing_backtick(raw, raw=go)
+            if closing >= 0:
+                note, in_block, open_quote = remainder(raw[closing + 1 :], raw=go)
+                multiline_quote = '`' if open_quote else ''
+                if note:
+                    notes.append((number, note))
             continue
         if not stripped:
             continue
         if in_block:
             comments += 1
             closing = stripped.find('*/')
-            notes.append((number, stripped if closing < 0 else stripped[:closing]))
-            if closing >= 0:
-                in_block = False
-                if stripped[closing + 2 :].strip():
-                    code += 1
+            if closing < 0:
+                notes.append((number, stripped))
+                continue
+            rest = stripped[closing + 2 :]
+            note, in_block, open_quote = remainder(rest, raw=go)
+            multiline_quote = '`' if open_quote else ''
+            notes.append((number, f'{stripped[:closing]} {note}' if note else stripped[:closing]))
+            if rest.strip():
+                code += 1
             continue
         if index == 0 and stripped.startswith('#!'):
             code += 1
@@ -558,37 +632,72 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
         if block_comments and stripped.startswith('/*'):
             comments += 1
             closing = stripped.find('*/', 2)
-            notes.append((number, stripped[2:] if closing < 0 else stripped[2:closing]))
-            if closing >= 0:
-                if stripped[closing + 2 :].strip():
-                    code += 1
-            else:
+            if closing < 0:
+                notes.append((number, stripped[2:]))
                 in_block = True
+                continue
+            rest = stripped[closing + 2 :]
+            note, in_block, open_quote = remainder(rest, raw=go)
+            multiline_quote = '`' if open_quote else ''
+            notes.append((number, f'{stripped[2:closing]} {note}' if note else stripped[2:closing]))
+            if rest.strip():
+                code += 1
             continue
         code += 1
-        start = slash_comment_start(raw)
-        if start >= 0:
-            notes.append((number, raw[start + 2 :].removesuffix('*/')))
+        start = slash_comment_start(raw, raw=go)
         if go_test:
             source = raw if start < 0 else raw[:start]
             literals.extend((number, match.group(2)) for match in PLAN_ID_LITERAL.finditer(source))
-        if unquoted_backtick_count(raw, raw=suffix == '.go') % 2:
+        note, in_block, open_quote = remainder(raw, raw=go)
+        if note:
+            notes.append((number, note))
+        if open_quote:
             multiline_quote = '`'
     return FileCount(str(path), comments, code, tuple(notes), tuple(literals))
 
 
+def comment_runs(
+    notes: tuple[tuple[int, str], ...],
+) -> list[tuple[list[int], list[int], str]]:
+    """Each run of comment lines on consecutive lines with no blank comment line between,
+    as (line numbers, offset of each line in the text, the lines joined by newlines). A
+    block comment's leading * is dropped, so a phrase wrapped across lines reads whole."""
+    runs: list[tuple[list[int], list[int], str]] = []
+    previous = None
+    for line, raw in notes:
+        piece = raw.strip().removeprefix('*').strip()
+        if not piece:
+            previous = None
+            continue
+        if previous is not None and line - previous <= 1:
+            lines, offsets, text = runs[-1]
+            lines.append(line)
+            offsets.append(len(text) + 1)
+            runs[-1] = (lines, offsets, f'{text}\n{piece}')
+        else:
+            runs.append(([line], [0], piece))
+        previous = line
+    return runs
+
+
 def pointers(counted: FileCount, public_names: frozenset[str] = frozenset()) -> list[Pointer]:
-    """Every comment line and test literal of counted that names a private document. A
-    private file hit is skipped when public_names, the base names of the repository's
-    visible files, holds it: the comment then names a public file."""
+    """Every comment and test literal of counted that names a private document, once per
+    rule on the line where the match starts. A private file hit is skipped when
+    public_names, the base names of the repository's visible files, holds it: the comment
+    then names a public file."""
     found = []
-    for line, text in counted.notes:
+    seen = set()
+    for lines, offsets, text in comment_runs(counted.notes):
         for rule, pattern in POINTER_RULES.items():
             for match in pattern.finditer(text):
-                if rule == 'private file' and match.group(0) in public_names:
+                token = match.group(0).strip()
+                if rule == 'private file' and token in public_names:
                     continue
-                found.append(Pointer(counted.path, line, rule, match.group(0)))
-                break
+                start = match.start() + match.group(0).index(token[0])
+                line = lines[bisect.bisect_right(offsets, start) - 1]
+                if (line, rule) not in seen:
+                    seen.add((line, rule))
+                    found.append(Pointer(counted.path, line, rule, ' '.join(token.split())))
     found.extend(
         Pointer(counted.path, line, 'plan id literal', value) for line, value in counted.literals
     )
@@ -650,8 +759,9 @@ def emit_pointers(found: list[Pointer], github: bool) -> int:
     if not found:
         print('Private pointers: PASS — no comment names a private plan, review or design document')
         return 0
+    lines = len({(item.path, item.line) for item in found})
     print(
-        f'Private pointers: FAIL — {len(found)} line(s) name a document a public reader cannot '
+        f'Private pointers: FAIL — {lines} line(s) name a document a public reader cannot '
         'open; state the rule in plain words and drop the reference'
     )
     for item in found:
@@ -679,7 +789,10 @@ def emit(result: Audit, github: bool) -> int:
     if excluded:
         wc.say(t'Excluded files: {excluded}')
     if not result.files or result.code == 0:
-        message = 'no executable code lines found; add the repository to the non-app denylist if intentional'
+        message = (
+            'no executable code lines found; list the repository in EXCLUDED_REPOSITORIES '
+            'if it holds no source file on purpose'
+        )
         print(f'Comment ratio: FAIL — {message}')
         if github:
             print(wc.command('error', message, title='Comment ratio'))
@@ -729,19 +842,28 @@ def main(argv: list[str]) -> int:
             wc.say(t'comment audit: {exc}', file=sys.stderr)
             return 2
         return emit_pointers(found, args.github)
-    repository = repository_name(root)
-    if repository in EXCLUDED_REPOSITORIES:
-        message = f'{repository} is excluded because it is not an app repository'
-        wc.say(t'Comment ratio: SKIP — {message}')
-        if args.github:
-            print(wc.command('notice', message, title='Comment ratio'))
-        return 0
     try:
         result = audit(root)
     except RuntimeError as exc:
         wc.say(t'comment audit: {exc}', file=sys.stderr)
         return 2
-    return emit(result, args.github)
+    repository = repository_name(root)
+    if repository not in EXCLUDED_REPOSITORIES:
+        return emit(result, args.github)
+    if not result.files:
+        message = f'{repository} holds no source file the ratio counts'
+        wc.say(t'Comment ratio: SKIP — {message}')
+        if args.github:
+            print(wc.command('notice', message, title='Comment ratio'))
+        return 0
+    message = (
+        f'{repository} is listed in EXCLUDED_REPOSITORIES but holds {len(result.files)} source '
+        'file(s) the ratio counts; remove the entry so the repository is measured'
+    )
+    wc.say(t'Comment ratio: FAIL — {message}')
+    if args.github:
+        print(wc.command('error', message, title='Comment ratio'))
+    return 1
 
 
 if __name__ == '__main__':
