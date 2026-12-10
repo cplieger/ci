@@ -78,6 +78,7 @@ class TagsStepTest(unittest.TestCase):
         env = {
             **os.environ,
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
+            'CI_TOOLS': str(ROOT / 'scripts'),
             'GO_TEST_TIMEOUT': timeout,
             'GOFLAGS': '-mod=mod',
             'GOPROXY': 'off',
