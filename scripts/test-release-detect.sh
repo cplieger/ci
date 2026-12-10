@@ -134,6 +134,17 @@ for job, key in (("go-nested", "gn"), ("lane-halves", "lh"), ("renumber-halves",
                                "fetch-if": vs.get("Fetch the lane's verdict", {}).get("if", ""), **vr.get("env", {})}
 facts["gn-publish-ifs"] = {n: gns.get(n, {}).get("if", "") for n in (
     "Check the half's npm versions", "Generate lane release notes", "Tag + GitHub Release (lane)")}
+gna = gns.get("API compatibility (gorelease)", {"run": "exit 99"})
+open(f"{out}/gn-api.sh", "w").write(gna["run"])
+open(f"{out}/go-api.sh", "w").write(step(jobs, "go", "API compatibility (gorelease)")["run"])
+facts["gn-api"] = {"if": gna.get("if", ""), "wd": gna.get("working-directory", ""),
+                   "continue": gna.get("continue-on-error", False), **gna.get("env", {})}
+facts["gn-strategy"] = jobs["go-nested"].get("strategy")
+# Every go-nested step after the API check that runs although an earlier step failed.
+gnn = facts["gn-steps"]
+facts["gn-after-api-status"] = ["<no API step>"] if "API compatibility (gorelease)" not in gnn else [
+    n for n in gnn[gnn.index("API compatibility (gorelease)") + 1:]
+    if re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(gns[n].get("if", "")))]
 # Each step that tags a nested lane or publishes its half, its if evaluated as
 # the runner would under each verdict the lane's check can hand on.
 def ev_step(expr, vals):
@@ -163,6 +174,9 @@ for job, names, verdict in (
         facts["publish-under"][f"{job}: {n}"] = " ".join(
             f"{h or 'none'}:{'runs' if ev_step(js.get(n, {}).get('if', ''), {verdict: h, 'steps.lane.outputs.release': 'true', 'needs.detect.outputs.channel': 'stable', 'steps.target.outputs.commit': 'c0ffee', 'matrix.key': 'alpha'}) else 'skips'}"
             for h in ("true", "false", ""))
+facts["gn-api-under"] = " ".join(
+    f"{r}/{h or 'none'}:{'runs' if ev_step(gna.get('if', ''), {'steps.lane.outputs.release': r, 'steps.verdict.outputs.held': h}) else 'skips'}"
+    for r in ("true", "false") for h in ("true", "false", ""))
 rns = {s.get("name"): s for s in jobs["renumber"]["steps"]}
 open(f"{out}/rn-resolve.sh", "w").write(rns.get("Check the lane resolves", {"run": "exit 99"})["run"])
 facts["rn-resolve"] = {n: {"id": rns.get(n, {}).get("id", ""), "if": rns.get(n, {}).get("if", ""), **rns.get(n, {}).get("env", {}),
@@ -2916,6 +2930,76 @@ chk "GR23 a sibling's go.mod that cannot be read fails the leg" "$(resolve subpk
 chk_has "GR23 saying so" "$(cat "$WORK/resolve.log")" \
   "::error::[resolve.unclassified] lane subpkg: the go.mod of the module holding github.com/o/r/liba/nope cannot be read"
 
+# ── A nested lane's API check: refused inside its major rather than tagged ───
+# The pinned gorelease is fetched once into its own module cache, which then
+# serves the step's install offline; this fixture's modules go direct from its
+# .git, so gorelease downloads each lane's base from the lane's own tag.
+XEXP=$(grep -hoE 'XEXP_VERSION=v0\.0\.0-[0-9]{14}-[0-9a-f]{12}' "$RELEASE_YAML" "$ROOT"/scripts/*.sh)
+chk "GA0 one gorelease pin serves the root and the lanes" "$(grep -c . <<<"$XEXP")" "1"
+env GOPATH="$WORK/apigopath" GOBIN= GOMODCACHE="$WORK/apimod" GOCACHE="$WORK/gocache" GOENV=off GOFLAGS= \
+  GOTOOLCHAIN=local GOWORK=off go install "golang.org/x/exp/cmd/gorelease@${XEXP#XEXP_VERSION=}" >"$WORK/api-build.log" 2>&1 \
+  || fail "GA fixture: gorelease does not build: $(tail -n5 "$WORK/api-build.log")"
+AP="$WORK/api"
+APIGO=(GOPATH="$WORK/apigopath" GOBIN= GOMODCACHE="$WORK/apimod" GOCACHE="$WORK/gocache" GOENV=off GOFLAGS=
+  GOPROXY="file://$WORK/apimod/cache/download" GOSUMDB=off GOPRIVATE=github.com/o/g GONOPROXY= GONOSUMDB=
+  GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$AP/.git.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/o/g)
+# The go directive this go satisfies, so the step's toolchain floor downloads nothing.
+apgo=$(go env GOVERSION)
+apgo=${apgo#go}
+ap_mod() { printf 'module github.com/o/g/%s\n\ngo %s' "$1" "$apgo"; }
+git init -q -b main "$AP"
+commit_in "$AP" "feat: the lanes" go.mod=$'module github.com/o/g\n\ngo '"$apgo" \
+  compat/go.mod="$(ap_mod compat)" compat/c.go=$'package compat\n\nfunc A() int { return 1 }' \
+  broken/go.mod="$(ap_mod broken)" broken/b.go=$'package broken\n\nfunc A() int { return 1 }\n\nfunc Old() int { return 0 }' \
+  fresh/go.mod="$(ap_mod fresh)" fresh/f.go=$'package fresh\n\nfunc F() int { return 1 }' \
+  major/go.mod="$(ap_mod major)" major/m.go=$'package major\n\nfunc M() int { return 1 }' \
+  tool/go.mod="$(ap_mod tool)" tool/main.go=$'package main\n\nfunc main() {}' >/dev/null
+for t in v3.0.0 compat/v1.2.0 compat/v1.10.0 compat/v1.11.0-dev.1 broken/v1.0.0 major/v1.0.0 fresh/v0.1.0-dev.1 tool/v1.0.0; do
+  git -C "$AP" tag "$t"
+done
+commit_in "$AP" "feat: the changes" compat/c.go=$'package compat\n\nfunc A() int { return 1 }\n\nfunc B() int { return 2 }' \
+  broken/b.go=$'package broken\n\nfunc A() int { return 1 }' major/go.mod="$(ap_mod major/v2)" major/m.go='package major' >/dev/null
+api_step() { # <lane> <version> -> the exit code of go-nested's API step in the lane's folder; its log in WORK/api.log, its summary in WORK/api-<lane>.md
+  local rc=0 rt="$WORK/api-rt-$1"
+  mkdir -p "$rt"
+  : >"$WORK/api-$1.md"
+  (cd "$AP/$1" && env "${APIGO[@]}" CI_TOOLS="$ROOT/scripts" DIR="$1" VERSION="$2" GOWORK=off RUNNER_TEMP="$rt" \
+    GITHUB_STEP_SUMMARY="$WORK/api-$1.md" bash -e "$WORK/gn-api.sh") >"$WORK/api.log" 2>&1 || rc=$?
+  echo "$rc"
+}
+chk "GA1 a lane adding an export under a minor passes, against its newest stable tag" \
+  "$(api_step compat compat/v1.11.0)|$(head -n1 "$WORK/api-compat.md")|$(git -C "$AP" status --porcelain)" \
+  "0|### API compatibility: compat/v1.10.0 -> compat/v1.11.0|"
+chk_has "GA1 saying gorelease accepts it" "$(cat "$WORK/api-compat.md")" \
+  "gorelease accepts compat/v1.11.0 as consistent with the exported-surface changes."
+chk_has "GA1 from gorelease's own report on the lane" "$(cat "$WORK/api-compat.md")" "B: added"
+chk "GA2 a lane removing an export inside its major is refused" "$(api_step broken broken/v1.1.0)" "1"
+chk_has "GA2 naming the version" "$(cat "$WORK/api.log")" \
+  "::error::gorelease rejected broken/v1.1.0 for these exported-surface changes (report above, and in the run summary)"
+chk_has "GA2 with the change in the log" "$(cat "$WORK/api.log")" "Old: removed"
+chk_has "GA2 and the run summary" "$(cat "$WORK/api-broken.md")" "gorelease REJECTED broken/v1.1.0 for these changes, and this FAILS the release."
+chk "GA2 so its leg tags nothing, and no fail-fast stops a sibling's leg tagging" \
+  "$(fact '."gn-after-api-status" | join(",")')|$(fact '."gn-strategy"."fail-fast"')" "|false"
+chk "GA3 a lane with no stable tag of its own skips, whatever its siblings and the root carry" "$(api_step fresh fresh/v0.1.0)" "0"
+chk_has "GA3 saying so" "$(cat "$WORK/api.log")" \
+  "::notice::lane fresh: no previous stable tag - nothing to compare, skipping API check"
+chk "GA4 a lane's deliberate major bump skips" "$(api_step major major/v2.0.0)" "0"
+chk_has "GA4 naming both tags" "$(cat "$WORK/api.log")" \
+  "::notice::major bump major/v1.0.0 -> major/v2.0.0: a break is deliberate here, so a report carries no information and gorelease is skipped"
+chk "GA5 a lane whose package is main skips" "$(api_step tool tool/v1.1.0)" "0"
+chk_has "GA5 saying so" "$(cat "$WORK/api.log")" \
+  "::notice::lane tool: package is main (application, not a consumed module) - skipping API check"
+chk "GA6 the check runs in the lane's folder with GOWORK=off, against the stable version on both channels" \
+  "$(fact '."gn-api" | "\(.wd)|\(.continue)|\(.DIR)|\(.VERSION)|\(.GOWORK)|\(.CI_TOOLS)"')" \
+  "\${{ matrix.dir }}|false|\${{ matrix.dir }}|\${{ steps.lanecliff.outputs.base }}|off|\${{ runner.temp }}/cplieger-ci/scripts"
+chk "GA6 only for a lane it releases and the resolve check did not hold" "$(fact '."gn-api-under"')" \
+  "true/true:skips true/false:runs true/none:skips false/true:skips false/false:skips false/none:skips"
+chk "GA6 after the verdict and before anything that publishes" \
+  "$(fact '."gn-steps" | [index("Read the lane'"'"'s verdict"), index("API compatibility (gorelease)"), index("Check the half'"'"'s npm versions"), index("Generate lane release notes"), index("Tag + GitHub Release (lane)")] | . == sort and all(. != null)')" \
+  "true"
+chk "GA7 the root and each lane run the one script" \
+  "$(grep -c 'bash "$CI_TOOLS/gorelease-check.sh"' "$WORK/go-api.sh")|$(grep -c 'bash "$CI_TOOLS/gorelease-check.sh" "$DIR"' "$WORK/gn-api.sh")" "1|1"
+
 # ── The dev barrier ──────────────────────────────────────────────────────────
 rm -rf "$W"
 git clone -q "$O" "$W"
@@ -4869,11 +4953,11 @@ for s in go ts lane; do
   REF_S="api repos/o/app/git/ref/tags/$rtag --jq .object.sha" READ_S="api repos/o/app/releases/tags/$rtag"
   CREATE_S="release create $rtag --title $rtag --notes-file NOTES.md"
   # The tag step sources retry.sh and tag-ref.sh on every channel, so the checkout runs on every channel.
-  # The go job moves the checkout out of the module before gorelease, so its tag step reads the moved copy.
+  # The go and go-nested jobs move the checkout out of the module before gorelease, so their tag steps read the moved copy.
   tools='${{ github.workspace }}/.cplieger-ci/scripts' move=none moved="leaves that source where it checked it out"
   # The ts job claims its tag in an earlier step, so its Release step reads no tag.
   pre="$REF_S;"
-  if [ "$s" = go ]; then
+  if [ "$s" = go ] || [ "$s" = lane ]; then
     tools='${{ runner.temp }}/cplieger-ci/scripts' move='True||True'
     moved="moves that source to the runner temp dir before gorelease and the tag step, on every channel"
   elif [ "$s" = ts ]; then
