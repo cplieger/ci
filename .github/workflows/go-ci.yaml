@@ -234,6 +234,8 @@ jobs:
       # -race for the reason Test (noui) gives. Tags that change no file fail,
       # since the step would then test nothing while reading as covered. The
       # file is never echoed: a `::` line in it would run as a workflow command.
+      # A byte outside printable ASCII and whitespace fails first, as grep under
+      # a UTF-8 locale drops such a line.
       # errexit is off left of the `||`. scripts/test_go_test_tags.py runs this body.
       - name: Test (tags)
         id: test-tags
@@ -246,7 +248,10 @@ jobs:
               echo "tags: no .go-test-tags beside go.mod; skipping"
               exit 0
             fi
-            tags=$(grep -v '^[[:space:]]*$' .go-test-tags | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+            tags=""
+            if [ "$(LC_ALL=C tr -d '[:print:][:space:]' < .go-test-tags | wc -c)" -eq 0 ]; then
+              tags=$(grep -v '^[[:space:]]*$' .go-test-tags | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+            fi
             if ! grep -Eqx '[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*' <<< "$tags" || [ "$(printf '%s\n' "$tags" | wc -l)" -ne 1 ]; then
               echo "::error file=.go-test-tags::.go-test-tags must hold one line of comma-separated Go build tags (letters, digits, '_' and '.'), such as integration"
               exit 1

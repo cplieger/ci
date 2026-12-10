@@ -84,6 +84,7 @@ class TagsStepTest(unittest.TestCase):
             'GOWORK': 'off',
             'GOTOOLCHAIN': 'local',
             'GOCACHE': str(self.tmp / 'cache'),
+            'LC_ALL': 'C.UTF-8',  # the runner's locale
         }
         # go-ci.yaml sets no `shell:`, so the runner runs each block as `bash -e {0}`.
         return subprocess.run(
@@ -174,6 +175,17 @@ class TagsStepTest(unittest.TestCase):
                 proc = self.run_step()
                 self.assert_fails(proc, FORMAT)
                 self.assertNotIn('injected', proc.stdout + proc.stderr)
+                self.assertEqual(self.linted(), [])
+
+    def test_a_byte_outside_printable_ascii_fails(self) -> None:
+        self.tagged_test()
+        for data in (b'integration\n\xff\xfe\n', b'integration\x00\n', b'integration\x1b\n'):
+            with self.subTest(data=data):
+                self.marker.unlink(missing_ok=True)
+                (self.mod / '.go-test-tags').write_bytes(data)
+                proc = self.run_step()
+                self.assert_fails(proc, FORMAT)
+                self.assertNotIn('grep', proc.stdout + proc.stderr)
                 self.assertEqual(self.linted(), [])
 
     def test_noui_is_left_to_its_own_step(self) -> None:

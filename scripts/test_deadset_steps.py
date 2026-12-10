@@ -398,12 +398,25 @@ class MetaJobs(unittest.TestCase):
             self.assertRegex(entry['ref'], SHA)
             self.assertTrue(entry['repository'].startswith('cplieger/'), entry)
             self.assertTrue(entry['dir'], entry)
-        self.assertEqual({e['runner'] for e in include}, {'windows-latest', 'macos-latest'})
-        leg_os = {'windows-latest': 'windows', 'macos-latest': 'darwin'}
+        self.assertEqual(
+            {(e['repository'], e['dir'], e['runner'], e['goos']) for e in include},
+            {
+                ('cplieger/bolttable', '.', 'macos-latest', 'darwin'),
+                ('cplieger/grelot', '.', 'windows-latest', 'darwin,windows'),
+                ('cplieger/grelot', '.', 'macos-latest', 'darwin,windows'),
+                ('cplieger/go', 'filesafe', 'windows-latest', 'windows'),
+            },
+        )
+        os_runner = {'windows': 'windows-latest', 'darwin': 'macos-latest'}
+        legs = {(e['repository'], e['ref'], e['dir'], e['goos'], e['runner']) for e in include}
         for entry in include:
             declared = entry['goos'].split(',')
             self.assertEqual(declared, sorted(set(declared)), entry)
-            self.assertIn(leg_os[entry['runner']], declared, entry)
+            self.assertLessEqual(set(declared), set(os_runner), entry)
+            self.assertIn(entry['runner'], {os_runner[g] for g in declared}, entry)
+            key = (entry['repository'], entry['ref'], entry['dir'], entry['goos'])
+            for g in declared:
+                self.assertIn((*key, os_runner[g]), legs, f'{entry}: no {g} row')
         for key in ('repository', 'ref', 'runner', 'goos'):
             self.assertEqual(job['with'][key], f'${{{{ matrix.{key} }}}}')
         # setup-go reads go-version-file from the repository root, not the

@@ -314,7 +314,8 @@ jobs:
             # declares: one line of comma-separated GOOS names, blank lines and the
             # line's outer whitespace ignored. It is read from the index, so a symlink
             # is refused rather than followed, and never echoed: a `::` line in it
-            # would run as a workflow command.
+            # would run as a workflow command. A byte outside printable ASCII and
+            # whitespace fails first, as grep under a UTF-8 locale drops such a line.
             # scripts/test-lane-semantics.sh runs this block.
             while IFS= read -r d; do
               [ -z "$d" ] && continue
@@ -326,7 +327,10 @@ jobs:
                 gha_annotate error -p file="$f" '%s must be a regular file, not a symlink' "$f"
                 exit 1
               fi
-              goos=$(git show ":$f" | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+              goos=""
+              if [ "$(git show ":$f" | LC_ALL=C tr -d '[:print:][:space:]' | wc -c)" -eq 0 ]; then
+                goos=$(git show ":$f" | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+              fi
               if ! grep -Eqx '(darwin|windows)(,(darwin|windows))*' <<< "$goos" \
                 || [ "$(printf '%s\n' "$goos" | wc -l)" -ne 1 ] \
                 || [ -n "$(tr , '\n' <<< "$goos" | sort | uniq -d)" ]; then
@@ -1529,12 +1533,13 @@ jobs:
           ) || { echo "Probe git-cliff bump semantics" >> /tmp/_ci_failures; exit 1; }
 
       # The license and wiregen probes build Go fixture modules; ubuntu-26.04
-      # keeps Go only in the tool cache, off PATH.
+      # keeps Go only in the tool cache, off PATH. Any Go will do, so the version
+      # is the one Renovate keeps current in promql-check's go.mod.
       - name: Setup Go for the fixture probes
         if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh') != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version-file: actions/dashboard-check/promql-check/go.mod
           cache: false
 
       # Lane and web-probe shell-semantics probe (opt-in by file presence).

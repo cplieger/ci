@@ -302,8 +302,8 @@ chk "L-W3 a folder with neither package.json nor jsr.json is no frontend" \
 # A module gets a darwin or windows leg only for an OS its tracked .go-os file
 # declares. mod_dirs is MIRRORED from ci.yaml's detect (nested validation
 # discovery plus the root go.mod). The block runs in a fresh bash with the
-# runner's options (bash -e, no pipefail), because a command substitution here
-# would run it with errexit off.
+# runner's options (bash -e, no pipefail) and locale (C.UTF-8), because a
+# command substitution here would run it with errexit off.
 cat >"$WORK/go-os-run.sh" <<'SH'
 mod_dirs=$1
 go_os_matrix="[]"
@@ -321,7 +321,7 @@ os_run() { # [json] -> the go-os block's output for the repo at $R; its exit sta
   local mod_dirs
   mod_dirs=$(cd "$R" && discover_ci | jq -r '.[]')
   if [ -f "$R/go.mod" ]; then mod_dirs=$(printf '.\n%s' "$mod_dirs"); fi
-  (cd "$R" && CI_TOOLS="$ROOT/scripts" bash -e "$WORK/go-os-run.sh" "$mod_dirs" "$WORK/go-os.sh" "${1:-}")
+  (cd "$R" && LC_ALL=C.UTF-8 CI_TOOLS="$ROOT/scripts" bash -e "$WORK/go-os-run.sh" "$mod_dirs" "$WORK/go-os.sh" "${1:-}")
 }
 os_rows() { # sets rows to <dir>=<runner>:<goos>... for the repo at $R
   rows=$(os_run) || fail "ci.yaml's go-os block failed in $R"
@@ -407,6 +407,9 @@ os_fail "L-O5 a space inside the list" 'darwin, windows\n'
 os_fail "L-O5 two lines" 'darwin\nwindows\n'
 os_fail "L-O6 a duplicate" 'windows,darwin,windows\n'
 os_fail "L-O6 a workflow command, never echoed" '::warning::injected\n'
+os_fail "L-O6 a line that is not UTF-8 after a valid one" 'windows\n\377\376\n'
+os_fail "L-O6 a NUL byte" 'windows\000\n'
+os_fail "L-O6 a control byte" 'windows\033\n'
 
 mkrepo goos-symlink
 gomods mod
