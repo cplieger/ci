@@ -1041,18 +1041,16 @@ jobs:
           go-version: stable
           cache: false
 
-      # The check runs ci's go-os matcher and its module zip checker. Like the
-      # check's go, with GOTOOLCHAIN=auto, since each go.mod may name a newer Go.
-      - name: Build the lane checks
+      # The check runs ci's module zip checker. Like the check's go, with
+      # GOTOOLCHAIN=auto, since each go.mod may name a newer Go.
+      - name: Build the module zip checker
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           GOTOOLCHAIN: auto
           GOWORK: 'off'
         run: |
           set -euo pipefail
-          for c in go-os-files go-zip-check; do
-            go build -C "$CI_TOOLS/$c" -trimpath -o "$RUNNER_TEMP/lane-checks/$c" .
-          done
+          go build -C "$CI_TOOLS/go-zip-check" -trimpath -o "$RUNNER_TEMP/lane-checks/go-zip-check" .
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1064,7 +1062,6 @@ jobs:
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
-          GO_OS_FILES: ${{ runner.temp }}/lane-checks/go-os-files
           GO_ZIP_CHECK: ${{ runner.temp }}/lane-checks/go-zip-check
           REPO: ${{ github.repository }}
         run: |
@@ -1244,9 +1241,9 @@ jobs:
           go-version: stable
           cache: false
 
-      # The check runs ci's go-os matcher and its module zip checker. Like the
-      # check's go, with GOTOOLCHAIN=auto, since each go.mod may name a newer Go.
-      - name: Build the lane checks
+      # The check runs ci's module zip checker. Like the check's go, with
+      # GOTOOLCHAIN=auto, since each go.mod may name a newer Go.
+      - name: Build the module zip checker
         if: ${{ steps.target.outputs.commit != '' && matrix.key != '.' }}
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
@@ -1254,9 +1251,7 @@ jobs:
           GOWORK: 'off'
         run: |
           set -euo pipefail
-          for c in go-os-files go-zip-check; do
-            go build -C "$CI_TOOLS/$c" -trimpath -o "$RUNNER_TEMP/lane-checks/$c" .
-          done
+          go build -C "$CI_TOOLS/go-zip-check" -trimpath -o "$RUNNER_TEMP/lane-checks/go-zip-check" .
 
       - name: Check the lane resolves
         id: resolve
@@ -1264,7 +1259,6 @@ jobs:
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.lane }}
-          GO_OS_FILES: ${{ runner.temp }}/lane-checks/go-os-files
           GO_ZIP_CHECK: ${{ runner.temp }}/lane-checks/go-zip-check
           REPO: ${{ github.repository }}
         run: |

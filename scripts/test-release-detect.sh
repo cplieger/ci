@@ -2314,12 +2314,11 @@ chk "H10 verify-publish waits on the halves, so a failed one leaves its lane unr
 # an error, never a download. No checksum database knows the fixture's modules,
 # so GONOSUMDB names them, as a runner's setting would.
 command -v go >/dev/null || fail "GR: the resolve check runs go, which is not on PATH"
-for c in go-os-files go-zip-check; do
-  GOWORK=off GOFLAGS='' go build -C "$ROOT/scripts/$c" -o "$WORK/lane-checks/$c" . || fail "GR fixture: scripts/$c does not build"
-done
+GOWORK=off GOFLAGS='' go build -C "$ROOT/scripts/go-zip-check" -o "$WORK/lane-checks/go-zip-check" . \
+  || fail "GR fixture: scripts/go-zip-check does not build"
 RGO=(GOMODCACHE="$WORK/gomod" GOCACHE="$WORK/gocache" GOPATH="$WORK/gopath" GOENV=off GOPROXY=off GOFLAGS= GOTOOLCHAIN=local
   GOPRIVATE= GONOPROXY= GONOSUMDB=github.com/o/r
-  GO_OS_FILES="$WORK/lane-checks/go-os-files" GO_ZIP_CHECK="$WORK/lane-checks/go-zip-check")
+  GO_ZIP_CHECK="$WORK/lane-checks/go-zip-check")
 RV="$WORK/resolve"
 git init -q -b main "$RV"
 rv_mod() { printf 'module github.com/o/r/%s\n\ngo 1.22\n\nrequire %s' "$1" "$2"; }
@@ -2446,7 +2445,7 @@ chk "GR8 one resolve leg per lane, read-only, before the barrier and go-nested" 
   "{\"fail-fast\":false,\"matrix\":{\"dir\":\"\${{ fromJSON(needs.detect.outputs.resolve_lanes) }}\"}}|{\"contents\":\"read\"}|detect|\${{ needs.detect.outputs.resolve_lanes != '' && needs.detect.outputs.resolve_lanes != '[]' }}|detect resolve|detect repair barrier resolve"
 chk "GR8 checking the lane, then recording and handing its verdict on" \
   "$(fact '."resolve-steps" | join(",")')" \
-  "Checkout,Check out the ci source,Setup Go,Build the lane checks,Setup Python,Check the lane resolves,Record the verdict,Hand the verdict on"
+  "Checkout,Check out the ci source,Setup Go,Build the module zip checker,Setup Python,Check the lane resolves,Record the verdict,Hand the verdict on"
 chk "GR8 its failure failing the leg" \
   "$(fact '."gn-resolve" | "\(.id)|\(.if)|\(.continue)|\(.DIR)|\(.REPO)"')" \
   "resolve||false|\${{ matrix.dir }}|\${{ github.repository }}"
@@ -2686,10 +2685,11 @@ commit_in "$RV" "feat: lanes the host build passes" \
   zipsym/go.mod=$'module github.com/o/r/zipsym\n\ngo 1.22' zipsym/c.go=$'package zipsym\n\nvar X = S()' \
   winonly/go.mod="$(rv_mod winonly 'github.com/o/r/liba v1.1.0')" winonly/go.sum="$(cat "$RV/good/go.sum")" \
   winonly/c.go="$(rv_go winonly github.com/o/r/liba 'liba.New()')" \
-  winonly/w_windows.go=$'package winonly\n\nimport "github.com/o/r/liba"\n\nvar W = liba.Old()' \
+  winonly/w_windows.go=$'package winonly\n\nimport "github.com/o/r/liba"\n\nvar W = liba.Old()' winonly/.go-os=windows \
   outer/go.mod="$(rv_mod outer 'github.com/o/r/liba v1.1.0')" outer/go.sum="$(cat "$RV/good/go.sum")" \
   outer/c.go="$(rv_go outer github.com/o/r/liba 'liba.New()')" outer/w_windows_test.go=$'package outer' \
   outer/inner/go.mod=$'module github.com/o/r/outer/inner\n\ngo 1.22' outer/inner/w_windows.go=$'package inner' \
+  outer/inner/.go-os=windows \
   nouilane/go.mod="$(rv_mod nouilane 'github.com/o/r/liba v1.1.0')" nouilane/go.sum="$(cat "$RV/good/go.sum")" \
   nouilane/c.go="$(rv_go nouilane github.com/o/r/liba 'liba.New()')" \
   nouilane/n.go=$'//go:build noui\n\npackage nouilane\n\nimport "github.com/o/r/liba"\n\nvar N = liba.Old()' \
@@ -2715,8 +2715,7 @@ chmod +x "$WORK/rv-wrap/zip-fails"
 chk "GR19 a zip check that cannot read the files fails the leg" \
   "$(resolve good GO_ZIP_CHECK="$WORK/rv-wrap/zip-fails")" "1||"
 chk_has "GR19 replaying its line" "$(cat "$WORK/resolve.log")" "- simulated read failure"
-chk "GR19 as does a missing checker or go-os matcher" \
-  "$(resolve good GO_ZIP_CHECK=)|$(resolve good GO_OS_FILES="$WORK/none")" "1|||1||"
+chk "GR19 as does a missing checker" "$(resolve good GO_ZIP_CHECK=)" "1||"
 chk "GR20 a lane whose windows file does not build against its pin is held, though linux/amd64 builds" \
   "$(resolve winonly)" "0|true|resolve.code-mismatch"
 chk_has "GR20 naming the build" "$(cat "$WORK/resolve.log")" \
@@ -2731,6 +2730,52 @@ chk "GR20 so is one whose .go-test-tags file does not build" "$(resolve tagged)"
 chk_has "GR20 naming its tags" "$(cat "$WORK/resolve.log")" "(built with -tags integration: ./t.go:7:14: undefined: liba.Old)"
 chk "GR20 a .go-test-tags go-ci.yaml refuses fails the leg" "$(resolve badtags)" "1||"
 chk_has "GR20 saying so" "$(cat "$WORK/resolve.log")" "- badtags/.go-test-tags holds no one line of comma-separated Go build tags, which go-ci.yaml requires"
+# The lane's own .go-os names its extra builds, read as ci.yaml's detect job
+# reads it.
+commit_in "$RV" "feat: lanes declaring their operating systems" \
+  goosnone/go.mod="$(rv_mod goosnone 'github.com/o/r/liba v1.1.0')" goosnone/go.sum="$(cat "$RV/good/go.sum")" \
+  goosnone/c.go="$(rv_go goosnone github.com/o/r/liba 'liba.New()')" \
+  goosnone/w_windows.go=$'package goosnone\n\nimport "github.com/o/r/liba"\n\nvar W = liba.Old()' \
+  goosone/go.mod=$'module github.com/o/r/goosone\n\ngo 1.22' goosone/c.go=$'package goosone' goosone/.go-os=darwin \
+  goosboth/go.mod=$'module github.com/o/r/goosboth\n\ngo 1.22' goosboth/c.go=$'package goosboth' \
+  goosboth/.go-os=$'\n windows,darwin \t\n' \
+  goosbad/go.mod=$'module github.com/o/r/goosbad\n\ngo 1.22' goosbad/c.go=$'package goosbad' goosbad/.go-os=linux >/dev/null
+sed -n '/^resolve_builds() {/,/^}/p' "$RS" >"$WORK/resolve-builds.sh"
+[ "$(grep -c '^resolve_builds() {' "$WORK/resolve-builds.sh")" = 1 ] || fail "GR24 fixture: no resolve_builds in $RS"
+rbuilds() { # <lane> -> rc|builds, comma-joined, of release-state.sh's resolve_builds at the fixture's index, its stderr in WORK/rbuilds.err
+  local rc=0 out
+  out=$(cd "$RV" && bash -c 'set -euo pipefail; . "$1"; resolve_builds "$2"' _ "$WORK/resolve-builds.sh" "$1" 2>"$WORK/rbuilds.err") || rc=$?
+  echo "$rc|$(paste -sd, - <<<"$out")"
+}
+chk "GR24 a lane with no .go-os gets no other operating system's build, whatever its files build for" \
+  "$(rbuilds goosnone)|$(rbuilds outer)" "0|-tags noui|0|-tags noui"
+chk "GR24 a lane declaring one gets its amd64 and arm64 builds" "$(rbuilds goosone)" "0|darwin/amd64,darwin/arm64,-tags noui"
+chk "GR24 a lane declaring both gets each, the line's blank lines and outer whitespace ignored" "$(rbuilds goosboth)" \
+  "0|darwin/amd64,darwin/arm64,windows/amd64,windows/arm64,-tags noui"
+chk "GR24 the lane with no .go-os is not held for its windows file" \
+  "$(resolve goosnone)|$(grep -c 'also builds for' "$WORK/resolve.log")" "0|false||0"
+chk "GR24 the declared builds are those the check runs" \
+  "$(resolve goosboth)|$(sed -n 's/^- lane goosboth: its packages also build //p' "$WORK/resolve.log" | paste -sd, -)" \
+  "0|false||for darwin/amd64 with CGO_ENABLED=0,for darwin/arm64 with CGO_ENABLED=0,for windows/amd64 with CGO_ENABLED=0,for windows/arm64 with CGO_ENABLED=0,with -tags noui"
+goos_bad='goosbad/.go-os must hold one line of comma-separated GOOS names, each darwin or windows and none twice, such as windows or darwin,windows'
+chk "GR24 a .go-os detect refuses fails the leg, the lane neither tagged nor held" "$(resolve goosbad)" "1||"
+chk_has "GR24 naming the refusal" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane goosbad: the lane's .go-os or .go-test-tags gave no list of builds this check can read"
+chk_has "GR24 and the file's" "$(cat "$WORK/resolve.log")" "- $goos_bad"
+for v in '' 'windows,windows' $'darwin\nwindows' 'windows darwin' 'Windows' 'windows,' '::error::injected'; do
+  commit_in "$RV" "chore: goosbad's .go-os" goosbad/.go-os="$v" >/dev/null
+  chk "GR24 a .go-os holding '${v//$'\n'/\\n}' is refused, the file not echoed" "$(rbuilds goosbad)|$(cat "$WORK/rbuilds.err")" "1||$goos_bad"
+done
+printf '\001windows\n' >"$RV/goosbad/.go-os"
+git -C "$RV" commit -q -am "chore: goosbad's control byte"
+chk "GR24 as is one with a control byte" "$(rbuilds goosbad)|$(cat "$WORK/rbuilds.err")" "1||$goos_bad"
+printf 'windows\n' >"$RV/goos.txt"
+rm "$RV/goosbad/.go-os"
+ln -s ../goos.txt "$RV/goosbad/.go-os"
+git -C "$RV" add goos.txt goosbad/.go-os
+git -C "$RV" commit -q -m "chore: goosbad's linked .go-os"
+chk "GR24 and a symlinked .go-os, whatever it points to" "$(rbuilds goosbad)|$(cat "$WORK/rbuilds.err")" \
+  "1||goosbad/.go-os must be a regular file, not a symlink"
 rv_wrap 'list -m all' "echo \"\$GOPRIVATE|\$GONOPROXY|\$GONOSUMDB|\$(go env GONOSUMDB)\" >'$WORK/rv-env'; exit 1"
 resolve good PATH="$WORK/rv-wrap:$PATH" GOPRIVATE=example.com/secret GONOPROXY=example.com/np GONOSUMDB=example.com/ns >/dev/null
 chk "GR21 the runner's privacy settings stay, this repository only added to those that go direct" \

@@ -522,28 +522,32 @@ resolve_zip() { # <lane dir> <scratch file> -> "<path>: <reason>" per committed 
   (cd "$1" && "$GO_ZIP_CHECK" <"$list" 2>"$2") || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 1 ]
 }
-# The builds besides linux/amd64: darwin or windows, each one GO_OS_FILES
-# (scripts/go-os-files, go-os-ci.yaml's matcher) names for a lane file, at
-# amd64 and arm64 without cgo; then the noui tag and the lane's .go-test-tags,
-# as go-ci.yaml builds it. A file only linux/arm64 builds is not compiled.
-# The walk keeps the files the lane's go build reads, as ci.yaml's
-# go_os_inputs does for a CI module.
-resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when the matcher or .go-test-tags cannot be read
-  local oses tags
-  oses=$(git ls-files -z -- "$1/*.go" "$1/*/go.mod" | LANE=$1 awk '
-    BEGIN { RS = "\0"; l = ENVIRON["LANE"] "/" }
-    { rel = substr($0, length(l) + 1) }
-    ("/" rel) ~ /\/[_.]/ || rel ~ /(^|\/)(node_modules|vendor|testdata)\// { next }
-    rel ~ /\/go\.mod$/ { bound[substr(rel, 1, length(rel) - 7)] = 1; next }
-    rel !~ /_test\.go$/ { file[++nf] = rel }
-    END {
-      for (i = 1; i <= nf; i++) {
-        d = file[i]
-        while (index(d, "/")) { sub(/\/[^\/]*$/, "", d); if (d in bound) break }
-        if (!(d in bound)) printf "%s\t%s%s\n", ENVIRON["LANE"], l, file[i]
-      }
-    }' | "$GO_OS_FILES" | cut -f1) || return 1
-  awk 'NF && !seen[$0]++ { print $0 "/amd64"; print $0 "/arm64" }' <<<"$oses"
+# The builds besides linux/amd64: each OS the lane's .go-os declares, read
+# from the index and checked as ci.yaml's detect job does, at amd64 and arm64
+# without cgo; then the noui tag and the lane's .go-test-tags, as go-ci.yaml
+# builds it. A file only linux/arm64 builds is not compiled. The file is never
+# echoed: a `::` line in it would run as a workflow command.
+resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when .go-os or .go-test-tags cannot be read or is invalid
+  local mode nonprint goos='' tags
+  mode=$(git -C "$1" ls-files -s -- .go-os) || return 1
+  mode=$(awk -F'\t' '$2 == ".go-os" { print substr($1, 1, 6) }' <<<"$mode")
+  if [ -n "$mode" ]; then
+    if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
+      echo "${1}/.go-os must be a regular file, not a symlink" >&2
+      return 1
+    fi
+    nonprint=$(git -C "$1" show :./.go-os | LC_ALL=C tr -d '[:print:][:space:]' | wc -c) || return 1
+    if [ "$nonprint" -eq 0 ]; then
+      goos=$(git -C "$1" show :./.go-os | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+    fi
+    if ! grep -Eqx '(darwin|windows)(,(darwin|windows))*' <<<"$goos" \
+      || [ "$(printf '%s\n' "$goos" | wc -l)" -ne 1 ] \
+      || [ -n "$(tr , '\n' <<<"$goos" | sort | uniq -d)" ]; then
+      echo "${1}/.go-os must hold one line of comma-separated GOOS names, each darwin or windows and none twice, such as windows or darwin,windows" >&2
+      return 1
+    fi
+    tr , '\n' <<<"$goos" | sort | awk '{ print $0 "/amd64"; print $0 "/arm64" }'
+  fi
   echo "-tags noui"
   [ -f "$1/.go-test-tags" ] || return 0
   tags=$(grep -v '^[[:space:]]*$' "$1/.go-test-tags" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
@@ -559,7 +563,6 @@ cmd_resolve() { # <lane dir> <owner/repo>
   local dir=$1 prefix="github.com/$2" top log json code pkg directives cls rc=0 compile='' declared='' first='' pin=''
   local zipped='' builds b label='' provider='' required=''
   top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
-  [ -x "${GO_OS_FILES:-}" ] || die "the go-os file matcher '${GO_OS_FILES:-}' was not built"
   [ -x "${GO_ZIP_CHECK:-}" ] || die "the module zip checker '${GO_ZIP_CHECK:-}' was not built"
   log=$(mktemp)
   # go applies replace and exclude only in the main module, so with either
@@ -584,7 +587,7 @@ cmd_resolve() { # <lane dir> <owner/repo>
   else
     builds=$(resolve_builds "$dir" 2>"$log") || {
       gha_say_lines <"$log" >&2
-      die "[resolve.unclassified] lane ${dir}: ci's go-os matcher or the lane's .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+      die "[resolve.unclassified] lane ${dir}: the lane's .go-os or .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
     }
     resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 || rc=$?
     if [ "$rc" = 0 ]; then resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1 || rc=$?; fi
