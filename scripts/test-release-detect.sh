@@ -2800,6 +2800,12 @@ chk "GR24 which fails the leg before the zip check could hold the lane for the l
 chk_has "GR24 its error naming the refusal" "$(cat "$WORK/resolve.log")" \
   "::error::[resolve.unclassified] lane goosbad: the lane's .go-os or .go-test-tags gave no list of builds this check can read"
 chk_has "GR24 and the link's" "$(cat "$WORK/resolve.log")" "- goosbad/.go-os must be a regular file, not a symlink"
+commit_in "$RV" "chore: goosbad's replace" \
+  goosbad/go.mod=$'module github.com/o/r/goosbad\n\ngo 1.22\n\nreplace github.com/o/r/liba => ../liba' >/dev/null
+chk "GR24 as it does before a replace could hold the lane" \
+  "$(resolve goosbad)|$(grep -c 'resolve.local-directive' "$WORK/resolve.log")" "1|||0"
+chk_has "GR24 that error naming the refusal too" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane goosbad: the lane's .go-os or .go-test-tags gave no list of builds this check can read"
 rv_wrap 'list -m all' "echo \"\$GOPRIVATE|\$GONOPROXY|\$GONOSUMDB|\$(go env GONOSUMDB)\" >'$WORK/rv-env'; exit 1"
 resolve good PATH="$WORK/rv-wrap:$PATH" GOPRIVATE=example.com/secret GONOPROXY=example.com/np GONOSUMDB=example.com/ns >/dev/null
 chk "GR21 the runner's privacy settings stay, this repository only added to those that go direct" \

@@ -559,13 +559,13 @@ cmd_resolve() { # <lane dir> <owner/repo>
     gha_say_lines <"$log" >&2
     die "[resolve.unclassified] lane ${dir}: go mod edit -json gave no go.mod this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
   fi
+  # Read before either hold is chosen: a hold would hide the refusal of an
+  # invalid or symlinked .go-os.
+  builds=$(resolve_builds "$dir" 2>"$log") || {
+    gha_say_lines <"$log" >&2
+    die "[resolve.unclassified] lane ${dir}: the lane's .go-os or .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+  }
   if [ -z "$directives" ]; then
-    # Read whatever the zip check finds: its hold would hide the refusal of a
-    # symlinked .go-os.
-    builds=$(resolve_builds "$dir" 2>"$log") || {
-      gha_say_lines <"$log" >&2
-      die "[resolve.unclassified] lane ${dir}: the lane's .go-os or .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
-    }
     zipped=$(resolve_zip "$dir" "$log") || {
       gha_say_lines <"$log" >&2
       die "[resolve.unclassified] lane ${dir}: the module zip check could not read its committed files, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
