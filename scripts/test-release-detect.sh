@@ -2019,7 +2019,7 @@ mkdir -p "$WORK/rt"
   >"$WORK/hcomplete.log" 2>&1 || fail "the repair's subpackage step failed: $(cat "$WORK/hcomplete.log")"
 chk "R19 the repair publishes the subpackage from the tag's own tree, on stable" \
   "$(grep -E '^(npm publish|published|npx)' "$SP_LOG" | tr '\n' ';')" \
-  "npm publish --access public @web;published v2;npx -y jsr@0.14.3 publish --allow-dirty @web;"
+  "npm publish --access public @web;published v2;npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty @web;"
 chk "R19 under the root version" "$(cat "$SP_LOG.version")" "1.1.0"
 chk "R19 then reads it back and records the receipt" "$(hreadback '["web"]')|$(receipted)" "ok|1"
 sed -i '/jsr.io/d' "$HCURL/ok"
@@ -2044,7 +2044,7 @@ sp_run() { # <channel> <npm has it: y|n> <jsr has it: y|n> [version] -> the npm 
   cat "$SP_LOG" "$d/web/jsr.json"
 }
 chk_has "R20 a stable publish reaches npm" "$(sp_run stable n n)" "npm publish --access public @web"
-chk_has "R20 and JSR" "$(sp_run stable n n)" "npx -y jsr@0.14.3 publish --allow-dirty @web"
+chk_has "R20 and JSR" "$(sp_run stable n n)" "npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty @web"
 chk_lacks "R20 a version both registries hold is published to neither" "$(sp_run stable y y)" "publish"
 chk_lacks "R20 and the shared script runs to the end" "$(sp_run stable n n)$(sp_run dev n n)" "EXIT="
 chk_has "R20 a root version publishes as itself" "$(sp_run stable n n v2.0.0)|$(cat "$SP_LOG.version")" '"version": "2.0.0"
@@ -2204,7 +2204,7 @@ hpub() { # <commit> <channel> -> the version published|the npm and npx publish c
 }
 git -C "$L" tag alpha/v1.1.0-dev.1 "$LS"
 chk "H5 a stable lane publishes its half at its stable tag, to npm then JSR" "$(hpub "$LS" stable)" \
-  "1.1.0|npm publish --access public @web;npx -y jsr@0.14.3 publish --allow-dirty @web;"
+  "1.1.0|npm publish --access public @web;npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty @web;"
 chk "H5 a dev lane at its dev tag, under the dev dist-tag" "$(hpub "$L4" dev)" \
   "1.0.0-dev.4|npm publish --access public --tag dev @web;"
 git -C "$L" tag alpha/v1.0.0-dev.10 "$L4"
@@ -2225,7 +2225,7 @@ kpub() { # <channel> <version> <private: true|false> -> the publish calls|regist
   echo v1 >"$d/mod.ts"
   echo '{"name":"@o/priv","version":"0.0.0"}' >"$d/jsr.json"
   jq -nc --argjson p "$3" '{name: "@o/priv", version: "0.0.0", private: $p}' >"$d/package.json"
-  (cd "$d" && PATH="$BIN2:$PATH" CURL_DIR="$reg" VERSION="$2" CHANNEL="$1" JSR_VERSION=0.14.3 \
+  (cd "$d" && PATH="$BIN2:$PATH" CURL_DIR="$reg" VERSION="$2" CHANNEL="$1" JSR_VERSION="$(fact '."jsr-pins"[0]')" \
     bash "$ROOT/scripts/publish-subpackage.sh") >"$WORK/kpub.log" 2>&1 || {
       echo "EXIT=$?"
       return 0
@@ -2235,10 +2235,10 @@ kpub() { # <channel> <version> <private: true|false> -> the publish calls|regist
 chk "K1 a private package on dev is a dry run under the dev dist-tag, at its version, reading no registry" \
   "$(kpub dev alpha/v1.2.0-dev.3 true)" "npm publish --dry-run --access public --tag dev;|0|1.2.0-dev.3 1.2.0-dev.3|0"
 chk "K1 on stable a dry run to npm then JSR, with its dependencies installed for JSR" \
-  "$(kpub stable v1.4.0 true)" "npm publish --dry-run --access public;npm install --no-save;npx -y jsr@0.14.3 publish --dry-run --allow-dirty;|0|1.4.0 1.4.0|0"
+  "$(kpub stable v1.4.0 true)" "npm publish --dry-run --access public;npm install --no-save;npx -y jsr@$(fact '."jsr-pins"[0]') publish --dry-run --allow-dirty;|0|1.4.0 1.4.0|0"
 chk_has "K1 saying it is a dry run" "$(cat "$WORK/kpub.log")" "::notice::@o/priv is private, so its publish is a dry run"
 chk "K2 a public package still checks npm and JSR and publishes for real" \
-  "$(kpub stable v1.4.0 false)" "npm view @o/priv@1.4.0 version;npm publish --access public;npm install --no-save;npx -y jsr@0.14.3 publish --allow-dirty;|1|1.4.0 1.4.0|2"
+  "$(kpub stable v1.4.0 false)" "npm view @o/priv@1.4.0 version;npm publish --access public;npm install --no-save;npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty;|1|1.4.0 1.4.0|2"
 chk "H6 detect finds the halves once the publication is final, before the release decision" \
   "$(fact '."halves-order"')|$(fact '."halves-if"')" "true|\${{ steps.gomodules.outputs.go_halves != '[]' }}"
 chk "H6 from the final lane list and the discovered halves" \
@@ -2303,7 +2303,7 @@ mkdir -p "$WORK/rt" "$WORK/lcurl"
   >"$WORK/lcomplete.log" 2>&1 || fail "the repair's half step failed: $(cat "$WORK/lcomplete.log")"
 chk "H9 the repair publishes the half from the lane tag's tree at the lane's version" \
   "$(grep -E '^(npm publish|published|npx)' "$SP_LOG" | tr '\n' ';')|$(cat "$SP_LOG.version")" \
-  "npm publish --access public @web;published v2;npx -y jsr@0.14.3 publish --allow-dirty @web;|1.1.0"
+  "npm publish --access public @web;published v2;npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty @web;|1.1.0"
 chk "H10 verify-publish waits on the halves, so a failed one leaves its lane unreceipted for the repair" \
   "$(fact '."needs:verify-publish" | index("lane-halves") != null')|$(fact '."jobif:verify-publish"' | grep -c "!contains(needs.\*.result, 'failure')")" \
   "true|1"
@@ -4618,7 +4618,7 @@ chk "W16 with OIDC for npm and JSR" "$(fact '."perms:repair-publish" | tojson')"
 chk "W16 the subpackage job publishes through the shared script" \
   "$(fact '."subpkg-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/subpkg-new.sh")" \
   "Checkout,Setup Node.js,Check out the ci source,Hand off with the root tag,Publish subpackage to npm + JSR|1"
-chk "W16 every jsr CLI pin is one Renovate-tracked version" "$(fact '."jsr-pins" | join(",")')|$(fact '."jsr-pin-sites"')" "0.14.3|4"
+chk "W16 every jsr CLI pin is one Renovate-tracked version" "$(fact '."jsr-pins" | length')|$(fact '."jsr-pin-sites"')" "1|4"
 chk "W17 docker-release leaves the receipt to release.yaml when subpackages share the version" \
   "$(fact '."docker-with"."defer-receipt"')|$(fact '."dr-defer".default')" "\${{ needs.detect.outputs.subpackages_to_publish != '[]' }}|false"
 chk_has "W17 and its receipt job honours it" "$(fact '."dr-receipt-if"')" "&& !inputs.defer-receipt"
