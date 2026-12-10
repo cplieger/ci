@@ -1,15 +1,21 @@
 name: Go OS CI
 
 # One Go module's vet, lint and race tests on a non-Linux runner, plus a vet of
-# every release target. ci.yaml calls it for a module that tracks
-# OS-specific files; go-ci.yaml already runs govulncheck, module verification,
-# wiregen drift and dependency review for the same module on Linux.
+# linux and each OS the module runs on, at amd64 and arm64. ci.yaml calls it once
+# per OS a module's .go-os declares; go-ci.yaml already runs govulncheck, module
+# verification, wiregen drift and dependency review for the same module on Linux.
 
 on:
   workflow_call:
     inputs:
       runner:
         description: The runner label, `windows-latest` or `macos-latest`.
+        type: string
+        required: true
+      goos:
+        description: >-
+          The non-Linux OSes the module runs on, comma separated, each `darwin` or
+          `windows`, such as `darwin,windows`: the cross-vet vets linux and these.
         type: string
         required: true
       working-directory:
@@ -197,10 +203,12 @@ jobs:
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          MODULE_GOOS: ${{ inputs.goos }}
         run: |
           . "$CI_TOOLS/gha-log.sh"
           rc=0
-          for goos in linux darwin windows; do
+          IFS=, read -ra declared <<< "$MODULE_GOOS"
+          for goos in linux "${declared[@]}"; do
             for goarch in amd64 arm64; do
               gha_annotate group '%s/%s' "$goos" "$goarch"
               GOOS=$goos GOARCH=$goarch go vet ./... || { gha_annotate error 'go vet fails for %s/%s' "$goos" "$goarch"; rc=1; }
