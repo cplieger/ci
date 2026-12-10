@@ -376,6 +376,16 @@ POINTER_FALSE = [
     'WebAuthn L3 §5.1.8 sets the flags',
     'URL §4.4 parses the host',
     'an ISO 8601 §5 date',
+    'FA 4.5 §1 is not a direct section pointer',
+    'RFC §4.1 bars the implicit grant',
+    'ISO §5 dates',
+    'IEC §6 units',
+    'IETF §2 process',
+    'HTML §4.8 embeds the image',
+    'CSS §3 cascades',
+    'ECMA §7.1 conversions',
+    'FIPS §4 curves',
+    'NIST §5.1 key lengths',
     'PyJWT CVE-2026-102267; CWE-532',
     'x/crypto for GO-2026-5932',
     'HTTP/2 and HTTP-200 GraphQL failures',
@@ -463,6 +473,9 @@ def test_pointer_wrapped_across_comment_lines() -> None:
         'reads the rows from design section\n6 alone': [(1, 'design section 6')],
         "(the storage spec's design\n * sections 3 to 10).": [(1, 'design sections 3')],
         'the bound is\nAP1-23 now': [(2, 'AP1-23')],
+        'holds FA\n§4.5 "One account per quota"': [(1, 'FA §4.5')],
+        'as its REPORT\n§12.3 states': [(1, 'REPORT §12.3')],
+        'kept by decision\n§4.10 still': [(1, 'decision §4.10')],
     }
     for text, want in cases.items():
         body = 'package a\n/* ' + text + ' */\n'

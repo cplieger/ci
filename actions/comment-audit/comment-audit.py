@@ -107,10 +107,10 @@ POINTER_EXEMPT = {'generated/vendor', 'synced from cplieger/ci'}
 # pairs are episode ranges.
 PLAN_ID = r'(?:[A-Z]{1,2}-)?(?!SHA3-|X86-|MD5-|IPV[46]-)[A-Z]{1,4}[1-9][0-9]?-[0-9]{1,3}[a-z]?'
 DESIGN_DOC = r"(?:'s)?(?:\s+doc(?:ument)?)?"
-# Public standards named by an abbreviation before a section sign; any other two to
-# four capitals there abbreviate a private document's name.
+# The public standards the document abbreviation rule lets stand before a section sign;
+# it refuses any other two to four capitals there.
 PUBLIC_STANDARDS = frozenset(
-    {'RFC', 'URL', 'ISO', 'IEC', 'IETF', 'W3C', 'HTML', 'CSS', 'ECMA', 'FIPS', 'NIST'}
+    {'RFC', 'URL', 'ISO', 'IEC', 'IETF', 'HTML', 'CSS', 'ECMA', 'FIPS', 'NIST'}
 )
 POINTER_RULES: dict[str, re.Pattern[str]] = {
     'plan id': re.compile(rf'(?<![\w.\-/\\"\'`]){PLAN_ID}(?![\w\-])'),
@@ -130,7 +130,7 @@ POINTER_RULES: dict[str, re.Pattern[str]] = {
     # A singular decision number only before 's, punctuation or a comment line's end: a
     # title ("Decision 3012") or a count ("for decision 5 too") runs on into words or quotes.
     'decision': re.compile(
-        r'\bDECISIONS\s+[0-9]+\b|\b[Dd]ecisions?\s*§\s*[0-9]'
+        r'\bDECISIONS\s+[0-9]+\b|\b[Dd]ecisions?\s*§\s*[0-9]+(?:\.[0-9]+)*'
         r"|\b[Dd]ecision\s+[0-9]+(?:\.[0-9]+)*(?='s\b|[),;:]|\.(?![0-9])|\s*$)",
         re.MULTILINE,
     ),
@@ -141,10 +141,10 @@ POINTER_RULES: dict[str, re.Pattern[str]] = {
         rf'(?<!Material )\b(?:[Dd]esign|DESIGN){DESIGN_DOC}'
         r'(?:(?:\s+sections?\s+|\s*§\s*)[0-9]+(?:\.[0-9]+)*[a-z]?\b|\s+[0-9]+(?:\.[0-9]+)+[a-z]?\b)'
         rf'|\b(?:design|DESIGN){DESIGN_DOC}\s+[0-9]+\b'
-        r"|\b(?:DESIGN|REPORT|PLAN|research)(?:'s)?\s+(?:sections?\s+|§\s*)[0-9]"
+        r"|\b(?:DESIGN|REPORT|PLAN|research)(?:'s)?\s+(?:sections?\s+|§\s*)[0-9]+(?:\.[0-9]+)*"
     ),
     'document abbreviation': re.compile(
-        rf'\b(?!(?:{"|".join(sorted(PUBLIC_STANDARDS))})\b)[A-Z]{{2,4}}\s*§\s*[0-9]'
+        rf'\b(?!(?:{"|".join(sorted(PUBLIC_STANDARDS))})\b)[A-Z]{{2,4}}\s*§\s*[0-9]+(?:\.[0-9]+)*'
     ),
     'private file': re.compile(
         r'\b(?:REPORT|PLAN|DESIGN|DECISIONS|FOLLOWUPS|FINDINGS|BRIEF|DIGEST|VERDICT)\.(?:md|jsonl?)\b'
