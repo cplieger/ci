@@ -12,6 +12,8 @@ set -euo pipefail
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$TOOLS/gha-log.sh"
+# shellcheck source=SCRIPTDIR/go-opt-in-files.sh
+. "$TOOLS/go-opt-in-files.sh"
 # shellcheck source=SCRIPTDIR/reconciliation.sh
 . "$TOOLS/reconciliation.sh"
 # shellcheck source=SCRIPTDIR/retry.sh
@@ -522,40 +524,23 @@ resolve_zip() { # <lane dir> <scratch file> -> "<path>: <reason>" per committed 
   (cd "$1" && "$GO_ZIP_CHECK" <"$list" 2>"$2") || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 1 ]
 }
-# The builds besides linux/amd64: each OS the lane's .go-os declares, read
-# from the index and checked as ci.yaml's detect job does, at amd64 and arm64
-# without cgo; then the noui tag and the lane's .go-test-tags, as go-ci.yaml
-# builds it. A file only linux/arm64 builds is not compiled. The file is never
-# echoed: a `::` line in it would run as a workflow command.
-resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when .go-os or .go-test-tags cannot be read or is invalid
-  local mode nonprint goos='' tags
-  mode=$(git -C "$1" ls-files -s -- .go-os) || return 1
-  mode=$(awk -F'\t' '$2 == ".go-os" { print substr($1, 1, 6) }' <<<"$mode")
-  if [ -n "$mode" ]; then
-    if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
-      echo "${1}/.go-os must be a regular file, not a symlink" >&2
-      return 1
-    fi
-    nonprint=$(git -C "$1" show :./.go-os | LC_ALL=C tr -d '[:print:][:space:]' | wc -c) || return 1
-    if [ "$nonprint" -eq 0 ]; then
-      goos=$(git -C "$1" show :./.go-os | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
-    fi
-    if ! grep -Eqx '(darwin|windows)(,(darwin|windows))*' <<<"$goos" \
-      || [ "$(printf '%s\n' "$goos" | wc -l)" -ne 1 ] \
-      || [ -n "$(tr , '\n' <<<"$goos" | sort | uniq -d)" ]; then
-      echo "${1}/.go-os must hold one line of comma-separated GOOS names, each darwin or windows and none twice, such as windows or darwin,windows" >&2
-      return 1
-    fi
-    tr , '\n' <<<"$goos" | sort | awk '{ print $0 "/amd64"; print $0 "/arm64" }'
-  fi
-  echo "-tags noui"
-  [ -f "$1/.go-test-tags" ] || return 0
-  tags=$(grep -v '^[[:space:]]*$' "$1/.go-test-tags" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
-  if ! grep -Eqx '[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*' <<<"$tags" || [ "$(wc -l <<<"$tags")" -ne 1 ]; then
-    echo "${1}/.go-test-tags holds no one line of comma-separated Go build tags, which go-ci.yaml requires" >&2
+# The builds besides linux/amd64: each OS the lane's .go-os declares, at amd64
+# and arm64 without cgo, then the noui tag and the lane's .go-test-tags, each
+# file read by scripts/go-opt-in-files.sh as ci.yaml and go-ci.yaml read it. A
+# file only linux/arm64 builds is not compiled.
+resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when .go-os or .go-test-tags cannot be read or is invalid, the refusal on stderr
+  local oses tags
+  oses=$(go_os_list "$1") || {
+    printf '%s\n' "$oses" >&2
     return 1
-  fi
-  [ "$tags" = noui ] || echo "-tags ${tags}"
+  }
+  tags=$(go_test_tags "$1") || {
+    printf '%s\n' "$tags" >&2
+    return 1
+  }
+  [ -z "$oses" ] || awk '{ print $0 "/amd64"; print $0 "/arm64" }' <<<"$oses"
+  echo "-tags noui"
+  [ -z "$tags" ] || echo "-tags ${tags}"
 }
 # A lane that does not resolve is held back: this run does not tag it, and
 # its siblings publish. A go failure the check cannot classify fails the leg.
@@ -575,6 +560,12 @@ cmd_resolve() { # <lane dir> <owner/repo>
     die "[resolve.unclassified] lane ${dir}: go mod edit -json gave no go.mod this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
   fi
   if [ -z "$directives" ]; then
+    # Read whatever the zip check finds: its hold would hide the refusal of a
+    # symlinked .go-os.
+    builds=$(resolve_builds "$dir" 2>"$log") || {
+      gha_say_lines <"$log" >&2
+      die "[resolve.unclassified] lane ${dir}: the lane's .go-os or .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+    }
     zipped=$(resolve_zip "$dir" "$log") || {
       gha_say_lines <"$log" >&2
       die "[resolve.unclassified] lane ${dir}: the module zip check could not read its committed files, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
@@ -585,10 +576,6 @@ cmd_resolve() { # <lane dir> <owner/repo>
   elif [ -n "$zipped" ]; then
     code=resolve.zip-invalid first=$(paste -sd';' <<<"$zipped" | sed 's/;/; /g')
   else
-    builds=$(resolve_builds "$dir" 2>"$log") || {
-      gha_say_lines <"$log" >&2
-      die "[resolve.unclassified] lane ${dir}: the lane's .go-os or .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
-    }
     resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 || rc=$?
     if [ "$rc" = 0 ]; then resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1 || rc=$?; fi
     if [ "$rc" = 0 ]; then

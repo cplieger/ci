@@ -310,6 +310,8 @@ go_os_matrix="[]"
 # shellcheck source=/dev/null
 . "$CI_TOOLS/gha-log.sh" # as the detect step does before the block
 # shellcheck source=/dev/null
+. "$CI_TOOLS/go-opt-in-files.sh"
+# shellcheck source=/dev/null
 . "$2"
 if [ "${3:-}" = json ]; then
   printf '%s\n' "$go_os_matrix"

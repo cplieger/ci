@@ -106,6 +106,7 @@ jobs:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/go-opt-in-files.sh"
           run_go=false
           run_go_nested=false
           go_nested_dirs="[]"
@@ -311,34 +312,18 @@ jobs:
             fi
 
             # A module gets a darwin or windows leg only for an OS its .go-os file
-            # declares: one line of comma-separated GOOS names, blank lines and the
-            # line's outer whitespace ignored. It is read from the index, so a symlink
-            # is refused rather than followed, and never echoed: a `::` line in it
-            # would run as a workflow command. A byte outside printable ASCII and
-            # whitespace fails first, as grep under a UTF-8 locale drops such a line.
+            # declares, by scripts/go-opt-in-files.sh's rule.
             # scripts/test-lane-semantics.sh runs this block.
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               f=.go-os
               [ "$d" = . ] || f="$d/.go-os"
-              mode=$(git ls-files -s -- "$f" | awk -F'\t' -v f="$f" '$2 == f { print substr($1, 1, 6) }')
-              [ -z "$mode" ] && continue
-              if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
-                gha_annotate error -p file="$f" '%s must be a regular file, not a symlink' "$f"
+              if ! goos=$(go_os_list "$d"); then
+                gha_annotate error -p file="$f" '%s' "$goos"
                 exit 1
               fi
-              goos=""
-              if [ "$(git show ":$f" | LC_ALL=C tr -d '[:print:][:space:]' | wc -c)" -eq 0 ]; then
-                goos=$(git show ":$f" | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
-              fi
-              if ! grep -Eqx '(darwin|windows)(,(darwin|windows))*' <<< "$goos" \
-                || [ "$(printf '%s\n' "$goos" | wc -l)" -ne 1 ] \
-                || [ -n "$(tr , '\n' <<< "$goos" | sort | uniq -d)" ]; then
-                gha_annotate error -p file="$f" '%s must hold one line of comma-separated GOOS names, %s' "$f" \
-                  'each darwin or windows and none twice, such as windows or darwin,windows'
-                exit 1
-              fi
-              goos=$(tr , '\n' <<< "$goos" | sort | paste -sd, -)
+              [ -z "$goos" ] && continue
+              goos=$(paste -sd, - <<< "$goos")
               IFS=, read -ra oses <<< "$goos"
               for os in "${oses[@]}"; do
                 case "$os" in

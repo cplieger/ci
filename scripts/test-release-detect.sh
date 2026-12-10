@@ -2729,7 +2729,19 @@ chk_has "GR20 naming the tag" "$(cat "$WORK/resolve.log")" "(built with -tags no
 chk "GR20 so is one whose .go-test-tags file does not build" "$(resolve tagged)" "0|true|resolve.code-mismatch"
 chk_has "GR20 naming its tags" "$(cat "$WORK/resolve.log")" "(built with -tags integration: ./t.go:7:14: undefined: liba.Old)"
 chk "GR20 a .go-test-tags go-ci.yaml refuses fails the leg" "$(resolve badtags)" "1||"
-chk_has "GR20 saying so" "$(cat "$WORK/resolve.log")" "- badtags/.go-test-tags holds no one line of comma-separated Go build tags, which go-ci.yaml requires"
+tags_bad="badtags/.go-test-tags must hold one line of comma-separated Go build tags (letters, digits, '_' and '.'), such as integration"
+chk_has "GR20 saying so" "$(cat "$WORK/resolve.log")" "- $tags_bad"
+printf 'integration\n\377\376\n' >"$RV/badtags/.go-test-tags"
+git -C "$RV" commit -q -am "chore: badtags' line that is not UTF-8"
+chk "GR20 as does a valid tag line beside one that is not UTF-8, no tagged build run" \
+  "$(resolve badtags LC_ALL=C.UTF-8)|$(grep -c 'with -tags integration' "$WORK/resolve.log")" "1|||0"
+chk_has "GR20 refusing it" "$(cat "$WORK/resolve.log")" "- $tags_bad"
+for v in noui integration,noui; do
+  commit_in "$RV" "chore: badtags' noui" badtags/.go-test-tags="$v" >/dev/null
+  chk "GR20 and one naming noui, as go-ci.yaml refuses it: $v" "$(resolve badtags)" "1||"
+  chk_has "GR20 saying why: $v" "$(cat "$WORK/resolve.log")" \
+    "- remove noui from badtags/.go-test-tags: the Test (noui) step runs the noui build"
+done
 # The lane's own .go-os names its extra builds, read as ci.yaml's detect job
 # reads it.
 commit_in "$RV" "feat: lanes declaring their operating systems" \
@@ -2744,7 +2756,8 @@ sed -n '/^resolve_builds() {/,/^}/p' "$RS" >"$WORK/resolve-builds.sh"
 [ "$(grep -c '^resolve_builds() {' "$WORK/resolve-builds.sh")" = 1 ] || fail "GR24 fixture: no resolve_builds in $RS"
 rbuilds() { # <lane> -> rc|builds, comma-joined, of release-state.sh's resolve_builds at the fixture's index, its stderr in WORK/rbuilds.err
   local rc=0 out
-  out=$(cd "$RV" && bash -c 'set -euo pipefail; . "$1"; resolve_builds "$2"' _ "$WORK/resolve-builds.sh" "$1" 2>"$WORK/rbuilds.err") || rc=$?
+  out=$(cd "$RV" && LC_ALL=C.UTF-8 bash -c 'set -euo pipefail; . "$1"; . "$2"; resolve_builds "$3"' _ \
+    "$ROOT/scripts/go-opt-in-files.sh" "$WORK/resolve-builds.sh" "$1" 2>"$WORK/rbuilds.err") || rc=$?
   echo "$rc|$(paste -sd, - <<<"$out")"
 }
 chk "GR24 a lane with no .go-os gets no other operating system's build, whatever its files build for" \
@@ -2769,6 +2782,12 @@ done
 printf '\001windows\n' >"$RV/goosbad/.go-os"
 git -C "$RV" commit -q -am "chore: goosbad's control byte"
 chk "GR24 as is one with a control byte" "$(rbuilds goosbad)|$(cat "$WORK/rbuilds.err")" "1||$goos_bad"
+for v in 'windows\n\377\n' '\377\nwindows\n'; do
+  # shellcheck disable=SC2059 # the fixture bytes are the format
+  printf "$v" >"$RV/goosbad/.go-os"
+  git -C "$RV" commit -q -am "chore: goosbad's line that is not UTF-8"
+  chk "GR24 as is one beside a line that is not UTF-8: $v" "$(rbuilds goosbad)|$(cat "$WORK/rbuilds.err")" "1||$goos_bad"
+done
 printf 'windows\n' >"$RV/goos.txt"
 rm "$RV/goosbad/.go-os"
 ln -s ../goos.txt "$RV/goosbad/.go-os"
@@ -2776,6 +2795,11 @@ git -C "$RV" add goos.txt goosbad/.go-os
 git -C "$RV" commit -q -m "chore: goosbad's linked .go-os"
 chk "GR24 and a symlinked .go-os, whatever it points to" "$(rbuilds goosbad)|$(cat "$WORK/rbuilds.err")" \
   "1||goosbad/.go-os must be a regular file, not a symlink"
+chk "GR24 which fails the leg before the zip check could hold the lane for the link" \
+  "$(resolve goosbad)|$(grep -c 'resolve.zip-invalid' "$WORK/resolve.log")" "1|||0"
+chk_has "GR24 its error naming the refusal" "$(cat "$WORK/resolve.log")" \
+  "::error::[resolve.unclassified] lane goosbad: the lane's .go-os or .go-test-tags gave no list of builds this check can read"
+chk_has "GR24 and the link's" "$(cat "$WORK/resolve.log")" "- goosbad/.go-os must be a regular file, not a symlink"
 rv_wrap 'list -m all' "echo \"\$GOPRIVATE|\$GONOPROXY|\$GONOSUMDB|\$(go env GONOSUMDB)\" >'$WORK/rv-env'; exit 1"
 resolve good PATH="$WORK/rv-wrap:$PATH" GOPRIVATE=example.com/secret GONOPROXY=example.com/np GONOSUMDB=example.com/ns >/dev/null
 chk "GR21 the runner's privacy settings stay, this repository only added to those that go direct" \
