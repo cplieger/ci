@@ -356,6 +356,12 @@ class SiblingHeadDetect(Harness):
         # The canary builds other repositories at fixed commits, which no pull request changes.
         self.assertNotIn('workspace-dirs', jobs['go-os-canary']['with'])
 
+    def test_each_go_os_leg_passes_its_row_s_declared_oses(self):
+        jobs = workflow()['jobs']
+        for name in ('go-os', 'go-os-canary'):
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]['with']['goos'], '${{ matrix.goos }}')
+
 
 # CI must run these, so a runner without Go fails them instead of skipping.
 @unittest.skipUnless(shutil.which('go') or os.environ.get('CI'), 'go is not installed')

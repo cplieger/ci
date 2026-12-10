@@ -196,8 +196,6 @@ class Harness(unittest.TestCase):
             write_exec(self.bin / 'deadset', DEADSET_STUB)
         write_exec(self.bin / 'go', GO_STUB)
         write_exec(self.bin / 'npm', NPM_STUB)
-        # scripts/test-lane-semantics.sh runs the real go-os matcher; no fixture here tracks an OS file.
-        write_exec(self.bin / 'go-os-files', '#!/bin/sh\ncat > /dev/null\n')
 
     def run_body(
         self, body: str, cwd: Path, env: dict[str, str] | None = None, deadset: bool = True
@@ -223,7 +221,6 @@ class Harness(unittest.TestCase):
             'GITHUB_STEP_SUMMARY': str(self.tmp / 'github_summary'),
             'GIT_CONFIG_GLOBAL': '/dev/null',
             'STUB_LOG': str(self.log),
-            'GO_OS_FILES': str(self.bin / 'go-os-files'),
             'CI_TOOLS': str(ROOT / 'scripts'),
             **(env or {}),
         }
@@ -402,7 +399,12 @@ class MetaJobs(unittest.TestCase):
             self.assertTrue(entry['repository'].startswith('cplieger/'), entry)
             self.assertTrue(entry['dir'], entry)
         self.assertEqual({e['runner'] for e in include}, {'windows-latest', 'macos-latest'})
-        for key in ('repository', 'ref', 'runner'):
+        leg_os = {'windows-latest': 'windows', 'macos-latest': 'darwin'}
+        for entry in include:
+            declared = entry['goos'].split(',')
+            self.assertEqual(declared, sorted(set(declared)), entry)
+            self.assertIn(leg_os[entry['runner']], declared, entry)
+        for key in ('repository', 'ref', 'runner', 'goos'):
             self.assertEqual(job['with'][key], f'${{{{ matrix.{key} }}}}')
         # setup-go reads go-version-file from the repository root, not the
         # module's working directory, so a nested module needs both inputs.
