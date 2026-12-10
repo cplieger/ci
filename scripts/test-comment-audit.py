@@ -2,19 +2,13 @@
 """Pin the contract of the comment-ratio and private-pointer gates shipped as
 actions/comment-audit.
 
-The gate has no executor in this repository. `cplieger/ci` is on the script's own
-EXCLUDED_REPOSITORIES denylist, so the one variant of the meta workflow's
-"Comment ratio" step that runs here returns SKIP before reading a single file:
-nothing exercises the scanner, the language line counters or the exclusion rules.
-A defect in any of them merges green and then fails every consumer at once, one
-tag and one Renovate hop later, which is backwards from the point of centralising
-the check. That is the same failure the shell unit-test harness had before its
-self-test was executed here.
-
-So this probe is the gate at the source. It exercises the counters per language,
-the three constructs whose state machines a line-at-a-time scanner gets wrong (a
-Go block comment, a Go raw string literal, a shell heredoc), the exclusion
-decisions, and the three verdicts end to end through a real git checkout.
+The gate runs over this repository itself too, but a scanner defect that this
+repository's own source does not exercise merges green and then fails every
+consumer at once, one tag and one Renovate hop later. So this probe pins the
+counters per language, the three constructs whose state machines a
+line-at-a-time scanner gets wrong (a Go block comment, a Go raw string literal,
+a shell heredoc), the exclusion decisions, and the verdicts end to end through a
+real git checkout.
 
 Run: python3 scripts/test-comment-audit.py     (exit 0 = pass)
 """
@@ -533,9 +527,9 @@ def test_limit_boundary_is_inclusive(td: Path) -> None:
 def test_denylisted_repo_skips(td: Path) -> None:
     # Asserted as a literal set, not read from the module: iterating the module's
     # own value would make removing an entry invisible to this probe.
-    expected = {'cplieger/ci', 'cplieger/.github'}
+    expected = {'cplieger/.github'}
     check(
-        'the denylist is exactly the two infrastructure repositories',
+        'the denylist is exactly the repository with no source file',
         ok=expected == CA.EXCLUDED_REPOSITORIES,
         detail=str(sorted(CA.EXCLUDED_REPOSITORIES)),
     )
@@ -547,17 +541,18 @@ def test_denylisted_repo_skips(td: Path) -> None:
             ok=got.returncode == 0 and 'Comment ratio: SKIP' in got.stdout,
             detail=got.stdout.strip(),
         )
-    got = run_audit(td, repository='cplieger/some-app')
-    check(
-        'a repository off the denylist is measured',
-        ok=got.returncode == 1 and 'Comment ratio: FAIL' in got.stdout,
-        detail=got.stdout.strip(),
-    )
+    for repository in ('cplieger/ci', 'cplieger/some-app'):
+        got = run_audit(td, repository=repository)
+        check(
+            f'{repository}, off the denylist, is measured',
+            ok=got.returncode == 1 and 'Comment ratio: FAIL' in got.stdout,
+            detail=got.stdout.strip(),
+        )
 
 
 def test_repository_comes_from_the_git_remote(td: Path) -> None:
     # The step passes no repository name, so the denylist depends on this.
-    make_repo(td, {'main.go': '// c\n' * 30 + 'package main\n'}, origin='cplieger/ci')
+    make_repo(td, {'main.go': '// c\n' * 30 + 'package main\n'}, origin='cplieger/.github')
     got = run_audit(td)
     check(
         'the repository name is read from origin when GITHUB_REPOSITORY is unset',
@@ -635,7 +630,7 @@ def test_pointer_verdicts(td: Path) -> None:
         ok=got.returncode == 0 and 'Private pointers: SKIP' in got.stdout,
         detail=got.stdout.strip(),
     )
-    got = run_audit(td, check='pointers', repository='cplieger/ci', private='false')
+    got = run_audit(td, check='pointers', repository='cplieger/.github', private='false')
     check(
         'the ratio denylist does not exempt a repository from the pointer check',
         ok=got.returncode == 1,

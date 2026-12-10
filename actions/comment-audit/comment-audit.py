@@ -24,9 +24,10 @@ COMMENT_CEILING = 0.5
 MARGIN = 1.1
 LIMIT = COMMENT_CEILING * MARGIN
 
+# It tracks no file source_kind() counts, and emit() fails a repository with no code
+# lines.
 EXCLUDED_REPOSITORIES = {
     'cplieger/.github',
-    'cplieger/ci',
 }
 SOURCE_SUFFIXES = {
     '.go',
@@ -82,12 +83,10 @@ GENERATED_HEADER = re.compile(
 DO_NOT_EDIT = re.compile(r'\bdo not edit\b', re.IGNORECASE)
 EXAMPLE_NAME = re.compile(r'\.(?:example|sample)\.', re.IGNORECASE)
 # Destinations sync.yaml copies verbatim from cplieger/ci. A consumer does not
-# author these and must not edit its copy, so measuring them charges every
-# adopting repo for prose written here — where this gate does not even run
-# (cplieger/ci is in EXCLUDED_REPOSITORIES). Keyed on the consumer-side path
-# because that is the tree being audited; keep in step with the sync map in
-# scripts/classify-repos.py. eslint.config.base.mjs needs no entry: it is
-# already caught by config_or_example.
+# author these and must not edit its copy, so they are measured at their source
+# under configs/ instead. Keyed on the consumer-side path because that is the
+# tree being audited; keep in step with the sync map in scripts/classify-repos.py.
+# eslint.config.base.mjs needs no entry: it is already caught by config_or_example.
 SYNCED_PATHS = {
     'tests/image-smoke.sh',
     'tests/shell/lib.sh',

@@ -1698,9 +1698,7 @@ jobs:
             fi
           ) || { echo "Probe shell unit-test harness" >> /tmp/_ci_failures; exit 1; }
 
-      # cplieger/ci is on the comment-audit script's own denylist, so this repo's
-      # "Comment ratio" step SKIPs and this probe is the scanner's only executor at
-      # the source. Gated on `-f` + `python3` for the harness step's reason.
+      # Gated on `-f` + `python3` for the harness step's reason.
       - name: Probe comment-ratio gate
         id: probe-comment-ratio-gate
         continue-on-error: true
