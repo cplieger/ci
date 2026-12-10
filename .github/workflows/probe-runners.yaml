@@ -1,0 +1,13 @@
+name: probe-runners
+on:
+  push:
+    branches: [probe/runner-capacity]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: echo "started on ${{ matrix.runner }}"
