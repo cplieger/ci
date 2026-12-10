@@ -424,19 +424,19 @@ typeswitch/a.go:5:9: lib.I (variable of type int) is not an interface
 -- unionlimit --
 # example.com/app/unionlimit
 unionlimit/a.go:4:19: cannot handle more than 100 union terms (implementation limitation)
--- round2-claude --
+-- fewvalues-2 --
 # example.com/app
 ./a.go:3:22: too few values in struct literal of type lib.Opts
--- round2-claude-2 --
+-- archonly --
 # example.com/app
 ./a_arm64.go:3:27: undefined: lib.Gone
--- round2-claude-3 --
+-- missingmethod-2 --
 # example.com/app
 ./a.go:5:15: cannot use T{} (value of struct type T) as lib.I value in variable declaration: T does not implement lib.I (missing method M)
--- round2-claude-4 --
+-- cannotinfer-2 --
 # example.com/app
 ./a.go:3:22: in call to lib.Map, cannot infer T (declared at ../lib/l.go:4:10)
--- round2-claude-5 --
+-- unknownfield --
 # example.com/app
 ./a.go:3:46: unknown field B in struct literal of type lib.Opts
 -- arrlit-2 --
@@ -457,7 +457,7 @@ embiface/a.go:7:7: cannot use type I outside a type constraint: interface contai
 -- arrlen --
 # example.com/app/arrlen
 arrlen/a.go:5:8: array length lib.N (variable of type int) must be constant
--- r2 --
+-- unusedimport --
 # example.com/app/a
 a/a.go:3:8: "fmt" imported and not used
 -- assignop --

@@ -1000,12 +1000,6 @@ jobs:
           bash "$CI_TOOLS/release-state.sh" readback "$SITE" "$TAG" "$LANE"
           bash "$CI_TOOLS/release-state.sh" receipt "$TAG" "$COMMIT"
 
-  # ─── Hold a promotion's stable publish behind dev ──────────────────────────
-  # A stable release must never outrank newer dev content: wait for the dev
-  # release runs, then renumber dev when its newest build would rank below
-  # the version this run publishes. Every publishing job needs it.
-  # release-state.sh barrier owns which runs it waits for and how the
-  # renumber run shares dev's concurrency group.
   # ─── Each nested lane's resolve verdict, before anything reads it ─────────
   # Before the tag, because a published Go version cannot be withdrawn, and
   # before the barrier, which plans no lane held back here. A lane that does
@@ -1101,6 +1095,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # ─── Hold a promotion's stable publish behind dev ──────────────────────────
+  # A stable release must never outrank newer dev content: wait for the dev
+  # release runs, then renumber dev when its newest build would rank below
+  # the version this run publishes. Every publishing job needs it.
+  # release-state.sh barrier owns which runs it waits for and how the
+  # renumber run shares dev's concurrency group.
   barrier:
     needs: [detect, resolve]
     # Also when a lane's resolve leg failed: that lane is not tagged, and the
