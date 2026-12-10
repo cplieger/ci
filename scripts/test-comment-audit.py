@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""Pin the contract of the comment-ratio gate shipped as actions/comment-audit.
+"""Pin the contract of the comment-ratio and private-pointer gates shipped as
+actions/comment-audit.
 
-The gate has no executor in this repository. `cplieger/ci` is on the script's own
-EXCLUDED_REPOSITORIES denylist, so the one variant of the meta workflow's
-"Comment ratio" step that runs here returns SKIP before reading a single file:
-nothing exercises the scanner, the language line counters or the exclusion rules.
-A defect in any of them merges green and then fails every consumer at once, one
-tag and one Renovate hop later, which is backwards from the point of centralising
-the check. That is the same failure the shell unit-test harness had before its
-self-test was executed here.
-
-So this probe is the gate at the source. It exercises the counters per language,
-the three constructs whose state machines a line-at-a-time scanner gets wrong (a
-Go block comment, a Go raw string literal, a shell heredoc), the exclusion
-decisions, and the three verdicts end to end through a real git checkout.
+The gate runs over this repository itself too, but a scanner defect that this
+repository's own source does not exercise merges green and then fails every
+consumer at once, one tag and one Renovate hop later. So this probe pins the
+counters per language, the three constructs whose state machines a
+line-at-a-time scanner gets wrong (a Go block comment, a Go raw string literal,
+a shell heredoc), the exclusion decisions, and the verdicts end to end through a
+real git checkout.
 
 Run: python3 scripts/test-comment-audit.py     (exit 0 = pass)
 """
@@ -22,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -101,6 +97,77 @@ def test_go_raw_string_holding_comment_markers_is_code() -> None:
         'go raw string literal body counts as code',
         ok=got == (0, 5),
         detail=f'{got} (a backtick state machine regression reads the body as comments)',
+    )
+
+
+def test_go_raw_string_holding_a_double_quote_closes() -> None:
+    got = counts(
+        'a.go',
+        'package main\nvar r = `https://example.com"x`\n// a comment after it\nvar y = 1\n',
+    )
+    check(
+        'a Go raw string holding a double quote closes on its line',
+        ok=got == (1, 3),
+        detail=f'{got} (a quote inside the raw string read as opening one turns the rest into code)',
+    )
+
+
+def test_ts_template_with_escaped_backtick_closes() -> None:
+    got = counts('a.ts', 'const t = `a \\` b`;\n// c\n')
+    check(
+        'an escaped backtick in a template literal does not close it',
+        ok=got == (1, 1),
+        detail=str(got),
+    )
+
+
+def test_ts_regex_literal_is_code() -> None:
+    body = (
+        'const fence = /^(`{3,})$/u;\n'
+        '// a comment after it\n'
+        'const q = /["\']/g; // AP1-23\n'
+        'const half = total / 2; // SE2-16\n'
+        'const el = <a>x</a>; // CP12-3\n'
+        'const ok = (s) => /`/.test(s); // G4-1\n'
+    )
+    got = (counts('a.tsx', body), pointer_lines('a.tsx', body))
+    want = ((1, 5), [(3, 'AP1-23'), (4, 'SE2-16'), (5, 'CP12-3'), (6, 'G4-1')])
+    check(
+        'a regex literal opens no string, and a division or JSX closing tag no regex',
+        ok=got == want,
+        detail=str(got),
+    )
+
+
+def test_ts_division_is_not_a_regex() -> None:
+    body = (
+        'const n = i++ / 2; // AP1-23\n'
+        'const m = i-- / 2; /* SE2-16 */\n'
+        'const q = myreturn / 2; // CP12-3\n'
+        'i++ / 2; // a note with a `\n'
+        '// G4-1\n'
+        'const x = total\n'
+        "  / 2; // it's AP1-24\n"
+        'expect(s).toMatch(\n'
+        "  / it's$/u, // SE2-17\n"
+        ');\n'
+        'const t = `a\\`b`; // CP12-4\n'
+    )
+    got = pointer_lines('a.ts', body)
+    want = [
+        (1, 'AP1-23'),
+        (2, 'SE2-16'),
+        (3, 'CP12-3'),
+        (5, 'G4-1'),
+        (7, 'AP1-24'),
+        (9, 'SE2-17'),
+        (11, 'CP12-4'),
+    ]
+    check(
+        'a slash after ++, --, an identifier ending in return or a code line ending in an '
+        'operand divides, a line-start slash after ( opens a regex, and \\` escapes in a template',
+        ok=got == want,
+        detail=str(got),
     )
 
 
@@ -244,6 +311,306 @@ def test_synced_path_beats_the_test_directory_rule() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Private pointers
+# ---------------------------------------------------------------------------
+
+# Each names what a public reader cannot open, with the rule that must catch it.
+POINTER_TRUE = {
+    'AP1-23 keeps the bound': 'plan id',
+    'the SE2-16 arm': 'plan id',
+    'see CP12-3': 'plan id',
+    'none usable (G4-23).': 'plan id',
+    "A5-2's reproduction reversed": 'plan id',
+    'reads every export (P-J14-3 point 2)': 'plan id',
+    'The attempt-row spellings (CR-SE-10).': 'finding id',
+    "CR-UX-1's recount": 'finding id',
+    'refuses redirects (PLEX-LS-SEC-01)': 'finding id',
+    'sends (DECISIONS 41, D-UA).': 'decision',
+    'keeps it (D-UA) for this exception': 'letter id',
+    'D-UA: the agent header': 'letter id',
+    'D-UA 3 sets the cap': 'letter id',
+    'TestNoStoreEverywhere is BRIEF-8 over every route': 'document id',
+    'opened inside its repository (ADR-0104).': 'document id',
+    'The queue bounds (NFR4).': 'requirement id',
+    'must reserve no revision (AC1).': 'requirement id',
+    "checkCut asserts AC19's bar": 'requirement id',
+    "decision 28's change cost": 'decision',
+    'referenceGate = 0.6, decision 28': 'decision',
+    'audioGate, decision 27, on peak': 'decision',
+    'the spellings (decision 16)': 'decision',
+    'decision §4 keeps it': 'decision',
+    'design 5.4 removes the source': 'design section',
+    'Design 9.5 "Provisioning": a refusing Policy': 'design section',
+    "pins design 7's refusal step": 'design section',
+    'the boundary error (design 7).': 'design section',
+    'design 5 names the error Failure': 'design section',
+    'the tick (design section 6).': 'design section',
+    'keys and rows (design sections 4 and 9).': 'design section',
+    'DESIGN sections 1 and 2 hold the table': 'design section',
+    "the case grammar of the design's section 7.2.": 'design section',
+    'DESIGN §7.1: a lock write': 'design section',
+    "one script per row of DESIGN section 3's table": 'design section',
+    'the corpus (its REPORT section 1)': 'design section',
+    'FA §4.5 "Bounded decode" holds the bound': 'document abbreviation',
+    'the failed state (FA § 4.12)': 'document abbreviation',
+    'the fit (reference-sync-research.md section 6)': 'private file',
+    'recorded in FOLLOWUPS': 'private file',
+    'as gate.json records': 'private file',
+    'see PLAN.md': 'private file',
+    'fixed in review round 3': 'review round',
+    "refused, round 8's IgnoredFiles range": 'review round',
+    'the review seat of the run': 'review round',
+    'replays wf_21c4c7533f79f52d pf-build': 'run id',
+    'written to _scratch/x/notes.md': 'scratch path',
+}
+# Each is public text one of the rules would reach for if drawn looser.
+POINTER_FALSE = [
+    'decodes UTF-8 and UTF-16LE',
+    'the SHA-256 of the username, never SHA-1',
+    'SHA3-256 instead of SHA-256',
+    'an ISO-8601 time, ISO-8859-1 text',
+    'RFC 9110 section 15 lists the codes',
+    'RFC 9111 section 4.2.1 freshness',
+    'Discovery 1.0 §3 requires the list',
+    'RFC 9700 §4.1 bars the implicit grant',
+    'WebAuthn L3 §5.1.8 sets the flags',
+    'URL §4.4 parses the host',
+    'an ISO 8601 §5 date',
+    'FA 4.5 §1 is not a direct section pointer',
+    'RFC §4.1 bars the implicit grant',
+    'ISO §5 dates',
+    'IEC §6 units',
+    'IETF §2 process',
+    'HTML §4.8 embeds the image',
+    'CSS §3 cascades',
+    'ECMA §7.1 conversions',
+    'FIPS §4 curves',
+    'NIST §5.1 key lengths',
+    'PyJWT CVE-2026-102267; CWE-532',
+    'x/crypto for GO-2026-5932',
+    'HTTP/2 and HTTP-200 GraphQL failures',
+    'https://github.com/owner/repo/issues/123',
+    'access offers ML-DSA-44 and ML-KEM-768',
+    'RFC 5737 TEST-NET-1, HMAC-SHA-1, AVD-DS-0002, DS-0026',
+    'the X-UA-Compatible header',
+    'the X-UI panel and an A-OK reply, then T-UI.',
+    '"eng": "Decision 3012",',
+    'for decision 5 too',
+    'decisions 3 times over',
+    'Design 3 is the product line',
+    "want within the design's 2s",
+    'ids are [a-zA-Z0-9]+',
+    'a name like "JDK-21" or "Z3-9" is ordinary',
+    'Show S01E01 E05-05 and S2 EP01-12',
+    'Audio decoders: AAC, AC3, EAC3',
+    'a Material Design 3 surface',
+    'an orchestrator restarts the container',
+    'a slot may round 1/64 px wider; round 240 KB',
+    'Seat a repaired turn at its seq',
+    'tests/perf/plan.json names the cells',
+    'docs/design.md explains the cost model',
+    'the plan is REPORT-ONLY BY DESIGN',
+    'the P-256 key, AES-256-CTR, BSD-3-Clause, MPEG-2',
+    'UTC-4 to UTC-3, a DPR-3 phone',
+    'builds for X86-64 and arm64',
+    'an MD5-128 sum, IPV4-1 and IPV6-2 addresses',
+]
+
+
+def pointer_rules_of(text: str) -> list[str]:
+    counted = CA.FileCount('a.go', 1, 0, (CA.Note(1, text),))
+    return [item.rule for item in CA.pointers(counted)]
+
+
+def test_pointer_rules_catch_each_private_shape() -> None:
+    for text, rule in POINTER_TRUE.items():
+        got = pointer_rules_of(text)
+        check(f'pointer {rule}: {text!r}', ok=rule in got, detail=str(got))
+
+
+def test_pointer_rules_pass_public_text() -> None:
+    for text in POINTER_FALSE:
+        got = pointer_rules_of(text)
+        check(f'no pointer in {text!r}', ok=not got, detail=str(got))
+
+
+def test_pointer_notes_per_language() -> None:
+    cases = {
+        'a.go': 'package a\n// see AP1-23\nvar x = 1 // and SE2-16\nvar u = "https://x//AP1-24"\n',
+        'a.ts': '/* AP1-23\n * SE2-16 */\nconst x = 1; // CP12-3\n',
+        'a.py': '"""AP1-23 docstring."""\n# SE2-16\nx = "CP12-3"  # G4-1\n',
+        'a.sh': '#!/bin/sh\n# AP1-23\necho "#SE2-16" # CP12-3\ncat <<EOF\n# G4-1\nEOF\n',
+        'Dockerfile': '# syntax=docker/dockerfile:1\n# AP1-23\nRUN true # SE2-16\n',
+        'a.yaml': '# AP1-23\nkey: "#SE2-16" # CP12-3\n',
+    }
+    want = {
+        'a.go': [2, 3],
+        'a.ts': [1, 2, 3],
+        'a.py': [1, 2, 3],
+        'a.sh': [2, 3],
+        'Dockerfile': [2, 3],
+        'a.yaml': [1, 2],
+    }
+    for name, body in cases.items():
+        path = Path(name)
+        counted = CA.scan(path, body, CA.pointer_kind(path))
+        got = sorted({item.line for item in CA.pointers(counted)})
+        check(
+            f'{name}: comments, trailing comments and docstrings are read, strings and heredocs are not',
+            ok=got == want[name],
+            detail=str(got),
+        )
+
+
+def pointer_lines(name: str, body: str) -> list[tuple[int, str]]:
+    path = Path(name)
+    counted = CA.scan(path, body, CA.pointer_kind(path))
+    return [(item.line, item.token) for item in CA.pointers(counted)]
+
+
+def test_pointer_wrapped_across_comment_lines() -> None:
+    cases = {
+        'reads the rows from design section\n6 alone': [(1, 'design section 6')],
+        "(the storage spec's design\n * sections 3 to 10).": [(1, 'design sections 3')],
+        'the bound is\nAP1-23 now': [(2, 'AP1-23')],
+        'holds FA\n§4.5 "One account per quota"': [(1, 'FA §4.5')],
+        'as its REPORT\n§12.3 states': [(1, 'REPORT §12.3')],
+        'kept by decision\n§4.10 still': [(1, 'decision §4.10')],
+    }
+    for text, want in cases.items():
+        body = 'package a\n/* ' + text + ' */\n'
+        got = [(line - 1, token) for line, token in pointer_lines('a.go', body)]
+        check(f'a pointer wrapped across lines: {text!r}', ok=got == want, detail=str(got))
+    body = 'package a\n// the "Decision\n// 3012" title\n// by design\n//\n// 5 retries\n'
+    got = pointer_lines('a.go', body)
+    check(
+        'joined comment lines add no hit: a title, and a blank comment line ends the run',
+        ok=not got,
+        detail=str(got),
+    )
+    body = 'package a\n// see the design\nvar x = 1\n// 5 retries\n'
+    got = pointer_lines('a.go', body)
+    check('a code line ends the run', ok=not got, detail=str(got))
+    cases = {
+        'a.go': (
+            'package a\n'
+            'type T struct {\n'
+            '\tMode    string // fixed by design\n'
+            '\tRetries int    // 3 by default\n'
+            '}\n'
+            'var x = 1 // fixed by design\n'
+            '// 3 retries follow\n'
+            'var a = 1 // per decision\n'
+            'var b = 2 // 5, the default\n'
+            '/* fixed by\n'
+            '   design */ f()\n'
+            '// 3 retries follow\n'
+            '/* by design */ g()\n'
+            '// 4 retries follow\n'
+            'func h() { f(/* fixed by design */ x, /* 3 tries */ y) }\n'
+            'func k() { f(x) /* fixed by design */ // 3 tries\n'
+            '/* by design */ // 3 tries\n'
+            'x := f(/* fixed by design */ 1) /*\n'
+            '3 tries */\n'
+            '/* fixed by design */ /*\n'
+            '3 tries */\n'
+            '/* fixed by\n'
+            '   design */ /* 3 tries */\n'
+            'x := 1 /* see the design\n'
+            '   section 4 */\n'
+            '/* see design\n'
+            '   section 4 */ f()\n'
+        ),
+        'a.ts': 'const t = `\nline\nend` /* see design\n   section 4 */\n',
+        'a.py': 'X = 1  # fixed by design\nY = 3  # 3 tries\n',
+        'a.sh': 'x=1 # fixed by design\ny=3 # 3 tries\n',
+    }
+    for name, body in cases.items():
+        got = pointer_lines(name, body)
+        check(
+            f'{name}: a comment sharing its line with code or another comment joins no other',
+            ok=not got,
+            detail=str(got),
+        )
+    body = 'package a\nvar x = 1 // by design\nvar y = 2 // AP1-23\n'
+    got = pointer_lines('a.go', body)
+    check('a trailing comment is read alone', ok=got == [(3, 'AP1-23')], detail=str(got))
+
+
+def test_comment_text_after_a_closing_token_is_read() -> None:
+    cases = {
+        'a.tsx': ('const a = (\n  <div>{/* AP1-23\n  SE2-16 */}</div>\n);\n', [2, 3]),
+        'a.go': (
+            'package a\n/* x\n*/ // AP1-23\n/* y */ x := 1 // SE2-16\nvar z = 1 /* w */ // CP12-3\n',
+            [3, 4, 5],
+        ),
+        'a.ts': ('const t = `\nline\n` // AP1-23\nconst u = 1;\n', [3]),
+    }
+    for name, (body, want) in cases.items():
+        got = sorted({line for line, _ in pointer_lines(name, body)})
+        check(
+            f'{name}: a mid-line block opener and a comment after */ or a closing backtick are read',
+            ok=got == want,
+            detail=str(got),
+        )
+    body = 'package a\nfunc f() { g(a /* n */, "PLAN.md") }\nvar s = `C:\\` // AP1-23\n'
+    got = pointer_lines('a.go', body)
+    check(
+        'code after an inline /* */ is not comment text, and a Go raw string has no escapes',
+        ok=got == [(3, 'AP1-23')],
+        detail=str(got),
+    )
+    body = 'package a\nvar q = `\nC:\\`\n// AP1-23\nvar y = 1\n'
+    got = (counts('a.go', body), pointer_lines('a.go', body))
+    check(
+        'a Go raw string whose closing line ends in a backslash closes',
+        ok=got == ((1, 4), [(4, 'AP1-23')]),
+        detail=str(got),
+    )
+
+
+def test_private_file_the_repository_carries() -> None:
+    counted = CA.FileCount('a.go', 1, 0, (CA.Note(1, 'the REPORT.md format, then PLAN.md'),))
+    got = [(item.rule, item.token) for item in CA.pointers(counted)]
+    check(
+        'a private file name is refused', ok=got == [('private file', 'REPORT.md')], detail=str(got)
+    )
+    got = [(item.rule, item.token) for item in CA.pointers(counted, frozenset({'REPORT.md'}))]
+    check(
+        'a file name the repository carries is skipped, and the next private one is reported',
+        ok=got == [('private file', 'PLAN.md')],
+        detail=str(got),
+    )
+    counted = CA.FileCount('a.go', 1, 0, (CA.Note(1, 'as gate.json records'),))
+    check(
+        'a gate.json fixture of the repository makes gate.json public',
+        ok=not CA.pointers(counted, frozenset({'gate.json'})),
+    )
+
+
+def test_go_test_literal_naming_a_plan_id() -> None:
+    body = 'package a\nvar rows = []string{"MS2-15", `AP1-3`, "switched to X9-2", "E05-05"}\n'
+    test_hits = CA.pointers(CA.scan(Path('a_test.go'), body, 'slash'))
+    check(
+        'a Go test literal holding only a plan id is refused',
+        ok=[(item.rule, item.token) for item in test_hits]
+        == [('plan id literal', 'MS2-15'), ('plan id literal', 'AP1-3')],
+        detail=str(test_hits),
+    )
+    check(
+        'a production Go literal is not test data',
+        ok=not CA.pointers(CA.scan(Path('a.go'), body, 'slash')),
+    )
+
+
+def test_pointer_kind_covers_yaml_without_a_ratio_budget() -> None:
+    check(
+        'YAML is read for pointers and still carries no ratio budget',
+        ok=CA.pointer_kind(Path('a.yml')) == 'hash' and CA.source_kind(Path('a.yml')) is None,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Verdicts, end to end through a real checkout
 # ---------------------------------------------------------------------------
 
@@ -267,12 +634,26 @@ def make_repo(root: Path, files: dict[str, str], *, origin: str) -> None:
     )
 
 
-def run_audit(root: Path, *, repository: str | None = None):
-    env = {key: value for key, value in os.environ.items() if key != 'GITHUB_REPOSITORY'}
+def run_audit(
+    root: Path,
+    *,
+    repository: str | None = None,
+    check: str = 'ratio',
+    private: str | None = None,
+    extra_env: dict[str, str] | None = None,
+):
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {'GITHUB_REPOSITORY', 'REPOSITORY_PRIVATE', 'GITHUB_EVENT_NAME'}
+    }
     if repository is not None:
         env['GITHUB_REPOSITORY'] = repository
+    if private is not None:
+        env['REPOSITORY_PRIVATE'] = private
+    env.update(extra_env or {})
     return subprocess.run(
-        [sys.executable, str(AUDIT), '--github'],
+        [sys.executable, str(AUDIT), '--check', check, '--github'],
         cwd=root,
         capture_output=True,
         text=True,
@@ -323,31 +704,46 @@ def test_limit_boundary_is_inclusive(td: Path) -> None:
 def test_denylisted_repo_skips(td: Path) -> None:
     # Asserted as a literal set, not read from the module: iterating the module's
     # own value would make removing an entry invisible to this probe.
-    expected = {'cplieger/ci', 'cplieger/.github'}
+    expected = {'cplieger/.github'}
     check(
-        'the denylist is exactly the two infrastructure repositories',
+        'the denylist is exactly the repository with no source file',
         ok=expected == CA.EXCLUDED_REPOSITORIES,
         detail=str(sorted(CA.EXCLUDED_REPOSITORIES)),
     )
-    make_repo(td, {'main.go': '// c\n' * 30 + 'package main\n'}, origin='cplieger/ci')
+    make_repo(td, {'README.md': 'no source here\n'}, origin='cplieger/ci')
     for repository in sorted(expected):
         got = run_audit(td, repository=repository)
         check(
-            f'{repository} skips with exit 0 despite being over the ratio',
+            f'{repository} with no source file skips with exit 0',
             ok=got.returncode == 0 and 'Comment ratio: SKIP' in got.stdout,
             detail=got.stdout.strip(),
         )
-    got = run_audit(td, repository='cplieger/some-app')
-    check(
-        'a repository off the denylist is measured',
-        ok=got.returncode == 1 and 'Comment ratio: FAIL' in got.stdout,
-        detail=got.stdout.strip(),
-    )
+    (td / 'main.go').write_text('// c\n' * 30 + 'package main\n')
+    for repository in sorted(expected):
+        got = run_audit(td, repository=repository)
+        check(
+            f'{repository} fails once it holds a source file, naming the entry to remove',
+            ok=(
+                got.returncode == 1
+                and 'Comment ratio: FAIL' in got.stdout
+                and 'holds 1 source file(s)' in got.stdout
+                and 'remove the entry' in got.stdout
+                and '::error title=Comment ratio::' in got.stdout
+            ),
+            detail=got.stdout.strip(),
+        )
+    for repository in ('cplieger/ci', 'cplieger/some-app'):
+        got = run_audit(td, repository=repository)
+        check(
+            f'{repository}, off the denylist, is measured',
+            ok=got.returncode == 1 and 'Comment ratio: FAIL' in got.stdout,
+            detail=got.stdout.strip(),
+        )
 
 
 def test_repository_comes_from_the_git_remote(td: Path) -> None:
     # The step passes no repository name, so the denylist depends on this.
-    make_repo(td, {'main.go': '// c\n' * 30 + 'package main\n'}, origin='cplieger/ci')
+    make_repo(td, {'README.md': 'no source here\n'}, origin='cplieger/.github')
     got = run_audit(td)
     check(
         'the repository name is read from origin when GITHUB_REPOSITORY is unset',
@@ -391,6 +787,158 @@ def test_untracked_but_visible_file_is_measured(td: Path) -> None:
     )
 
 
+def test_pointer_verdicts(td: Path) -> None:
+    make_repo(
+        td,
+        {
+            'main.go': 'package main\n// The bound is AP1-23 (design 5.4).\nfunc main() {}\n',
+            'docs/example.go': 'package docs\n// DECISIONS 4\n',
+            'vendor/x/a.go': 'package x\n// AP1-23\n',
+            'tests/shell/lib.sh': '# AP1-23\n',
+            'clean.go': 'package main\n// UTF-8, RFC 9110 section 15.\n',
+        },
+        origin='cplieger/probe',
+    )
+    got = run_audit(td, check='pointers', private='false')
+    check(
+        'a pointer fails the pointer check with a file and line annotation',
+        ok=(
+            got.returncode == 1
+            and 'Private pointers: FAIL' in got.stdout
+            and '::error file=main.go,line=2,title=Private pointer::plan id AP1-23' in got.stdout
+            and '"docs/example.go":2: decision' in got.stdout
+            and 'FAIL — 2 line(s)' in got.stdout
+        ),
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+    check(
+        'vendored and synced files are not read for pointers',
+        ok='vendor/' not in got.stdout and 'tests/shell/lib.sh' not in got.stdout,
+        detail=got.stdout.strip(),
+    )
+    got = run_audit(td, check='pointers', private='true')
+    check(
+        'a private repository skips the pointer check',
+        ok=got.returncode == 0 and 'Private pointers: SKIP' in got.stdout,
+        detail=got.stdout.strip(),
+    )
+    got = run_audit(td, check='pointers', repository='cplieger/.github', private='false')
+    check(
+        'the ratio denylist does not exempt a repository from the pointer check',
+        ok=got.returncode == 1,
+        detail=got.stdout.strip(),
+    )
+
+
+def write_fake_gh(bin_dir: Path, *, answer: str, code: int) -> Path:
+    """A gh stub that logs its arguments and prints answer; returns the log path."""
+    log = bin_dir / 'gh-args.log'
+    gh = bin_dir / 'gh'
+    gh.write_text(f'#!/bin/sh\necho "$*" >> {log}\nprintf "%s\\n" "{answer}"\nexit {code}\n')
+    gh.chmod(0o755)
+    return log
+
+
+def test_private_flag_falls_back_to_the_api(td: Path) -> None:
+    make_repo(td, {'main.go': 'package main\n// AP1-23\nfunc main() {}\n'}, origin='cplieger/probe')
+    git = shutil.which('git')
+    assert git, 'git is required'
+    for answer, code, want_rc, want, label in (
+        ('true', 0, 0, 'Private pointers: SKIP', 'an API answer of true skips'),
+        ('false', 0, 1, 'Private pointers: FAIL — 1 line', 'an API answer of false checks'),
+        ('', 1, 2, 'so the repository is not treated as public', 'a failed API call fails'),
+        ('null', 0, 2, 'so the repository is not treated as public', 'a non-boolean fails'),
+    ):
+        with tempfile.TemporaryDirectory() as bin_name:
+            bin_dir = Path(bin_name)
+            log = write_fake_gh(bin_dir, answer=answer, code=code)
+            got = run_audit(
+                td,
+                check='pointers',
+                private='',
+                extra_env={
+                    'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}',
+                    'GITHUB_EVENT_NAME': 'schedule',
+                },
+            )
+            asked = log.read_text().strip() if log.exists() else ''
+        check(
+            f'an empty payload flag asks gh api: {label}',
+            ok=(
+                got.returncode == want_rc
+                and want in got.stdout
+                and asked == 'api repos/cplieger/probe --jq .private'
+                and (want_rc != 2 or 'the schedule event payload' in got.stdout)
+            ),
+            detail=f'rc={got.returncode} asked={asked!r} {got.stdout.strip()}',
+        )
+    with tempfile.TemporaryDirectory() as bin_name:
+        bin_dir = Path(bin_name)
+        (bin_dir / 'git').symlink_to(git)
+        got = run_audit(
+            td,
+            check='pointers',
+            extra_env={'PATH': str(bin_dir), 'GITHUB_EVENT_NAME': 'schedule'},
+        )
+    check(
+        'an unset payload flag with no gh installed fails closed and names the event',
+        ok=(
+            got.returncode == 2
+            and 'the schedule event payload' in got.stdout
+            and 'gh is not installed' in got.stdout
+        ),
+        detail=f'rc={got.returncode} {got.stdout.strip()}',
+    )
+    with tempfile.TemporaryDirectory() as bin_name:
+        bin_dir = Path(bin_name)
+        log = write_fake_gh(bin_dir, answer='true', code=0)
+        got = run_audit(
+            td,
+            check='pointers',
+            private='false',
+            extra_env={'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}'},
+        )
+        asked = log.exists()
+    check(
+        'a payload flag is trusted without asking the API',
+        ok=got.returncode == 1 and not asked,
+        detail=f'rc={got.returncode} asked={asked}',
+    )
+
+
+def test_private_file_name_against_the_visible_files(td: Path) -> None:
+    comment = 'package main\n// The layout REPORT.md documents, as gate.json records.\n'
+    carries, lacks = td / 'carries', td / 'lacks'
+    make_repo(
+        carries,
+        {'main.go': comment, 'docs/REPORT.md': '# Report\n', 'testdata/gate.json': '{}\n'},
+        origin='cplieger/probe',
+    )
+    make_repo(lacks, {'main.go': comment, 'report.md': '# lowercase\n'}, origin='cplieger/probe')
+    got = run_audit(carries, check='pointers', private='false')
+    check(
+        'a repository that carries REPORT.md and gate.json passes',
+        ok=got.returncode == 0 and 'Private pointers: PASS' in got.stdout,
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+    got = run_audit(lacks, check='pointers', private='false')
+    check(
+        'a repository that carries no REPORT.md fails on it',
+        ok=got.returncode == 1 and '"main.go":2: private file \'REPORT.md\'' in got.stdout,
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+
+
+def test_clean_repo_passes_the_pointer_check(td: Path) -> None:
+    make_repo(td, {'main.go': 'package main\n// UTF-8 per RFC 3629.\n'}, origin='cplieger/probe')
+    got = run_audit(td, check='pointers', private='false')
+    check(
+        'a repository with no pointer passes',
+        ok=got.returncode == 0 and 'Private pointers: PASS' in got.stdout,
+        detail=got.stdout.strip(),
+    )
+
+
 def main() -> int:
     if not AUDIT.is_file():
         print(f'error: {AUDIT} not found', file=sys.stderr)
@@ -400,6 +948,10 @@ def main() -> int:
         test_go_line_and_block_comments,
         test_go_blank_lines_count_as_neither,
         test_go_raw_string_holding_comment_markers_is_code,
+        test_go_raw_string_holding_a_double_quote_closes,
+        test_ts_template_with_escaped_backtick_closes,
+        test_ts_regex_literal_is_code,
+        test_ts_division_is_not_a_regex,
         test_go_url_in_code_is_not_a_comment,
         test_shell_comments_and_shebang,
         test_shell_heredoc_body_is_code,
@@ -413,6 +965,14 @@ def main() -> int:
         test_excluded_paths,
         test_generated_header_needs_both_markers,
         test_synced_path_beats_the_test_directory_rule,
+        test_pointer_rules_catch_each_private_shape,
+        test_pointer_rules_pass_public_text,
+        test_pointer_notes_per_language,
+        test_pointer_wrapped_across_comment_lines,
+        test_comment_text_after_a_closing_token_is_read,
+        test_private_file_the_repository_carries,
+        test_go_test_literal_naming_a_plan_id,
+        test_pointer_kind_covers_yaml_without_a_ratio_budget,
     ]
     repo_tests = [
         test_lean_repo_passes,
@@ -422,6 +982,10 @@ def main() -> int:
         test_repository_comes_from_the_git_remote,
         test_repo_with_no_measurable_code_fails,
         test_untracked_but_visible_file_is_measured,
+        test_pointer_verdicts,
+        test_private_flag_falls_back_to_the_api,
+        test_private_file_name_against_the_visible_files,
+        test_clean_repo_passes_the_pointer_check,
     ]
     for t in unit_tests:
         print(f'{t.__name__}:')
