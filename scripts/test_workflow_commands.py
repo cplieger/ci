@@ -392,8 +392,19 @@ class ActionWriters(unittest.TestCase):
             unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {HOSTILE}),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': HOSTILE}),
         ):
-            out, _ = self.capture(lambda: self.assertEqual(ca.main(['--github', str(self.tmp)]), 0))
+            argv = ['--check', 'ratio', '--github', str(self.tmp)]
+            out, _ = self.capture(lambda: self.assertEqual(ca.main(argv), 0))
         want = f'::notice title=Comment ratio::{ESCAPED} is excluded because it is not an app repository'
+        self.assertIn(f'{want}\n', out)
+
+    def test_comment_audit_pointer(self):
+        ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
+        found = [ca.Pointer(f'a,b:{HOSTILE}', 2, 'plan id', HOSTILE)]
+        out, _ = self.capture(lambda: self.assertEqual(ca.emit_pointers(found, github=True), 1))
+        want = (
+            f'::error file=a%2Cb%3A{ESCAPED.replace(":", "%3A")},line=2,title=Private pointer::'
+            f'plan id {ESCAPED}: state the rule in plain words and drop the reference'
+        )
         self.assertIn(f'{want}\n', out)
 
     def test_notice_audit(self):
@@ -636,6 +647,7 @@ class PlainWriters(unittest.TestCase):
     def test_action_writers(self):
         rows = {
             'comment-audit': lambda: self.call(self.comment_audit),
+            'comment-audit pointers': lambda: self.call(self.comment_audit_pointer),
             'dashboard-check': lambda: self.call(
                 lambda: load(ACTIONS / 'dashboard-check' / 'dashboard-check.py').main(
                     [
@@ -879,7 +891,11 @@ class PlainWriters(unittest.TestCase):
             unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {INJECT}),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': INJECT}),
         ):
-            ca.main([str(self.tmp)])
+            ca.main(['--check', 'ratio', str(self.tmp)])
+
+    def comment_audit_pointer(self) -> None:
+        ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
+        ca.emit_pointers([ca.Pointer(INJECT, 2, 'plan id', INJECT)], github=False)
 
     def notice_audit(self) -> str:
         na = load(ACTIONS / 'notice-audit' / 'notice-audit.py')

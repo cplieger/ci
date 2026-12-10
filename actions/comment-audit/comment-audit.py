@@ -647,12 +647,6 @@ def pointer_audit(root: Path) -> list[Pointer]:
     return found
 
 
-def annotation(value: str, *, prop: bool = False) -> str:
-    """Escape a GitHub workflow-command value; a property also escapes : and ,."""
-    value = value.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-    return value.replace(':', '%3A').replace(',', '%2C') if prop else value
-
-
 def emit_pointers(found: list[Pointer], github: bool) -> int:
     if not found:
         print('Private pointers: PASS — no comment names a private plan, review or design document')
@@ -662,14 +656,16 @@ def emit_pointers(found: list[Pointer], github: bool) -> int:
         'open; state the rule in plain words and drop the reference'
     )
     for item in found:
-        print(
-            f'  {json.dumps(item.path, ensure_ascii=True)}:{item.line}: {item.rule} {item.token!r}'
-        )
+        display_path = json.dumps(item.path, ensure_ascii=True)
+        wc.say(t'  {display_path}:{item.line}: {item.rule} {item.token!r}')
         if github:
+            message = (
+                f'{item.rule} {item.token}: state the rule in plain words and drop the reference'
+            )
             print(
-                f'::error file={annotation(item.path, prop=True)},line={item.line},'
-                f'title=Private pointer::{annotation(item.rule)} {annotation(item.token)}: state '
-                'the rule in plain words and drop the reference'
+                wc.command(
+                    'error', message, file=item.path, line=item.line, title='Private pointer'
+                )
             )
     return 1
 
@@ -721,9 +717,9 @@ def main(argv: list[str]) -> int:
         try:
             private = repository_private(root)
         except RuntimeError as exc:
-            print(f'Private pointers: FAIL — {exc}')
+            wc.say(t'Private pointers: FAIL — {exc}')
             if args.github:
-                print(f'::error title=Private pointers::{annotation(str(exc))}')
+                print(wc.command('error', exc, title='Private pointers'))
             return 2
         if private:
             print('Private pointers: SKIP — a private repository has no outside reader')
@@ -731,7 +727,7 @@ def main(argv: list[str]) -> int:
         try:
             found = pointer_audit(root)
         except RuntimeError as exc:
-            print(f'comment audit: {exc}', file=sys.stderr)
+            wc.say(t'comment audit: {exc}', file=sys.stderr)
             return 2
         return emit_pointers(found, args.github)
     repository = repository_name(root)
