@@ -488,6 +488,9 @@ def test_pointer_wrapped_across_comment_lines() -> None:
             '// 3 retries follow\n'
             '/* by design */ g()\n'
             '// 4 retries follow\n'
+            'func h() { f(/* fixed by design */ x, /* 3 tries */ y) }\n'
+            'func k() { f(x) /* fixed by design */ // 3 tries\n'
+            '/* by design */ // 3 tries\n'
         ),
         'a.py': 'X = 1  # fixed by design\nY = 3  # 3 tries\n',
         'a.sh': 'x=1 # fixed by design\ny=3 # 3 tries\n',
@@ -495,7 +498,7 @@ def test_pointer_wrapped_across_comment_lines() -> None:
     for name, body in cases.items():
         got = pointer_lines(name, body)
         check(
-            f'{name}: a comment beside code joins no comment above or below it',
+            f'{name}: a comment beside code or a second one on its line joins no other',
             ok=not got,
             detail=str(got),
         )
@@ -506,6 +509,17 @@ def test_pointer_wrapped_across_comment_lines() -> None:
         ok=got == [(2, 'design section 4'), (5, 'AP1-23')],
         detail=str(got),
     )
+    cases = {
+        'a.go': 'package a\nx := 1 /* see the design\n   section 4 */\n',
+        'a.ts': 'const t = `\nline\nend` /* see design\n   section 4 */\n',
+    }
+    for name, body in cases.items():
+        got = pointer_lines(name, body)
+        check(
+            f'{name}: a block opened beside code joins the lines that continue it',
+            ok=got == [(len(body.splitlines()) - 1, 'design section 4')],
+            detail=str(got),
+        )
 
 
 def test_comment_text_after_a_closing_token_is_read() -> None:
