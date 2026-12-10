@@ -714,6 +714,14 @@ class Snapshot(unittest.TestCase):
                     rc, values, calls = self.run_snapshot(fx, repo=repo)
                     self.assertEqual((rc, values, calls), (1, {}, []))
 
+    def test_a_dev_only_repo_is_refused_before_any_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            for repo in ('marotte', 'subflux'):
+                with self.subTest(repo=repo):
+                    rc, values, calls = self.run_snapshot(fx, repo=repo)
+                    self.assertEqual((rc, values, calls), (1, {}, []))
+
     def test_a_main_default_archived_forked_or_private_repo_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)

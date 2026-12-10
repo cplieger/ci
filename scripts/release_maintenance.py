@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Hourly maintenance of `main` in every repository whose default branch is `dev`.
+"""Hourly maintenance of `main` in every repository whose default branch is `dev`;
+in a release_channels.DEV_ONLY_REPOS one, its `dev` security merges alone.
 
 Subcommands, run in this order by release-maintenance.yaml, each with its own token:
 
@@ -1086,13 +1087,19 @@ def plan_repo(api: Api, repo: str, now: dt.datetime) -> dict:
         'unread': [],
         'notes': [],
     }
+    dev_only = repo in rc.DEV_ONLY_REPOS
     try:
         open_prs = api.pages(f'repos/{OWNER}/{repo}/pulls?state=open')
+        if dev_only:
+            open_prs = [p for p in open_prs if p['base']['ref'] != 'main']
         row['merge'], notes = plan_security(api, repo, open_prs)
         row['notes'] += notes
     except (GhError, *SHAPE_ERRORS) as exc:
         row['errors'].append(f'security pull requests: {exc}')
         row['unread'] = [key for key, _ in SECTIONS]
+        return row
+    if dev_only:
+        row['notes'].append('dev-only: `main` takes no merge, rebuild or blocker')
         return row
     try:
         pulls = PullState(api, repo, open_prs)
