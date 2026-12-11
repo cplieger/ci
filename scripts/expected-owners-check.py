@@ -6,7 +6,9 @@ field: an about text and either values (the field's enum) or type (a list of
 string, integer and null). Every row holds exactly the fields doc.fields
 defines, each with a value its definition allows; no two rows share a repo_id
 (null aside) or a repo, and no row renames to another row's repo or to the
-name another row renames to, so a repository has one row.
+name another row renames to, so a repository has one row. Names compare as
+repositories: a repo without an owner is under cplieger, a renames_to without
+one is under its row's owner, and case does not count.
 
 Exit 0 passes, 1 lists the refusals, 2 means FILE cannot be read.
 """
@@ -63,6 +65,14 @@ def check_doc(doc: object) -> tuple[dict, list[str]]:
     return fields, refusals
 
 
+def repository(name: str, owner: str) -> tuple[str, str]:
+    """The (owner, name) NAME denotes, under OWNER when NAME carries none; casefolded, as GitHub ignores case."""
+    found, slash, rest = name.partition('/')
+    if slash:
+        owner, name = found, rest
+    return owner.casefold(), name.casefold()
+
+
 def allowed(spec: dict, value: object) -> bool:
     if 'values' in spec:
         return any(same(value, v) for v in spec['values'])
@@ -72,8 +82,8 @@ def allowed(spec: dict, value: object) -> bool:
 def check_rows(fields: dict, repos: list) -> list[str]:
     refusals = []
     row_of_id: dict[int, str] = {}
-    row_of_repo: dict[str, str] = {}
-    row_of_target: dict[str, str] = {}
+    row_of_repo: dict[tuple[str, str], str] = {}
+    row_of_target: dict[tuple[str, str], tuple[str, str]] = {}
     for index, row in enumerate(repos, 1):
         if not isinstance(row, dict):
             refusals.append(f'row #{index}: a row must be an object')
@@ -96,22 +106,25 @@ def check_rows(fields: dict, repos: list) -> list[str]:
                 refusals.append(f'{who}: repo_id {repo_id} already belongs to {row_of_id[repo_id]}')
             else:
                 row_of_id[repo_id] = who
-        if isinstance(name, str):
-            if name in row_of_repo:
-                refusals.append(f'{who}: repo {name} already names {row_of_repo[name]}')
-            else:
-                row_of_repo[name] = who
+        if not isinstance(name, str):
+            continue
+        key = repository(name, 'cplieger')
+        if key in row_of_repo:
+            refusals.append(f'{who}: repo {name} already names {row_of_repo[key]}')
+        else:
+            row_of_repo[key] = who
         target = row.get('renames_to')
         if isinstance(target, str):
-            if target in row_of_target:
+            moved = repository(target, key[0])
+            if moved in row_of_target:
                 refusals.append(
-                    f'{who}: renames_to {target} is also the renames_to of {row_of_target[target]}'
+                    f'{who}: renames_to {target} is also the renames_to of {row_of_target[moved][0]}'
                 )
             else:
-                row_of_target[target] = who
-    for target, who in row_of_target.items():
-        if target in row_of_repo:
-            refusals.append(f'{who}: renames_to {target} is the repo of {row_of_repo[target]}')
+                row_of_target[moved] = who, target
+    for moved, (who, target) in row_of_target.items():
+        if moved in row_of_repo:
+            refusals.append(f'{who}: renames_to {target} is the repo of {row_of_repo[moved]}')
     return refusals
 
 

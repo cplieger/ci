@@ -1,7 +1,7 @@
 {
   "doc": {
-    "about": "The expected owner of each cplieger repository while the repositories move to the escarcelle organization, and of the organization's own ci and .github repositories. Archived repositories are not listed: they stay with cplieger. A writer matches a row on repo_id, never on repo, so a rename keeps its row.",
-    "updates": "This file is the only copy, and every row change is a pull request to cplieger/ci. scripts/expected-owners-check.py checks it on each pull request: every row holds exactly the fields below, each field holds a value its definition allows, and no two rows share a repo_id, a repo or a renames_to target.",
+    "about": "The expected owner of each cplieger repository while the repositories move to the escarcelle organization, and of the organization's own ci and .github repositories. Two kinds of repository are not listed: archived repositories, which stay with cplieger, and repositories created in escarcelle outside the move (today forgeapi-sandbox). An escarcelle repository with no row is deliberate, not drift, so a writer neither writes to it nor flags it. A writer matches a row on repo_id, never on repo, so a rename keeps its row.",
+    "updates": "This file is the only copy, and every row change is a pull request to cplieger/ci. scripts/expected-owners-check.py checks it on each pull request: every row holds exactly the fields below, each field holds a value its definition allows, no two rows share a non-null repo_id, a repository or a renames_to target, and no renames_to names another row's repository. Names compare as repositories: a name without an owner is under cplieger for repo and under the row's own owner for renames_to, and case does not count.",
     "fields": {
       "repo": {
         "about": "The repository's name, under cplieger unless the name carries its owner. Updated when a rename lands; repo_id does not change.",
@@ -17,7 +17,7 @@
         ]
       },
       "decision": {
-        "about": "transfer: moves on its own, one repository at a time. transfer archived: archived first, then transferred so its URLs redirect. copy: never transferred; escarcelle/<repo> is seeded from it as a git copy and then diverges, while this repository keeps serving the cplieger repositories. stay: never moves. canary: the throwaway first move. diverge-org: the organization's own repository seeded from a copy repository, with its own release line and credentials, serving only escarcelle repositories.",
+        "about": "transfer: moves on its own, one repository at a time. transfer archived: archived first, then transferred so its URLs redirect. copy: never transferred; escarcelle/<repo> is seeded from it as a git copy and then diverges, while this repository keeps serving the cplieger repositories. stay: never moves. canary: the throwaway first move. diverge-org: a repository created in escarcelle from the history of a personal repository that stays; the two then diverge, and each serves only its own owner's repositories.",
         "values": [
           "transfer",
           "transfer archived",
@@ -686,6 +686,15 @@
       "expected_owner": "org",
       "state": "not-created",
       "position": "first",
+      "renames_to": null
+    },
+    {
+      "repo": "scaleset",
+      "repo_id": 1487482223,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
       "renames_to": null
     }
   ]
