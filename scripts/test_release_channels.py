@@ -338,7 +338,7 @@ class TwoBranch(unittest.TestCase):
     ROOT = pathlib.Path(__file__).resolve().parent.parent
     # Every place that decides a repository's branch model, and how it asks.
     CONSUMERS: ClassVar[dict] = {
-        'scripts/classify-repos.py': 'release_channels.is_two_branch(',
+        'scripts/classify-repos.py': 'release_channels.has_main_channel(',
         'scripts/release_maintenance.py': 'rc.is_two_branch(',
         'scripts/audit.py': 'release_channels.has_main_channel(',
         'scripts/apply-rulesets.sh': 'rc.has_main_channel(',

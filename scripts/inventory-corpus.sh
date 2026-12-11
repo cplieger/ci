@@ -5,7 +5,8 @@
 # parse or order, or when Renovate extracts nothing where the engine reads records.
 #   inventory-corpus.sh [--base BRANCH]... [--work DIR] [owner/repo ...]
 # No repo: every non-archived non-fork repo of the token's owner that
-# release_channels.py calls two-branch. RENOVATE_CMD (default: a local `renovate`) runs as `<cmd> <cfg> <args>`,
+# release_channels.py calls two-branch, on main only those it calls main-channel.
+# RENOVATE_CMD (default: a local `renovate`) runs as `<cmd> <cfg> <args>`,
 # Renovate with <cfg> as RENOVATE_ADDITIONAL_CONFIG_FILE, report at --report-path.
 set -euo pipefail
 
@@ -99,6 +100,7 @@ print('\n'.join(sorted(files)))
 PY
 }
 
+main_repos=("${repos[@]}")
 if [ ${#repos[@]} -eq 0 ]; then
   # A failed listing must stop the run, which a process substitution would hide.
   listing=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' \
@@ -110,32 +112,40 @@ if [ ${#repos[@]} -eq 0 ]; then
     full_name[$name]=$full
   done <<<"$names"
   two_branch=$(python3 "$here/release_channels.py" two-branch <<<"$listing")
+  main_channel=$(python3 "$here/release_channels.py" main-channel <<<"$listing")
   while read -r name; do
     [ -z "$name" ] || repos+=("${full_name[$name]}")
   done <<<"$two_branch"
+  while read -r name; do
+    [ -z "$name" ] || main_repos+=("${full_name[$name]}")
+  done <<<"$main_channel"
 fi
-if [ ${#repos[@]} -eq 0 ]; then
-  echo "::error::no repo to check: none is a two-branch repository" >&2
-  exit 1
-fi
+for base in "${bases[@]}"; do
+  if { [ "$base" = main ] && [ ${#main_repos[@]} -eq 0 ]; } || [ ${#repos[@]} -eq 0 ]; then
+    gha_annotate error 'no repo to check on %s' "$base" >&2
+    exit 1
+  fi
+done
 
 failed=0
 rm -f "$work"/expected-main-*.txt
 # One run per base: in multi-base mode the report keeps the first base's
 # package files only. `force` outranks each repo's own baseBranchPatterns.
 for base in "${bases[@]}"; do
+  base_repos=("${repos[@]}")
+  [ "$base" != main ] || base_repos=("${main_repos[@]}")
   cfg="$work/corpus-$base.json"
   report="$work/report-$base.json"
   rm -f "$report"
   jq -n --arg base "$base" '{force: {baseBranchPatterns: [$base]}}' >"$cfg"
-  echo "== Renovate lookup on $base over ${#repos[@]} repo(s)"
+  echo "== Renovate lookup on $base over ${#base_repos[@]} repo(s)"
   "${renovate_cmd[@]}" "$cfg" --dry-run=lookup --report-type=file "--report-path=$report" \
-    --autodiscover=false "${repos[@]}"
+    --autodiscover=false "${base_repos[@]}"
   if [ ! -s "$report" ]; then
     gha_annotate error 'Renovate wrote no report at %s' "$report" >&2
     exit 1
   fi
-  for repo in "${repos[@]}"; do
+  for repo in "${base_repos[@]}"; do
     expected="$work/expected-$base-${repo//\//_}.txt"
     count="$work/extracted-$base-${repo//\//_}.txt"
     if ! managed_package_files "$report" "$repo" "$count" >"$expected"; then
