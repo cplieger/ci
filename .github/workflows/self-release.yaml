@@ -227,7 +227,7 @@ jobs:
               [ "$old" != "$new" ]
             }
 
-            CHANGED="$(git diff --name-only --no-renames "${LAST_TAG}..HEAD")"
+            CHANGED="$(git -c core.quotePath=false diff --name-only --no-renames "${LAST_TAG}..HEAD")"
             echo "Changed files since ${LAST_TAG}:"
             echo "$CHANGED" | awk '{ print "  " $0 }'
 

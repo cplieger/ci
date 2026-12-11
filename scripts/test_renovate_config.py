@@ -14,9 +14,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_deadset_steps import (
     META,
@@ -151,6 +154,13 @@ class OnlyWhenChanged(Harness):
                 out = self.detect(event, {'.renovaterc.json': CONFIG})
                 self.assertEqual(out['run_renovate'], 'true')
                 self.assertIn('.renovaterc.json', configs(out))
+
+    def test_a_config_whose_name_is_not_ascii_counts_as_changed(self):
+        for event in ('pull_request', 'push'):
+            with self.subTest(event=event):
+                out = self.detect(event, {'presets/renovate-é.json': CONFIG})
+                self.assertEqual(out['run_renovate'], 'true')
+                self.assertIn('presets/renovate-é.json', configs(out))
 
 
 class Wiring(unittest.TestCase):

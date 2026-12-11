@@ -158,7 +158,7 @@ jobs:
               fi
               pr_base=$base
               if git cat-file -e "${base}^{commit}" 2> /dev/null; then
-                changed=$(git diff --name-only --no-renames "$base" HEAD)
+                changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
                 diffed=true
                 scope_modules=true
               fi
@@ -168,7 +168,7 @@ jobs:
               if [ -n "$before" ] \
                 && [ "$before" != "0000000000000000000000000000000000000000" ] \
                 && git cat-file -e "${before}^{commit}" 2> /dev/null; then
-                changed=$(git diff --name-only --no-renames "$before" "${{ github.sha }}")
+                changed=$(git -c core.quotePath=false diff --name-only --no-renames "$before" "${{ github.sha }}")
                 diffed=true
               fi
               ;;
@@ -1058,7 +1058,6 @@ jobs:
           fi
           echo "All validation steps passed"
 
-  # Renovate's own validator over every config detect found.
   renovate:
     needs: detect
     if: ${{ needs.detect.outputs.run_renovate == 'true' }}
@@ -1079,14 +1078,15 @@ jobs:
           # This job installs one global tool and no project packages.
           package-manager-cache: false
 
-      # VERSION is the renovate/renovate image tag cplieger/docker-renovate-scheduler
-      # runs. re2's install script builds the native regex engine Renovate runs,
-      # and npm 12 skips a dependency's install script unless --allow-scripts names it.
+      # VERSION follows the renovate/renovate image tag cplieger/docker-renovate-scheduler
+      # runs on dev; Renovate bumps the two separately, this one after npm's release-age
+      # wait. re2's install script builds the native regex engine Renovate runs, and
+      # from npm 12 on a dependency's install script runs only when --allow-scripts names it.
       - name: Install Renovate
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.28.3
+          VERSION=45.28.5
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
