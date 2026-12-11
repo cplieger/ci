@@ -136,6 +136,22 @@ open_pr() { # <repo> <base> <reason> [since]
     exit 2
     ;;
   esac
+  if [ "$base" = main ]; then
+    # Exit 3 means dev-only; any other failure refuses too, so a broken read never opens one.
+    rc=0
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; sys.exit(3 if sys.argv[2] in rc.DEV_ONLY_REPOS else 0)' "$TOOLS" "${repo#*/}" || rc=$?
+    case $rc in
+      0) ;;
+      3)
+        gha_annotate error "open-pr: %s is dev-only, so its main takes no rebuild" "${repo}" >&2
+        exit 2
+        ;;
+      *)
+        gha_annotate error "open-pr: could not read DEV_ONLY_REPOS for %s" "${repo}" >&2
+        exit 2
+        ;;
+    esac
+  fi
   # The pull request is armed, or merged once GitHub refuses to arm a merge-ready one,
   # only after a fresh read of its base and head: a dev pull request retargeted to main
   # must not merge there, and the rulesets exempt an admin credential from ci / validate.
@@ -312,7 +328,7 @@ fanout() {
   # Per-repo staleness overrides (days), keyed by repo name, e.g.
   #   INTERVAL_OVERRIDES[docker-keepalived]=3
   declare -A INTERVAL_OVERRIDES=()
-  local rows two_branch listing matrix full
+  local rows two_branch main_channel listing matrix full
 
   # A fork publishes no image of its own. owner_repos reads REST rather than
   # `gh repo list`: the GraphQL quota is shared with every other token of the account.
@@ -320,6 +336,7 @@ fanout() {
   listing=$(jq -c 'select(.archived == false and .fork == false)
     | {name, full_name, default_branch, visibility, fork, archived}' <<<"$rows")
   two_branch=$(python3 "$TOOLS/release_channels.py" two-branch <<<"$listing")
+  main_channel=$(python3 "$TOOLS/release_channels.py" main-channel <<<"$listing")
 
   STALE='[]'
   now=$(date -u +%s)
@@ -426,6 +443,9 @@ fanout() {
       echo "| ${r} (${base}, ${label}) | ${created} | ${age_days} | ${interval} | ${decision} |" >>"$GITHUB_STEP_SUMMARY"
     }
     for base in main dev; do
+      if [ "$base" = main ] && ! grep -qxF -- "$name" <<<"$main_channel"; then
+        continue
+      fi
       tag=dev
       [ "$base" = main ] && tag=latest
       rebuilt="" absent=""

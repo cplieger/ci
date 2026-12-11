@@ -2,8 +2,10 @@
 # (scripts/release_maintenance.py): merges the green, allowlisted Renovate
 # security pull requests on either branch, expedites the `main` group or opens a
 # rebuild for a fixable finding of the daily scan of `main`, and keeps one
-# issue per repository, titled by what it holds. A repository whose default
-# branch is main is never read. Minute 23 keeps clear of Renovate's hourly run.
+# issue per repository, titled by what it holds. A dev-only repository
+# (DEV_ONLY_REPOS in scripts/release_channels.py) gets its `dev` security merges
+# only. A repository whose default branch is main is never read. Minute 23 keeps
+# clear of Renovate's hourly run.
 name: Release maintenance
 
 on:

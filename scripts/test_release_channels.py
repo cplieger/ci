@@ -345,7 +345,7 @@ class TwoBranch(unittest.TestCase):
         'scripts/rebuild-stale.sh': 'release_channels.py" two-branch',
         'scripts/inventory-corpus.sh': 'release_channels.py" two-branch',
         '.github/workflows/daily-security.yaml': 'python3 scripts/dispatch_scans.py',
-        'scripts/dispatch_scans.py': 'release_channels.is_two_branch(',
+        'scripts/dispatch_scans.py': 'release_channels.has_main_channel(',
     }
 
     @staticmethod
@@ -363,6 +363,35 @@ class TwoBranch(unittest.TestCase):
         self.assertTrue(rc.is_two_branch(self.repo()))
         self.assertFalse(rc.is_two_branch(self.repo(default_branch='main')))
         self.assertFalse(rc.is_two_branch(self.repo('tool-catalog')))
+
+    def test_a_dev_only_repo_is_two_branch_with_no_main_channel(self):
+        self.assertEqual(rc.DEV_ONLY_REPOS, {'subflux'})
+        self.assertFalse(rc.DEV_ONLY_REPOS & rc.SINGLE_MAIN_REPOS)
+        for name in rc.DEV_ONLY_REPOS:
+            with self.subTest(name):
+                self.assertTrue(rc.is_two_branch(self.repo(name)))
+                self.assertFalse(rc.has_main_channel(self.repo(name)))
+        self.assertTrue(rc.has_main_channel(self.repo('knell')))
+        for repo in (self.repo('knell', 'main'), self.repo('tool-catalog'), {'name': 'knell'}):
+            with self.subTest(repo=repo):
+                self.assertFalse(rc.has_main_channel(repo))
+
+    def test_the_main_channel_command_line_filter_drops_a_dev_only_repo(self):
+        script = self.ROOT / 'scripts' / 'release_channels.py'
+        listing = ''.join(
+            json.dumps(r) + '\n'
+            for r in (self.repo('subflux'), self.repo('knell'), self.repo('docker-age', 'main'))
+        )
+        for argv, want in (('two-branch', 'subflux\nknell\n'), ('main-channel', 'knell\n')):
+            with self.subTest(argv):
+                proc = subprocess.run(
+                    [sys.executable, str(script), argv],
+                    input=listing,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual((proc.returncode, proc.stdout), (0, want))
 
     def test_a_private_fork_or_archived_dev_default_repo_is_not_enrolled(self):
         for over in (

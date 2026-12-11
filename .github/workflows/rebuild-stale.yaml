@@ -1,9 +1,10 @@
 # Base-package rebuilds for the image repos, daily at 04:00 UTC (sync holds
 # 02:00, daily-security 03:00). An image that installs OS packages at build
 # time picks up upstream fixes only when rebuilt. A two-branch repo gets, per
-# channel whose published image (`:latest` for main, `:dev` for dev) was built
-# longer ago than INTERVAL_DAYS and that took no rebuild request within it, an
-# auto-merging pull request into that branch carrying one empty `fix(deps)` commit.
+# channel (`dev` alone in a DEV_ONLY_REPOS repo) whose published image
+# (`:latest` for main, `:dev` for dev) was built longer ago than INTERVAL_DAYS
+# and that took no rebuild request within it, an auto-merging pull request into
+# that branch carrying one empty `fix(deps)` commit.
 name: Rebuild stale images
 
 on:
