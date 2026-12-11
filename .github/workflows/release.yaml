@@ -913,7 +913,7 @@ jobs:
           COMMIT: ${{ matrix.commit }}
           SUBPACKAGES: ${{ matrix.subpackages }}
           # renovate: datasource=npm depName=jsr
-          JSR_VERSION: 0.14.3
+          JSR_VERSION: 0.16.1
         run: |
           set -euo pipefail
           tree="$RUNNER_TEMP/at-tag"
@@ -2357,7 +2357,7 @@ jobs:
             # Pin the jsr CLI: a bare `npx jsr` fetches whatever is latest at
             # publish time — the one floating executable on the release path.
             # renovate: datasource=npm depName=jsr
-            JSR_VERSION=0.14.3
+            JSR_VERSION=0.16.1
             npx -y "jsr@${JSR_VERSION}" publish --allow-dirty
           fi
 
@@ -2508,7 +2508,7 @@ jobs:
           # Pin the jsr CLI: a bare `npx jsr` fetches whatever is latest at
           # publish time.
           # renovate: datasource=npm depName=jsr
-          JSR_VERSION: 0.14.3
+          JSR_VERSION: 0.16.1
         run: |
           set -euo pipefail
           bash "$CI_TOOLS/publish-subpackage.sh"
@@ -2896,7 +2896,7 @@ jobs:
           CHANNEL: ${{ needs.detect.outputs.channel }}
           VERSION: ${{ steps.lanetag.outputs.tag }}
           # renovate: datasource=npm depName=jsr
-          JSR_VERSION: 0.14.3
+          JSR_VERSION: 0.16.1
         run: |
           set -euo pipefail
           echo "lane ${LANE}: publishing ${LANE}/web at ${VERSION}"
