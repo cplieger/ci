@@ -757,9 +757,10 @@ chk "G-E2 a replaced sibling is recorded as an edge too and runs no go-work" \
 # ci.yaml's detect narrows go-nested, go-os and ts-nested to the modules a
 # changed path belongs to, on a pull request in a repo with no root go.mod. A
 # go-nested or go-os leg builds a module it replaces by path from the tree, a
-# changed one it requires from the head through go_sibling_heads.py's workspace,
-# and any other from the version its go.mod names, so only a module reaching a
-# changed one can change result there and is kept too; any non-doc path outside
+# changed one it requires from the head through go_sibling_heads.py's workspace
+# when the leg's own module is unchanged, and any other from the version its
+# go.mod names, so only a module reaching a changed one can change result there
+# and is kept too; any non-doc path outside
 # every module, a replace naming no module dir, of a sibling or by a folder a
 # change counts for another module or for none, or a symlink leaving its module
 # keeps them all, as does a push.

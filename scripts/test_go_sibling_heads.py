@@ -1,7 +1,8 @@
 """The workspace map scripts/go_sibling_heads.py computes, and what go-ci.yaml's leg does
-with it: a module whose required sibling the pull request also changes builds against that
-sibling's checked-out source, and the same module with no workspace builds against the
-version its go.mod names, where the sibling's new API does not exist."""
+with it: a module the pull request leaves alone whose required sibling it changes builds
+against that sibling's checked-out source, and a module with no workspace builds against
+the version its go.mod names, where the sibling's new API does not exist, unless its go.mod
+replaces the sibling by a path."""
 
 from __future__ import annotations
 
@@ -59,8 +60,11 @@ def publish(proxy: Path, path: str, version: str, files: dict[str, str]) -> None
 
 
 class WorkspaceMap(unittest.TestCase):
-    def test_a_module_requiring_a_changed_sibling_builds_the_pair(self):
-        self.assertEqual(heads('beta\talpha', 'alpha\nbeta', 'alpha\nbeta'), {'beta': 'beta alpha'})
+    def test_an_unchanged_module_requiring_a_changed_sibling_builds_the_pair(self):
+        self.assertEqual(heads('beta\talpha', 'alpha\nbeta', 'alpha'), {'beta': 'beta alpha'})
+
+    def test_a_changed_module_builds_on_its_pins_though_its_sibling_changed_too(self):
+        self.assertEqual(heads('beta\talpha', 'alpha\nbeta', 'alpha\nbeta'), {})
 
     def test_a_module_whose_siblings_the_pull_request_leaves_alone_is_absent(self):
         self.assertEqual(heads('beta\talpha', 'alpha\nbeta', 'beta'), {})
@@ -70,11 +74,14 @@ class WorkspaceMap(unittest.TestCase):
             heads('gamma\tbeta\nbeta\talpha', 'alpha\nbeta\ngamma', 'alpha'),
             {'beta': 'beta alpha', 'gamma': 'gamma alpha'},
         )
+        self.assertEqual(
+            heads('gamma\tbeta\nbeta\talpha', 'alpha\nbeta\ngamma', 'alpha\ngamma'),
+            {'beta': 'beta alpha'},
+        )
 
     def test_a_cycle_terminates_and_leaves_each_module_out_of_its_own_workspace(self):
         self.assertEqual(
-            heads('beta\talpha\nalpha\tbeta', 'alpha\nbeta', 'alpha\nbeta'),
-            {'alpha': 'alpha beta', 'beta': 'beta alpha'},
+            heads('beta\talpha\nalpha\tbeta', 'alpha\nbeta', 'alpha'), {'beta': 'beta alpha'}
         )
 
     def test_a_changed_module_no_module_requires_is_in_no_workspace(self):
@@ -166,6 +173,13 @@ class LegBuild(unittest.TestCase):
         proc = self.step(
             'Test (race)', self.repo / 'beta', {'GOWORK': 'auto', 'GOTOOLCHAIN': 'auto'}
         )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('example.com/r/beta', proc.stdout)
+
+    def test_a_path_replace_builds_the_sibling_s_head_on_its_pins(self):
+        gomod = self.repo / 'beta' / 'go.mod'
+        gomod.write_text(f'{gomod.read_text()}\nreplace {ALPHA} => ../alpha\n')
+        proc = self.step('Test (race)', self.repo / 'beta', {'GOWORK': 'off'})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('example.com/r/beta', proc.stdout)
 

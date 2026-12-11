@@ -3,10 +3,11 @@
 
 Reads one `<dir> TAB <required dir>` edge per line on stdin, with MOD_DIRS and
 CHANGED_MODS as newline-separated module directories in the environment. Prints a JSON
-object mapping each module directory that reaches a changed module over those edges,
-directly or through another module, to its workspace: the space-separated directories to
-pass to `go work init`, its own first. A module reaching no changed one is left out, so
-its leg keeps building against the versions its go.mod names.
+object mapping each unchanged module directory that reaches a changed module over those
+edges, directly or through another module, to its workspace: the space-separated
+directories to pass to `go work init`, its own first. A changed module, or one reaching no
+changed one, is left out, so its leg builds against the versions its go.mod names, as the
+push of the same change does.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ def main() -> None:
             edges.setdefault(consumer.strip(), set()).add(required.strip())
     workspaces = {}
     for d in dirs(os.environ.get('MOD_DIRS', '')):
+        if d in changed:
+            continue
         heads = sorted(reachable(edges, d) & changed)
         if heads:
             workspaces[d] = ' '.join([d, *heads])

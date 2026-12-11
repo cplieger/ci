@@ -324,24 +324,43 @@ CHAIN = {**PAIR, **module('gamma', 'example.com/r/gamma', '\nrequire example.com
 
 
 class SiblingHeadDetect(Harness):
-    """A module whose required sibling the pull request also changes builds that sibling
-    from the pull request's head; every other module keeps the versions its go.mod names."""
+    """A module the pull request leaves alone whose required sibling it changes builds that
+    sibling from the pull request's head; every other module keeps the versions its go.mod
+    names, as the push of the same change does."""
+
+    def detect(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
+        repo = self.tmp / f'heads-{len(list(self.tmp.glob("heads-*")))}'
+        return pr_detect(self, repo, pull_request(repo, files, changes))
 
     def heads(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
-        repo = self.tmp / f'heads-{len(list(self.tmp.glob("heads-*")))}'
-        opened = pull_request(repo, files, changes)
-        return json.loads(pr_detect(self, repo, opened)['go_sibling_heads'])
+        return json.loads(self.detect(files, changes)['go_sibling_heads'])
 
-    def test_a_changed_sibling_is_built_from_this_head_and_needs_no_workspace_itself(self):
-        heads = self.heads(PAIR, {'alpha/m.go': EDIT, 'beta/m.go': EDIT})
-        self.assertEqual(heads, {'beta': 'beta alpha'})
+    def test_a_module_changed_with_its_sibling_builds_on_its_own_pins(self):
+        # A sibling's change and the module's regenerated golden file in one pull request.
+        out = self.detect(PAIR, {'alpha/m.go': EDIT, 'beta/testdata/golden.json': '{}\n'})
+        self.assertEqual(json.loads(out['go_sibling_heads']), {})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+
+    def test_an_unchanged_module_builds_its_changed_sibling_from_this_head(self):
+        self.assertEqual(self.heads(PAIR, {'alpha/m.go': EDIT}), {'beta': 'beta alpha'})
 
     def test_the_dependent_alone_builds_against_its_committed_pin(self):
         self.assertEqual(self.heads(PAIR, {'beta/m.go': EDIT}), {})
 
     def test_a_sibling_reached_through_another_module_is_built_from_this_head(self):
-        heads = self.heads(CHAIN, {'alpha/m.go': EDIT, 'gamma/m.go': EDIT})
+        heads = self.heads(CHAIN, {'alpha/m.go': EDIT})
         self.assertEqual(heads, {'beta': 'beta alpha', 'gamma': 'gamma alpha'})
+        self.assertEqual(
+            self.heads(CHAIN, {'alpha/m.go': EDIT, 'gamma/m.go': EDIT}), {'beta': 'beta alpha'}
+        )
+
+    def test_a_path_replace_of_the_sibling_maps_as_a_require_does(self):
+        # The leg builds the replaced sibling's head either way (LegBuild in
+        # test_go_sibling_heads.py).
+        replace = f'{REQUIRES_ALPHA}\nreplace {ALPHA} => ../alpha\n'
+        files = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', replace)}
+        self.assertEqual(self.heads(files, {'alpha/m.go': EDIT}), {'beta': 'beta alpha'})
+        self.assertEqual(self.heads(files, {'alpha/m.go': EDIT, 'beta/m.go': EDIT}), {})
 
     def test_a_changed_module_no_module_requires_leaves_every_leg_on_its_pins(self):
         files = {**PAIR, **module('gamma', 'example.com/r/gamma')}

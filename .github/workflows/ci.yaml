@@ -302,12 +302,12 @@ jobs:
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
             fi
 
-            # On a pull request that also changes an in-repo module this one requires,
-            # directly or through another module, the go, go-nested and go-os legs build
-            # that module from the pull request's head under a go.work, because the
-            # version its go.mod names carries none of the pull request's changes yet. A
-            # module whose required siblings the pull request leaves alone is absent from
-            # the map and keeps building against those pins, as its consumers do.
+            # On a pull request, the go, go-nested and go-os legs of a module it leaves
+            # alone build each changed in-repo module that module requires, directly or
+            # through another module, from the pull request's head under a go.work: a
+            # warning for its next pin bump. A module the pull request changes builds
+            # on its own go.mod pins, as the push will, so a change needing a sibling's
+            # untagged work fails here, not on the push. go_sibling_heads.py owns the map.
             if [ "$scope_modules" = true ] && [ -n "$mod_edges" ]; then
               changed_mods=$(mod_owner <<< "$changed" | sort -u)
               go_sibling_heads=$(MOD_DIRS="$mod_dirs" CHANGED_MODS="$changed_mods" \
