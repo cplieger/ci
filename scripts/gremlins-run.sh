@@ -4,8 +4,9 @@
 # required pair picks the role: PLAN_DIR with PLAN_DEADLINE sizes the module for the
 # shard plan, OUT with an optional RUN_DEADLINE mutates it (unleash_mutants, the
 # phase marker and write_manifest own what lands in OUT's directory, which the
-# container gives this run alone). A shard's GREMLINS_MODE and
-# GREMLINS_WORKERS, set together, replace the probe and the mode choice.
+# container gives this run alone). The run plan's GREMLINS_MODE and
+# GREMLINS_WORKERS, set together, replace the probe and the mode choice; a
+# mutation run without them probes its workers and runs per-package.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
@@ -194,8 +195,10 @@ integration_wanted() {
 
 # select_mode SUITE_SECS MUTANTS WORKERS prints the mode and logs it with its
 # inputs to stderr; an unset or empty JOB_TIMEOUT_MINUTES is an unmeasured cap.
-# A GREMLINS_MODE from the shard plan wins: every shard of a module must run
-# the mode its whole-module plan chose, or the merged attempt mixes two.
+# A GREMLINS_MODE from the run plan wins: every shard and attempt of a module
+# must run the mode its whole-module plan chose, or their verdicts mix two modes.
+# Only the sizing role chooses from the cost: attempts run in parallel, so a
+# mutation run with no plan mode has no choice to share and runs per-package.
 select_mode() {
   case "${GREMLINS_MODE:-}" in
     '') ;;
@@ -209,6 +212,11 @@ select_mode() {
       return 1
       ;;
   esac
+  if [ -z "${PLAN_DIR:-}" ]; then
+    printf 'mode=per-package (no plan mode: no run plan sized this module, so every attempt runs per-package)\n' >&2
+    printf 'per-package\n'
+    return 0
+  fi
   local cap="${JOB_TIMEOUT_MINUTES:-}" mode=per-package sizing=
   if sizing=$(integration_wanted "$1" "$2" "$3" "${cap}"); then
     mode=integration
@@ -422,8 +430,8 @@ choose_workers() {
   suite_secs=
   mutants=
   if [ -n "${GREMLINS_WORKERS:-}" ]; then
-    # The plan sized this shard at the count its own probe left; a probe
-    # here that failed would run the shard at 1 worker, ~4x its projection.
+    # The plan sized this module at the count its own probe left; a probe
+    # here that failed would run it at 1 worker, ~4x its projection.
     workers="${GREMLINS_WORKERS}"
     gha_say 'workers=%s (set by the shard plan, so no concurrency probe)' "${workers}"
     return 0
@@ -542,8 +550,8 @@ choose_workers() {
 
   # --integration alone changes only which tests a mutant runs, and the coverage
   # selection resolved at COVER_PKG is what credits the rest. The dry run counts
-  # the mutants that pair would execute.
-  if [ -n "${suite_secs}" ]; then
+  # the mutants that pair would execute, for the sizing role's mode choice.
+  if [ -n "${suite_secs}" ] && [ -n "${PLAN_DIR:-}" ]; then
     probe_bound dry-run || return 124
     mark_phase 'probe dry-run'
     fresh_tree "${tree_dry}"
@@ -953,6 +961,17 @@ test_witness() {
   exec 9>&2
 }
 
+# capacity_error names a run plan's mode this attempt ran out of its run deadline
+# in, with what it measured by then: the attempt never switches mode, so the
+# plan's sizing is what has to change. mutating_since is unleash_mutants' own.
+capacity_error() {
+  [ -n "${GREMLINS_MODE:-}" ] || return 0
+  local finished
+  finished=$(grep -cE $'\t *(KILLED|LIVED|TIMED OUT|NOT VIABLE) +[^ ]+ at ' "${OUT}.times" 2>/dev/null) || finished=0
+  gha_annotate error 'a capacity problem: %s mode, which the run plan set for every attempt, does not fit inside the run deadline (the %s-minute cap less the upload reserve), where %s mutants finished in %ss of mutating at %s workers' \
+    "${GREMLINS_MODE}" "${JOB_TIMEOUT_MINUTES:-unmeasured}" "${finished}" "$((EPOCHSECONDS - ${mutating_since:-${EPOCHSECONDS}}))" "${workers}"
+}
+
 # unleash_mutants runs each pass of `passes` in turn, writing one result document
 # per pass beside OUT and recording them all in OUT.times, whose #start and #end
 # rows bound each pass: scripts/gremlins-shard.py costs charges a pass from its
@@ -960,7 +979,7 @@ test_witness() {
 # stops before or inside a pass and returns 124, the mutants finished so far
 # still on record.
 unleash_mutants() {
-  local n profile secs doc rc prc outcome
+  local n profile secs doc rc prc outcome mutating_since=
   # Every pass is on record as `pending` before the first one runs.
   outcomes=()
   for ((n = 1; n <= ${#passes[@]}; n++)); do outcomes[n]=pending; done
@@ -974,10 +993,12 @@ unleash_mutants() {
   for n in "${!passes[@]}"; do
     if ! limit_to_deadline; then
       gha_annotate error 'the run deadline passed before the mutation pass, so the passes left are on record as pending'
+      capacity_error
       return 124
     fi
     if [ "${n}" -eq 0 ]; then
       mark_phase mutating
+      mutating_since=${EPOCHSECONDS}
       # The count the manifest's pass list and the ledger are both held to.
       printf '#passes\t%s\n' "${#passes[@]}" >"${OUT}.times"
     fi
@@ -1002,6 +1023,7 @@ unleash_mutants() {
       deadline_rc "${rc}" || prc=$?
       if [ "${prc}" -eq 124 ]; then
         gha_annotate error 'the run deadline stopped mutation pass %s, with the mutants it finished on record' "$((n + 1))"
+        capacity_error
       elif [ "${prc}" -eq "${INFRA_RC}" ]; then
         gha_annotate error 'nothing recorded how mutation pass %s ended, so this module is unmeasured rather than stopped' "$((n + 1))"
       fi

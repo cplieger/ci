@@ -2071,6 +2071,171 @@ def test_aggregate_flags_disagreeing_verdicts(tmp: Path) -> None:
     )
 
 
+def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> None:
+    """A verdict that differs only between modes is the modes' difference, not a flaky test.
+
+    A disagreement inside one mode reads as a flaky verdict.
+    """
+
+    def week(
+        name: str,
+        attempts: list[tuple[str, dict[str, str], list]],
+        dirs: tuple[str, ...] = ('.',),
+    ) -> subprocess.CompletedProcess:
+        """Aggregate one week of ATTEMPTS, each (attempt mode, each module's mode, files)."""
+        art = tmp / f'art-{name}'
+        for n, (mode, _, files) in enumerate(attempts, start=1):
+            doc = result('github.com/cplieger/x/v2', files)
+            doc['mode'] = mode
+            (attempt_dir(art, 'x', n) / 'gremlins-out.json').write_text(json.dumps(doc))
+        name_modules(art, dirs)
+        for n, (_, modes, _) in enumerate(attempts, start=1):
+            out = art / f'gremlins-x-{n}' / 'gremlins-out.json'
+            doc = json.loads(out.read_text())
+            for row in doc['modules']:
+                row['mode'] = modes.get(row['dir'], doc['mode'])
+            out.write_text(json.dumps(doc))
+        return subprocess.run(
+            [
+                sys.executable,
+                str(AGGREGATE),
+                '--ci-repository',
+                'cplieger/ci',
+                '--expected-modules',
+                ' '.join(dirs),
+                '--refused',
+                '[]',
+                '--sha',
+                FIXTURE_SHA,
+                '--grid',
+                grid_of(art),
+                '--repo',
+                'x',
+                '--artifacts-dir',
+                str(art),
+                '--week',
+                '2026-12-07 00:20',
+                '--run-url',
+                'https://github.com/cplieger/ci/actions/runs/1',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def mutants(first: str, second: str = 'LIVED') -> list:
+        return [('a.go', [(first, 'CONDITIONALS_NEGATION'), (second, 'ARITHMETIC_BASE')])]
+
+    split_label = (
+        '<summary>Mode difference — KILLED in the runs of one mode, LIVED in the runs of '
+        'another — 1</summary>'
+    )
+    cross = week(
+        'cross',
+        [
+            ('integration', {}, mutants('KILLED')),
+            ('per-package', {}, mutants('LIVED')),
+            ('integration', {}, mutants('KILLED')),
+        ],
+    )
+    check(
+        'mode difference: a mutant KILLED under integration and LIVED under per-package is a '
+        'mode difference naming each run mode, with no flaky verdict',
+        ok=cross.returncode == 0
+        and '**Verdicts differ between modes.** The 3 runs ran integration, per-package, '
+        'integration, and 1 mutant came back KILLED in the runs of one mode and LIVED in the '
+        'runs of another.'
+        in cross.stdout
+        and 'a mode difference, not a flaky test' in cross.stdout
+        and 'Verdicts disagree' not in cross.stdout
+        and 'Rare flake' not in cross.stdout.split('## How to read')[0]
+        and split_label in cross.stdout
+        and '- L10 — CONDITIONALS_NEGATION — LIVED under per-package, KILLED under integration'
+        in cross.stdout
+        and 'Solid gap — LIVED in all 3 runs (known coverage hole) — 1' in cross.stdout,
+        detail=f'rc={cross.returncode} {cross.stdout[:1500]} {cross.stderr[-300:]}',
+    )
+    same = week(
+        'same',
+        [
+            ('integration', {}, mutants('KILLED')),
+            ('integration', {}, mutants('LIVED')),
+            ('per-package', {}, mutants('LIVED')),
+        ],
+    )
+    check(
+        'mode difference: a mutant KILLED and LIVED inside one mode is a flaky verdict, '
+        'whatever another mode saw, and the caution names each run mode',
+        ok=same.returncode == 0
+        and '**Verdicts disagree across attempts.** 1 mutant came back' in same.stdout
+        and 'The 3 runs ran integration, integration, per-package.' in same.stdout
+        and 'Verdicts differ between modes' not in same.stdout
+        and 'Weakly flaky — LIVED in 2 of 3 runs, KILLED in the others — 1' in same.stdout
+        and 'Mode difference —' not in same.stdout,
+        detail=f'rc={same.returncode} {same.stdout[:1500]} {same.stderr[-300:]}',
+    )
+    one_mode = week(
+        'one-mode',
+        [
+            ('integration', {}, mutants('KILLED')),
+            ('integration', {}, mutants('LIVED')),
+            ('integration', {}, mutants('KILLED')),
+        ],
+    )
+    check(
+        'mode difference: a week run in one mode reads a disagreement as a rare flake',
+        ok=one_mode.returncode == 0
+        and '**Verdicts disagree across attempts.** 1 mutant came back' in one_mode.stdout
+        and 'Rare flake — LIVED in 1 of 3 runs, KILLED in the others — 1' in one_mode.stdout
+        and 'The 3 runs ran' not in one_mode.stdout
+        and 'Verdicts differ between modes' not in one_mode.stdout,
+        detail=f'rc={one_mode.returncode} {one_mode.stdout[:1500]} {one_mode.stderr[-300:]}',
+    )
+    split_tools = {'.': 'integration', 'tools': 'per-package'}
+    modules = week(
+        'modules',
+        [
+            (
+                'mixed',
+                split_tools,
+                [
+                    ('a.go', [('KILLED', 'ARITHMETIC_BASE')]),
+                    *[('tools/t.go', [('LIVED', 'INVERT_LOGICAL')])],
+                ],
+            ),
+            (
+                'integration',
+                {},
+                [
+                    ('a.go', [('KILLED', 'ARITHMETIC_BASE')]),
+                    ('tools/t.go', [('KILLED', 'INVERT_LOGICAL')]),
+                ],
+            ),
+            (
+                'mixed',
+                split_tools,
+                [
+                    ('a.go', [('KILLED', 'ARITHMETIC_BASE')]),
+                    ('tools/t.go', [('LIVED', 'INVERT_LOGICAL')]),
+                ],
+            ),
+        ],
+        dirs=('.', 'tools'),
+    )
+    check(
+        "mode difference: a module's own mode decides, so a mutant of a module that switched "
+        'modes inside mixed attempts is a mode difference, and each run names its modules',
+        ok=modules.returncode == 0
+        and 'The 3 runs ran mixed (.=integration, tools=per-package), integration, mixed '
+        '(.=integration, tools=per-package), and 1 mutant came back'
+        in modules.stdout
+        and '- L10 — INVERT_LOGICAL — LIVED under per-package, KILLED under integration'
+        in modules.stdout
+        and 'Verdicts disagree' not in modules.stdout,
+        detail=f'rc={modules.returncode} {modules.stdout[:1500]} {modules.stderr[-300:]}',
+    )
+
+
 def test_aggregate_flags_sudden_perfect_week(tmp: Path) -> None:
     """A jump from live mutants to a flawless 100% with no test change."""
     art = tmp / 'artifacts-perfect'
@@ -2835,6 +3000,8 @@ def test_runner_mode_selection(tmp: Path) -> None:
                 'OUT',
                 'SEED_ROOT',
                 'SCRATCH',
+                'PLAN_DIR',
+                'PLAN_DEADLINE',
             ),
             'x',
         ),
@@ -2900,6 +3067,24 @@ def test_runner_mode_selection(tmp: Path) -> None:
         and proc.stdout == 'per-package\n'
         and proc.stderr
         == 'mode=per-package (suite=unmeasured mutants=unmeasured workers=1 cap=350min)\n',
+        detail=f'rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}',
+    )
+    run_role = {k: v for k, v in base.items() if k not in ('PLAN_DIR', 'PLAN_DEADLINE')}
+    _, proc = call_shell(
+        'select_mode',
+        '60',
+        '20',
+        '4',
+        deps=('integration_wanted',),
+        prelude=guards,
+        env={**run_role, 'JOB_TIMEOUT_MINUTES': '350'},
+    )
+    check(
+        'runner mode: a mutation run with no plan mode runs per-package where the cost fits '
+        'integration, logged with why',
+        ok=proc.returncode == 0
+        and proc.stdout == 'per-package\n'
+        and proc.stderr.startswith('mode=per-package (no plan mode: '),
         detail=f'rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}',
     )
 
@@ -6091,6 +6276,300 @@ def test_runner_takes_the_mode_the_plan_set(tmp: Path) -> None:
         )
 
 
+def test_workflow_every_attempt_runs_the_mode_the_plan_chose(tmp: Path) -> None:
+    """Every attempt of a week runs each module in the mode its plan measured, sharded or not.
+
+    The container stub is the mutation run's own select_mode at 17 s of suite,
+    1185 mutants and 4 workers under a 350-minute cap, a cost that fits integration.
+    """
+    import workflow_replay as wr
+
+    jobs = workflow_jobs()
+    proc, one = plan_repo(tmp, 'one', {'.': ('github.com/cplieger/one', SMALL_ENV, SMALL_PACKAGES)})
+    plan_repo(
+        tmp,
+        'two',
+        {
+            '.': ('github.com/cplieger/two', SMALL_ENV, SMALL_PACKAGES),
+            'failed': ('github.com/cplieger/two/failed', None, None),
+        },
+    )
+    two = written_plan(tmp, 'two')
+    check(
+        'plan mode: the fixtures plan a per-package module in one shard, and beside an unsized '
+        'module in two',
+        ok=one is not None
+        and one['shards'] == 1
+        and one['modules']['.']['mode'] == 'per-package'
+        and two is not None
+        and two['shards'] == 2
+        and two['modules']['.']['mode'] == 'per-package',
+        detail=f'{one and one["shards"]} {two and two["shards"]} {proc.stderr[-300:]}',
+    )
+    if one is None or two is None:
+        return
+
+    build = next(s for s in jobs['shard']['steps'] if s.get('name') == 'Build the run matrix')
+    for label, sizing, want in (
+        ('a plan it accepted', sizing_of(tmp, 'one'), '1'),
+        ('no plan', None, ''),
+    ):
+        work = tmp / f'build-{want or "none"}'
+        (work / 'sizing').mkdir(parents=True)
+        (work / 'scripts').symlink_to(HERE)
+        if sizing is not None:
+            (work / 'sizing' / 'plan.json').write_text(json.dumps(sizing))
+        built = subprocess.run(
+            ['bash', '-c', build.get('run', 'false')],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                'GITHUB_WORKSPACE': str(work),
+                'REPO': 'one',
+                'KEY': 'one',
+                'SHA': FIXTURE_SHA,
+                'GITHUB_OUTPUT': str(work / 'output'),
+            },
+        )
+        outputs = (
+            dict(line.split('=', 1) for line in (work / 'output').read_text().splitlines())
+            if (work / 'output').exists()
+            else {}
+        )
+        check(
+            f'plan mode: the shard job says whether it wrote a run plan, for {label}',
+            ok=built.returncode == 0
+            and outputs.get('run_plan') == want
+            and (work / 'run-plans' / 'plan.json').exists() == bool(want)
+            and jobs['shard'].get('outputs', {}).get('run_plan')
+            == '${{ steps.matrix.outputs.run_plan }}',
+            detail=f'rc={built.returncode} {outputs.get("run_plan")!r} {built.stderr[-300:]}',
+        )
+
+    download = next(
+        (s for s in jobs['run']['steps'] if s.get('name') == 'Download the run plan'), {}
+    )
+
+    def downloads(matrix: dict, run_plan: str) -> bool:
+        contexts = {'matrix': matrix, 'needs': {'shard': {'outputs': {'run_plan': run_plan}}}}
+        return wr.Scope(contexts, {}, []).condition(download.get('if'))
+
+    check(
+        'plan mode: every attempt downloads the run plan the shard job wrote, sharded or not, '
+        'and an unsharded one with none downloads nothing',
+        ok=downloads({'attempt': 2}, '1')
+        and downloads({'attempt': 2, 'shard': 1, 'shards': 2}, '1')
+        and not downloads({'attempt': 2}, '')
+        and jobs['run'].get('env', {}).get('RUN_PLAN') == '${{ needs.shard.outputs.run_plan }}',
+        detail=f'{download.get("if")!r} {jobs["run"].get("env")}',
+    )
+
+    gremlins_step = next(
+        (
+            s.get('run', '')
+            for s in jobs['run']['steps']
+            if s.get('name', '').startswith('Run gremlins')
+        ),
+        '',
+    )
+    ran = tmp / 'run'
+    stub_tools(ran / 'scripts', {})
+    (ran / 'scripts' / 'gremlins-shard.py').write_text(
+        shard_stub(
+            'if sys.argv[1] == "modules":\n'
+            f'    sys.exit(subprocess.run([sys.executable, {str(SHARD)!r}, *sys.argv[1:]]).returncode)\n'
+        )
+    )
+    (ran / 'scripts' / 'gremlins-container.sh').write_text(
+        f'{GHA_LOG}{shell_function("integration_wanted")}{shell_function("select_mode")}'
+        'chosen=$(select_mode 17 1185 4 2>/dev/null)\n'
+        'printf \'%s|%s|%s|%s\\n\' "$1" "${GREMLINS_MODE}" "${GREMLINS_WORKERS}" "${chosen}" '
+        '>>container.log\n'
+    )
+    (ran / 'scripts' / 'gremlins-merge.py').write_text(
+        'import sys\nopen("merge.args", "w").write(" ".join(sys.argv[1:]))\n'
+    )
+    for label, matrix, plan, modules, want in (
+        (
+            (
+                "a second unsharded attempt runs the plan's per-package where its own cost "
+                'picks integration'
+            ),
+            {'repo': 'x', 'attempt': 2},
+            one,
+            '.',
+            ['.|per-package|4|per-package'],
+        ),
+        (
+            (
+                'an unsharded attempt with no run plan runs per-package where its own cost fits '
+                'integration'
+            ),
+            {'repo': 'x', 'attempt': 2},
+            None,
+            '.',
+            ['.|||per-package'],
+        ),
+        (
+            "a shard runs its shard plan's per-package where its own cost picks integration",
+            {'repo': 'x', 'attempt': 2, 'shard': 1, 'shards': 2},
+            two,
+            '. failed',
+            ['.|per-package|4|per-package'],
+        ),
+        (
+            (
+                'a shard runs the module its plan could not size per-package where its own cost '
+                'fits integration'
+            ),
+            {'repo': 'x', 'attempt': 2, 'shard': 2, 'shards': 2},
+            two,
+            '. failed',
+            ['failed|||per-package'],
+        ),
+    ):
+        for name in ('container.log', 'merge.args', 'shard.args'):
+            (ran / name).unlink(missing_ok=True)
+        shutil.rmtree(ran / 'plan', ignore_errors=True)
+        if plan is not None:
+            (ran / 'plan').mkdir()
+            (ran / 'plan' / 'plan.json').write_text(json.dumps(plan))
+        body = wr.Scope(
+            {
+                'matrix': matrix,
+                'needs': {'setup': {'outputs': {'key': 'x'}}},
+                'inputs': {'repository': 'x', 'module': ''},
+            },
+            {},
+            [],
+        ).render(gremlins_step)
+        replayed = subprocess.run(
+            ['bash', '-c', body.replace('/tmp/gremlins-out.json', str(ran / 'out.json'))],
+            cwd=ran,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                'GITHUB_WORKSPACE': str(ran),
+                'REPO': 'x',
+                'MODULES': modules,
+                'JOB_TIMEOUT_MINUTES': '350',
+                **stamped_deadline('run', '350'),
+                'SHARDS': str(matrix.get('shards', '')),
+                'SHARD': str(matrix.get('shard', '')),
+                'RUN_PLAN': '' if plan is None else '1',
+            },
+        )
+        got = (
+            (ran / 'container.log').read_text().splitlines()
+            if (ran / 'container.log').exists()
+            else []
+        )
+        check(
+            f'plan mode: {label}',
+            ok=replayed.returncode == 0 and got == want,
+            detail=f'rc={replayed.returncode} {got} {replayed.stdout[-300:]} {replayed.stderr[-300:]}',
+        )
+
+
+def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
+    """An attempt that cannot finish the run plan's mode by its run deadline says so.
+
+    The plan's mode is what every attempt of the week measures, so the deadline that
+    stops one is a capacity problem the plan must size for, named with the mode and
+    what the attempt measured by then.
+    """
+    check(
+        'capacity: unleash_mutants and the deadline block extracted from gremlins-run.sh',
+        ok=bool(shell_function('unleash_mutants')) and bool(deadline_src()),
+    )
+    src = deadline_src() + ''.join(shell_function(fn) for fn in UNLEASH_FUNCS)
+    now = int(time.time())
+    two_done = (
+        f'echo "{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "1:2")}"\n'
+        f'echo "{mutant_line("LIVED", "INVERT_LOGICAL", "a.go", "3:4")}"\n'
+        f'echo "{mutant_line("NOT COVERED", "INVERT_LOGICAL", "a.go", "5:6")}"\n'
+    )
+    held = 'trap "" TERM\ni=0\nwhile [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done'
+    plan_mode = {'GREMLINS_MODE': 'integration', 'GREMLINS_WORKERS': '4'}
+    for label, gremlins, deadline, env, want in (
+        (
+            "the deadline stopping a pass of the plan's mode",
+            two_done + held,
+            str(now + 64),
+            plan_mode,
+            (
+                r'::error::a capacity problem: integration mode, which the run plan set for '
+                r'every attempt, does not fit inside the run deadline \(the 350-minute cap '
+                r'less the upload reserve\), where 2 mutants finished in \d+s of mutating at '
+                r'4 workers'
+            ),
+        ),
+        (
+            "the deadline passing before the first pass of the plan's mode",
+            'exit 0',
+            str(now - 1),
+            plan_mode,
+            r'::error::a capacity problem: integration mode, .* where 0 mutants finished in 0s of',
+        ),
+        (
+            'the deadline stopping a mode the attempt chose itself',
+            two_done + held,
+            str(now + 64),
+            {},
+            None,
+        ),
+    ):
+        where = tmp / f'pass-{len(env)}-{deadline}'
+        bin_dir = where / 'bin'
+        bin_dir.mkdir(parents=True)
+        log = where / 'gremlins.log'
+        (bin_dir / 'gremlins').write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{log}"\n{gremlins}\n')
+        (bin_dir / 'gremlins').chmod(0o755)
+        proc = subprocess.run(
+            [
+                'bash',
+                '--norc',
+                '--noprofile',
+                '-c',
+                (
+                    f'set -euo pipefail\n{GHA_LOG}{src}\n{RUN_PATHS}'
+                    'workers=4 coefficient=12 mode=integration MODULE_REL=.\n'
+                    'timeout_policy_base=suite\nPOLICY=suite-coef12\n'
+                    'unleash_flags=(--coverpkg ./...)\ntimeout_flags=()\nmode_flags=(--integration)\n'
+                    "passes=($'/cov/1.profile\\t1s')\nunleash_mutants"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                'PATH': f'{bin_dir}:/usr/bin:/bin',
+                'OUT': str(where / 'out.json'),
+                'RUN_DEADLINE': deadline,
+                'JOB_TIMEOUT_MINUTES': '350',
+                **env,
+            },
+        )
+        calls = log.read_text().splitlines() if log.exists() else []
+        named = re.search(want, proc.stdout) if want else 'a capacity problem' in proc.stdout
+        check(
+            f'capacity: {label} fails as the deadline, '
+            + (
+                'named a capacity problem with the mode and its measured cost'
+                if want
+                else 'named no capacity problem'
+            ),
+            ok=proc.returncode == 124 and bool(named) == bool(want),
+            detail=f'rc={proc.returncode} {calls} {proc.stdout[-500:]}',
+        )
+
+
 def stub_tools(d: Path, tools: dict[str, str]) -> str:
     """Write each `name: sh body` as an executable in d; returns a PATH with d first."""
     d.mkdir(parents=True, exist_ok=True)
@@ -6349,6 +6828,9 @@ def test_runner_probes_a_module_that_only_builds_in_place(tmp: Path) -> None:
             'PROBE_TIMEOUT': '60',
             'SEED_ROOT': str(root),
             'MODULE_REL': rel,
+            # The sizing role, whose probe runs every phase, the dry run included.
+            'PLAN_DIR': str(tmp / 'plan'),
+            'PLAN_DEADLINE': '',
         },
         capture_output=True,
         text=True,
@@ -7369,7 +7851,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
         (
             "a shard runs its planned modules at the plan's mode and workers and skips the rest",
             {'repo': 'x', 'attempt': 1, 'shard': 2, 'shards': 3},
-            {'SHARDS': '3', 'SHARD': '2'},
+            {'SHARDS': '3', 'SHARD': '2', 'RUN_PLAN': '1'},
             ['.|per-package|4'],
             (
                 '--skip-module=tools --module=.=results/0/manifest.json '
@@ -7380,7 +7862,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
         (
             'a shard runs a module the plan could not size with no plan mode or workers',
             {'repo': 'x', 'attempt': 1, 'shard': 2, 'shards': 3},
-            {'SHARDS': '3', 'SHARD': '2', 'PLAN_LINES': 'skip .\nrun tools'},
+            {'SHARDS': '3', 'SHARD': '2', 'RUN_PLAN': '1', 'PLAN_LINES': 'skip .\nrun tools'},
             ['tools||'],
             (
                 '--skip-module=. --module=tools=results/1/manifest.json '
@@ -7389,9 +7871,9 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
             ['tools=results/1'],
         ),
         (
-            'an unsharded attempt runs every module with no plan mode or workers',
+            'an unsharded attempt with no run plan runs every module with no plan mode or workers',
             {'repo': 'x', 'attempt': 1},
-            {'SHARDS': '', 'SHARD': ''},
+            {'SHARDS': '', 'SHARD': '', 'RUN_PLAN': ''},
             ['.||', 'tools||'],
             (
                 '--module=.=results/0/manifest.json --ledger=.=supervisor/0.ledger '
@@ -7402,7 +7884,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
         (
             'a one-module call runs that module and skips the ones the module input left out',
             {'repo': 'x', 'attempt': 1},
-            {'SHARDS': '', 'SHARD': '', 'MODULES': 'tools', 'UNTESTED': '.'},
+            {'SHARDS': '', 'SHARD': '', 'RUN_PLAN': '', 'MODULES': 'tools', 'UNTESTED': '.'},
             ['tools||'],
             (
                 '--skip-module=. --module=tools=results/0/manifest.json '
@@ -7505,6 +7987,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
             **stamped_deadline('run', '350'),
             'SHARDS': '',
             'SHARD': '',
+            'RUN_PLAN': '',
         },
     )
     asked = (ran / 'shard.args').read_text().splitlines() if (ran / 'shard.args').exists() else []
@@ -7827,6 +8310,7 @@ def test_workflow_records_each_assigned_modules_state(tmp: Path) -> None:
                 **stamped_deadline('run', minutes),
                 'SHARDS': '',
                 'SHARD': '',
+                'RUN_PLAN': '',
             },
         )
         states = where / 'modules.json'
@@ -8081,6 +8565,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
                 **stamped_deadline('run', '350'),
                 'SHARDS': '',
                 'SHARD': '',
+                'RUN_PLAN': '',
             },
         )
         states = where / 'g-modules.json'
@@ -10171,7 +10656,9 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
     out = tmp / 'out.json'
     phase = out.with_name('out.phase')
 
-    def run(deadline: str, sleep: str = '0') -> tuple[subprocess.CompletedProcess, float]:
+    def run(
+        deadline: str, sleep: str = '0', role: dict[str, str] | None = None
+    ) -> tuple[subprocess.CompletedProcess, float]:
         for stale in (log, tlog, phase):
             stale.unlink(missing_ok=True)
         started = time.monotonic()
@@ -10199,6 +10686,7 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
                 # What the run step exports when it has no shard plan to read.
                 'GREMLINS_WORKERS': '',
                 **({'RUN_DEADLINE': deadline} if deadline else {}),
+                **(role or {}),
             },
             capture_output=True,
             text=True,
@@ -10263,11 +10751,18 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
     )
     proc, _ = run('')
     check(
-        'probe deadline: with no deadline every phase, the download included, keeps PROBE_TIMEOUT',
+        'probe deadline: with no deadline every phase, the download included, keeps PROBE_TIMEOUT, '
+        'and the mutation run runs no dry run, whose count only the sizing role reads',
         ok=proc.returncode == 0
         and bounds('go test') == [600, 600, 600]
-        and bounds('gremlins') == [600]
+        and bounds('gremlins') == []
         and bounds('go mod') == [600],
+        detail=f'rc={proc.returncode} rows={tlog.read_text() if tlog.exists() else ""!r}',
+    )
+    proc, _ = run('', role={'PLAN_DIR': str(tmp / 'plan'), 'PLAN_DEADLINE': ''})
+    check(
+        "probe deadline: with no deadline the sizing role's dry run keeps PROBE_TIMEOUT too",
+        ok=proc.returncode == 0 and bounds('gremlins') == [600],
         detail=f'rc={proc.returncode} rows={tlog.read_text() if tlog.exists() else ""!r}',
     )
 
@@ -10415,6 +10910,7 @@ UNLEASH_FUNCS = (
     'register_inventory',
     'witness_shim',
     'test_witness',
+    'capacity_error',
     'unleash_mutants',
 )
 
@@ -12986,7 +13482,7 @@ def test_shard_pins_a_fallback_row_to_the_prepared_commit(tmp: Path) -> None:
 
 
 def test_shard_pins_a_one_shard_attempt_to_the_planned_commit(tmp: Path) -> None:
-    """A one-shard attempt downloads no plan, so its matrix row is what pins its commit."""
+    """A one-shard attempt prepares with no plan, so its matrix row is what pins its commit."""
     plans = tmp / 'plans'
     plan_repo(tmp, 'small', {'.': ('github.com/cplieger/small', SMALL_ENV, SMALL_PACKAGES)})
     small = sizing_of(tmp, 'small')
@@ -14239,6 +14735,7 @@ def replay_module_loop(
             **stamped_deadline('run', minutes),
             'SHARDS': '',
             'SHARD': '',
+            'RUN_PLAN': '',
         },
     )
     states = where / 'modules.json'
@@ -17518,6 +18015,7 @@ def main() -> int:
         test_central_config_keys_are_read,
         test_aggregate_consumes_merged_output,
         test_aggregate_flags_disagreeing_verdicts,
+        test_aggregate_tells_a_mode_difference_from_a_flaky_verdict,
         test_aggregate_flags_sudden_perfect_week,
         test_aggregate_never_names_an_older_week_as_last_week,
         test_aggregate_reads_last_week_from_the_newest_row,
@@ -17573,6 +18071,8 @@ def main() -> int:
         test_merge_shards_reads_as_one_job,
         test_aggregate_merges_shards_per_attempt,
         test_runner_takes_the_mode_the_plan_set,
+        test_workflow_every_attempt_runs_the_mode_the_plan_chose,
+        test_runner_names_a_plan_mode_that_overruns_its_cap,
         test_runner_probe_pair_killed_at_its_own_bound_is_a_soft_timeout,
         test_runner_shard_takes_the_plans_workers,
         test_runner_probes_a_module_that_only_builds_in_place,

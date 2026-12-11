@@ -241,20 +241,46 @@ def policy_of_attempts(summaries: list[dict]) -> str:
     )
 
 
+def module_modes(data: dict, attempt_mode: str) -> list[tuple[str, str]]:
+    """Each (dir, mode) of a merged result's module rows, a row naming none taking ATTEMPT_MODE."""
+    return [
+        (r['dir'], r.get('mode') or attempt_mode)
+        for r in data.get('modules') or []
+        if isinstance(r, dict) and isinstance(r.get('dir'), str)
+    ]
+
+
+def file_mode(name: str, modes: list[tuple[str, str]], attempt_mode: str) -> str:
+    """The mode the module holding merged file NAME ran in, else the attempt's own.
+
+    gremlins-merge.py prefixes every file outside the root with its module's dir,
+    and a nested module's files are its own, so the longest dir matching wins.
+    """
+    for dir_, mode in sorted(modes, key=lambda d: (d[0] == '.', -len(d[0]))):
+        if dir_ == '.' or name.startswith(f'{dir_}/'):
+            return mode
+    return attempt_mode
+
+
 def parse_run(data: object):
     """load_run's parse of an already-read document."""
     if not isinstance(data, dict) or 'files' not in data:
         return None
 
+    # gremlins-merge.py's attempt mode; absent reads as per-package.
+    attempt_mode = data.get('mode') or 'per-package'
+    modes = module_modes(data, attempt_mode)
     muts = []
     for fe in data.get('files') or []:
         fname = fe.get('file_name')
+        mode = file_mode(fname or '', modes, attempt_mode)
         for m in fe.get('mutations') or []:
             muts.append(
                 {
                     'status': (m.get('status') or '').upper().replace(' ', '_'),
                     'type': m.get('type'),
                     'position': {'file': fname, 'row': m.get('line'), 'column': m.get('column')},
+                    'mode': mode,
                 }
             )
     summary = {
@@ -265,8 +291,8 @@ def parse_run(data: object):
         'not_covered': int(data.get('mutants_not_covered') or 0),
         'not_viable': int(data.get('mutants_not_viable') or 0),
         'total': int(data.get('mutants_total') or 0),
-        # gremlins-merge.py's attempt mode; absent reads as per-package.
-        'mode': data.get('mode') or 'per-package',
+        'mode': attempt_mode,
+        'module_modes': modes,
         # The budget a mutant ran under (gremlins-merge.py). Absent is a run
         # from before the word existed, whose mutants were bounded by the whole
         # suite's own product.
@@ -288,9 +314,11 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         efficacy_mean:   float (0..100)
         efficacy_stddev: float
         mutant_coverage_mean: float
-        confirmed_live:  list of mutant detail dicts (LIVED in ALL N runs)
-        flaky:           list of mutant detail dicts (LIVED in some, KILLED in others)
-        live_count:      len(confirmed_live)
+        live_buckets:    {lived_count: [mutant detail, ...]}
+        live_count:      every mutant that LIVED in at least one run
+        killed_and_lived: mutants KILLED and LIVED in runs of one mode
+        mode_split:      mutants KILLED in the runs of one mode, LIVED in another's
+        run_modes:       each run's mode, in the order the runs were read
     """
     runs = []  # list of normalised mutant lists, one per parseable attempt
     summaries = []  # gremlins' own per-attempt efficacy/coverage/counts
@@ -317,7 +345,9 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
             'timed_out': 0,
             'errored': 0,
             'killed_and_lived': 0,
+            'mode_split': 0,
             'lived_unjudged': 0,
+            'run_modes': [],
         }
 
     # Per-run figures come straight from gremlins' own top-level fields, so the
@@ -349,8 +379,9 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         for m in run:
             k = mutant_key(m)
             if k not in by_key:
-                by_key[k] = {'statuses': [], 'detail': m}
+                by_key[k] = {'statuses': [], 'modes': [], 'detail': m}
             by_key[k]['statuses'].append((m.get('status') or '').upper())
+            by_key[k]['modes'].append(m['mode'])
 
     # Bucket every mutant that LIVED at least once by its lived-frequency.
     # Rare flakes (LIVED 1/N) are the most actionable — a test that USUALLY
@@ -369,6 +400,8 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
             # what the others observed is the rest of the evidence.
             entry['detail']['_judged'] = sum(1 for s in statuses if s in ('KILLED', 'LIVED'))
             entry['detail']['_observed'] = dict(sorted(Counter(statuses).items()))
+            if split := mode_split(entry):
+                entry['detail']['_mode_split'] = split
             live_buckets[lived_count].append(entry['detail'])
 
     # Each identity's observed status SET, not just how often it lived: the
@@ -376,12 +409,15 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
     # them shows. One that lived once and was never judged again disagrees with
     # nothing.
     killed_and_lived = 0
+    split_count = 0
     lived_unjudged = 0
     for entry in by_key.values():
         seen = set(entry['statuses'])
         if 'LIVED' not in seen:
             continue
-        if 'KILLED' in seen:
+        if '_mode_split' in entry['detail']:
+            split_count += 1
+        elif 'KILLED' in seen:
             killed_and_lived += 1
         elif seen - {'LIVED'} or len(entry['statuses']) < n_runs:
             lived_unjudged += 1
@@ -410,8 +446,34 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         'timed_out': timed_out,
         'errored': errored,
         'killed_and_lived': killed_and_lived,
+        'mode_split': split_count,
         'lived_unjudged': lived_unjudged,
+        'run_modes': [run_mode(s) for s in summaries],
     }
+
+
+def mode_split(entry: dict) -> dict[str, list[str]] | None:
+    """The modes a mutant was KILLED in and the ones it LIVED in, when no mode saw both.
+
+    A mutant only another package's test kills dies under integration and lives
+    under per-package on every run, so a disagreement that crosses modes is the
+    modes measuring different things; one inside a mode is a flaky verdict.
+    """
+    verdicts: dict[str, set[str]] = defaultdict(set)
+    for status, mode in zip(entry['statuses'], entry['modes'], strict=True):
+        if status in ('KILLED', 'LIVED'):
+            verdicts[mode].add(status)
+    if any(len(v) > 1 for v in verdicts.values()):
+        return None
+    split = {s: sorted(mode for mode, v in verdicts.items() if s in v) for s in ('KILLED', 'LIVED')}
+    return split if split['KILLED'] and split['LIVED'] else None
+
+
+def run_mode(summary: dict) -> str:
+    """One run's mode, with each module's own when its modules ran more than one."""
+    if summary['mode'] != 'mixed':
+        return summary['mode']
+    return 'mixed (' + ', '.join(f'{d}={m}' for d, m in summary['module_modes']) + ')'
 
 
 HEADER_TPL = """# Gremlins mutation testing tracker
@@ -457,9 +519,10 @@ LEGEND = """## How to read
 - **Mutant coverage**: % of mutants reached by the test suite (test depth)
 - **Mode**: `per-package` runs each mutant against its own package's tests;
   `integration` runs the whole module's suite with coverage credited across
-  packages, and is chosen each run when its measured cost fits a quarter of the
-  job's time cap. A row marked as switched starts a new baseline, so its score
-  jump is expected.
+  packages. The weekly run plan picks integration when its measured cost fits
+  a quarter of the job's time cap, and its mode binds every run of that week;
+  a module the plan did not size runs per-package on every run. A row marked
+  as switched starts a new baseline, so its score jump is expected.
 - **Mutators**: the gremlins mutator types the week ran: `all` eleven,
   gremlins' `default` five, or the enabled types joined by `+`. Rows from
   before this column ran `default`. A row marked as switched starts a new
@@ -493,9 +556,14 @@ mutant LIVED in** (N = attempts that week, normally 3):
   timed out, reported NOT COVERED, or never reported it at all. The bullet
   carries what each run did observe. Nothing here says the suite catches it, so
   the first thing to fix is the budget or the run, not the test.
+- **Mode difference**: the runs of one mode killed it and the runs of another
+  let it live, which happens when only another package's test kills it:
+  `integration` runs that test, `per-package` does not. It is not a flaky test;
+  a test in the mutant's own package closes it in both modes.
 
-The three frequency buckets count only identities every run judged, so "usually
-catches it" is never said over fewer verdicts than runs.
+The three frequency buckets count only identities every run judged, and none
+whose verdicts differ only between modes, so "usually catches it" is never said
+over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
 >5% below the rolling 12-week mean of the weeks run in the same mode with the
@@ -565,6 +633,12 @@ def live_label(n: int, n_runs: int, *, judged: bool) -> tuple[str, str]:
     return f'Weakly flaky — LIVED in {n} of {n_runs} runs, KILLED in the others', ''
 
 
+def split_suffix(m: dict) -> str:
+    """Which modes killed a mode-difference mutant and which let it live."""
+    split = m['_mode_split']
+    return f' — LIVED under {"/".join(split["LIVED"])}, KILLED under {"/".join(split["KILLED"])}'
+
+
 def observed_suffix(m: dict) -> str:
     """What a mutant's attempts reported, for a verdict fewer than all of them judged."""
     got = m.get('_observed') or {}
@@ -578,50 +652,66 @@ def render_bucketed_live_mutants(
 
     Each lived-count bucket splits in two: the identities every attempt judged,
     whose frequency is a measurement, and the ones it did not, which carry their
-    own observed status counts instead. Within each section, group by file. The
-    rare bucket takes priority for the cap budget since it is the most actionable
-    signal.
+    own observed status counts instead. A mutant whose verdicts differ only
+    between modes is in neither, and has its own section before the solid gaps.
+    Within each section, group by file. The rare bucket takes priority for the
+    cap budget since it is the most actionable signal.
     """
     overflow_total = 0
     remaining_cap = cap
     parts = []
 
-    for n in range(1, n_runs + 1):
-        for judged in (True, False):
-            mutants = [m for m in buckets.get(n) or [] if (m.get('_judged') == n_runs) is judged]
-            if not mutants:
-                continue
-            label, open_attr = live_label(n, n_runs, judged=judged)
-
-            by_file: dict[str, list[dict]] = defaultdict(list)
-            for m in mutants:
-                by_file[file_of(m)].append(m)
-            for f in by_file:
-                by_file[f].sort(
-                    key=lambda m: (
-                        (m.get('position') or m.get('relative_position') or {}).get('row') or 0
-                    )
+    def section(label: str, open_attr: str, mutants: list[dict], suffix) -> None:
+        nonlocal overflow_total, remaining_cap
+        by_file: dict[str, list[dict]] = defaultdict(list)
+        for m in mutants:
+            by_file[file_of(m)].append(m)
+        for f in by_file:
+            by_file[f].sort(
+                key=lambda m: (
+                    (m.get('position') or m.get('relative_position') or {}).get('row') or 0
                 )
-
-            body_parts = []
-            for file in sorted(by_file):
-                if remaining_cap <= 0:
-                    overflow_total += len(by_file[file])
-                    continue
-                body_parts.append(f'### `{file}`')
-                for m in by_file[file]:
-                    if remaining_cap <= 0:
-                        overflow_total += 1
-                        continue
-                    body_parts.append(f'- {mutant_label(m)}{"" if judged else observed_suffix(m)}')
-                    remaining_cap -= 1
-                body_parts.append('')
-
-            body_md = '\n'.join(body_parts).rstrip()
-            parts.append(
-                f'<details{open_attr}>\n<summary>{label} — {len(mutants)}</summary>\n\n'
-                f'{body_md}\n\n</details>\n'
             )
+
+        body_parts = []
+        for file in sorted(by_file):
+            if remaining_cap <= 0:
+                overflow_total += len(by_file[file])
+                continue
+            body_parts.append(f'### `{file}`')
+            for m in by_file[file]:
+                if remaining_cap <= 0:
+                    overflow_total += 1
+                    continue
+                body_parts.append(f'- {mutant_label(m)}{suffix(m)}')
+                remaining_cap -= 1
+            body_parts.append('')
+
+        body_md = '\n'.join(body_parts).rstrip()
+        parts.append(
+            f'<details{open_attr}>\n<summary>{label} — {len(mutants)}</summary>\n\n'
+            f'{body_md}\n\n</details>\n'
+        )
+
+    # It was KILLED in some run, so it sits in a bucket below n_runs.
+    split = [m for n in range(1, n_runs) for m in buckets.get(n) or [] if '_mode_split' in m]
+    for n in range(1, n_runs + 1):
+        if n == n_runs and split:
+            section(
+                'Mode difference — KILLED in the runs of one mode, LIVED in the runs of another',
+                '',
+                split,
+                split_suffix,
+            )
+        for judged in (True, False):
+            mutants = [
+                m
+                for m in buckets.get(n) or []
+                if (m.get('_judged') == n_runs) is judged and '_mode_split' not in m
+            ]
+            if mutants:
+                label, open_attr = live_label(n, n_runs, judged=judged)
+                section(label, open_attr, mutants, (lambda _: '') if judged else observed_suffix)
 
     return '\n'.join(parts), overflow_total
 
@@ -710,6 +800,21 @@ def measurement_cautions(
             'polling for (the weekly runner probes for that and drops to `--workers 1` when it '
             'reproduces). Equivalent mutants cannot all be killed, so a 100% attempt next to a '
             'survivor in another attempt is a measurement failure, not a perfect score.'
+            + (
+                f' The {n} runs ran {", ".join(agg["run_modes"])}.'
+                if len(set(agg['run_modes'])) > 1
+                else ''
+            )
+        )
+    split = agg['mode_split']
+    if n > 1 and split:
+        lines.append(
+            f'> 🔀 **Verdicts differ between modes.** The {n} runs ran '
+            f'{", ".join(agg["run_modes"])}, and {split} mutant{"" if split == 1 else "s"} came '
+            'back KILLED in the runs of one mode and LIVED in the runs of another. Integration mode '
+            "runs every package's tests against a mutant and per-package mode only its own "
+            "package's, so a mutant only another package's test kills lives under per-package: "
+            'that is a mode difference, not a flaky test.'
         )
     unjudged = agg['lived_unjudged']
     if n > 1 and unjudged:

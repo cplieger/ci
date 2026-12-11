@@ -46,7 +46,9 @@ env:
 jobs:
   analyze:
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # A hang detector, not a budget: the largest target, marotte's root, measures 14 to 16 minutes,
+    # and a cap just above that cancels healthy runs on runner variance alone.
+    timeout-minutes: 30
     permissions:
       contents: read
       security-events: write

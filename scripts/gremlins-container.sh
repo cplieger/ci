@@ -5,7 +5,7 @@
 # being `plan` (plan files in plan/modules/SLOT) or `run` (results in results/SLOT).
 # Env: PLANNED_SHA, GREMLINS_VERSION, GREMLINS_BUILD_GO_VERSION, PROBE_TIMEOUT, JOB_TIMEOUT_MINUTES,
 # PLAN_DEADLINE for the plan role and an optional RUN_DEADLINE for the run role, both epoch
-# seconds; a shard's GREMLINS_MODE and GREMLINS_WORKERS, and GREMLINS_TAGS with
+# seconds; the run plan's GREMLINS_MODE and GREMLINS_WORKERS, and GREMLINS_TAGS with
 # GREMLINS_COVERPKG, the selection gremlins-scope.py resolved on the host.
 set -uo pipefail
 
