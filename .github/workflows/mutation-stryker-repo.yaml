@@ -1,4 +1,4 @@
-# Mutation-tests the TS package dirs of one public cplieger repository that
+# Mutation-tests the TS package dirs of one public repository that
 # commit a stryker config: plans each dir, shards it by measured cost, merges
 # the shards into one report, records the costs next week prices from, and
 # publishes the badge and tracker issue. weekly-stryker.yaml calls it once per
@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       repository:
-        description: "A public cplieger repository name."
+        description: "The name of a public repository of the caller's owner."
         required: true
         type: string
       dir:
@@ -82,12 +82,13 @@ jobs:
       - name: Find the stryker configs
         id: entries
         env:
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ inputs.repository }}
           DIR: ${{ inputs.dir }}
           OPT_OUT: ${{ inputs.honour-opt-out }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" scan
+          git clone --depth 1 "https://github.com/${OWNER}/${REPO}.git" scan
           sha=$(git -C scan rev-parse HEAD)
           args=(--repo "$REPO" --sha "$sha" --root scan --dir "$DIR")
           if [ "$OPT_OUT" = true ]; then args+=(--honour-opt-out); fi
@@ -140,11 +141,12 @@ jobs:
       # the target's code, so it holds no secret.
       - name: Clone target repo at pinned SHA
         env:
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ matrix.repo }}
           SHA: ${{ matrix.sha }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" target
+          git clone --depth 1 "https://github.com/${OWNER}/${REPO}.git" target
           git -C target fetch --depth 1 origin "${SHA}"
           git -C target -c advice.detachedHead=false checkout --quiet "${SHA}"
 
@@ -335,11 +337,12 @@ jobs:
       # the target's code, so it holds no secret.
       - name: Clone target repo at pinned SHA
         env:
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ matrix.repo }}
           SHA: ${{ matrix.sha }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" target
+          git clone --depth 1 "https://github.com/${OWNER}/${REPO}.git" target
           git -C target fetch --depth 1 origin "${SHA}"
           git -C target -c advice.detachedHead=false checkout --quiet "${SHA}"
 
@@ -562,6 +565,7 @@ jobs:
       - name: Publish this entry's mutation-ts badge
         env:
           TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ matrix.repo }}
           ENTRY: ${{ matrix.repo }}:${{ matrix.dir }}
         run: |
@@ -585,7 +589,7 @@ jobs:
           else color=red
           fi
           json=$(printf '{"schemaVersion":1,"label":"mutation (TS)","message":"%s%%","color":"%s"}' "$score" "$color")
-          bash actions/publish-badge/publish-badge.sh "cplieger/${REPO}" "$TOKEN" mutation-ts.json "$json"
+          bash actions/publish-badge/publish-badge.sh "${OWNER}/${REPO}" "$TOKEN" mutation-ts.json "$json"
 
   # Update the repo's tracker issue, the TS twin of mutation-gremlins-repo.yaml's
   # aggregate job, independent of the badge job so neither failure blocks the
@@ -632,6 +636,7 @@ jobs:
 
       - name: Aggregate + update this repo's tracker issue
         env:
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ inputs.repository }}
           CI_REPOSITORY: ${{ job.workflow_repository }}
         run: |
@@ -644,7 +649,7 @@ jobs:
             gha_say 'no report names %s this week, so its tracker issue is left untouched' "${REPO}"
             exit 0
           fi
-          R="cplieger/${REPO}"
+          R="${OWNER}/${REPO}"
           title="Stryker mutation testing tracker"
           python3 scripts/tracker_issue.py --repo "$R" --label stryker-tracker --title "$title" \
             --mode fetch --body-file "$RUNNER_TEMP/existing.md"

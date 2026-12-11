@@ -399,9 +399,11 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
 
     def test_the_gremlins_fanout_refuses_a_listing_row_with_no_name(self):
         # An empty row would call mutation-gremlins-repo.yaml with no
-        # `repository`, which measures the calling repository, cplieger/ci, and
+        # `repository`, which measures the calling repository, this ci, and
         # publishes its badge and tracker issue.
         self.fanout('weekly-gremlins.yaml', extra=('',), rc=1)
+        self.assertIn('cplieger/ is listed with owner cplieger', self.failed)
+        self.assertEqual(self.clones, [])
 
     def test_the_gremlins_fanout_keeps_a_repo_of_nested_modules_through_go_units(self):
         outputs = self.fanout(
@@ -660,7 +662,7 @@ PUBLISH_BADGE_STUB = """#!/usr/bin/env bash
 t=no
 [ "$2" = tok ] && t=yes
 printf '%s %s %s token=%s\\n' "$1" "$3" "$4" "$t" >>"$STUB_LOG"
-[ "$1" != "cplieger/${FAIL_REPO:-}" ]
+[ "$1" != "${FAIL_REPO:-}" ]
 """
 
 
@@ -717,7 +719,9 @@ BADGE_ENTRY = {'repo': 'a', 'sha': 'f00d', 'dir': 'web', 'key': 'a~web'}
 
 
 class StrykerBadge(unittest.TestCase):
-    def replay(self, meta: dict | None, **env: str) -> tuple[int, dict, list[str]]:
+    def replay(
+        self, meta: dict | None, owner: str = 'cplieger', **env: str
+    ) -> tuple[int, dict, list[str]]:
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         stub = tmp / 'cwd' / PUBLISHER_STUB_PATH
         stub.parent.mkdir(parents=True)
@@ -730,16 +734,30 @@ class StrykerBadge(unittest.TestCase):
         args = ['--skip', "Download this entry's report"]
         needs = {'shard': {'result': 'success', 'outputs': {'merge': json.dumps([BADGE_ENTRY])}}}
         return replay_job(
-            tmp, 'mutation-stryker-repo.yaml', 'badge', args, matrix=BADGE_ENTRY, needs=needs, **env
+            tmp,
+            'mutation-stryker-repo.yaml',
+            'badge',
+            args,
+            matrix=BADGE_ENTRY,
+            github={'repository_owner': owner},
+            needs=needs,
+            **env,
         )
 
     @staticmethod
-    def badge(repo: str, score: str, color: str) -> str:
+    def badge(repo: str, score: str, color: str, owner: str = 'cplieger') -> str:
         body = json.dumps(
             {'schemaVersion': 1, 'label': 'mutation (TS)', 'message': f'{score}%', 'color': color},
             separators=(',', ':'),
         )
-        return f'cplieger/{repo} mutation-ts.json {body} token=yes'
+        return f'{owner}/{repo} mutation-ts.json {body} token=yes'
+
+    def test_two_owners_each_publish_the_badge_of_their_own_repository(self):
+        for owner in ('cplieger', 'escarcelle'):
+            with self.subTest(owner):
+                rc, result, log = self.replay({'repo': 'a', 'dir': 'web', 'score': '91.0'}, owner)
+                self.assertEqual(rc, 0, result.get('failed'))
+                self.assertEqual(log, [self.badge('a', '91.0', 'brightgreen', owner)])
 
     def test_the_staged_score_is_published_with_its_colour_band(self):
         for score, color in (
@@ -779,7 +797,9 @@ class StrykerBadge(unittest.TestCase):
         self.assertEqual(log, [])
 
     def test_a_failed_publish_fails_the_entry(self):
-        rc, result, _ = self.replay({'repo': 'a', 'dir': 'web', 'score': '55.0'}, FAIL_REPO='a')
+        rc, result, _ = self.replay(
+            {'repo': 'a', 'dir': 'web', 'score': '55.0'}, FAIL_REPO='cplieger/a'
+        )
         self.assertEqual(rc, 1)
         self.assertIn("Publish this entry's mutation-ts badge", result['failed'])
 
@@ -1187,7 +1207,7 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
         **env: str,
     ) -> tuple[int, dict, list[str], str]:
         """Replays one reader for matrix repo `a` on the artifacts its download extracted,
-        as a job of the ci `ci`."""
+        as a job of the ci `ci`, called by a workflow of that ci's owner."""
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         scripts = tmp / 'cwd' / 'scripts'
         scripts.mkdir(parents=True)
@@ -1238,10 +1258,11 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
             workflow,
             job,
             args,
+            github={'repository_owner': ci.partition('/')[0]},
             needs=needs,
             job_context={'workflow_repository': ci},
             GITHUB_SERVER_URL='https://github.com',
-            GITHUB_REPOSITORY='cplieger/ci',
+            GITHUB_REPOSITORY=ci,
             GITHUB_RUN_ID='1',
             **env,
         )
@@ -1301,26 +1322,52 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
         self.assertEqual(json.loads(body)['message'], '80.0%')
         self.assertIn("an artifact names 'victim'", out)
 
-    def test_the_stryker_tracker_links_the_weekly_workflow_of_the_ci_it_runs_in(self):
+    def test_two_owners_each_reader_publishes_to_its_own_repository(self):
         stryker = {'stryker-a-root': ({'repo': 'a', 'dir': '.'}, 'mutation.json', REPORT)}
-        for ci in ('cplieger/ci', 'escarcelle/ci'):
-            with self.subTest(ci):
-                rc, result, _, _ = self.reader(
-                    'mutation-stryker-repo.yaml', 'aggregate', stryker, ci=ci
-                )
-                self.assertEqual(rc, 0, result.get('failed'))
-                body = pathlib.Path(result['runner_temp'], 'body.md').read_text()
-                self.assertIn(
-                    f'[`{ci}/.github/workflows/weekly-stryker.yaml`]'
-                    f'(https://github.com/{ci}/blob/main/.github/workflows/weekly-stryker.yaml)',
-                    body,
-                )
-        rc, result, log, _ = self.reader(
-            'mutation-stryker-repo.yaml', 'aggregate', stryker, ci='evil/ci'
-        )
-        self.assertEqual(rc, 1)
-        self.assertIn("--ci-repository names 'evil'", result['failed'])
-        self.assertEqual(log, ['tracker cplieger/a fetch'])
+        gremlins = {
+            'gremlins-a-1': ({'repo': 'a', 'attempt': '1'}, 'gremlins-out.json', gremlins_out(80.0))
+        }
+        for owner in ('cplieger', 'escarcelle'):
+            for workflow, job, artifacts in (
+                ('mutation-stryker-repo.yaml', 'aggregate', stryker),
+                ('mutation-gremlins-repo.yaml', 'aggregate', gremlins),
+                ('mutation-gremlins-repo.yaml', 'badge', gremlins),
+            ):
+                with self.subTest(owner, workflow=workflow, job=job):
+                    rc, result, log, _ = self.reader(workflow, job, artifacts, ci=f'{owner}/ci')
+                    self.assertEqual(rc, 0, result.get('failed'))
+                    if job == 'badge':
+                        self.assertEqual([line.split(' ', 1)[0] for line in log], [f'{owner}/a'])
+                    else:
+                        self.assertEqual(
+                            log, [f'tracker {owner}/a fetch', f'tracker {owner}/a upsert']
+                        )
+
+    def test_each_tracker_links_the_weekly_workflow_of_the_ci_it_runs_in(self):
+        stryker = {'stryker-a-root': ({'repo': 'a', 'dir': '.'}, 'mutation.json', REPORT)}
+        gremlins = {
+            'gremlins-a-1': ({'repo': 'a', 'attempt': '1'}, 'gremlins-out.json', gremlins_out(80.0))
+        }
+        for workflow, artifacts, weekly in (
+            ('mutation-stryker-repo.yaml', stryker, 'weekly-stryker.yaml'),
+            ('mutation-gremlins-repo.yaml', gremlins, 'weekly-gremlins.yaml'),
+        ):
+            for ci in ('cplieger/ci', 'escarcelle/ci'):
+                with self.subTest(workflow, ci=ci):
+                    rc, result, _, _ = self.reader(workflow, 'aggregate', artifacts, ci=ci)
+                    self.assertEqual(rc, 0, result.get('failed'))
+                    body = pathlib.Path(result['runner_temp'], 'body.md').read_text()
+                    self.assertIn(
+                        f'[`{ci}/.github/workflows/{weekly}`]'
+                        f'(https://github.com/{ci}/blob/main/.github/workflows/{weekly})',
+                        body,
+                    )
+            with self.subTest(workflow, ci='evil/ci'):
+                rc, result, log, _ = self.reader(workflow, 'aggregate', artifacts, ci='evil/ci')
+                self.assertEqual(rc, 1)
+                self.assertIn("--ci-repository names 'evil'", result['failed'])
+                self.assertEqual(log, ['tracker evil/a fetch'])
+                self.assertFalse(pathlib.Path(result['runner_temp'], 'body.md').read_text())
 
     def test_a_reader_whose_download_names_only_another_repo_writes_nothing(self):
         cases = (
@@ -1740,7 +1787,12 @@ LISTING_READS = {
     'escarcelle': 'api --paginate orgs/escarcelle/repos?per_page=100',
 }
 # The fanouts that list through owner.sh.
-OWNER_FANOUTS = ('weekly-fuzz.yaml', 'weekly-links.yaml', 'weekly-stryker.yaml')
+OWNER_FANOUTS = (
+    'weekly-fuzz.yaml',
+    'weekly-gremlins.yaml',
+    'weekly-links.yaml',
+    'weekly-stryker.yaml',
+)
 LINKS_TRACKER_STUB = """import os, shutil, sys
 a = sys.argv[1:]
 with open(os.environ['STUB_LOG'], 'a') as log:
@@ -1778,6 +1830,10 @@ class Owner(FanoutReplay, unittest.TestCase):
                         self.assertEqual(
                             json.loads(outputs['matrix']), [{'repo': name, 'full_name': own}]
                         )
+                    elif workflow == 'weekly-gremlins.yaml':
+                        self.assertEqual(self.clones, [f'https://github.com/{own}.git'])
+                        self.assertEqual(self.gh[2:], [])
+                        self.assertEqual(json.loads(outputs['repos']), [name])
                     else:
                         self.assertEqual(
                             self.gh[2:],
@@ -1822,6 +1878,24 @@ class Owner(FanoutReplay, unittest.TestCase):
                     github={'event_name': 'workflow_dispatch', 'event': {'inputs': {'only': only}}},
                 )
                 self.assertEqual([r['repo'] for r in json.loads(outputs['matrix'])], want)
+
+    def test_the_gremlins_only_filter_takes_names(self):
+        for only, want in (('zpub', ['zpub']), ('xmlx, zpub', PUBLIC)):
+            with self.subTest(only=only):
+                outputs = self.fanout(
+                    'weekly-gremlins.yaml',
+                    github={'event_name': 'workflow_dispatch', 'event': {'inputs': {'only': only}}},
+                )
+                self.assertEqual(json.loads(outputs['repos']), want)
+                self.assertEqual(
+                    self.clones, [f'https://github.com/cplieger/{r}.git' for r in want]
+                )
+        self.fanout(
+            'weekly-gremlins.yaml',
+            github={'event_name': 'workflow_dispatch', 'event': {'inputs': {'only': 'nosuch'}}},
+            rc=1,
+        )
+        self.assertEqual(self.clones, [])
 
     def test_two_owners_each_fuzz_shard_clones_its_own_repository(self):
         for owner, own in owner_fixture.OWN_REPO.items():

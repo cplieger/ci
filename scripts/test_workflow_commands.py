@@ -618,7 +618,8 @@ class PlainWriters(unittest.TestCase):
             'gorelease-accept': self.gorelease_accept,
             'gremlins-aggregate': lambda: self.py(
                 'gremlins-aggregate.py',
-                *('--repo', INJECT, '--artifacts-dir', str(self.tmp), '--week', 'w'),
+                *('--repo', INJECT, '--ci-repository', 'cplieger/ci'),
+                *('--artifacts-dir', str(self.tmp), '--week', 'w'),
                 *('--run-url', 'u', '--expected-modules', '.', '--refused', '[]'),
                 *('--sha', 'a' * 40, '--grid', '[{"attempt": "1"}]'),
             ),

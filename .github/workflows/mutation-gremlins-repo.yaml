@@ -1,4 +1,4 @@
-# Mutation-tests one cplieger repository with gremlins: sizes its Go modules,
+# Mutation-tests one repository with gremlins: sizes its Go modules,
 # shards each attempt by measured cost, runs the attempts, records the costs next
 # week prices from, and publishes the badge and tracker issue.
 # weekly-gremlins.yaml calls it once per public repository, and a repository
@@ -19,8 +19,9 @@ on:
     inputs:
       repository:
         description: >-
-          A public cplieger repository name, cloned anonymously. Empty measures the
-          calling repository, from its own checkout, which is how a private one runs.
+          The name of a public repository of the caller's owner, cloned anonymously.
+          Empty measures the calling repository, from its own checkout, which is how
+          a private one runs.
         required: false
         type: string
         default: ""
@@ -850,7 +851,9 @@ jobs:
           # CI_SCHEDULE must carry contents:write on consumer repos. The push
           # targets each repo's orphan `badges` branch.
           TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ needs.setup.outputs.repo }}
+          CI_REPOSITORY: ${{ job.workflow_repository }}
           # The module set this call expected and the modules it refused, written
           # on the host by the plan job before any measured code ran: no score of
           # the whole repository is published while one of them is missing.
@@ -873,7 +876,8 @@ jobs:
           fi
           badge="$RUNNER_TEMP/mutation.json"
           python3 scripts/gremlins-aggregate.py \
-            --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
+            --repo "$REPO" --ci-repository "$CI_REPOSITORY" --artifacts-dir artifacts \
+            --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --expected-modules="$EXPECTED" --refused "$REFUSED" \
             --sha "$PREPARED_SHA" --grid "$GRID" \
@@ -885,7 +889,7 @@ jobs:
             gha_say 'no measurement of %s this week, so its badge is left untouched' "${REPO}"
             exit 0
           fi
-          bash actions/publish-badge/publish-badge.sh "cplieger/${REPO}" "$TOKEN" mutation.json "$(cat "$badge")"
+          bash actions/publish-badge/publish-badge.sh "${OWNER}/${REPO}" "$TOKEN" mutation.json "$(cat "$badge")"
 
   aggregate:
     needs: [setup, plan, shard, run]
@@ -927,7 +931,9 @@ jobs:
 
       - name: Aggregate + update this repo's tracker issue
         env:
+          OWNER: ${{ github.repository_owner }}
           REPO: ${{ needs.setup.outputs.repo }}
+          CI_REPOSITORY: ${{ job.workflow_repository }}
           # The badge job's expected module set, for the same reason: a refusal is
           # named in the tracker body instead of scored.
           EXPECTED: ${{ needs.plan.outputs.modules }}
@@ -944,12 +950,13 @@ jobs:
             gha_say 'no attempt names %s this week, so its tracker issue is left untouched' "${REPO}"
             exit 0
           fi
-          R="cplieger/${REPO}"
+          R="${OWNER}/${REPO}"
           title="Gremlins mutation testing tracker"
           python3 scripts/tracker_issue.py --repo "$R" --label gremlins-tracker --title "$title" \
             --mode fetch --body-file "$RUNNER_TEMP/existing.md"
           python3 scripts/gremlins-aggregate.py \
-            --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
+            --repo "$REPO" --ci-repository "$CI_REPOSITORY" --artifacts-dir artifacts \
+            --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --expected-modules="$EXPECTED" --refused "$REFUSED" \
             --sha "$PREPARED_SHA" --grid "$GRID" \

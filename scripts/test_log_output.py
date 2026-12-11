@@ -399,8 +399,11 @@ class Scripts(unittest.TestCase):
             self.write(d / 'g' / 'b' / 'meta.json', {'repo': 'r', 'attempt': '2'})
             self.write(d / 'g' / 'b' / 'gremlins-out.json', {'files': [], 'mode': h})
             self.run_script(
-                h, 'gremlins-aggregate.py', '--repo', 'r', '--artifacts-dir', str(d / 'g'),
+                h, 'gremlins-aggregate.py', '--repo', 'r', '--ci-repository', 'cplieger/ci',
+                '--artifacts-dir', str(d / 'g'),
                 '--config', str(SCRIPTS.parent / 'configs' / 'gremlins.yaml'),
+                '--expected-modules', '.', '--refused', '[]', '--sha', 'a' * 40,
+                '--grid', '[{"attempt": "1"}, {"attempt": "2"}]',
                 '--week', 'w', '--run-url', 'u', log_stdout=False,
             )  # fmt: skip
             self.write(d / 'm' / name / 'meta.json', {'repo': h})

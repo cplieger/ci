@@ -99,6 +99,8 @@ class GoldenBodyTest(unittest.TestCase):
             'gremlins-aggregate.py',
             '--repo',
             'scheduler',
+            '--ci-repository',
+            'cplieger/ci',
             '--artifacts-dir',
             str(FIXTURES / 'gremlins'),
             '--expected-modules=.',

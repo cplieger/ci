@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Clone cplieger/REPO into ./source, which no container mounts, and write for the module
+# Clone OWNER/REPO into ./source, which no container mounts, and write for the module
 # at index SLOT of `modules` prep/images.tsv's `SLOT<TAB>go version` row,
 # prep/config/SLOT/.gremlins.yaml and prep/blobs/SLOT.json, every module input read out of
 # git at the pinned commit. A shard passes its run PLAN and SHARD, PLANNED_SHA pins a
 # commit without one, GREMLINS_MODULE measures that one module, and sha, modules, untested,
-# refused, tags and coverpkg go to GITHUB_OUTPUT. The clone is anonymous (public
-# repositories), SOURCE_READY takes the caller's own checkout at ./source instead, and
-# PREPARE_DEADLINE bounds each git call. Usage: gremlins-prepare.sh REPO [PLAN SHARD]
+# refused, tags and coverpkg go to GITHUB_OUTPUT. The clone is anonymous, of the public REPO
+# of OWNER (owner.sh ci_owner); SOURCE_READY takes the caller's checkout at ./source instead,
+# and PREPARE_DEADLINE bounds each git call. Usage: gremlins-prepare.sh REPO [PLAN SHARD]
 set -euo pipefail
 
 repo="${1:?repo}"
@@ -20,6 +20,8 @@ fi
 
 # shellcheck source=scripts/gha-log.sh
 . scripts/gha-log.sh
+# shellcheck source=scripts/owner.sh
+. scripts/owner.sh
 
 # What one git call may take on its own, and what `timeout -k` gives it between
 # its TERM and its KILL: the job's own cap would otherwise kill the step
@@ -97,8 +99,9 @@ git_refused() {
 # below are in place: every read below is of the pinned commit's tree, which is
 # also why a caller's own checkout can stand in for the clone.
 if [ -z "${SOURCE_READY:-}" ]; then
+  owner=$(ci_owner) || exit 2
   rc=0
-  git_said clone --depth 1 --no-checkout "https://github.com/cplieger/${repo}.git" source || rc=$?
+  git_said clone --depth 1 --no-checkout "https://github.com/${owner}/${repo}.git" source || rc=$?
   [ "${rc}" -eq 0 ] || git_refused cloning "${rc}"
 elif [ ! -e source/.git ]; then
   gha_annotate error 'SOURCE_READY is set and source/ holds no checkout, so no module was prepared'

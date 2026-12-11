@@ -1949,9 +1949,16 @@ class Wiring(unittest.TestCase):
         )
 
     def discover(
-        self, tree: list[str], *, dir_: str = '', opt_out: bool = True, files: dict | None = None
+        self,
+        tree: list[str],
+        *,
+        dir_: str = '',
+        opt_out: bool = True,
+        files: dict | None = None,
+        owner: str = 'cplieger',
     ) -> tuple[int, dict, str]:
-        """Replay the discover job's steps on a stub clone holding TREE's paths and FILES' contents."""
+        """Replay the discover job's steps, as OWNER's ci, on a stub clone holding TREE's
+        paths and FILES' contents; each clone's arguments go to `self.clones`."""
         tmp = self.tmp_dir()
         (tmp / 'scripts').symlink_to(SCRIPTS)
         (tmp / 'bin').mkdir()
@@ -1961,7 +1968,7 @@ class Wiring(unittest.TestCase):
             (tmp / 'contents' / rel).write_text(text)
         (tmp / 'bin' / 'git').write_text(
             '#!/bin/bash\n'
-            'if [ "$1" = clone ]; then mkdir -p scan; while IFS= read -r c; do [ -n "$c" ] || continue\n'
+            'if [ "$1" = clone ]; then printf "%s\\n" "$*" >>git.log; mkdir -p scan; while IFS= read -r c; do [ -n "$c" ] || continue\n'
             '  mkdir -p "scan/$(dirname "$c")"; echo "{}" > "scan/$c"; done < tree\n'
             '  [ -d contents ] && cp -R contents/. scan/; exit 0; fi\n'
             f'echo {SHA}\n'
@@ -1971,6 +1978,7 @@ class Wiring(unittest.TestCase):
         env = {
             **os.environ,
             'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
+            'OWNER': owner,
             'REPO': 'a',
             'DIR': dir_,
             'OPT_OUT': 'true' if opt_out else 'false',
@@ -1994,7 +2002,32 @@ class Wiring(unittest.TestCase):
             if out.exists()
             else {}
         )
+        clones = tmp / 'git.log'
+        self.clones = clones.read_text().splitlines() if clones.exists() else []
         return proc.returncode, outputs, log
+
+    def test_two_owners_each_discover_clones_its_own_repository(self):
+        for owner in ('cplieger', 'escarcelle'):
+            with self.subTest(owner):
+                rc, _, log = self.discover(['stryker.config.json'], owner=owner)
+                self.assertEqual(rc, 0, log)
+                self.assertEqual(
+                    self.clones, [f'clone --depth 1 https://github.com/{owner}/a.git scan']
+                )
+
+    def test_every_clone_and_publish_names_the_repository_under_the_caller_s_owner(self):
+        for job, name in (
+            ('discover', 'Find the stryker configs'),
+            ('plan', 'Clone target repo at pinned SHA'),
+            ('run', 'Clone target repo at pinned SHA'),
+            ('badge', "Publish this entry's mutation-ts badge"),
+            ('aggregate', "Aggregate + update this repo's tracker issue"),
+        ):
+            with self.subTest(job):
+                step = self.step(job, name)
+                self.assertEqual(step['env']['OWNER'], '${{ github.repository_owner }}')
+                self.assertRegex(step['run'], r'"(https://github\.com/)?\$\{OWNER\}/\$\{REPO\}')
+                self.assertNotIn('cplieger', step['run'])
 
     def test_discover_gives_each_layout_its_own_key_and_runs_a_dir_once(self):
         rc, outputs, log = self.discover(
