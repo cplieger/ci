@@ -140,6 +140,9 @@ open(f"{out}/go-api.sh", "w").write(step(jobs, "go", "API compatibility (gorelea
 facts["gn-api"] = {"if": gna.get("if", ""), "wd": gna.get("working-directory", ""),
                    "continue": gna.get("continue-on-error", False), **gna.get("env", {})}
 facts["gn-strategy"] = jobs["go-nested"].get("strategy")
+facts["move-after-local-action"] = sorted(n for n, j in jobs.items() if any(
+    "mv .cplieger-ci" in str(s.get("run", "")) and any(str(p.get("uses", "")).startswith("./.cplieger-ci/") for p in j["steps"][:i])
+    for i, s in enumerate(j.get("steps", []))))
 # Every go-nested step after the API check that runs although an earlier step failed.
 gnn = facts["gn-steps"]
 facts["gn-after-api-status"] = ["<no API step>"] if "API compatibility (gorelease)" not in gnn else [
@@ -262,6 +265,9 @@ facts["halves-order"] = bool(hv) and facts["names"].index("Add pending promotion
 lh = jobs.get("lane-halves", {"steps": []})
 facts["lh-needs"] = lh.get("needs")
 facts["lh-if"] = " ".join(str(lh.get("if", "")).split())
+lh_vals = {"cancelled()": False, "needs.detect.outputs.halves_to_publish": '["alpha"]'}
+facts["lh-under"] = " ".join(f"{r}:{'runs' if ev_step(lh.get('if', ''), lh_vals | {'needs.go-nested.result': r}) else 'skips'}"
+                             for r in ("success", "failure", "skipped", "cancelled"))
 facts["lh-perms"] = lh.get("permissions")
 facts["lh-strategy"] = lh.get("strategy")
 facts["lh-steps"] = [s.get("name") for s in lh["steps"]]
@@ -2199,7 +2205,7 @@ hpub() { # <commit> <channel> -> the version published|the npm and npx publish c
   rm -f "$SP_LOG.version"
   head=$(git -C "$c" rev-parse HEAD)
   (cd "$c" && PATH="$HGH:$BIN2:$PATH" GITHUB_OUTPUT="$WORK/hout" GITHUB_REPOSITORY=o/r GITHUB_REF_NAME=dev GITHUB_SHA="$head" \
-    GH_HEAD="${GH_HEAD:-$head}" LANE=alpha CHANNEL="$2" CI_TOOLS="$ROOT/scripts" RUNNER_TEMP="${HELD_TEMP:-$WORK/no-hold}" bash "$WORK/half-tag.sh") >"$WORK/hpub.log" 2>&1 || {
+    GH_HEAD="${GH_HEAD:-$head}" GO_NESTED_RESULT="${GO_NESTED_RESULT:-success}" LANE=alpha CHANNEL="$2" CI_TOOLS="$ROOT/scripts" RUNNER_TEMP="${HELD_TEMP:-$WORK/no-hold}" bash "$WORK/half-tag.sh") >"$WORK/hpub.log" 2>&1 || {
       echo "EXIT=$?"
       return 0
     }
@@ -2225,6 +2231,10 @@ git -C "$L" tag alpha/v1.0.0-dev.10 "$L4"
 chk "H5 the highest dev tag at HEAD, by version" "$(hpub "$L4" dev | cut -d'|' -f1)" "1.0.0-dev.10"
 chk "H5 a lane with no tag of the channel at HEAD is refused" "$(hpub "$L3" dev)" "EXIT=1"
 chk_has "H5 naming the lane" "$(cat "$WORK/hpub.log")" "::error::lane alpha has no dev tag at"
+chk_has "H5 saying go-nested released it" "$(cat "$WORK/hpub.log")" ", though go-nested released it."
+chk "H5 a lane with no tag after a failed go-nested is refused too" "$(GO_NESTED_RESULT=failure hpub "$L3" dev)" "EXIT=1"
+chk_has "H5 pointing at the lane's own leg" "$(cat "$WORK/hpub.log")" \
+  ", and go-nested failed, so its TS half is not published: when the lane's own leg there failed, that leg says why."
 chk "H5 a lane with no tag after its branch moved hands its half off" \
   "$(GH_HEAD=dddddddddddddddddddddddddddddddddddddddd hpub "$L3" dev)" "HANDOFF"
 chk "H5 the publish runs only with the lane's tag" "$(fact '."lh-publish-if"')" "\${{ steps.lanetag.outputs.tag != '' }}"
@@ -2270,7 +2280,9 @@ chk "H6 and hands them on" "$(fact '.outputs.go_halves')|$(fact '.outputs.halves
   "\${{ steps.gomodules.outputs.go_halves }}|\${{ steps.halves.outputs.halves_to_publish || '[]' }}"
 chk "H7 the half publishes after its lane's tag, one leg per lane" \
   "$(fact '."lh-needs" | join(" ")')|$(fact '."lh-if"')|$(fact '."lh-strategy" | tojson')" \
-  "detect barrier go-nested|!cancelled() && needs.go-nested.result == 'success' && needs.detect.outputs.halves_to_publish != '[]'|{\"fail-fast\":false,\"matrix\":{\"lane\":\"\${{ fromJSON(needs.detect.outputs.halves_to_publish) }}\"}}"
+  "detect barrier go-nested|!cancelled() && (needs.go-nested.result == 'success' || needs.go-nested.result == 'failure') && needs.detect.outputs.halves_to_publish != '[]'|{\"fail-fast\":false,\"matrix\":{\"lane\":\"\${{ fromJSON(needs.detect.outputs.halves_to_publish) }}\"}}"
+chk "H7 after a failed go-nested leg too, so a refused lane costs its siblings' halves nothing" "$(fact '."lh-under"')" \
+  "success:runs failure:runs skipped:skips cancelled:skips"
 chk "H7 with OIDC and no write scope, since it runs the package's scripts" "$(fact '."lh-perms" | tojson')" \
   '{"contents":"read","id-token":"write"}'
 chk "H7 through the shared script, in the half's directory" \
@@ -2957,6 +2969,9 @@ commit_in "$AP" "feat: the lanes" go.mod=$'module github.com/o/g\n\ngo '"$apgo" 
 for t in v3.0.0 compat/v1.2.0 compat/v1.10.0 compat/v1.11.0-dev.1 broken/v1.0.0 major/v1.0.0 fresh/v0.1.0-dev.1 tool/v1.0.0; do
   git -C "$AP" tag "$t"
 done
+# go-nested leaves its ci source checked out, untracked, at the repository root.
+mkdir -p "$AP/.cplieger-ci"
+: >"$AP/.cplieger-ci/action.yml"
 commit_in "$AP" "feat: the changes" compat/c.go=$'package compat\n\nfunc A() int { return 1 }\n\nfunc B() int { return 2 }' \
   broken/b.go=$'package broken\n\nfunc A() int { return 1 }' major/go.mod="$(ap_mod major/v2)" major/m.go='package major' >/dev/null
 api_step() { # <lane> <version> -> the exit code of go-nested's API step in the lane's folder; its log in WORK/api.log, its summary in WORK/api-<lane>.md
@@ -2967,9 +2982,9 @@ api_step() { # <lane> <version> -> the exit code of go-nested's API step in the 
     GITHUB_STEP_SUMMARY="$WORK/api-$1.md" bash -e "$WORK/gn-api.sh") >"$WORK/api.log" 2>&1 || rc=$?
   echo "$rc"
 }
-chk "GA1 a lane adding an export under a minor passes, against its newest stable tag" \
-  "$(api_step compat compat/v1.11.0)|$(head -n1 "$WORK/api-compat.md")|$(git -C "$AP" status --porcelain)" \
-  "0|### API compatibility: compat/v1.10.0 -> compat/v1.11.0|"
+chk "GA1 a lane adding an export under a minor passes, against its newest stable tag, the ci source left in place" \
+  "$(api_step compat compat/v1.11.0)|$(head -n1 "$WORK/api-compat.md")|$(git -C "$AP" status --porcelain)|$(ls "$AP/.cplieger-ci")" \
+  "0|### API compatibility: compat/v1.10.0 -> compat/v1.11.0||action.yml"
 chk_has "GA1 saying gorelease accepts it" "$(cat "$WORK/api-compat.md")" \
   "gorelease accepts compat/v1.11.0 as consistent with the exported-surface changes."
 chk_has "GA1 from gorelease's own report on the lane" "$(cat "$WORK/api-compat.md")" "B: added"
@@ -2991,7 +3006,7 @@ chk_has "GA5 saying so" "$(cat "$WORK/api.log")" \
   "::notice::lane tool: package is main (application, not a consumed module) - skipping API check"
 chk "GA6 the check runs in the lane's folder with GOWORK=off, against the stable version on both channels" \
   "$(fact '."gn-api" | "\(.wd)|\(.continue)|\(.DIR)|\(.VERSION)|\(.GOWORK)|\(.CI_TOOLS)"')" \
-  "\${{ matrix.dir }}|false|\${{ matrix.dir }}|\${{ steps.lanecliff.outputs.base }}|off|\${{ runner.temp }}/cplieger-ci/scripts"
+  "\${{ matrix.dir }}|false|\${{ matrix.dir }}|\${{ steps.lanecliff.outputs.base }}|off|\${{ github.workspace }}/.cplieger-ci/scripts"
 chk "GA6 only for a lane it releases and the resolve check did not hold" "$(fact '."gn-api-under"')" \
   "true/true:skips true/false:runs true/none:skips false/true:skips false/false:skips false/none:skips"
 chk "GA6 after the verdict and before anything that publishes" \
@@ -2999,6 +3014,13 @@ chk "GA6 after the verdict and before anything that publishes" \
   "true"
 chk "GA7 the root and each lane run the one script" \
   "$(grep -c 'bash "$CI_TOOLS/gorelease-check.sh"' "$WORK/go-api.sh")|$(grep -c 'bash "$CI_TOOLS/gorelease-check.sh" "$DIR"' "$WORK/gn-api.sh")" "1|1"
+rc=0
+(cd "$AP/compat" && env "${APIGO[@]}" VERSION=v1.11.0 RUNNER_TEMP="$WORK" GITHUB_STEP_SUMMARY=/dev/null \
+  bash "$ROOT/scripts/gorelease-check.sh" compat) >"$WORK/api.log" 2>&1 || rc=$?
+chk "GA8 a lane's version without the lane's prefix is refused" "$rc|$(cat "$WORK/api.log")" \
+  "1|::error::lane compat: VERSION v1.11.0 is not a tag of this lane"
+chk "GA9 no job moves the ci source after a step running one of its actions, whose post step reloads it" \
+  "$(fact '."move-after-local-action" | join(",")')" ""
 
 # ── The dev barrier ──────────────────────────────────────────────────────────
 rm -rf "$W"
@@ -4953,11 +4975,11 @@ for s in go ts lane; do
   REF_S="api repos/o/app/git/ref/tags/$rtag --jq .object.sha" READ_S="api repos/o/app/releases/tags/$rtag"
   CREATE_S="release create $rtag --title $rtag --notes-file NOTES.md"
   # The tag step sources retry.sh and tag-ref.sh on every channel, so the checkout runs on every channel.
-  # The go and go-nested jobs move the checkout out of the module before gorelease, so their tag steps read the moved copy.
+  # The go job moves the checkout out of the module before gorelease, so its tag step reads the moved copy.
   tools='${{ github.workspace }}/.cplieger-ci/scripts' move=none moved="leaves that source where it checked it out"
   # The ts job claims its tag in an earlier step, so its Release step reads no tag.
   pre="$REF_S;"
-  if [ "$s" = go ] || [ "$s" = lane ]; then
+  if [ "$s" = go ]; then
     tools='${{ runner.temp }}/cplieger-ci/scripts' move='True||True'
     moved="moves that source to the runner temp dir before gorelease and the tag step, on every channel"
   elif [ "$s" = ts ]; then

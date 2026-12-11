@@ -2387,13 +2387,6 @@ jobs:
           pending-commit: ${{ needs.detect.outputs.channel == 'dev' && fromJSON(needs.detect.outputs.lane_state || '{}')[matrix.dir].commit || '' }}
           pending-in-range: ${{ fromJSON(needs.detect.outputs.lane_state || '{}')[matrix.dir].in_range && 'true' || 'false' }}
 
-      # After the cliff action, which runs from the checkout's path: gorelease
-      # refuses a tree `git status --porcelain` calls dirty.
-      - name: Move the ci source out of the module
-        run: |
-          set -euo pipefail
-          mv .cplieger-ci "$RUNNER_TEMP/cplieger-ci"
-
       # The lane's copy of detect's "Select version": detect emits the lane
       # only when a shipped path under it changed since its own channel tag,
       # so the anchor test alone decides the release here. A lane tag missing
@@ -2431,7 +2424,7 @@ jobs:
       - name: Verify lane module path
         if: ${{ steps.lane.outputs.release == 'true' }}
         env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
         run: |
@@ -2454,7 +2447,7 @@ jobs:
         id: vname
         if: ${{ steps.lane.outputs.release == 'true' }}
         env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
         run: |
           set -euo pipefail
@@ -2473,7 +2466,7 @@ jobs:
         id: verdict
         if: ${{ steps.lane.outputs.release == 'true' }}
         env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           BARRIER_HELD: ${{ needs.barrier.outputs.held }}
         run: |
@@ -2481,13 +2474,13 @@ jobs:
           bash "$CI_TOOLS/release-state.sh" verdict "$DIR" "$RUNNER_TEMP/verdict/held.json" "$GITHUB_SHA"
 
       # After the verdict, so a held lane is not checked, and before the tag;
-      # scripts/gorelease-check.sh owns the check. A refusal fails this leg
-      # only: the matrix does not fail fast.
+      # scripts/gorelease-check.sh owns the check. A refusal fails this leg,
+      # and the matrix does not fail fast.
       - name: API compatibility (gorelease)
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
         working-directory: ${{ matrix.dir }}
         env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           # The stable base on both channels, as the go job's step.
           VERSION: ${{ steps.lanecliff.outputs.base }}
@@ -2495,13 +2488,19 @@ jobs:
           GOWORK: 'off'
         run: |
           set -euo pipefail
+          # gorelease refuses a tree `git status --porcelain` calls dirty, and
+          # the ci source stays put: the post step of the cliff action's
+          # setup-python reloads that action from it (actions/runner#1300).
+          exclude=$(git rev-parse --git-path info/exclude)
+          mkdir -p "${exclude%/*}"
+          echo /.cplieger-ci/ >>"$exclude"
           bash "$CI_TOOLS/gorelease-check.sh" "$DIR"
 
       # Before the tag, which reserves the version for the lane's TS half too.
       - name: Check the half's npm versions
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
         env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
         run: |
@@ -2514,7 +2513,7 @@ jobs:
         # identical split.
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' && needs.detect.outputs.channel == 'stable' }}
         env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           DIR: ${{ matrix.dir }}
           VERSION: ${{ steps.lane.outputs.version }}
           GO_LANES_JSON: ${{ needs.detect.outputs.go_modules }}
@@ -2532,7 +2531,7 @@ jobs:
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           VERSION: ${{ steps.lane.outputs.version }}
           CHANNEL: ${{ needs.detect.outputs.channel }}
         run: |
@@ -2574,8 +2573,11 @@ jobs:
   # precedes a root subpackage's.
   lane-halves:
     needs: [detect, barrier, go-nested]
+    # Also after a failed go-nested leg: each half follows its own lane's tag,
+    # so a lane refused there costs its siblings' halves nothing.
     if: |
-      !cancelled() && needs.go-nested.result == 'success' && needs.detect.outputs.halves_to_publish != '[]'
+      !cancelled() && (needs.go-nested.result == 'success' || needs.go-nested.result == 'failure')
+      && needs.detect.outputs.halves_to_publish != '[]'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -2654,6 +2656,7 @@ jobs:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           LANE: ${{ matrix.lane }}
           CHANNEL: ${{ needs.detect.outputs.channel }}
+          GO_NESTED_RESULT: ${{ needs.go-nested.result }}
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
@@ -2670,7 +2673,11 @@ jobs:
               echo "tag=" >>"$GITHUB_OUTPUT"
               exit 0
             fi
-            gha_annotate error 'lane %s has no %s tag at %s, though go-nested released it. Its TS half is not published without one.' "${LANE}" "${CHANNEL}" "$(git rev-parse HEAD)"
+            if [ "$GO_NESTED_RESULT" = success ]; then
+              gha_annotate error 'lane %s has no %s tag at %s, though go-nested released it. Its TS half is not published without one.' "${LANE}" "${CHANNEL}" "$(git rev-parse HEAD)"
+            else
+              gha_annotate error "lane %s has no %s tag at %s, and go-nested failed, so its TS half is not published: when the lane's own leg there failed, that leg says why." "${LANE}" "${CHANNEL}" "$(git rev-parse HEAD)"
+            fi
             exit 1
           fi
           rc=0

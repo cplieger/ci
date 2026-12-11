@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # gorelease-check.sh [LANE]: release.yaml's API compatibility check, run in the module's directory
-# before its tag, since the proxy serves a tag at once. VERSION is the version about to be tagged
-# (LANE/vX.Y.Z for a nested lane), compared with the module's newest stable tag. Exits 1 to refuse
+# before its tag, since the proxy serves a tag at once. VERSION is the next stable version on both
+# channels, vX.Y.Z or LANE/vX.Y.Z for a nested lane (a dev tag adds -dev.N to it and is never passed
+# here), compared with the module's newest stable tag. Exits 1 to refuse
 # the release; a skip, a pass and a check that could not run exit 0. RUNNER_TEMP and
 # GITHUB_STEP_SUMMARY are the step's. A decided break ships under a minor through the module's
 # api-accept.txt (gorelease-accept.py).
