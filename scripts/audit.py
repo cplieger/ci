@@ -1655,10 +1655,10 @@ def compliance(s):
             hard.append(f"ruleset '{rname}' differs from configs/rulesets/{rname}.json: {reason}")
 
     # Rulesets: drift on a single-main repo, and on a two-channel repo any but
-    # the channel rulesets (a dev-only repo's main is ungraded, not drift: it
-    # still gates a main that can publish). A bypass actor warns unless the
-    # committed body lists it; an Integration bypass is HARD everywhere (a stale
-    # app the API cannot remove from a user-owned repo).
+    # the channel rulesets (a dev-only repo keeps main expected, though only
+    # dev's body is compared). A bypass actor warns unless the committed body
+    # lists it, on a dev-only repo's main too; an Integration bypass is HARD
+    # everywhere (a stale app the API cannot remove from a user-owned repo).
     expected_names = set(CHANNEL_RULESETS) if two_channel else set()
     # An unread workflow listing leaves the trend unknown, so its ruleset is not graded.
     if s.get('perf_trend') is not False:
