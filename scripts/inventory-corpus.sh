@@ -4,10 +4,9 @@
 # base when main ran and does not manage it), when a file the engine reads does not
 # parse or order, or when Renovate extracts nothing where the engine reads records.
 #   inventory-corpus.sh [--base BRANCH]... [--work DIR] [owner/repo ...]
-# No repo: every non-archived non-fork repo of the token's owner that
-# release_channels.py calls two-branch, on main only those it calls main-channel.
-# RENOVATE_CMD (default: a local `renovate`) runs as `<cmd> <cfg> <args>`,
-# Renovate with <cfg> as RENOVATE_ADDITIONAL_CONFIG_FILE, report at --report-path.
+# No repo: the token owner's non-archived non-fork repos release_channels.py calls
+# two-branch (main-channel on main). RENOVATE_CMD (default: a local `renovate`) runs as
+# `<cmd> <cfg> <args>`: Renovate, <cfg> its RENOVATE_ADDITIONAL_CONFIG_FILE, report at --report-path.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh

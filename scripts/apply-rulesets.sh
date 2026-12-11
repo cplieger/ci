@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Create or update one repo's rulesets from configs/rulesets/, matched by name: dev
-# and main on a two-branch repo (dev alone on a dev-only one, whose main is never
-# read), perf-trend on a repo whose default branch runs the synced performance
-# trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>.
+# and main on a two-branch repo (dev alone if dev-only), perf-trend on a repo whose
+# default branch runs the synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>.
 # Refuses a repo that is neither (exit 2). Applies main only when a job of ci.yaml on
 # both branches calls a meta-workflow pin whose validate needs the pr-policy intake job, else
 # exit 1: without the intake, main's ruleset would admit any head.
