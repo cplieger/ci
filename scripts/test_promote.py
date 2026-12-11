@@ -713,10 +713,11 @@ class Snapshot(unittest.TestCase):
             rc, values, _ = self.run_snapshot(fx, target=t[:10])
         self.assertEqual((rc, values['target'], values['main']), (0, t, m))
 
-    def test_single_main_and_malformed_repos_are_refused_before_any_read(self):
+    def test_single_main_repos_are_refused_before_any_read(self):
+        # A malformed name never reaches here: RepositoryName below.
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
-            for repo in ('tool-catalog', 'ci', '../x', 'a b'):
+            for repo in ('tool-catalog', 'ci'):
                 with self.subTest(repo=repo):
                     rc, values, calls = self.run_snapshot(fx, repo=repo)
                     self.assertEqual((rc, values, calls), (1, {}, []))
@@ -2725,6 +2726,41 @@ class Context(unittest.TestCase):
                 )
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn(named, done.stderr)
+
+
+class RepositoryName(unittest.TestCase):
+    SHA = 'a' * 40
+
+    def argv(self, command: str, repo: str) -> list[str]:
+        sha = self.SHA
+        rest = {
+            'snapshot': [],
+            'preview': ['--target', sha, '--main', sha],
+            'check': ['--target', sha, '--main', sha, '--plan-file', 'p.json'],
+            'create': ['--main', sha, '--target', sha, '--plan-file', 'p.json'],
+            'tag': ['--digest', DIGEST, '--r', sha],
+            'move': ['--main', sha, '--target', sha, '--r', sha],
+        }[command]
+        return [command, '--repo', repo, *rest]
+
+    def test_every_command_refuses_a_name_that_leaves_the_owner_before_any_call(self):
+        for command in ('snapshot', 'preview', 'check', 'create', 'tag', 'move'):
+            for repo in ('../x', 'a/b', '..', '.', '', 'a b', '../../github/docs'):
+                with self.subTest(command, repo=repo):
+                    err = io.StringIO()
+                    with (
+                        unittest.mock.patch.object(promote, 'gh_json') as gh_json,
+                        unittest.mock.patch.object(promote, 'clone_repo') as clone,
+                        redirect_stderr(err),
+                        self.assertRaises(SystemExit) as caught,
+                    ):
+                        promote.parse_args(self.argv(command, repo))
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn(f'--repo is {repo!r}, not one repository name', err.getvalue())
+                    gh_json.assert_not_called()
+                    clone.assert_not_called()
+            with self.subTest(command, repo='demo'):
+                self.assertEqual(promote.parse_args(self.argv(command, 'demo')).repo, 'demo')
 
 
 class RestTransport(unittest.TestCase):

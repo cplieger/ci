@@ -584,5 +584,115 @@ class AccountHolder(unittest.TestCase):
         )
 
 
+WORKFLOWS = SCRIPTS.parent / '.github' / 'workflows'
+CHECK_STEP = 'Check the repository input'
+
+
+def checks_out_the_input(step: dict) -> bool:
+    return 'inputs.repository' in str((step.get('with') or {}).get('repository', ''))
+
+
+class RepositoryInput(unittest.TestCase):
+    """A workflow that checks out a caller-named repository checks the name first."""
+
+    def test_every_checkout_of_a_caller_named_repository_follows_the_check(self):
+        found = []
+        for path in sorted(WORKFLOWS.glob('*.y*ml')):
+            jobs = (yaml.safe_load(path.read_text()) or {}).get('jobs') or {}
+
+            def checked(name: str, jobs: dict = jobs) -> bool:
+                steps = jobs[name].get('steps') or []
+                needs = jobs[name].get('needs') or []
+                needs = [needs] if isinstance(needs, str) else needs
+                return any(s.get('name') == CHECK_STEP for s in steps) or any(
+                    checked(n, jobs) for n in needs
+                )
+
+            for name, job in jobs.items():
+                steps = job.get('steps') or []
+                for i, step in enumerate(steps):
+                    if not checks_out_the_input(step):
+                        continue
+                    found.append(f'{path.name}:{name}')
+                    with self.subTest(path.name, job=name, step=step.get('name')):
+                        own = [j for j, s in enumerate(steps) if s.get('name') == CHECK_STEP]
+                        if own:
+                            self.assertLess(own[0], i)
+                            check = steps[own[0]]
+                            self.assertEqual(check['if'], "${{ inputs.repository != '' }}")
+                            self.assertEqual(check['env']['REPOSITORY'], '${{ inputs.repository }}')
+                            self.assertFalse(
+                                [s for s in steps[: own[0]] if 'checkout' in s.get('uses', '')
+                                 and s.get('with', {}).get('path') != '.cplieger-ci'],
+                            )  # fmt: skip
+                        else:
+                            self.assertTrue(checked(name), 'no check in the job or its needs')
+        self.assertEqual(
+            sorted(set(found)),
+            [
+                'deadset-ci.yaml:analyze',
+                'go-os-ci.yaml:validate',
+                'perf-ci.yaml:build',
+                'perf-ci.yaml:compare',
+                'perf-ci.yaml:plan',
+                'perf-measure.yaml:measure',
+            ],
+        )
+
+    def run_check(self, workflow: str, job: str, repository: str, owner_: str):
+        step = next(
+            s for s in yaml.safe_load((WORKFLOWS / workflow).read_text())['jobs'][job]['steps']
+            if s.get('name') == CHECK_STEP
+        )  # fmt: skip
+        return subprocess.run(
+            ['bash', '-c', step['run']],
+            env={
+                'PATH': os.environ['PATH'],
+                'CI_TOOLS': str(SCRIPTS),
+                'REPOSITORY': repository,
+                'GITHUB_REPOSITORY_OWNER': owner_,
+                'GITHUB_REPOSITORY': f'{owner_}/ci',
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_the_check_takes_only_a_repository_of_the_caller_s_owner(self):
+        for workflow, job in (
+            ('deadset-ci.yaml', 'analyze'),
+            ('go-os-ci.yaml', 'validate'),
+            ('perf-ci.yaml', 'plan'),
+            ('perf-measure.yaml', 'measure'),
+        ):
+            for name, own in owner_fixture.OWN_REPO.items():
+                other = next(f for o, f in owner_fixture.OWN_REPO.items() if o != name)
+                with self.subTest(workflow, owner=name):
+                    done = self.run_check(workflow, job, own, name)
+                    self.assertEqual((done.returncode, done.stderr), (0, ''))
+                for repository in (
+                    other,
+                    'evil/mine',
+                    f'{name}/../x',
+                    f'{name}/../../github/docs',
+                    f'{name}/a/b',
+                    f'{name}/..',
+                    f'{name}/.',
+                    f'{name}/',
+                    'mine',
+                ):
+                    with self.subTest(workflow, owner=name, repository=repository):
+                        done = self.run_check(workflow, job, repository, name)
+                        self.assertEqual(done.returncode, 1)
+                        self.assertIn(
+                            f'::error::{repository} is not <owner>/<name> under {name}',
+                            done.stderr,
+                        )
+            with self.subTest(workflow, owner='evil'):
+                done = self.run_check(workflow, job, 'evil/mine', 'evil')
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('names evil, which is not one of the known owners', done.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
