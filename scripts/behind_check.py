@@ -6,10 +6,12 @@ lands in the copy configs/behind-check.json names primary and reaches the other
 by a squash merge whose body carries `Merges personal <sha>..<sha>`. Run in the
 other copy, this counts the primary's default-branch commits since the merge base
 that `git cherry` finds no equal patch of here and no such line names, keeping the
-`behind-check` issue open while any are left. This copy's own unshared commits
-since the newest commit carrying the line are reported and never open it. The
-primary's own run ends at once. An unknown owner, a shallow checkout or no shared
-history fails the run.
+`behind-check` issue open while any are left. A line on the primary's history
+naming a range of this copy's is a merge made before the direction flipped: its
+commit is not counted, and the commits it names are not this copy's own. This
+copy's own unshared commits since the newest commit carrying the line are
+reported and never open it. The primary's own run ends at once. An unknown
+owner, a shallow checkout or no shared history fails the run.
 
 --repo-dir is a full-history checkout with its branches under refs/remotes/origin;
 the public primary is fetched into it anonymously. REST goes through ghrest.py and
@@ -40,6 +42,8 @@ PRIMARY_REF = 'refs/behind-check/primary'
 MERGE_LINE = re.compile(
     r'^Merges personal ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})[ \t\r]*$', re.MULTILINE
 )
+# Each listing's share of GitHub's 65536-character issue body, beside the fixed text.
+LISTING_MAX = 30_000
 
 
 class CheckError(Exception):
@@ -50,6 +54,13 @@ class Commit(NamedTuple):
     sha: str
     date: datetime
     subject: str
+
+
+class Line(NamedTuple):
+    commit: str
+    text: str
+    start: str | None
+    stop: str | None
 
 
 class Count(NamedTuple):
@@ -76,6 +87,17 @@ def commit_of(repo_dir: Path, rev: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def is_ancestor(repo_dir: Path, rev: str, head: str) -> bool:
+    proc = subprocess.run(
+        ['git', '-C', str(repo_dir), 'merge-base', '--is-ancestor', rev, head],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode > 1:
+        raise CheckError(f'git merge-base --is-ancestor failed with {proc.stderr.strip()}')
+    return proc.returncode == 0
+
+
 def primary_of(config: Path) -> str:
     try:
         primary = json.loads(config.read_text()).get('primary')
@@ -95,36 +117,73 @@ def cherry(repo_dir: Path, upstream: str, head: str, limit: str) -> set[str]:
 def commits(repo_dir: Path, limit: str, head: str, wanted: set[str]) -> list[Commit]:
     """The commits of `wanted` in limit..head, oldest first."""
     out = git(repo_dir, 'log', '--reverse', '--format=%H%x00%cI%x00%s', f'{limit}..{head}')
-    rows = (line.split('\0', 2) for line in out.splitlines())
+    # Only git's own newline ends a row: splitlines() also splits a subject at U+2028 or NEL.
+    rows = (line.split('\0', 2) for line in out.split('\n') if line)
     return [
         Commit(sha, datetime.fromisoformat(date), subj) for sha, date, subj in rows if sha in wanted
     ]
 
 
-def named_ranges(
-    repo_dir: Path, head: str, primary_repo: str
-) -> tuple[set[str], str | None, str | None]:
-    """The primary commits every `Merges personal` line on head's history names, the
-    newest commit carrying such a line, and the end of the newest range that resolves."""
-    out = git(repo_dir, 'log', '--format=%H%x00%B%x00', head)
-    fields = out.split('\0')
+def merge_lines(repo_dir: Path, head: str) -> list[Line]:
+    """Every `Merges personal` line on head's history, newest commit first, with
+    each end resolved to a commit of the checkout or None."""
+    fields = git(repo_dir, 'log', '--format=%H%x00%B%x00', head).split('\0')
+    return [
+        Line(sha, m[0].strip(), commit_of(repo_dir, m[1]), commit_of(repo_dir, m[2]))
+        for sha, body in zip((f.strip() for f in fields[0::2]), fields[1::2], strict=False)
+        for m in MERGE_LINE.finditer(body)
+    ]
+
+
+def on(repo_dir: Path, line: Line, head: str) -> bool:
+    """Whether both ends of LINE lie on head's history."""
+    ends = (line.start, line.stop)
+    return None not in ends and all(is_ancestor(repo_dir, end, head) for end in ends)
+
+
+def span(repo_dir: Path, line: Line) -> set[str]:
+    return set(git(repo_dir, 'rev-list', f'{line.start}..{line.stop}').split())
+
+
+class Ranges(NamedTuple):
+    merged: set[str]
+    end: str | None
+    last_merge: str | None
+    brought: set[str]
+    taken: set[str]
+
+
+def ranges(repo_dir: Path, head: str, primary_head: str, primary_repo: str) -> Ranges:
+    """What the `Merges personal` lines on both histories account for: the primary
+    commits this copy's lines name, the end of the newest such range, this copy's
+    newest commit carrying a line, the primary commits whose line names a range of
+    this copy's, and the commits of this copy those ranges name."""
+    theirs = [line for line in merge_lines(repo_dir, primary_head) if on(repo_dir, line, head)]
+    # A squash body lists the messages of every commit it brings, so a merge back after
+    # the flip repeats each of those lines here.
+    copied = {(line.start, line.stop) for line in theirs}
+    ours = merge_lines(repo_dir, head)
     merged: set[str] = set()
-    last_merge = end = None
-    for sha, body in zip((f.strip() for f in fields[0::2]), fields[1::2], strict=False):
-        for line in MERGE_LINE.finditer(body):
-            last_merge = last_merge or sha
-            start, stop = commit_of(repo_dir, line[1]), commit_of(repo_dir, line[2])
-            if start is None or stop is None:
-                print(
-                    workflow_commands.command(
-                        'warning',
-                        f'{sha[:12]} names {line[0].strip()!r}, which {primary_repo} does not resolve, so its commits stay counted',
-                    )
+    end = None
+    for line in ours:
+        if on(repo_dir, line, primary_head):
+            merged |= span(repo_dir, line)
+            end = end or line.stop
+        elif (line.start, line.stop) not in copied:
+            print(
+                workflow_commands.command(
+                    'warning',
+                    f'{line.commit[:12]} names {line.text!r}, which is no range of the default'
+                    f' branch of {primary_repo}, so its commits stay counted',
                 )
-                continue
-            merged.update(git(repo_dir, 'rev-list', f'{start}..{stop}').split())
-            end = end or stop
-    return merged, last_merge, end
+            )
+    return Ranges(
+        merged,
+        end,
+        ours[0].commit if ours else None,
+        {line.commit for line in theirs},
+        set().union(*(span(repo_dir, line) for line in theirs)),
+    )
 
 
 def count(repo_dir: Path, repo: str, primary: str) -> Count:
@@ -156,10 +215,14 @@ def count(repo_dir: Path, repo: str, primary: str) -> Count:
             ' or every commit would count as behind'
         )
     base = proc.stdout.strip()
-    merged, last_merge, end = named_ranges(repo_dir, head, primary_repo)
-    behind = cherry(repo_dir, head, primary_head, base) - merged
-    since = last_merge or base
-    own = cherry(repo_dir, primary_head, head, since)
+    named = ranges(repo_dir, head, primary_head, primary_repo)
+    behind = cherry(repo_dir, head, primary_head, base) - named.merged - named.brought
+    end = named.end
+    # Only a start every unmerged commit follows gives a link and a line that bring them all.
+    if end and not behind <= set(git(repo_dir, 'rev-list', f'{end}..{primary_head}').split()):
+        end = None
+    since = named.last_merge or base
+    own = cherry(repo_dir, primary_head, head, since) - named.taken
     return Count(
         primary_repo,
         primary_head,
@@ -180,21 +243,31 @@ def code(text: str) -> str:
     return f'{fence}{pad}{text}{pad}{fence}'
 
 
-def listing(repo: str, rows: list[Commit]) -> str:
+def listing(repo: str, rows: list[Commit], cap: int | None = None, rest: str = '') -> str:
+    """ROWS as Markdown list items; past CAP characters the rest is one line ending in REST."""
     if not rows:
         return 'None.'
-    return '\n'.join(
-        f'- {code(c.subject)} ([{c.sha[:7]}]({GITHUB}/{repo}/commit/{c.sha}), {c.date:%Y-%m-%d})'
-        for c in rows
-    )
+    lines: list[str] = []
+    size = 0
+    for c in rows:
+        item = (
+            f'- {code(c.subject)} ([{c.sha[:7]}]({GITHUB}/{repo}/commit/{c.sha}),'
+            f' {c.date:%Y-%m-%d})'
+        )
+        size += len(item) + 1
+        if cap is not None and size > cap:
+            lines.append(f'- and {len(rows) - len(lines)} more; {rest}')
+            break
+        lines.append(item)
+    return '\n'.join(lines)
 
 
-def own_section(repo: str, result: Count) -> str:
+def own_section(repo: str, result: Count, cap: int | None = None) -> str:
     return (
         f'### Commits of {repo} since the last merge\n\n'
         f'{plural(len(result.own))} that {result.primary_repo} lacks, listed for information.'
         ' They never open this issue.\n\n'
-        f'{listing(repo, result.own)}'
+        f'{listing(repo, result.own, cap, "the job summary of the run lists them all")}'
     )
 
 
@@ -222,17 +295,19 @@ def issue_body(repo: str, result: Count, run_url: str, now: datetime) -> str:
                 f' {(now - oldest).days} days ago.'
             ),
             f'[Compare {result.compare_start[:7]}...{result.primary_head[:7]}]({compare})',
-            listing(result.primary_repo, result.behind),
+            listing(
+                result.primary_repo, result.behind, LISTING_MAX, 'the compare link shows them all'
+            ),
             'Bring them in with a squash merge pull request whose commit body carries this line:',
             f'```\nMerges personal {result.compare_start}..{result.primary_head}\n```',
-            own_section(repo, result),
+            own_section(repo, result, LISTING_MAX),
             'This issue is checked daily and closes once every commit is merged.',
             f'Run: {run_url}',
         ]
     )
 
 
-def report(repo: str, result: Count, run_url: str, now: datetime) -> int:
+def report(repo: str, result: Count, run_url: str, now: datetime, assignee: str) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         if result.behind:
             body = Path(tmp) / 'body.md'
@@ -241,7 +316,7 @@ def report(repo: str, result: Count, run_url: str, now: datetime) -> int:
                 [
                     *('--repo', repo, '--label', LABEL, '--any-title', '--mode', 'upsert'),
                     *('--title', f'Behind {result.primary_repo} by {plural(len(result.behind))}'),
-                    *('--body-file', str(body)),
+                    *('--body-file', str(body), '--assignee', assignee),
                 ]
             )
         comment = Path(tmp) / 'comment.md'
@@ -271,6 +346,7 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     p.add_argument('--repo-dir', type=Path, required=True, help='its full-history checkout')
     p.add_argument('--run-url', required=True)
     p.add_argument('--summary-file', type=Path, required=True, help='the job summary to append to')
+    p.add_argument('--assignee', default='', help='login to assign the open issue to')
     args = p.parse_args(argv)
     try:
         primary = primary_for(args.repo.partition('/')[0], CONFIG)
@@ -291,7 +367,7 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     workflow_commands.say(t'{args.repo}: {plural(len(result.own))} of its own since the last merge')
     with args.summary_file.open('a') as fh:
         fh.write(summary(args.repo, result) + '\n')
-    return report(args.repo, result, args.run_url, now or datetime.now(UTC))
+    return report(args.repo, result, args.run_url, now or datetime.now(UTC), args.assignee)
 
 
 if __name__ == '__main__':

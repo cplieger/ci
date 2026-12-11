@@ -2,8 +2,9 @@
 
 Both copies are bare repositories under a fixture forge that git reaches through
 `url.<forge>.insteadOf https://github.com/`, so the script fetches the primary at
-the URL it builds for GitHub. Each run clones the org copy whole, as the
-workflow's checkout does.
+the URL it builds for GitHub. Each run clones the checked copy whole, as the
+workflow's checkout does. The fixtures write their own config, and every case
+runs in both directions.
 
 Run: python3 -m unittest discover -s scripts -p 'test_behind_check.py'
 """
@@ -28,15 +29,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import behind_check
 import ghrest
 
-ORG = 'escarcelle/ci'
-PRIMARY = 'cplieger/ci'
+SHIPPED = Path(__file__).resolve().parent.parent / 'configs' / 'behind-check.json'
 NOW = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
 
 
 class FakeGitHub:
     """The REST calls the check and the tracker make, over issues kept in memory."""
 
-    def __init__(self):
+    def __init__(self, repo: str):
+        self.repo = repo
         self.issues: list[dict] = []
         self.comments: list[tuple[int, str]] = []
         self.calls: list[str] = []
@@ -58,19 +59,20 @@ class FakeGitHub:
 
     def answer(self, method, route, body):
         parts = route.split('/')
-        if route == f'repos/{ORG}' and method == 'GET':
+        if route == f'repos/{self.repo}' and method == 'GET':
             return 200, {'default_branch': 'main', 'has_issues': True}
-        if route == f'repos/{ORG}/labels':
+        if route == f'repos/{self.repo}/labels':
             return 201, {}
-        if route == f'repos/{ORG}/issues' and method == 'GET':
+        if route == f'repos/{self.repo}/issues' and method == 'GET':
             return 200, [i for i in self.issues if i['state'] == 'open']
-        if route == f'repos/{ORG}/issues' and method == 'POST':
+        if route == f'repos/{self.repo}/issues' and method == 'POST':
             issue = {
                 'number': len(self.issues) + 1,
                 'state': 'open',
                 'title': body['title'],
                 'body': body['body'],
                 'labels': [{'name': n} for n in body['labels']],
+                'assignees': [{'login': n} for n in body.get('assignees', [])],
             }
             self.issues.append(issue)
             return 201, issue
@@ -87,6 +89,9 @@ class FakeGitHub:
 
 
 class BehindCheckTest(unittest.TestCase):
+    ORG = 'escarcelle/ci'
+    PRIMARY = 'cplieger/ci'
+
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.forge = self.tmp / 'forge'
@@ -107,19 +112,25 @@ class BehindCheckTest(unittest.TestCase):
                 },
             )
         )
-        self.github = FakeGitHub()
+        self.config = self.tmp / 'behind-check.json'
+        self.set_primary(self.PRIMARY)
+        self.enterContext(unittest.mock.patch.object(behind_check, 'CONFIG', self.config))
+        self.github = FakeGitHub(self.ORG)
         self.enterContext(unittest.mock.patch.object(ghrest.DEFAULT, 'run', self.github))
         self.runs = 0
-        self.primary = self.clone_of(PRIMARY, init=True)
+        self.primary = self.clone_of(self.PRIMARY, init=True)
         self.commit(self.primary, 'seed.txt', 'feat: the seed')
         self.push(self.primary)
         self.seed = self.head(self.primary)
-        self.org = self.clone_of(ORG, init=True)
-        self.git(self.org, 'fetch', '-q', str(self.forge / f'{PRIMARY}.git'), 'main')
+        self.org = self.clone_of(self.ORG, init=True)
+        self.git(self.org, 'fetch', '-q', str(self.forge / f'{self.PRIMARY}.git'), 'main')
         self.git(self.org, 'reset', '-q', '--hard', 'FETCH_HEAD')
         self.push(self.org)
 
     # ── fixture helpers ─────────────────────────────────────────────────────
+
+    def set_primary(self, repo: str) -> None:
+        self.config.write_text(json.dumps({'primary': repo.partition('/')[0]}))
 
     def git(self, cwd: Path, *args: str) -> str:
         return subprocess.run(
@@ -140,11 +151,14 @@ class BehindCheckTest(unittest.TestCase):
         self.git(work, 'add', name)
         return self.commit_staged(work, subject, body)
 
-    def commit_staged(self, work: Path, subject: str, body: str = '') -> str:
+    def commit_staged(self, work: Path, subject: str, body: str = '', *, empty=False) -> str:
         date = next(self.dates)
         env = {**os.environ, 'GIT_AUTHOR_DATE': date, 'GIT_COMMITTER_DATE': date}
         message = f'{subject}\n\n{body}' if body else subject
-        subprocess.run(['git', '-C', str(work), 'commit', '-q', '-m', message], env=env, check=True)
+        allow = ['--allow-empty'] if empty else []
+        subprocess.run(
+            ['git', '-C', str(work), 'commit', '-q', *allow, '-m', message], env=env, check=True
+        )
         return self.head(work)
 
     def head(self, work: Path) -> str:
@@ -155,19 +169,27 @@ class BehindCheckTest(unittest.TestCase):
 
     def squash_into_org(self, subject: str, body: str = '') -> None:
         """A squash merge pull request bringing the primary's head into the org copy."""
-        self.git(self.org, 'fetch', '-q', str(self.forge / f'{PRIMARY}.git'), 'main')
-        self.git(self.org, 'merge', '-q', '--squash', 'FETCH_HEAD')
-        self.commit_staged(self.org, subject, body)
-        self.push(self.org)
+        self.squash(self.PRIMARY, self.org, subject, body)
 
-    def run_check(self, repo: str = ORG, *, depth: int | None = None):
+    def squash(self, source: str, into: Path, subject: str, body: str = '') -> None:
+        self.git(into, 'fetch', '-q', str(self.forge / f'{source}.git'), 'main')
+        self.git(into, 'merge', '-q', '--squash', 'FETCH_HEAD')
+        self.commit_staged(into, subject, body)
+        self.push(into)
+
+    def run_check(
+        self, repo: str | None = None, *, depth: int | None = None, assignee: str | None = None
+    ):
+        repo = repo or self.ORG
         self.runs += 1
         checkout = self.tmp / f'checkout-{self.runs}'
         shallow = ['--depth', str(depth)] if depth else []
-        url = f'file://{self.forge}/{ORG}.git'
+        cloned = repo if repo in (self.ORG, self.PRIMARY) else self.ORG
+        url = f'file://{self.forge}/{cloned}.git'
         subprocess.run(['git', 'clone', '-q', *shallow, url, str(checkout)], check=True)
         summary = self.tmp / f'summary-{self.runs}.md'
         argv = ['--repo', repo, '--repo-dir', str(checkout), '--run-url', 'https://run.invalid/1']
+        argv += ['--assignee', assignee] if assignee else []
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = behind_check.main([*argv, '--summary-file', str(summary)], now=NOW)
@@ -186,19 +208,19 @@ class BehindCheckTest(unittest.TestCase):
         code, _, _, _ = self.run_check()
         self.assertEqual(code, 0)
         issue = self.issue()
-        self.assertEqual(issue['title'], 'Behind cplieger/ci by 1 commit')
+        self.assertEqual(issue['title'], f'Behind {self.PRIMARY} by 1 commit')
         self.assertEqual(
             [lab['name'] for lab in issue['labels']], ['behind-check', 'auto-generated']
         )
         self.assertIn(
-            f'- `fix: the primary change` ([{sha[:7]}](https://github.com/{PRIMARY}/commit/{sha}), 2026-12-02)',
+            f'- `fix: the primary change` ([{sha[:7]}](https://github.com/{self.PRIMARY}/commit/{sha}), 2026-12-02)',
             issue['body'],
         )
         self.assertIn('The oldest landed 2026-12-02, 8 days ago.', issue['body'])
-        link = f'https://github.com/{PRIMARY}/compare/{self.seed}...{sha}'
+        link = f'https://github.com/{self.PRIMARY}/compare/{self.seed}...{sha}'
         self.assertIn(f']({link})', issue['body'])
         # The link works on the primary: both ends exist there and the start precedes the head.
-        bare = self.forge / f'{PRIMARY}.git'
+        bare = self.forge / f'{self.PRIMARY}.git'
         self.git(bare, 'merge-base', '--is-ancestor', self.seed, sha)
 
     def test_a_squash_merge_naming_the_range_closes_the_issue(self):
@@ -213,7 +235,7 @@ class BehindCheckTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.github.open_issues(), [])
         self.assertEqual(self.github.issues[0]['state'], 'closed')
-        self.assertIn(f'{PRIMARY}: 0 commits not merged into {ORG}', out)
+        self.assertIn(f'{self.PRIMARY}: 0 commits not merged into {self.ORG}', out)
 
     def test_after_a_named_merge_the_compare_link_starts_at_the_range_end(self):
         self.commit(self.primary, 'a.txt', 'fix: one')
@@ -226,7 +248,7 @@ class BehindCheckTest(unittest.TestCase):
         self.push(self.primary)
         self.run_check()
         issue = self.issue()
-        self.assertEqual(issue['title'], 'Behind cplieger/ci by 1 commit')
+        self.assertEqual(issue['title'], f'Behind {self.PRIMARY} by 1 commit')
         self.assertIn(f'/compare/{end}...{later})', issue['body'])
         self.assertIn(f'Merges personal {end}..{later}', issue['body'])
 
@@ -238,22 +260,22 @@ class BehindCheckTest(unittest.TestCase):
         code, out, _, summary = self.run_check()
         self.assertEqual(code, 0)
         issue = self.issue()
-        self.assertEqual(issue['title'], 'Behind cplieger/ci by 2 commits')
+        self.assertEqual(issue['title'], f'Behind {self.PRIMARY} by 2 commits')
         self.assertIn(f'[{one[:7]}]', issue['body'])
         self.assertIn(f'[{two[:7]}]', issue['body'])
-        self.assertIn(f'{PRIMARY}: 2 commits not merged into {ORG}', out)
-        self.assertIn('2 commits on cplieger/ci not merged into escarcelle/ci.', summary)
+        self.assertIn(f'{self.PRIMARY}: 2 commits not merged into {self.ORG}', out)
+        self.assertIn(f'2 commits on {self.PRIMARY} not merged into {self.ORG}.', summary)
 
     def test_a_cherry_picked_commit_counts_as_merged_by_its_patch(self):
         self.commit(self.primary, 'a.txt', 'fix: one')
         self.push(self.primary)
-        self.git(self.org, 'fetch', '-q', str(self.forge / f'{PRIMARY}.git'), 'main')
+        self.git(self.org, 'fetch', '-q', str(self.forge / f'{self.PRIMARY}.git'), 'main')
         self.git(self.org, 'cherry-pick', 'FETCH_HEAD')
         self.push(self.org)
         code, out, _, _ = self.run_check()
         self.assertEqual(code, 0)
         self.assertEqual(self.github.open_issues(), [])
-        self.assertIn(f'{PRIMARY}: 0 commits not merged into {ORG}', out)
+        self.assertIn(f'{self.PRIMARY}: 0 commits not merged into {self.ORG}', out)
 
     def test_an_org_only_commit_appears_in_the_summary_and_opens_no_issue(self):
         sha = self.commit(self.org, 'org.txt', 'feat: org only')
@@ -261,11 +283,11 @@ class BehindCheckTest(unittest.TestCase):
         code, out, _, summary = self.run_check()
         self.assertEqual(code, 0)
         self.assertEqual(self.github.issues, [])
-        self.assertIn('### Commits of escarcelle/ci since the last merge', summary)
+        self.assertIn(f'### Commits of {self.ORG} since the last merge', summary)
         self.assertIn(
-            f'- `feat: org only` ([{sha[:7]}](https://github.com/{ORG}/commit/{sha})', summary
+            f'- `feat: org only` ([{sha[:7]}](https://github.com/{self.ORG}/commit/{sha})', summary
         )
-        self.assertIn(f'{ORG}: 1 commit of its own since the last merge', out)
+        self.assertIn(f'{self.ORG}: 1 commit of its own since the last merge', out)
 
     def test_org_commits_before_the_last_merge_drop_out_and_later_ones_show_in_the_issue(self):
         self.commit(self.org, 'early.txt', 'feat: before the merge')
@@ -282,7 +304,7 @@ class BehindCheckTest(unittest.TestCase):
         body = self.issue()['body']
         self.assertIn('`feat: after the merge`', body)
         self.assertNotIn('before the merge', body)
-        self.assertIn(f'{ORG}: 1 commit of its own since the last merge', out)
+        self.assertIn(f'{self.ORG}: 1 commit of its own since the last merge', out)
 
     def test_the_log_states_both_counts(self):
         self.commit(self.primary, 'a.txt', 'fix: one')
@@ -290,8 +312,8 @@ class BehindCheckTest(unittest.TestCase):
         self.commit(self.org, 'org.txt', 'feat: org only')
         self.push(self.org)
         _, out, _, _ = self.run_check()
-        self.assertIn(f'- {PRIMARY}: 1 commit not merged into {ORG}\n', out)
-        self.assertIn(f'- {ORG}: 1 commit of its own since the last merge\n', out)
+        self.assertIn(f'- {self.PRIMARY}: 1 commit not merged into {self.ORG}\n', out)
+        self.assertIn(f'- {self.ORG}: 1 commit of its own since the last merge\n', out)
 
     def test_a_range_line_the_primary_cannot_resolve_warns_and_leaves_its_commits_counted(self):
         self.commit(self.primary, 'a.txt', 'fix: one')
@@ -301,8 +323,92 @@ class BehindCheckTest(unittest.TestCase):
         code, out, _, _ = self.run_check()
         self.assertEqual(code, 0)
         self.assertIn('::warning::', out)
-        self.assertIn('does not resolve', out)
-        self.assertEqual(self.issue()['title'], 'Behind cplieger/ci by 2 commits')
+        self.assertIn('is no range of the default branch', out)
+        self.assertEqual(self.issue()['title'], f'Behind {self.PRIMARY} by 2 commits')
+
+    def test_a_missed_line_before_a_named_merge_starts_the_link_at_the_merge_base(self):
+        a0 = self.commit(self.primary, 'a0.txt', 'fix: zero')
+        a = self.commit(self.primary, 'a.txt', 'fix: one')
+        self.push(self.primary)
+        self.squash_into_org('chore: merge personal')
+        b = self.commit(self.primary, 'b.txt', 'fix: two')
+        self.push(self.primary)
+        self.squash_into_org('chore: merge personal', f'Merges personal {a}..{b}')
+        self.run_check()
+        body = self.issue()['body']
+        self.assertIn(f'[{a0[:7]}]', body)
+        self.assertIn(f'[{a[:7]}]', body)
+        self.assertIn(f'/compare/{self.seed}...{b})', body)
+        line = f'Merges personal {self.seed}..{b}'
+        self.assertIn(line, body)
+        self.commit_staged(self.org, 'chore: name the missed range', line, empty=True)
+        self.push(self.org)
+        self.run_check()
+        self.assertEqual(self.github.open_issues(), [])
+
+    def test_a_line_naming_a_commit_of_this_copy_warns_and_counts_on(self):
+        mine = self.commit(self.org, 'org.txt', 'feat: org only')
+        self.push(self.org)
+        self.commit(self.primary, 'a.txt', 'fix: one')
+        self.commit(self.primary, 'b.txt', 'fix: two')
+        self.push(self.primary)
+        self.squash_into_org('chore: merge personal', f'Merges personal {self.seed}..{mine}')
+        code, out, _, _ = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn('is no range of the default branch', out)
+        issue = self.issue()
+        self.assertEqual(issue['title'], f'Behind {self.PRIMARY} by 2 commits')
+        self.assertIn(f'/compare/{self.seed}...', issue['body'])
+
+    def test_a_subject_with_a_unicode_line_separator_is_listed_whole(self):
+        sha = self.commit(self.primary, 'a.txt', 'fix: quote\u2028pasted\x85here')
+        self.push(self.primary)
+        code, _, _, _ = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn(f'- `fix: quote\u2028pasted\x85here` ([{sha[:7]}]', self.issue()['body'])
+
+    def test_the_issue_is_assigned_when_an_assignee_is_named(self):
+        self.commit(self.primary, 'a.txt', 'fix: one')
+        self.push(self.primary)
+        self.run_check(assignee='someone')
+        self.assertEqual(self.issue()['assignees'], [{'login': 'someone'}])
+
+    def test_the_first_run_after_the_flip_counts_no_merge_made_before_it(self):
+        self.commit(self.primary, 'a.txt', 'fix: one')
+        self.commit(self.primary, 'b.txt', 'fix: two')
+        self.push(self.primary)
+        line = f'Merges personal {self.seed}..{self.head(self.primary)}'
+        self.squash_into_org('chore: merge personal', line)
+        mine = self.commit(self.org, 'org.txt', 'feat: org only')
+        self.push(self.org)
+        self.assertEqual(self.run_check()[0], 0)
+        self.assertEqual(self.github.issues, [])
+        self.set_primary(self.ORG)
+        self.github.repo = self.PRIMARY
+        code, out, _, _ = self.run_check(self.PRIMARY)
+        self.assertEqual(code, 0)
+        self.assertNotIn('::warning::', out)
+        issue = self.issue()
+        self.assertEqual(issue['title'], f'Behind {self.ORG} by 1 commit')
+        self.assertIn(f'[{mine[:7]}]', issue['body'])
+        self.assertNotIn('chore: merge personal', issue['body'])
+        self.assertIn(f'0 commits that {self.ORG} lacks', issue['body'])
+        # A squash body carries every brought commit's message, the pre-flip line included.
+        back = f'Merges personal {self.seed}..{self.head(self.org)}'
+        self.squash(self.ORG, self.primary, 'chore: merge org', f'{line}\n\n{back}')
+        code, out, _, _ = self.run_check(self.PRIMARY)
+        self.assertEqual(code, 0)
+        self.assertNotIn('::warning::', out)
+        self.assertEqual(self.github.open_issues(), [])
+
+    def test_the_issue_body_stays_under_githubs_cap_however_many_commits(self):
+        rows = [behind_check.Commit(f'{n:040x}', NOW, f'fix: {"x" * 200} {n}') for n in range(400)]
+        result = behind_check.Count(self.PRIMARY, 'f' * 40, 'e' * 40, rows, rows)
+        body = behind_check.issue_body(self.ORG, result, 'https://run.invalid/1', NOW)
+        self.assertLess(len(body), 65536)
+        self.assertRegex(body, r'- and \d+ more; the compare link shows them all')
+        self.assertRegex(body, r'- and \d+ more; the job summary of the run lists them all')
+        self.assertIn('fix: ' + 'x' * 200 + ' 399', behind_check.summary(self.ORG, result))
 
     # ── refusals ────────────────────────────────────────────────────────────
 
@@ -310,10 +416,12 @@ class BehindCheckTest(unittest.TestCase):
         unrelated = self.tmp / 'unrelated'
         subprocess.run(['git', 'init', '-q', '-b', 'main', str(unrelated)], check=True)
         self.commit(unrelated, 'x.txt', 'feat: a git init copy')
-        self.git(unrelated, 'push', '-q', '--force', str(self.forge / f'{ORG}.git'), 'HEAD:main')
+        self.git(
+            unrelated, 'push', '-q', '--force', str(self.forge / f'{self.ORG}.git'), 'HEAD:main'
+        )
         code, _, err, _ = self.run_check()
         self.assertEqual(code, 1)
-        self.assertIn('::error::escarcelle/ci shares no history with cplieger/ci', err)
+        self.assertIn(f'::error::{self.ORG} shares no history with {self.PRIMARY}', err)
         self.assertIn('never from a git init copy', err)
         self.assertEqual(self.github.issues, [])
 
@@ -333,17 +441,24 @@ class BehindCheckTest(unittest.TestCase):
     def test_the_primary_owners_own_run_exits_at_once(self):
         self.commit(self.org, 'org.txt', 'feat: org only')
         self.push(self.org)
-        code, out, _, summary = self.run_check(PRIMARY)
+        code, out, _, summary = self.run_check(self.PRIMARY)
         self.assertEqual(code, 0)
-        self.assertIn('::notice::cplieger/ci is the primary copy, so it is behind nothing', out)
+        self.assertIn(f'::notice::{self.PRIMARY} is the primary copy, so it is behind nothing', out)
         self.assertEqual((self.github.calls, summary), ([], ''))
 
     def test_the_config_names_one_of_the_known_owners_as_primary(self):
-        self.assertIn(behind_check.primary_of(behind_check.CONFIG), behind_check.OWNERS)
+        self.assertIn(behind_check.primary_of(SHIPPED), behind_check.OWNERS)
         bad = self.tmp / 'bad.json'
         bad.write_text('{"primary": "someone"}')
         with self.assertRaisesRegex(behind_check.CheckError, 'names .someone. as primary'):
             behind_check.primary_of(bad)
+
+
+class FlippedBehindCheckTest(BehindCheckTest):
+    """Every case with escarcelle as the primary, as after the flip."""
+
+    ORG = 'cplieger/ci'
+    PRIMARY = 'escarcelle/ci'
 
 
 if __name__ == '__main__':
