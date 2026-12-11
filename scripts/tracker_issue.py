@@ -61,6 +61,7 @@ ALWAYS_LABEL = 'auto-generated'
 # the neutral pair, so a caller's typo creates a grey label rather than failing.
 LABELS = {
     'auto-generated': ('ededed', 'Maintained by automation'),
+    'behind-check': ('fbca04', 'Commits of the primary copy not merged here yet'),
     'bench-regression': ('b60205', 'Benchmark regression'),
     'bench-tracker': ('0e8a16', 'Weekly benchmark tracker'),
     'broken-links': ('d93f0b', 'Automated weekly external-link check'),
