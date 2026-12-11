@@ -213,7 +213,7 @@ select_mode() {
       ;;
   esac
   if [ -z "${PLAN_DIR:-}" ]; then
-    printf 'mode=per-package (no plan mode: the run plan sized no mode for this module, so every attempt runs per-package)\n' >&2
+    printf 'mode=per-package (no plan mode: no run plan sized this module, so every attempt runs per-package)\n' >&2
     printf 'per-package\n'
     return 0
   fi

@@ -2019,7 +2019,7 @@ def test_aggregate_flags_disagreeing_verdicts(tmp: Path) -> None:
 def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> None:
     """A verdict that differs only between modes is the modes' difference, not a flaky test.
 
-    A disagreement inside one mode reads as before.
+    A disagreement inside one mode reads as a flaky verdict.
     """
 
     def week(
@@ -2107,7 +2107,7 @@ def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> No
         ],
     )
     check(
-        'mode difference: a mutant KILLED and LIVED inside one mode is a flaky verdict as before, '
+        'mode difference: a mutant KILLED and LIVED inside one mode is a flaky verdict, '
         'whatever another mode saw, and the caution names each run mode',
         ok=same.returncode == 0
         and '**Verdicts disagree across attempts.** 1 mutant came back' in same.stdout
@@ -2126,7 +2126,7 @@ def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> No
         ],
     )
     check(
-        'mode difference: a week run in one mode reads a disagreement as a rare flake, as before',
+        'mode difference: a week run in one mode reads a disagreement as a rare flake',
         ok=one_mode.returncode == 0
         and '**Verdicts disagree across attempts.** 1 mutant came back' in one_mode.stdout
         and 'Rare flake — LIVED in 1 of 3 runs, KILLED in the others — 1' in one_mode.stdout
