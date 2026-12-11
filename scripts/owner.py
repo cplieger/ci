@@ -53,6 +53,12 @@ def context_owner(env=os.environ) -> str:
     return check_owner(repository.split('/', 1)[0], 'GITHUB_REPOSITORY')
 
 
+def argument_or_context(value: str | None, source: str, env=os.environ) -> str:
+    """An owner argument `value` checked as `source` when given (even empty), else
+    context_owner(env). OwnerError as either raises it."""
+    return context_owner(env) if value is None else check_owner(value, source)
+
+
 def context_repository(env=os.environ) -> str:
     """GITHUB_REPOSITORY, `<owner>/<name>` with a known owner; OwnerError otherwise."""
     repository = env.get('GITHUB_REPOSITORY', '')

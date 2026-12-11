@@ -63,6 +63,20 @@ class ContextOwner(unittest.TestCase):
             owner.check_owner('', 'a carve-out row')
         self.assertIn('a carve-out row is empty', str(caught.exception))
 
+    def test_an_owner_argument_is_checked_and_its_absence_reads_the_context(self):
+        context = {'GITHUB_REPOSITORY_OWNER': 'cplieger'}
+        self.assertEqual(owner.argument_or_context('escarcelle', '--owner', context), 'escarcelle')
+        self.assertEqual(owner.argument_or_context(None, '--owner', context), 'cplieger')
+        for value, env, words in (
+            ('evil', context, "--owner names 'evil'"),
+            ('', context, '--owner is empty'),
+            (None, {'GITHUB_REPOSITORY_OWNER': 'evil'}, "GITHUB_REPOSITORY_OWNER names 'evil'"),
+            (None, {}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(value=value, env=env), self.assertRaises(owner.OwnerError) as caught:
+                owner.argument_or_context(value, '--owner', env)
+            self.assertIn(words, str(caught.exception))
+
     def test_context_repository_is_owner_slash_name_with_a_known_owner(self):
         self.assertEqual(
             owner.context_repository({'GITHUB_REPOSITORY': 'escarcelle/ci'}), 'escarcelle/ci'
