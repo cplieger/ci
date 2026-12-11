@@ -106,16 +106,17 @@ def check_rows(fields: dict, repos: list) -> list[str]:
                 refusals.append(f'{who}: repo_id {repo_id} already belongs to {row_of_id[repo_id]}')
             else:
                 row_of_id[repo_id] = who
-        if not isinstance(name, str):
-            continue
-        key = repository(name, 'cplieger')
-        if key in row_of_repo:
-            refusals.append(f'{who}: repo {name} already names {row_of_repo[key]}')
-        else:
-            row_of_repo[key] = who
+        owner = 'cplieger'
+        if isinstance(name, str):
+            key = repository(name, owner)
+            owner = key[0]
+            if key in row_of_repo:
+                refusals.append(f'{who}: repo {name} already names {row_of_repo[key]}')
+            else:
+                row_of_repo[key] = who
         target = row.get('renames_to')
         if isinstance(target, str):
-            moved = repository(target, key[0])
+            moved = repository(target, owner)
             if moved in row_of_target:
                 refusals.append(
                     f'{who}: renames_to {target} is also the renames_to of {row_of_target[moved][0]}'
@@ -123,7 +124,7 @@ def check_rows(fields: dict, repos: list) -> list[str]:
             else:
                 row_of_target[moved] = who, target
     for moved, (who, target) in row_of_target.items():
-        if moved in row_of_repo:
+        if moved in row_of_repo and row_of_repo[moved] != who:
             refusals.append(f'{who}: renames_to {target} is the repo of {row_of_repo[moved]}')
     return refusals
 

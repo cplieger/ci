@@ -280,6 +280,16 @@ def test_unique() -> None:
         {'repo': 'x-two', 'renames_to': 'x-one'},
         '{two}: renames_to x-one is the repo of {one}',
     )
+    edited(
+        'a renames_to changing only the case of its own repo passes',
+        lambda d: appended(d, {'repo': 'x-one', 'renames_to': 'X-One'}),
+        [],
+    )
+    edited(
+        'a renames_to naming its own repo under cplieger/ passes',
+        lambda d: appended(d, {'repo': 'x-one', 'renames_to': 'cplieger/x-one'}),
+        [],
+    )
     pair(
         "a bare renames_to naming a row under the renaming row's owner exits 1",
         {'repo': 'escarcelle/x-one'},
@@ -303,6 +313,20 @@ def test_unique() -> None:
         {'repo': 'x-one', 'renames_to': 'x-shared'},
         {'repo': 'x-two', 'renames_to': 'X-Shared'},
         '{two}: renames_to X-Shared is also the renames_to of {one}',
+    )
+
+    def untyped(d: dict) -> None:
+        d['repos'][0].update(repo=None, renames_to='x-shared')
+        appended(d, {'repo': 'x-one', 'renames_to': 'x-shared'})
+
+    (last,) = added({'repo': 'x-one'})
+    edited(
+        'a renames_to collision is refused beside a repo of the wrong type',
+        untyped,
+        [
+            'row #1: repo None is not doc.fields.repo.type',
+            f'{last}: renames_to x-shared is also the renames_to of row #1',
+        ],
     )
 
 
