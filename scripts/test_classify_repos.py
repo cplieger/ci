@@ -1053,14 +1053,13 @@ class Consumers(unittest.TestCase):
 
     def test_the_intake_reads_the_published_set(self):
         import intake
-        import inventory
 
         patterns = intake.load_sync_owned(None)
         owned = [p for p in patterns if p.fullmatch('renovate.json')]
         self.assertTrue(owned)
         self.assertTrue(any(p.fullmatch('.github/workflows/release.yaml') for p in patterns))
         self.assertFalse(any(p.fullmatch('go.mod') for p in patterns))
-        self.assertIsInstance(patterns[0], type(inventory.glob_pattern('x')))
+        self.assertIsInstance(patterns[0], type(glob_pattern('x')))
 
     def test_the_promotion_writes_the_set_and_the_canonical_copies(self):
         import promote

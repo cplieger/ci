@@ -10,7 +10,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
@@ -99,8 +99,8 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, out, '')
 
             with (
-                mock.patch.object(publish_surface, 'run', fake_run),
-                mock.patch.object(publish_surface, 'jsr_stable_versions', lambda _: ['6.5.0']),
+                unittest.mock.patch.object(publish_surface, 'run', fake_run),
+                unittest.mock.patch.object(publish_surface, 'jsr_stable_versions', lambda _: ['6.5.0']),
                 contextlib.redirect_stdout(io.StringIO()) as log,
             ):
                 shipped = publish_surface.jsr_shipped(pkg)
@@ -122,7 +122,7 @@ class JsrShippedFailsOnARefusedDryRun(unittest.TestCase):
             def fake_run(cmd, cwd, **_):
                 return subprocess.CompletedProcess(cmd, code, listed, err)
 
-            with mock.patch.object(publish_surface, 'run', fake_run):
+            with unittest.mock.patch.object(publish_surface, 'run', fake_run):
                 return publish_surface.jsr_shipped(pkg)
 
     def test_a_refusal_after_the_file_list_fails(self):
