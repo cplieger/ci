@@ -72,6 +72,7 @@ def base_settings(name: str, default_branch: str) -> dict:
         'admin_visible': True,
         'default_branch': default_branch,
         'two_channel': False,
+        'main_channel': False,
         'license': None,
         'desc_present': True,
         'desc_len': 20,
@@ -143,15 +144,15 @@ def two_channel(name: str = 'httpx') -> dict:
             'license': audit.LICENSE_OVERRIDES.get(name, audit.LICENSE_DEFAULT),
         }
     )
-    s['two_channel'] = audit.release_channels.is_two_branch(
-        {
-            'name': name,
-            'default_branch': 'dev',
-            'visibility': 'public',
-            'fork': False,
-            'archived': False,
-        }
-    )
+    repo = {
+        'name': name,
+        'default_branch': 'dev',
+        'visibility': 'public',
+        'fork': False,
+        'archived': False,
+    }
+    s['two_channel'] = audit.release_channels.is_two_branch(repo)
+    s['main_channel'] = audit.release_channels.has_main_channel(repo)
     s.update(audit.GOV_HARD)
     s['rulesets_full'] = {'dev': live(DEV_RULESET), 'main': live(MAIN_RULESET)}
     s['custom_rulesets'] = [
@@ -780,7 +781,13 @@ class TagProvenance(unittest.TestCase):
         return {release_runs(repo): listing(*rows)}
 
     def collect(
-        self, repo: str, answers: dict, asked: list | None = None, links: dict | None = None
+        self,
+        repo: str,
+        answers: dict,
+        asked: list | None = None,
+        links: dict | None = None,
+        *,
+        main_channel: bool = True,
     ) -> dict:
         """collect_version_tags over stubbed JSON reads: every path, the runs
         listing included, answers from `answers` (None is a 404, so a runs
@@ -809,7 +816,7 @@ class TagProvenance(unittest.TestCase):
         audit.gh_json_page = fake_page
         s = {'errors': []}
         try:
-            audit.collect_version_tags(repo, s, self.NOW)
+            audit.collect_version_tags(repo, s, self.NOW, main_channel=main_channel)
         finally:
             audit.gh_json, audit.gh_json_strict, audit.gh_json_page = originals
         return s
@@ -830,7 +837,7 @@ class TagProvenance(unittest.TestCase):
         audit.gh = fake_gh
         s = {'errors': []}
         try:
-            audit.collect_version_tags(repo, s, self.NOW)
+            audit.collect_version_tags(repo, s, self.NOW, main_channel=True)
         finally:
             audit.gh = original
         return s
@@ -1579,6 +1586,17 @@ class TagProvenance(unittest.TestCase):
             s['errors'], ['httpx has no main branch, so the receipt of lane yamlenv is not graded']
         )
 
+    def test_a_dev_only_repo_grades_no_stable_receipt_and_reads_no_main(self):
+        for go_mod in (None, {'type': 'file'}):
+            with self.subTest(go_mod=go_mod):
+                asked = []
+                s = self.collect(
+                    'httpx', self.retired_lane_answers(go_mod, main=None), asked, main_channel=False
+                )
+                self.assertEqual(s['stable_tags_without_receipt'], [])
+                self.assertEqual(s['errors'], [])
+                self.assertFalse([a for a in asked if 'ref=main' in a or a.endswith('/main')])
+
     def test_an_unreadable_main_branch_is_an_error_not_a_retired_lane(self):
         s = self.collect('httpx', self.retired_lane_answers(None, main=audit.API_ERROR))
         self.assertEqual(s['stable_tags_without_receipt'], [])
@@ -1598,6 +1616,114 @@ class TagProvenance(unittest.TestCase):
         s = self.collect('httpx', self.receipt_answers(audit.API_ERROR))
         self.assertEqual(s['stable_tags_without_receipt'], [])
         self.assertEqual(s['errors'], [f'statuses of {self.C[:12]} unreadable (API)'])
+
+
+DEV_ONLY = unittest.mock.patch.object(
+    audit.release_channels, 'DEV_ONLY_REPOS', frozenset({'devonly-app'})
+)
+
+
+def dev_only() -> dict:
+    """A dev-only repo graded clean: the dev ruleset alone and no renovate.json."""
+    with DEV_ONLY:
+        s = two_channel('devonly-app')
+    s['rulesets_full'] = {'dev': live(DEV_RULESET)}
+    s['custom_rulesets'] = [{'name': 'dev', 'enforcement': 'active'}]
+    s['ruleset_bypass_actors'] = [('dev', 'RepositoryRole', 5, 'always')]
+    s['renovate_json'] = ''
+    return s
+
+
+class DevOnly(unittest.TestCase):
+    """A dev-only repo is two-channel with no main: graded on the dev ruleset
+    alone, wanting no renovate.json and no Docker Hub secrets."""
+
+    def setUp(self):
+        self.saved_host = audit.WEBHOOK_HOST
+        audit.WEBHOOK_HOST = HOST
+
+    def tearDown(self):
+        audit.WEBHOOK_HOST = self.saved_host
+
+    def test_the_settings_helper_reads_the_set(self):
+        s = dev_only()
+        self.assertEqual((s['two_channel'], s['main_channel']), (True, False))
+        self.assertEqual(
+            (two_channel()['two_channel'], two_channel()['main_channel']), (True, True)
+        )
+
+    def test_a_clean_dev_only_repo_has_no_finding(self):
+        self.assertEqual(audit.compliance(dev_only())[:2], ([], []))
+
+    def test_a_renovate_json_on_dev_is_hard(self):
+        for text in (RENOVATE_JSON, '{}'):
+            with self.subTest(text=text):
+                s = dev_only()
+                s['renovate_json'] = text
+                hard, _, _ = audit.compliance(s)
+                self.assertEqual(
+                    hard,
+                    [
+                        (
+                            'renovate.json on dev of a dev-only repo '
+                            '(delete it; the repo inherits default.json)'
+                        )
+                    ],
+                )
+        s = dev_only()
+        s['renovate_json'] = None
+        self.assertEqual(audit.compliance(s)[0], [])
+
+    def test_a_leftover_main_ruleset_warns_as_unexpected(self):
+        s = dev_only()
+        s['rulesets_full']['main'] = live(MAIN_RULESET)
+        s['custom_rulesets'].append({'name': 'main', 'enforcement': 'active'})
+        s['ruleset_bypass_actors'].append(('main', 'RepositoryRole', 5, 'always'))
+        hard, warn, _ = audit.compliance(s)
+        self.assertEqual(hard, [])
+        self.assertEqual(
+            warn,
+            [
+                "unexpected custom ruleset 'main' (active) (standard is the dev ruleset)",
+                "ruleset 'main' has a bypass actor (RepositoryRole id 5)",
+            ],
+        )
+
+    def test_a_missing_or_drifted_dev_ruleset_is_still_hard(self):
+        s = dev_only()
+        del s['rulesets_full']['dev']
+        self.assertIn(
+            "ruleset 'dev' missing (want the body in configs/rulesets/dev.json)",
+            audit.compliance(s)[0],
+        )
+
+    def test_missing_docker_hub_secrets_are_not_owed(self):
+        s = dev_only()
+        s.update({'has_dockerfile': True, 'dockerhub_secrets': False})
+        self.assertFalse([h for h in audit.compliance(s)[0] if 'DOCKERHUB' in h])
+
+    def scenario(self, name: str) -> dict:
+        sc = copy.deepcopy(MainDefaultIdentity.SCENARIOS[0])
+        old = f'repos/cplieger/{sc["meta"]["name"]}'
+        sc['meta']['name'] = name
+        sc['answers'] = {
+            on_branch(k.replace(old, f'repos/cplieger/{name}'), 'dev'): v
+            for k, v in sc['answers'].items()
+        }
+        sc['answers'][f'repos/cplieger/{name}'].update(
+            {'name': name, 'default_branch': 'dev', 'fork': False, 'archived': False}
+        )
+        return sc
+
+    def test_collect_reads_nothing_on_main(self):
+        with DEV_ONLY:
+            got = audit_over_answers(audit, self.scenario('devonly-app'))
+            two = audit_over_answers(audit, self.scenario('httpx'))
+        self.assertFalse(
+            [r for r in got['reads'] if '/branches/main' in r or 'ref=main' in r], got['reads']
+        )
+        self.assertIn('repos/cplieger/httpx/branches/main/protection', two['reads'])
+        self.assertIn('repos/cplieger/devonly-app/contents/renovate.json?ref=dev', got['reads'])
 
 
 class MainOnly(unittest.TestCase):

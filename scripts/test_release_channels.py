@@ -340,8 +340,8 @@ class TwoBranch(unittest.TestCase):
     CONSUMERS: ClassVar[dict] = {
         'scripts/classify-repos.py': 'release_channels.is_two_branch(',
         'scripts/release_maintenance.py': 'rc.is_two_branch(',
-        'scripts/audit.py': 'release_channels.is_two_branch(',
-        'scripts/apply-rulesets.sh': 'rc.is_two_branch(',
+        'scripts/audit.py': 'release_channels.has_main_channel(',
+        'scripts/apply-rulesets.sh': 'rc.has_main_channel(',
         'scripts/promote.py': 'rc.is_two_branch(',
         'scripts/rebuild-stale.sh': 'release_channels.py" two-branch',
         'scripts/inventory-corpus.sh': 'release_channels.py" two-branch',
