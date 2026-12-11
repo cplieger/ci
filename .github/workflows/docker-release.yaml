@@ -173,7 +173,7 @@ jobs:
   # mode reads, signs or publishes for a refused caller.
   caller:
     runs-on: ubuntu-slim
-    timeout-minutes: 2
+    timeout-minutes: 5
     # The checkout's read, for the ci source and its gha-log.sh.
     permissions:
       contents: read

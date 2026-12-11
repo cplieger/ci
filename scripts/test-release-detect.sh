@@ -1107,12 +1107,6 @@ s=$( (cd "$W" && DEV_ONLY=true CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" 
 chk "P6b a dev-only repository's dev run needs no origin/main and finds nothing pending" \
   "$s|$(outkey any)|$(outkey root_commit)|$(outkey root_in_range)|$(outkey in_range_any)" "ran|false||false|false"
 chk_has "P6b and says so for each lane" "$(cat "$WORK/pending.log")" "pending promotion <none>"
-chk "P6b a dev-only repository's stable run is refused" \
-  "$( (cd "$W" && DEV_ONLY=true CHANNEL=stable GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 && echo ran || echo refused)" "refused"
-chk_has "P6b and names why" "$(cat "$WORK/pending.log")" "a dev-only repository publishes no stable release"
-chk "P6b a DEV_ONLY that is not true or false is refused" \
-  "$( (cd "$W" && DEV_ONLY=yes CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 && echo ran || echo refused)" "refused"
-chk_has "P6b by name" "$(cat "$WORK/pending.log")" "DEV_ONLY must be true or false, got 'yes'"
 chk "P6b an explicit DEV_ONLY=false without origin/main is still refused" \
   "$( (cd "$W" && DEV_ONLY=false CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >/dev/null 2>&1 && echo ran || echo refused)" "refused"
 

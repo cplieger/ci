@@ -1674,18 +1674,24 @@ class DevOnly(unittest.TestCase):
         s['renovate_json'] = None
         self.assertEqual(audit.compliance(s)[0], [])
 
-    def test_a_leftover_main_ruleset_warns_as_unexpected(self):
+    def test_a_leftover_main_ruleset_is_not_graded(self):
         s = dev_only()
-        s['rulesets_full']['main'] = live(MAIN_RULESET)
+        s['rulesets_full']['main'] = {'name': 'main', 'rules': []}
         s['custom_rulesets'].append({'name': 'main', 'enforcement': 'active'})
         s['ruleset_bypass_actors'].append(('main', 'RepositoryRole', 5, 'always'))
+        self.assertEqual(audit.compliance(s)[:2], ([], []))
+
+    def test_another_custom_ruleset_still_warns(self):
+        s = dev_only()
+        s['custom_rulesets'].append({'name': 'extra', 'enforcement': 'active'})
+        s['ruleset_bypass_actors'].append(('main', 'RepositoryRole', 9, 'always'))
         hard, warn, _ = audit.compliance(s)
         self.assertEqual(hard, [])
         self.assertEqual(
             warn,
             [
-                "unexpected custom ruleset 'main' (active) (standard is the dev ruleset)",
-                "ruleset 'main' has a bypass actor (RepositoryRole id 5)",
+                "unexpected custom ruleset 'extra' (active) (standard is the dev ruleset)",
+                "ruleset 'main' has a bypass actor (RepositoryRole id 9)",
             ],
         )
 

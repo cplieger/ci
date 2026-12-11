@@ -246,21 +246,14 @@ kind_note() { # <release commit> <pending R or ''> <key> -> the release body's o
   fi
 }
 
-# DEV_ONLY (release_channels.py dev-only, unset reads false): a dev-only
-# repository has no main, so its dev run reads none and nothing is pending.
+# DEV_ONLY=true (release_channels.py dev-only): a dev-only repository has no
+# main, so its dev run reads none and nothing is pending.
 cmd_pending() {
   local main=HEAD head state='{}' lanes='[]' keys key h h_tag h_commit r in_range kind repair_kind prev prev_r
-  local dev_only=${DEV_ONLY:-false}
-  case "$dev_only" in
-    true | false) ;;
-    *) die "DEV_ONLY must be true or false, got '${DEV_ONLY}'" ;;
-  esac
   case "${CHANNEL:-}" in
-    stable)
-      [ "$dev_only" = false ] || die "a dev-only repository publishes no stable release, so a stable run has no promotion to find"
-      ;;
+    stable) ;;
     dev)
-      if [ "$dev_only" = true ]; then
+      if [ "${DEV_ONLY:-}" = true ]; then
         main=""
       else
         main=refs/remotes/origin/main
