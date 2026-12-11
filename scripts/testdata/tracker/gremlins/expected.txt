@@ -81,9 +81,10 @@ Last update: 2026-09-14 22:30
 - **Mutant coverage**: % of mutants reached by the test suite (test depth)
 - **Mode**: `per-package` runs each mutant against its own package's tests;
   `integration` runs the whole module's suite with coverage credited across
-  packages, and is chosen each run when its measured cost fits a quarter of the
-  job's time cap. A row marked as switched starts a new baseline, so its score
-  jump is expected.
+  packages. The weekly run plan picks integration when its measured cost fits
+  a quarter of the job's time cap, and its mode binds every run of that week;
+  a module the plan did not size runs per-package on every run. A row marked
+  as switched starts a new baseline, so its score jump is expected.
 - **Mutators**: the gremlins mutator types the week ran: `all` eleven,
   gremlins' `default` five, or the enabled types joined by `+`. Rows from
   before this column ran `default`. A row marked as switched starts a new
@@ -117,9 +118,14 @@ mutant LIVED in** (N = attempts that week, normally 3):
   timed out, reported NOT COVERED, or never reported it at all. The bullet
   carries what each run did observe. Nothing here says the suite catches it, so
   the first thing to fix is the budget or the run, not the test.
+- **Mode difference**: the runs of one mode killed it and the runs of another
+  let it live, which happens when only another package's test kills it:
+  `integration` runs that test, `per-package` does not. It is not a flaky test;
+  a test in the mutant's own package closes it in both modes.
 
-The three frequency buckets count only identities every run judged, so "usually
-catches it" is never said over fewer verdicts than runs.
+The three frequency buckets count only identities every run judged, and none
+whose verdicts differ only between modes, so "usually catches it" is never said
+over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
 >5% below the rolling 12-week mean of the weeks run in the same mode with the

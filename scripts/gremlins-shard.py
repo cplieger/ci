@@ -751,7 +751,7 @@ def valid_module(dir_: str, e: object, *, planned: int | None) -> str:
         )
     if not isinstance(e, dict):
         return f'module {dir_!r:.200} is not an object'
-    # Neither is set for a module the plan could not size, which measures its own.
+    # Neither is set for a module the plan could not size, which runs per-package.
     mode, workers = e.get('mode'), e.get('workers')
     if (mode, workers) != (None, None):
         if not mutation_cost.count(workers) or workers < 1:
@@ -935,8 +935,9 @@ def matrix(
     history_path: Path | None = None,
     out_plan: Path | None = None,
 ) -> list[dict]:
-    """REPO's run matrix, attempt x shard; a repo that shards gets its run plan in OUT_PLAN.
+    """REPO's run matrix, attempt x shard.
 
+    An accepted plan, one shard included, is written to OUT_PLAN as the run plan.
     SHA is the commit the plan job prepared, written on the host before any
     measured code ran, and every row carries it: a row with no commit of its own
     leaves its attempt following whatever the default branch then points at.
@@ -1455,9 +1456,7 @@ def main() -> int:
     mx.add_argument('--sha', required=True, help='the commit the plan job prepared')
     mx.add_argument('--attempts', required=True, type=int)
     mx.add_argument('--history', type=Path, help="the repo's last cost history")
-    mx.add_argument(
-        '--out-plan', type=Path, help='where to write the run plan when the repo shards'
-    )
+    mx.add_argument('--out-plan', type=Path, help='where to write the run plan of an accepted plan')
     md = sub.add_parser('modules', help='which modules one shard runs')
     md.add_argument('--plan', required=True, type=Path)
     md.add_argument('--shard', required=True, type=int)
