@@ -798,6 +798,8 @@ def enrolment_refusal(repo: str) -> str:
         return f'{repo!r} is not a repository name'
     if repo in rc.SINGLE_MAIN_REPOS:
         return f'{repo} publishes from main directly and has no dev branch'
+    if repo in rc.DEV_ONLY_REPOS:
+        return f'{repo} is dev-only: it publishes dev pre-releases and promotes nothing'
     meta = gh_json(f'repos/{OWNER}/{repo}') or {}
     if meta.get('archived') or meta.get('fork'):
         return f'{repo} is archived or a fork'

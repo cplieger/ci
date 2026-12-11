@@ -32,7 +32,7 @@ import release_maintenance as rm  # noqa: E402
 import tracker_issue  # noqa: E402
 import workflow_replay  # noqa: E402
 
-R = 'subflux'
+R = 'knell'
 P = f'repos/cplieger/{R}'
 NOW = dt.datetime(2026, 10, 10, 13, 0, tzinfo=dt.UTC)  # a Saturday
 SHA = 'a' * 40
@@ -135,7 +135,7 @@ def pr(
         'head': {
             'ref': head,
             'sha': sha,
-            'repo': {'full_name': 'someone/subflux' if fork else f'cplieger/{R}'},
+            'repo': {'full_name': 'someone/knell' if fork else f'cplieger/{R}'},
         },
         'base': {'ref': base},
         'labels': [{'name': n} for n in labels],
@@ -310,6 +310,33 @@ class Discovery(unittest.TestCase):
         gh = FakeGh({'GET user/repos?affiliation=owner&per_page=100&page=1': repos})
         self.assertEqual(rm.discover(rm.Api(gh), set()), ['knell', 'subflux'])
         self.assertEqual(rm.discover(rm.Api(gh), {'knell', 'envx'}), ['knell'])
+
+    def test_a_dev_only_repo_merges_its_dev_security_updates_and_plans_nothing_on_main(self):
+        prs = [
+            pr(10, 'renovate/dev-x-vulnerability', 'dev', ['security', 'security-minor']),
+            pr(11, 'renovate/main-x-vulnerability', 'main', ['security', 'security-minor']),
+            pr(12, 'rebuild/main-20261010', 'main'),
+        ]
+        for p in prs:
+            p['head']['repo']['full_name'] = 'cplieger/subflux'
+        mp = 'repos/cplieger/subflux'
+        gh = FakeGh(
+            {
+                f'GET {mp}/pulls?state=open&per_page=100&page=1': prs,
+                f'GET {mp}/commits/{SHA}/{CHECKS}': GREEN,
+            }
+        )
+        row = rm.plan_repo(rm.Api(gh), 'subflux', NOW)
+        self.assertEqual(row['errors'], [])
+        self.assertEqual(
+            row['merge'], [{'number': 10, 'base': 'dev', 'sha': SHA, 'labels': ['security-minor']}]
+        )
+        self.assertEqual((row['rebuild'], row['tick'], row['unread']), (None, None, []))
+        self.assertEqual(row['blockers'], {'weekly': [], 'late': [], 'unrouted': []})
+        self.assertEqual(
+            gh.called(),
+            [f'GET {mp}/pulls?state=open&per_page=100&page=1', f'GET {mp}/commits/{SHA}/{CHECKS}'],
+        )
 
     def test_every_main_default_repo_today_reads_nothing_beyond_the_listing(self):
         repos = [
@@ -1197,7 +1224,7 @@ class DashboardLookup(unittest.TestCase):
                 self.assertIsNone(row_['tick'])
                 self.assertEqual(len(row_['errors']), 1)
                 self.assertIn(
-                    'holds a row that is not an issue of cplieger/subflux', row_['errors'][0]
+                    'holds a row that is not an issue of cplieger/knell', row_['errors'][0]
                 )
 
     def test_two_renovate_dashboards_are_refused_and_neither_is_ticked(self):
@@ -1714,7 +1741,7 @@ class Scan(unittest.TestCase):
                     ]
                 },
                 f'GET {P}/actions/runs/901': scan_run(
-                    901, event='pull_request', head_repository={'full_name': 'someone/subflux'}
+                    901, event='pull_request', head_repository={'full_name': 'someone/knell'}
                 ),
             }
         )
@@ -1728,7 +1755,7 @@ class Scan(unittest.TestCase):
     def test_a_record_from_another_workflow_or_repository_is_skipped(self):
         for over in (
             {'path': '.github/workflows/ci.yaml'},
-            {'head_repository': {'full_name': 'x/subflux'}},
+            {'head_repository': {'full_name': 'x/knell'}},
             {'event': 'pull_request'},
         ):
             with self.subTest(over):
@@ -2037,6 +2064,9 @@ class Issue(unittest.TestCase):
             rm.sync_issue(R, self.row(), 'RUN', self.tracker, self.work), 'closed if open'
         )
         self.assertEqual(self.modes(), ['close-when-clean'])
+        self.assertEqual(
+            (self.work / f'{R}.comment.md').read_text(), 'Every blocker is clear as of RUN\n'
+        )
         self.calls = []
         failed = {**self.row(), 'errors': ['scan of main: x']}
         self.assertEqual(
@@ -2044,6 +2074,16 @@ class Issue(unittest.TestCase):
             'left as is: a read or a planned action failed',
         )
         self.assertEqual(self.calls, [])
+
+    def test_a_dev_only_repository_closes_saying_main_is_no_longer_tracked(self):
+        self.assertEqual(
+            rm.sync_issue('subflux', self.row(), 'RUN', self.tracker, self.work),
+            'closed if open',
+        )
+        self.assertEqual(
+            (self.work / 'subflux.comment.md').read_text(),
+            '`main` is dev-only and no longer tracked as of RUN\n',
+        )
 
     def test_a_section_a_failed_read_left_unknown_keeps_its_earlier_text(self):
         self.existing = (

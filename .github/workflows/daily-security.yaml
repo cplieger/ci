@@ -1,11 +1,11 @@
 # Daily 03:00 UTC: dispatches `security.yml` on every public, non-fork consumer
-# repo that has one, and also on `main` for a repo whose default branch is `dev`,
-# where security-scan.yaml scans the published `:latest`. One job makes every call
-# (scripts/dispatch_scans.py), which confirms and retries a dispatch that failed on
-# GitHub's side: a bare `gh workflow run` has no retry, so one transient 5xx costs
-# a repo its scan for the day (ci #1259). The dispatched runs share the account's
-# concurrent-job slots; they cannot run here, because each SARIF upload targets the
-# repository its own run belongs to.
+# repo that has one, and also on `main` for a two-branch repo outside
+# DEV_ONLY_REPOS, where security-scan.yaml scans the published `:latest`. One
+# job makes every call (scripts/dispatch_scans.py), which confirms and retries a
+# dispatch that failed on GitHub's side: a bare `gh workflow run` has no retry,
+# so one transient 5xx costs a repo its scan for the day (ci #1259). The
+# dispatched runs share the account's concurrent-job slots; they cannot run
+# here, because each SARIF upload targets the repository its own run belongs to.
 name: Daily security scan
 
 on:

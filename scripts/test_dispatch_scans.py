@@ -70,7 +70,7 @@ def repo(name: str, default_branch: str = 'dev', **over) -> dict:
 
 REPOS = [
     repo('docker-age', 'main'),
-    repo('subflux'),
+    repo('knell'),
     repo('private-repo', visibility='private'),
     repo('loki', fork=True),
     repo('old', archived=True),
@@ -80,7 +80,7 @@ REPOS = [
 class Discovery(unittest.TestCase):
     def test_only_public_non_fork_live_repositories_are_listed(self):
         client, run, _ = api(reply(200, REPOS))
-        self.assertEqual([r['name'] for r in ds.owned_repos(client)], ['docker-age', 'subflux'])
+        self.assertEqual([r['name'] for r in ds.owned_repos(client)], ['docker-age', 'knell'])
         self.assertEqual(
             run.paths()[0],
             'https://api.github.com/user/repos?affiliation=owner&per_page=100&page=1',
@@ -88,16 +88,25 @@ class Discovery(unittest.TestCase):
 
     def test_a_repo_without_security_yml_is_skipped_and_a_two_branch_one_adds_main(self):
         client, run, _ = api(reply(200, {'id': 1}), reply(404, {'message': 'Not Found'}))
-        rows, refused = ds.plan(client, [repo('subflux'), repo('tool-catalog', 'main')], workers=1)
-        self.assertEqual(rows, [ds.Target('subflux', 'dev'), ds.Target('subflux', 'main')])
+        rows, refused = ds.plan(client, [repo('knell'), repo('tool-catalog', 'main')], workers=1)
+        self.assertEqual(rows, [ds.Target('knell', 'dev'), ds.Target('knell', 'main')])
         self.assertEqual(refused, [])
         self.assertEqual(
             run.paths(),
             [
-                'repos/cplieger/subflux/actions/workflows/security.yml',
+                'repos/cplieger/knell/actions/workflows/security.yml',
                 'repos/cplieger/tool-catalog/actions/workflows/security.yml',
             ],
         )
+
+    def test_a_dev_only_repo_gets_a_dev_row_and_no_main_row(self):
+        client, _, _ = api(reply(200, {'id': 1}), reply(200, {'id': 2}))
+        rows, refused = ds.plan(client, [repo('subflux'), repo('knell')], workers=1)
+        self.assertEqual(
+            rows,
+            [ds.Target('subflux', 'dev'), ds.Target('knell', 'dev'), ds.Target('knell', 'main')],
+        )
+        self.assertEqual(refused, [])
 
     def test_a_main_default_repo_gets_one_row_on_its_default_branch(self):
         client, _, _ = api(reply(200, {'id': 1}))
@@ -108,13 +117,13 @@ class Discovery(unittest.TestCase):
 
     def test_the_row_order_follows_the_listing(self):
         client, _, _ = api(reply(200, {'id': 1}), reply(200, {'id': 2}))
-        rows, refused = ds.plan(client, [repo('docker-age', 'main'), repo('subflux')], workers=2)
+        rows, refused = ds.plan(client, [repo('docker-age', 'main'), repo('knell')], workers=2)
         self.assertEqual(
             rows,
             [
                 ds.Target('docker-age', 'main'),
-                ds.Target('subflux', 'dev'),
-                ds.Target('subflux', 'main'),
+                ds.Target('knell', 'dev'),
+                ds.Target('knell', 'main'),
             ],
         )
         self.assertEqual(refused, [])
@@ -311,8 +320,8 @@ class Main(unittest.TestCase):
             run.paths('POST'),
             [
                 'repos/cplieger/docker-age/actions/workflows/security.yml/dispatches',
-                'repos/cplieger/subflux/actions/workflows/security.yml/dispatches',
-                'repos/cplieger/subflux/actions/workflows/security.yml/dispatches',
+                'repos/cplieger/knell/actions/workflows/security.yml/dispatches',
+                'repos/cplieger/knell/actions/workflows/security.yml/dispatches',
             ],
         )
         self.assertIn('rows: 3, undispatched: 0', out)
@@ -348,7 +357,7 @@ class Main(unittest.TestCase):
 
     def test_a_dry_run_dispatches_nothing(self):
         rc, out, run = self.main(
-            reply(200, [repo('subflux')]), reply(200, {'id': 1}), argv=('--dry-run',)
+            reply(200, [repo('knell')]), reply(200, {'id': 1}), argv=('--dry-run',)
         )
         self.assertEqual(rc, 0, out)
         self.assertEqual(run.paths('POST'), [])

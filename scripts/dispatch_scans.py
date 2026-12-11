@@ -7,9 +7,9 @@ dispatched under the retry policy the REST callers share.
 Discovery keeps the visibility rule: the owner's public, non-fork, non-archived
 repositories that have a `security.yml`. Private repositories draw the account's
 included minutes and run their own scans, and a fork carries upstream's code, so a
-scan of it reports findings only upstream can fix. A repository the two-branch
-predicate accepts is dispatched twice, on its default branch and on `main`, where
-security-scan.yaml scans the published image.
+scan of it reports findings only upstream can fix. A repository
+release_channels.has_main_channel accepts is dispatched twice, on its default branch
+and on `main`, where security-scan.yaml scans the published image.
 
 One job does discovery and dispatch, because a dispatch is a single API call and a
 matrix job per row bought a runner and a checkout for each of them.
@@ -119,7 +119,7 @@ def plan(
             refused.append(Row(Target(repo['name'], repo['default_branch']), 'failed', state))
             continue
         rows.append(Target(repo['name'], repo['default_branch']))
-        if release_channels.is_two_branch(repo):
+        if release_channels.has_main_channel(repo):
             rows.append(Target(repo['name'], 'main'))
     return rows, refused
 

@@ -52,6 +52,10 @@ SINGLE_MAIN_REPOS = frozenset(
     {'animap', 'ci', '.github', 'tool-catalog', 'unraid-templates', 'web-terminal-glyphs'}
 )
 
+# Two-branch repos that publish `dev` pre-releases only. Any merge into their
+# `main` publishes a stable release, so no ci job or promotion targets it.
+DEV_ONLY_REPOS = frozenset({'subflux'})
+
 # A commit merged from a pull request whose head branch starts with one of these
 # is a machine change; every other head, and a commit with no pull request, is human.
 MACHINE_HEAD_PREFIXES = ('renovate/', 'repo-sync/', 'rebuild/')
@@ -144,9 +148,13 @@ def is_two_branch(repo: Mapping[str, Any]) -> bool:
     )
 
 
-def two_branch_names(lines: Iterable[str]) -> list[str]:
-    """The names of the REST repository objects, one JSON object per non-blank
-    line, that is_two_branch accepts; ValueError or TypeError on any other line."""
+def has_main_channel(repo: Mapping[str, Any]) -> bool:
+    """Whether scheduled work may target a REST repository object's `main`: it
+    is two-branch and outside DEV_ONLY_REPOS."""
+    return is_two_branch(repo) and repo['name'] not in DEV_ONLY_REPOS
+
+
+def _names(lines: Iterable[str], accept: Callable[[Mapping[str, Any]], bool]) -> list[str]:
     out = []
     for line in lines:
         if not line.strip():
@@ -154,9 +162,20 @@ def two_branch_names(lines: Iterable[str]) -> list[str]:
         repo = json.loads(line)
         if not isinstance(repo, dict):
             raise TypeError(f'not a repository object: {line.strip()!r}')
-        if is_two_branch(repo):
+        if accept(repo):
             out.append(repo['name'])
     return out
+
+
+def two_branch_names(lines: Iterable[str]) -> list[str]:
+    """The names of the REST repository objects, one JSON object per non-blank
+    line, that is_two_branch accepts; ValueError or TypeError on any other line."""
+    return _names(lines, is_two_branch)
+
+
+def main_channel_names(lines: Iterable[str]) -> list[str]:
+    """two_branch_names, keeping only the names has_main_channel accepts."""
+    return _names(lines, has_main_channel)
 
 
 def main_intake_kind(head: str) -> str | None:
@@ -294,6 +313,10 @@ def collect_all_tags(pages: Iterable[list[str]]) -> list[str]:
 if __name__ == '__main__':
     import sys
 
-    if sys.argv[1:] != ['two-branch']:
-        sys.exit('usage: release_channels.py two-branch < REST repository objects, one per line')
-    print('\n'.join(two_branch_names(sys.stdin)))
+    filters = {'two-branch': two_branch_names, 'main-channel': main_channel_names}
+    if len(sys.argv) != 2 or sys.argv[1] not in filters:
+        sys.exit(
+            'usage: release_channels.py two-branch|main-channel'
+            ' < REST repository objects, one per line'
+        )
+    print('\n'.join(filters[sys.argv[1]](sys.stdin)))
