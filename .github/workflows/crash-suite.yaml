@@ -52,10 +52,18 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       # This job runs the caller's own code as root, so it holds no secret, and
-      # its checkout leaves no credential for that code to read.
+      # its checkouts leave no credential for that code to read.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
           persist-credentials: false
 
       # The suite gets each argument as one word, handed on one per line, so a
@@ -66,6 +74,7 @@ jobs:
           LEG_INDEX: ${{ strategy.job-index }}
         run: |
           set -euo pipefail
+          . "$GITHUB_WORKSPACE/.cplieger-ci/scripts/gha-log.sh"
           problem=$(jq -r --arg at "legs[$LEG_INDEX]" '
             if type != "array" then "\($at) is a \(type), not an array"
             else [to_entries[] | "\($at)[\(.key)]" as $arg | .value
@@ -75,7 +84,7 @@ jobs:
                 else empty end][0] // empty
             end' <<<"$LEG")
           if [ -n "$problem" ]; then
-            printf '::error::%s\n' "$problem"
+            gha_annotate error '%s' "$problem"
             exit 1
           fi
           jq -r '.[]' <<<"$LEG" >"$RUNNER_TEMP/crash-suite-args"

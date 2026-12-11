@@ -444,7 +444,7 @@ jobs:
 
 A leg's job is named `suite` followed by its arguments, such as `suite -seed 1`, and the default leg's job is named `suite`. One leg failing does not cancel the others. Before any `sudo`, a leg fails naming its index, such as `legs[1][0] is empty`, when it is not an array or holds an argument that is not a string, is empty, or contains a newline or NUL.
 
-Each leg's job, `suite`, checks out the caller's repository at the commit that started the run, leaving no token in `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs the suite with `sudo`. The suite's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
+Each leg's job, `suite`, checks out the caller's repository at the commit that started the run and this repository's own commit into `.cplieger-ci`, leaving no token in either `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs the suite with `sudo`. The suite's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
 
 ## The security workflows
 
