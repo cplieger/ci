@@ -461,6 +461,7 @@ VALIDATE_JOBS = [
     'PYTHON',
     'SCRIPTS',
     'ALERTS',
+    'RENOVATE',
     'PR_POLICY',
 ]
 VALIDATE_ENV = dict.fromkeys(VALIDATE_JOBS, 'success')

@@ -56,6 +56,8 @@ jobs:
       run_scripts: ${{ steps.detect.outputs.run_scripts }}
       run_alerts: ${{ steps.detect.outputs.run_alerts }}
       run_perf: ${{ steps.detect.outputs.run_perf }}
+      run_renovate: ${{ steps.detect.outputs.run_renovate }}
+      renovate_configs: ${{ steps.detect.outputs.renovate_configs }}
       web_dir: ${{ steps.detect.outputs.web_dir }}
       code_changed: ${{ steps.detect.outputs.code_changed }}
       deadset_targets: ${{ steps.detect.outputs.deadset_targets }}
@@ -125,6 +127,8 @@ jobs:
           run_scripts=false
           run_alerts=false
           run_perf=false
+          run_renovate=false
+          renovate_configs="[]"
           web_dir=""
           deadset_targets="[]"
 
@@ -460,6 +464,31 @@ jobs:
             run_alerts=true
           fi
 
+          # A Renovate config is a tracked .json or .json5 file named renovate* or
+          # .renovaterc*, or one whose top-level $schema is Renovate's; one jq cannot
+          # parse (JSON5, or a syntax error) counts when it names that schema at all,
+          # so a broken preset still meets the validator. With a diff the job runs
+          # only when a changed path is a config, and then checks every config.
+          renovate_schema=https://docs.renovatebot.com/renovate-schema.json
+          while IFS= read -r -d '' f; do
+            case "${f##*/}" in
+              renovate* | .renovaterc*) ;;
+              *)
+                if schema=$(jq -r 'if type == "object" then .["$schema"] // "" else "" end' "./$f" 2> /dev/null); then
+                  [ "$schema" = "$renovate_schema" ] || continue
+                else
+                  grep -qF -- "$renovate_schema" "./$f" || continue
+                fi
+                ;;
+            esac
+            renovate_configs=$(jq -c --arg v "$f" '. + [$v]' <<< "$renovate_configs")
+          done < <(git ls-files -z -- '*.json' '*.json5' | grep -zEv '(^|/)(node_modules|vendor|testdata)/' || true)
+          if [ "$renovate_configs" != "[]" ]; then
+            if [ "$diffed" != true ] || grep -qxFf <(jq -r '.[]' <<< "$renovate_configs") <<< "$changed"; then
+              run_renovate=true
+            fi
+          fi
+
           {
             echo "run_go=$run_go"
             echo "run_go_nested=$run_go_nested"
@@ -479,6 +508,8 @@ jobs:
             echo "run_scripts=$run_scripts"
             echo "run_alerts=$run_alerts"
             echo "run_perf=$run_perf"
+            echo "run_renovate=$run_renovate"
+            echo "renovate_configs=$renovate_configs"
             echo "web_dir=$web_dir"
             echo "code_changed=$code_changed"
             echo "deadset_targets=$deadset_targets"
@@ -504,6 +535,7 @@ jobs:
             echo "| scripts  | $run_scripts | . |"
             echo "| alerts   | $run_alerts | alerts/ |"
             echo "| perf     | $run_perf | tests/perf/plan.json |"
+            echo "| renovate | $run_renovate | $renovate_configs |"
             echo "| deadset  | $code_changed | $deadset_targets |"
             echo "| markdown | true (always) | . |"
             echo ""
@@ -1025,6 +1057,57 @@ jobs:
             exit 1
           fi
           echo "All validation steps passed"
+
+  # Renovate's own validator over every config detect found.
+  renovate:
+    needs: detect
+    if: ${{ needs.detect.outputs.run_renovate == 'true' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      # The renovate package's engines field accepts Node.js 24 and 26 only.
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          # This job installs one global tool and no project packages.
+          package-manager-cache: false
+
+      # VERSION is the renovate/renovate image tag cplieger/docker-renovate-scheduler
+      # runs. re2's install script builds the native regex engine Renovate runs,
+      # and npm 12 skips a dependency's install script unless --allow-scripts names it.
+      - name: Install Renovate
+        run: |
+          set -euo pipefail
+          # renovate: datasource=npm depName=renovate
+          VERSION=45.28.3
+          npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # --no-global validates each file as a repository's config, so an option only a
+      # self-hosted global config may set fails. Without re2 the validator checks
+      # regexes with JavaScript's RegExp, which accepts patterns re2 refuses, and
+      # says so only in a warning.
+      - name: Validate Renovate configs (renovate-config-validator)
+        env:
+          CONFIGS: ${{ needs.detect.outputs.renovate_configs }}
+        run: |
+          set -uo pipefail
+          mapfile -t files < <(jq -r '.[]' <<< "$CONFIGS")
+          log="$RUNNER_TEMP/renovate-config-validator.log"
+          rc=0
+          renovate-config-validator --strict --no-global "${files[@]}" 2>&1 | tee "$log" || rc=1
+          if grep -q 'RE2 not usable' "$log"; then
+            echo "::error::re2 did not load, so the validator did not check regexes with the engine Renovate runs"
+            rc=1
+          fi
+          exit "$rc"
 
   # Repo-wide checks that depend on no language surface: actionlint, zizmor
   # and a working-tree gitleaks scan, run exactly once per repo.
@@ -1921,7 +2004,7 @@ jobs:
   # per-type templates so existing branch-protection rules keep working
   # without per-repo updates).
   validate:
-    needs: [detect, repo, go, go-nested, go-work, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, pr-policy]
+    needs: [detect, repo, go, go-nested, go-work, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, renovate, pr-policy]
     if: always()
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 1
@@ -1957,6 +2040,7 @@ jobs:
           PYTHON: ${{ needs.python.result }}
           SCRIPTS: ${{ needs.scripts.result }}
           ALERTS: ${{ needs.alerts.result }}
+          RENOVATE: ${{ needs.renovate.result }}
           PR_POLICY: ${{ needs.pr-policy.result }}
           TWO_BRANCH: ${{ github.event.repository.default_branch == 'dev' && !github.event.repository.private && !github.event.repository.fork }}
           CI_REPO: ${{ github.repository == 'cplieger/ci' }}
@@ -1972,7 +2056,7 @@ jobs:
           # them, which exposes a blind detection that skipped everything.
           ran=0
           skipped=0
-          set -- "repo=$REPO" "go=$GO" "go-nested=$GO_NESTED" "go-work=$GO_WORK" "go-os=$GO_OS" "ts=$TS" "web=$WEB" "ts-nested=$TS_NESTED" "shell=$SHELL" "deadset=$DEADSET" "perf=$PERF" "docker=$DOCKER" "docker-arm64=$DOCKER_ARM64" "markdown=$MARKDOWN" "python=$PYTHON" "scripts=$SCRIPTS" "alerts=$ALERTS"
+          set -- "repo=$REPO" "go=$GO" "go-nested=$GO_NESTED" "go-work=$GO_WORK" "go-os=$GO_OS" "ts=$TS" "web=$WEB" "ts-nested=$TS_NESTED" "shell=$SHELL" "deadset=$DEADSET" "perf=$PERF" "docker=$DOCKER" "docker-arm64=$DOCKER_ARM64" "markdown=$MARKDOWN" "python=$PYTHON" "scripts=$SCRIPTS" "alerts=$ALERTS" "renovate=$RENOVATE"
           # pr-policy runs on two-branch repositories only, so only there is it
           # counted and listed.
           if [ "$TWO_BRANCH" = true ]; then
