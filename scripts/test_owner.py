@@ -94,6 +94,21 @@ class ContextOwner(unittest.TestCase):
                 owner.context_repository({'GITHUB_REPOSITORY': repository})
             self.assertIn(words, str(caught.exception))
 
+    def test_check_repository_is_owner_slash_name_with_a_known_owner_naming_its_source(self):
+        for repository in ('cplieger/ci', 'escarcelle/ci'):
+            self.assertEqual(owner.check_repository(repository, '--ci'), repository)
+        for repository, words in (
+            ('', "--ci is '', not <owner>/<name>"),
+            ('ci', "--ci is 'ci', not <owner>/<name>"),
+            ('escarcelle/', "--ci is 'escarcelle/', not"),
+            ('escarcelle/ci/x', "--ci is 'escarcelle/ci/x', not"),
+            ('/ci', '--ci is empty'),
+            ('evil/ci', "--ci names 'evil'"),
+        ):
+            with self.subTest(repository), self.assertRaises(owner.OwnerError) as caught:
+                owner.check_repository(repository, '--ci')
+            self.assertIn(words, str(caught.exception))
+
     def test_module_owner_exits_naming_the_variable(self):
         with (
             unittest.mock.patch.dict(os.environ, clear=True),

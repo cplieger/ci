@@ -1,7 +1,7 @@
 # Weekly Stryker mutation testing of every TS package dir that commits a
-# stryker config, in the public cplieger repositories; the Go twin is
-# weekly-gremlins.yaml. Each repo is one call of mutation-stryker-repo.yaml, so
-# one repo's failure ends only its own call. The opt-in contract, the opt-out,
+# stryker config, in the public repositories of the owner this ci runs under;
+# the Go twin is weekly-gremlins.yaml. Each repo is one call of
+# mutation-stryker-repo.yaml, so one repo's failure ends only its own call. The opt-in contract, the opt-out,
 # the badge and the tracker are documented in docs/workflows.md "The scheduled runs".
 name: Weekly stryker
 
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Comma/space-separated repo names to limit the run (for testing). Empty runs every public cplieger repo."
+        description: "Comma/space-separated repo names to limit the run (for testing). Empty runs every public repo."
         required: false
         default: ""
 
@@ -37,19 +37,24 @@ jobs:
           ref: ${{ github.sha }}
           path: _ci
           persist-credentials: false
-          sparse-checkout: scripts/gha-log.sh
+          sparse-checkout: |
+            scripts/gha-log.sh
+            scripts/owner.sh
           sparse-checkout-cone-mode: false
 
       - name: Discover repos with a stryker config
         id: fanout
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           # Injected via env (not inline ${{ }} in the script) so a crafted
           # dispatch input can't expand into shell code (template injection).
           ONLY: ${{ github.event.inputs.only }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          owner_known "$OWNER" github.repository_owner
           # Repo discovery over REST, not the GraphQL `gh repo list`: the fanout
           # is a single point of failure for the whole run, and the GraphQL
           # budget is shared by every session on the account, so its exhaustion
@@ -58,15 +63,14 @@ jobs:
           # mutation score measures someone else's suite and its tracker issue
           # would be unactionable. Public only: this repository's run logs and
           # artifacts are world-readable (CONTRIBUTING.md).
-          repos=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public") | .name
-          ')
+          listing=$(owner_repos "$OWNER")
+          repos=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing")
 
           if [ -n "${ONLY:-}" ]; then
             wanted=" $(echo "$ONLY" | tr ',' ' ') "
             filtered=""
-            for r in $repos; do
-              case "$wanted" in *" $r "*) filtered="$filtered $r" ;; esac
+            for full in $repos; do
+              case "$wanted" in *" ${full#*/} "*) filtered="$filtered $full" ;; esac
             done
             repos="$filtered"
             gha_say "manual 'only' filter active -> %s" "${repos:-<none matched>}"
@@ -77,8 +81,9 @@ jobs:
           # whose tree cannot be read whole runs all the same: its call finds
           # its configs from a clone, or finds none.
           found=()
-          for r in $repos; do
-            if ! hit=$(gh api "/repos/cplieger/${r}/git/trees/HEAD?recursive=1" --jq '
+          for full in $repos; do
+            r=${full#*/}
+            if ! hit=$(gh api "/repos/${full}/git/trees/HEAD?recursive=1" --jq '
               if .truncated then "truncated" else
                 [.tree[] | select(.type == "blob") | .path
                  | select(test("(^|/)node_modules/") | not)

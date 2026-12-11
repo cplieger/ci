@@ -388,7 +388,8 @@ class Scripts(unittest.TestCase):
             self.write(d / 's' / name / 'meta.json', {'repo': 'r', 'dir': h})
             self.write(d / 's' / name / 'mutation.json', h)
             self.run_script(
-                h, 'stryker-aggregate.py', '--repo', 'r', '--artifacts-dir', str(d / 's'),
+                h, 'stryker-aggregate.py', '--repo', 'r', '--ci-repository', 'cplieger/ci',
+                '--artifacts-dir', str(d / 's'),
                 '--week', 'w', '--run-url', 'u', log_stdout=False,
             )  # fmt: skip
             meta = {'repo': 'r', 'attempt': '1', 'shard': h, 'shards': h}

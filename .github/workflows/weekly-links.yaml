@@ -1,5 +1,5 @@
-# Weekly EXTERNAL link check across every public cplieger repo, Thursdays
-# 22:00 UTC. Report-only on purpose: a third party can rot a link overnight,
+# Weekly EXTERNAL link check across every public repo of the owner this ci
+# runs under, Thursdays 22:00 UTC. Report-only on purpose: a third party can rot a link overnight,
 # and a check that can go red with nobody changing anything must not gate.
 # The meta ci.yaml `markdown` job's offline lychee run is the blocking half.
 # Reports to a per-repo `Broken external links` tracker issue (label
@@ -40,43 +40,48 @@ jobs:
           ref: ${{ github.sha }}
           path: _ci
           persist-credentials: false
-          sparse-checkout: scripts/gha-log.sh
+          sparse-checkout: |
+            scripts/gha-log.sh
+            scripts/owner.sh
           sparse-checkout-cone-mode: false
 
       - name: Discover public repos
         id: fanout
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           # Injected via env (never inline ${{ }} in the body) so a crafted
           # dispatch input cannot expand into shell code.
           ONLY: ${{ github.event.inputs.only }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          owner_known "$OWNER" github.repository_owner
           # Public only: a private repo's docs have no external readers to
           # protect, and the two private repos check their own links in their
           # bespoke weekly FULL battery. Forks excluded org-wide (a fork's
           # docs are upstream's).
           # REST rather than `gh repo list`: GraphQL quota is shared with every
           # other token of the account owner and can be exhausted by unrelated load.
-          repos=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public") | .name
-          ')
+          listing=$(owner_repos "$OWNER")
+          repos=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing")
 
           if [ -n "${ONLY:-}" ]; then
             wanted=" $(echo "$ONLY" | tr ',' ' ') "
             filtered=""
-            for r in $repos; do
-              case "$wanted" in *" $r "*) filtered="$filtered $r" ;; esac
+            for full in $repos; do
+              case "$wanted" in *" ${full#*/} "*) filtered="$filtered $full" ;; esac
             done
             repos="$filtered"
             gha_say "manual 'only' filter active -> %s" "${repos:-<none matched>}"
           fi
 
           # Word-splitting is the point: $repos is a newline/space list built
-          # above, and each element becomes one matrix entry.
+          # above, and each element becomes one matrix entry. An empty list
+          # gives printf one empty line, which select() drops.
           # shellcheck disable=SC2086
-          matrix=$(printf '%s\n' $repos | jq -R . | jq -sc '[{repo: .[]}] | map(.repo |= .)')
+          matrix=$(printf '%s\n' $repos | jq -R 'select(length > 0)' | jq -sc 'map({repo: (split("/")[1]), full_name: .})')
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
           echo "Total entries: $(printf '%s' "$matrix" | jq 'length')"
 
@@ -98,7 +103,7 @@ jobs:
       - name: Checkout consumer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: cplieger/${{ matrix.repo }}
+          repository: ${{ matrix.full_name }}
           persist-credentials: false
           path: app
 
@@ -113,6 +118,7 @@ jobs:
           sparse-checkout: |
             .github/lychee.toml
             scripts/links-body.py
+            scripts/owner.py
             scripts/tracker_issue.py
             scripts/trackerlib.py
             scripts/ghrest.py
@@ -177,7 +183,7 @@ jobs:
       # the clean and the findings branch.
       - name: Report
         env:
-          REPO: cplieger/${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
           FOUND: ${{ steps.lychee.outputs.found }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

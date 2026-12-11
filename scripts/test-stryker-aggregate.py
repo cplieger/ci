@@ -9,8 +9,9 @@ contract pinned here:
     package dir extracts FLAT, so `artifacts/stryker-*/meta.json` finds nothing,
     no tracker issue is updated, and the job reports success.
 
-Scoped to discovery. It does not cover the score arithmetic or the body
-rendering.
+Scoped to discovery and to the ci repository the header links, which must
+name a known owner. It does not cover the score arithmetic or the rest of the
+body rendering.
 
 Run: python3 scripts/test-stryker-aggregate.py     (exit 0 = pass)
 """
@@ -80,7 +81,9 @@ def stage(art: Path, *, repo: str, dirname: str, flat: bool) -> None:
     (dest / 'mutation.json').write_text(json.dumps(report()))
 
 
-def aggregate(art: Path, repo: str, tmp: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+def aggregate(
+    art: Path, repo: str, tmp: Path, ci: str = 'cplieger/ci'
+) -> tuple[subprocess.CompletedProcess[str], Path]:
     entries = tmp / f'entries-{repo}.txt'
     proc = subprocess.run(
         [
@@ -88,6 +91,8 @@ def aggregate(art: Path, repo: str, tmp: Path) -> tuple[subprocess.CompletedProc
             str(AGGREGATE),
             '--repo',
             repo,
+            '--ci-repository',
+            ci,
             '--artifacts-dir',
             str(art),
             '--week',
@@ -168,6 +173,36 @@ def case_no_artifacts_is_zero_entries(tmp: Path) -> None:
     )
 
 
+def case_the_header_links_the_ci_repository(tmp: Path) -> None:
+    """The header names the ci the call ran in, on either owner, and nothing else."""
+    art = tmp / 'artifacts'
+    stage(art, repo='reactive', dirname='.', flat=True)
+    for ci in ('cplieger/ci', 'escarcelle/ci'):
+        proc, _ = aggregate(art, 'reactive', tmp, ci)
+        link = (
+            f'[`{ci}/.github/workflows/weekly-stryker.yaml`]'
+            f'(https://github.com/{ci}/blob/main/.github/workflows/weekly-stryker.yaml)'
+        )
+        check(f'header: {ci} is linked', ok=link in proc.stdout, detail=proc.stdout[:400])
+    for n, (ci, words) in enumerate(
+        (
+            ('evil/ci', "--ci-repository names 'evil'"),
+            ('ci', "--ci-repository is 'ci', not <owner>/<name>"),
+            ('', "--ci-repository is '', not <owner>/<name>"),
+        )
+    ):
+        (tmp / f'refused-{n}').mkdir()
+        proc, entries = aggregate(art, 'reactive', tmp / f'refused-{n}', ci)
+        check(
+            f'header: {ci!r} is refused before any body',
+            ok=proc.returncode == 1
+            and f'::error::{words}' in proc.stderr
+            and not proc.stdout
+            and not entries.exists(),
+            detail=proc.stderr,
+        )
+
+
 def main() -> int:
     if not AGGREGATE.is_file():
         print(f'missing script: {AGGREGATE}')
@@ -177,6 +212,7 @@ def main() -> int:
         case_nested_multi_artifact,
         case_other_repos_are_ignored,
         case_no_artifacts_is_zero_entries,
+        case_the_header_links_the_ci_repository,
     ):
         print(f'{case.__name__}:')
         with tempfile.TemporaryDirectory() as td:

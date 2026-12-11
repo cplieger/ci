@@ -24,6 +24,8 @@ import yaml
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import owner_fixture  # noqa: E402
+
 SHARD = SCRIPTS / 'stryker-shard.py'
 WORKFLOW = SCRIPTS.parent / '.github' / 'workflows' / 'weekly-stryker.yaml'
 REPO_WORKFLOW = SCRIPTS.parent / '.github' / 'workflows' / 'mutation-stryker-repo.yaml'
@@ -1391,6 +1393,8 @@ class Merge(unittest.TestCase):
                 str(SCRIPTS / 'stryker-aggregate.py'),
                 '--repo',
                 'r',
+                '--ci-repository',
+                'cplieger/ci',
                 '--artifacts-dir',
                 str(artifacts),
                 '--week',
@@ -2070,11 +2074,16 @@ class Wiring(unittest.TestCase):
         (tmp / 'bin').mkdir()
         (tmp / 'bin' / 'gh').write_text(
             '#!/bin/bash\n'
-            'case "$*" in *user/repos*) printf "a\\nb\\nc\\nd\\ne\\n" ;;\n'
-            '  */a/git/*) echo 1 ;; */b/git/*) echo 0 ;; */c/git/*) exit 1 ;;\n'
-            '  */d/git/*) echo truncated ;; */e/git/*) echo 0 ;; esac\n'
+            'case "$*" in "api users/cplieger --jq .type") echo User ;;\n'
+            '  "api --paginate user/repos?per_page=100&affiliation=owner") cat "$LISTING" ;;\n'
+            '  */cplieger/a/git/*) echo 1 ;; */cplieger/b/git/*) echo 0 ;;\n'
+            '  */cplieger/c/git/*) exit 1 ;; */cplieger/d/git/*) echo truncated ;;\n'
+            '  */cplieger/e/git/*) echo 0 ;; *) exit 2 ;; esac\n'
         )
         (tmp / 'bin' / 'gh').chmod(0o755)
+        (tmp / 'listing.json').write_text(
+            json.dumps([owner_fixture.repo_row('cplieger', r) for r in 'abcde'])
+        )
         out, summary = tmp / 'output', tmp / 'summary'
         body = next(s['run'] for s in self.weekly['fanout']['steps'] if s.get('id') == 'fanout')
         (tmp / '_ci').symlink_to(SCRIPTS.parent)
@@ -2083,6 +2092,8 @@ class Wiring(unittest.TestCase):
             'GITHUB_WORKSPACE': str(tmp),
             'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
             'ONLY': '',
+            'OWNER': 'cplieger',
+            'LISTING': str(tmp / 'listing.json'),
             'GITHUB_OUTPUT': str(out),
             'GITHUB_STEP_SUMMARY': str(summary),
         }

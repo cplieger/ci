@@ -1,5 +1,5 @@
-# Weekly fuzzing of every `func Fuzz` target in the public cplieger Go
-# repositories, one unit per Go module, from the committed seed corpus only. A
+# Weekly fuzzing of every `func Fuzz` target in the public Go repositories of
+# the owner this ci runs under, one unit per Go module, from the committed seed corpus only. A
 # module whose targets overrun one shard's budget is split across runners rather
 # than given less time per target. The budget, the sharding and the per-finding
 # issues are documented in docs/workflows.md "The scheduled runs".
@@ -37,33 +37,37 @@ jobs:
             scripts/fuzz-plan.sh
             scripts/go-units.sh
             scripts/gha-log.sh
+            scripts/owner.sh
           sparse-checkout-cone-mode: false
 
       - name: Discover fuzz targets and compute per-module shard counts
         id: fanout
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          owner_known "$OWNER" github.repository_owner
           # REST, not the GraphQL `gh repo list`: GraphQL shares a quota the
           # per-repo reads also draw, and this listing is every repo's single
           # point of failure. A fork carries UPSTREAM's code, whose findings we
           # cannot fix. Public only: this repository's run logs and artifacts
           # are world-readable (CONTRIBUTING.md).
-          repos=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public") | .name
-          ')
+          listing=$(owner_repos "$OWNER")
+          repos=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing")
 
           shard_matrix='[]'
           repo_matrix='[]'
-          for r in $repos; do
+          for full in $repos; do
+            r=${full#*/}
             rm -rf scan
             # Plain git over HTTPS draws no API quota, so a rate-limited run can
             # still clone, where `gh repo clone` would spend GraphQL budget.
             # Bounded so a stalled clone drops this repo, not the job's timeout.
             if ! timeout 120 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
-              clone --depth 1 "https://github.com/cplieger/${r}.git" scan 2>/dev/null; then
+              clone --depth 1 "https://github.com/${full}.git" scan 2>/dev/null; then
               gha_annotate warning 'clone failed or timed out for %s, so it is dropped from the fuzz matrix this week' "${r}"
               continue
             fi
@@ -84,13 +88,13 @@ jobs:
               continue
             fi
             gha_say 'planned %s at %s' "${r}" "${sha:0:12}"
-            shard_matrix=$(jq -c --argjson rows "$rows" --arg r "$r" --arg s "$sha" \
-              '. + ($rows | map({repo: $r, sha: $s} + .))' <<<"$shard_matrix")
+            shard_matrix=$(jq -c --argjson rows "$rows" --arg r "$r" --arg f "$full" --arg s "$sha" \
+              '. + ($rows | map({repo: $r, full_name: $f, sha: $s} + .))' <<<"$shard_matrix")
             # The report job downloads exactly the names this repo's shards
             # upload (a brace list for several): a glob would also match a repo
             # whose name extends this one's, and file its findings here.
-            repo_matrix=$(jq -c --argjson rows "$rows" --arg r "$r" --arg s "$sha" \
-              '. + [{repo: $r, sha: $s, artifacts: ($rows
+            repo_matrix=$(jq -c --argjson rows "$rows" --arg r "$r" --arg f "$full" --arg s "$sha" \
+              '. + [{repo: $r, full_name: $f, sha: $s, artifacts: ($rows
                 | map("fuzz-findings-\($r)=\(.slug)-shard\(.shard)")
                 | if length == 1 then .[0] else "{\(join(","))}" end)}]' <<<"$repo_matrix")
           done
@@ -132,11 +136,11 @@ jobs:
 
       - name: Clone target repo at pinned SHA
         env:
-          REPO: ${{ matrix.repo }}
+          FULL_NAME: ${{ matrix.full_name }}
           SHA: ${{ matrix.sha }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" target
+          git clone --depth 1 "https://github.com/${FULL_NAME}.git" target
           git -C target fetch --depth 1 origin "${SHA}"
           git -C target checkout --quiet "${SHA}"
 
@@ -184,7 +188,7 @@ jobs:
       contents: read
     env:
       GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
-      REPO: cplieger/${{ matrix.repo }}
+      REPO: ${{ matrix.full_name }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Clone target repo at pinned SHA

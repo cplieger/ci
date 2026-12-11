@@ -63,16 +63,22 @@ def argument_or_context(value: str | None, source: str, env=os.environ) -> str:
     return context_owner(env) if value is None else check_owner(value, source)
 
 
+def check_repository(repository: str, source: str) -> str:
+    """`repository` when it is `<owner>/<name>` with a known owner; OwnerError naming
+    `source` otherwise."""
+    owner, _, name = repository.partition('/')
+    if not name or '/' in name:
+        raise OwnerError(f'{source} is {repository!r}, not <owner>/<name>')
+    check_owner(owner, source)
+    return repository
+
+
 def context_repository(env=os.environ) -> str:
     """GITHUB_REPOSITORY, `<owner>/<name>` with a known owner; OwnerError otherwise."""
     repository = env.get('GITHUB_REPOSITORY', '')
-    owner, _, name = repository.partition('/')
     if not repository:
         raise OwnerError('GITHUB_REPOSITORY is not set, so the running repository is unknown')
-    if not name or '/' in name:
-        raise OwnerError(f'GITHUB_REPOSITORY is {repository!r}, not <owner>/<name>')
-    check_owner(owner, 'GITHUB_REPOSITORY')
-    return repository
+    return check_repository(repository, 'GITHUB_REPOSITORY')
 
 
 def module_owner() -> str:

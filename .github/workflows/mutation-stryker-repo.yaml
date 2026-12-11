@@ -633,6 +633,7 @@ jobs:
       - name: Aggregate + update this repo's tracker issue
         env:
           REPO: ${{ inputs.repository }}
+          CI_REPOSITORY: ${{ job.workflow_repository }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
@@ -648,7 +649,8 @@ jobs:
           python3 scripts/tracker_issue.py --repo "$R" --label stryker-tracker --title "$title" \
             --mode fetch --body-file "$RUNNER_TEMP/existing.md"
           python3 scripts/stryker-aggregate.py \
-            --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
+            --repo "$REPO" --ci-repository "$CI_REPOSITORY" --artifacts-dir artifacts \
+            --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --regression-marker-file "$RUNNER_TEMP/regression.txt" \
             --entries-marker-file "$RUNNER_TEMP/entries.txt" \

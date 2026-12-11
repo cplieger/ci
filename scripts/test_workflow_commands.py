@@ -637,7 +637,8 @@ class PlainWriters(unittest.TestCase):
             'release_maintenance': self.release_maintenance,
             'stryker-aggregate': lambda: self.py(
                 'stryker-aggregate.py',
-                *('--repo', INJECT, '--artifacts-dir', str(self.tmp), '--week', 'w'),
+                *('--repo', INJECT, '--ci-repository', 'cplieger/ci'),
+                *('--artifacts-dir', str(self.tmp), '--week', 'w'),
                 *('--run-url', 'u'),
             ),
             'sync-files': self.sync_files,

@@ -17,6 +17,7 @@ Run: python3 scripts/test-tracker-body.py     (exit 0 = pass)
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,8 @@ class GoldenBodyTest(unittest.TestCase):
             'stryker-aggregate.py',
             '--repo',
             'reactive',
+            '--ci-repository',
+            'cplieger/ci',
             '--artifacts-dir',
             str(FIXTURES / 'stryker'),
         )
@@ -264,11 +267,14 @@ class SkeletonTest(unittest.TestCase):
             'keep me\n\n- and me',
         )
 
-    def test_links_body(self) -> None:
+    def links_body(self, repository: str | None) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        if repository is not None:
+            env['GITHUB_REPOSITORY'] = repository
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / 'links.md'
             report.write_bytes(b'## Errors\n\n* [404] https://example.invalid/x\n')
-            proc = subprocess.run(
+            return subprocess.run(
                 [
                     sys.executable,
                     str(HERE / 'links-body.py'),
@@ -280,7 +286,11 @@ class SkeletonTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                env=env,
             )
+
+    def test_links_body(self) -> None:
+        proc = self.links_body('cplieger/ci')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(proc.stdout.startswith('Automated weekly external-link check.'))
         self.assertIn(
@@ -289,6 +299,26 @@ class SkeletonTest(unittest.TestCase):
         )
         self.assertTrue(proc.stdout.endswith(f'\n\n_Run: {RUN_URL}_\n'))
         self.assertNotIn('\n\n\n', proc.stdout, 'no hard-wrapped preamble, no blank-line runs')
+
+    def test_links_body_links_the_exclusion_list_of_the_running_ci(self) -> None:
+        for ci in ('cplieger/ci', 'escarcelle/ci'):
+            with self.subTest(ci):
+                proc = self.links_body(ci)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(
+                    f'[{ci} .github/lychee.toml](https://github.com/{ci}/blob/main/.github/lychee.toml)',
+                    proc.stdout,
+                )
+        for ci, words in (
+            ('evil/ci', "GITHUB_REPOSITORY names 'evil'"),
+            ('ci', "GITHUB_REPOSITORY is 'ci', not <owner>/<name>"),
+            (None, 'GITHUB_REPOSITORY is not set'),
+        ):
+            with self.subTest(ci):
+                proc = self.links_body(ci)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(f'::error::{words}', proc.stderr)
+                self.assertEqual(proc.stdout, '')
 
 
 if __name__ == '__main__':
