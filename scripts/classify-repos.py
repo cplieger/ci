@@ -3,12 +3,14 @@
 
 The manifest (.github/sync.yml) goes to stdout, per-repo diagnostics to stderr.
 A two-branch repo (release_channels.is_two_branch) is classified from its `dev`
-tree and its groups carry `base: dev`; every other repo from HEAD.
+tree and its groups carry `base: dev`; every other repo from HEAD. A dev-only
+one (outside release_channels.has_main_channel) gets no two-branch Renovate
+delta, so it inherits default.json.
 
 Importable: `sync_owned_patterns()` is every path the sync can write, as globs,
 `canonical_sources(repo)` maps each of `repo`'s paths to its source here, and
-`classify_tree(tree, releasing=)` with `synced_dests(profile)` give a local
-tree's profile and the paths the sync writes into it, reading no API.
+`classify_tree(tree, releasing=, dev_only=)` with `synced_dests(profile)` give a
+local tree's profile and the paths the sync writes into it, reading no API.
 
 Failure model: the repo listing aborts on an error, a timeout or the page cap;
 an unreadable tree drops that repo from every group; a failed
@@ -151,7 +153,7 @@ CLIFF = {
     'alpha': Group('Cliff config (alpha — v0.x)', (('configs/cliff-alpha.toml', 'cliff.toml'),)),
 }
 TWO_BRANCH_RENOVATE = Group(
-    'Two-branch Renovate delta (repos whose default branch is dev)',
+    'Two-branch Renovate delta (dev-default repos outside DEV_ONLY_REPOS)',
     (('configs/renovate-two-branch.json', 'renovate.json'),),
 )
 # Emission order, for the single-branch block and for each base's; the key
@@ -375,17 +377,18 @@ def nested_halves(tree):
     ]
 
 
-def classify(repo, ref='HEAD', *, releasing=False):
+def classify(repo, ref='HEAD', *, releasing=False, dev_only=False):
     """Profile the repo from its tree at `ref`, read once (classify_tree)."""
-    return classify_tree(tree_paths(repo, ref) or [], releasing=releasing)
+    return classify_tree(tree_paths(repo, ref) or [], releasing=releasing, dev_only=dev_only)
 
 
-def classify_tree(tree, *, releasing=False):
+def classify_tree(tree, *, releasing=False, dev_only=False):
     """Profile a repo's surfaces and language from `tree`, the paths of its git
     tree: the recursive trees listing, or a clone's `git ls-files`, whose
     directories are derived here (a git tree holds no empty one, so both give
     one profile). Reads no API, so fleet tooling classifies a local clone the
-    way the sync does. The profile records `releasing`, which synced_dests reads.
+    way the sync does. The profile records `releasing` and `dev_only` (a releasing
+    base with no `main` channel), which synced_dests reads.
 
     A root check is an exact-path match against the listing; the cliff tier is
     read separately (cliff_tier). A `releasing` (two-branch) base with no root
@@ -451,6 +454,7 @@ def classify_tree(tree, *, releasing=False):
     return {
         'readable': readable,
         'releasing': releasing,
+        'dev_only': dev_only,
         'lang': lang,
         'has_jsr': has_jsr,
         'has_pkg': has_pkg,
@@ -468,7 +472,8 @@ def classify_tree(tree, *, releasing=False):
 def synced_dests(profile):
     """Every path the sync writes into a repo of `profile` (classify_tree), sorted:
     the dests of each group assign() puts it in, the TypeScript configs placed by
-    its ts_dirs, and on a releasing base the two-branch Renovate delta. An
+    its ts_dirs, and on a releasing base that is not dev-only the two-branch
+    Renovate delta. An
     unreadable tree gets nothing, as main() leaves it out of every group, and so
     does the ci repo, the sync's source, which the caller excludes by name. Both
     cliff tiers write cliff.toml, so a profile with no cliff_tier reads as stable."""
@@ -476,7 +481,7 @@ def synced_dests(profile):
         return []
     profile = {'cliff_tier': 'stable', **profile}
     groups = assign(['repo'], {'repo': profile}, profile['releasing'])
-    if profile['releasing']:
+    if profile['releasing'] and not profile['dev_only']:
         groups['two_branch_renovate'] = ['repo']
     dests = set()
     for key, group in GROUPS:
@@ -601,7 +606,9 @@ def profile_repo(repo):
     name = repo['name']
     if not release_channels.is_two_branch(repo):
         return [(None, classify(name))]
-    profile = classify(name, SYNC_BASE, releasing=True)
+    profile = classify(
+        name, SYNC_BASE, releasing=True, dev_only=not release_channels.has_main_channel(repo)
+    )
     profile['cliff_tier'] = cliff_tier(name)
     return [(SYNC_BASE, profile)]
 
@@ -630,7 +637,7 @@ def main():
     emit_block(assign(single, profiles, releasing=False), profiles)
     names = sorted(two_branch)
     groups = assign(names, two_branch, releasing=True)
-    groups['two_branch_renovate'] = names
+    groups['two_branch_renovate'] = [name for name in names if not two_branch[name]['dev_only']]
     emit_block(groups, two_branch, base=SYNC_BASE)
 
 

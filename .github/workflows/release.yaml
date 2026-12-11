@@ -89,11 +89,16 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       # The only place in the release pipeline that maps the branch to a
       # channel; docker-release.yaml receives the channel as data and only
       # re-validates the caller and ref. It also refuses a caller or a ref
-      # outside the two-branch model, before any job can publish: every job
-      # needs detect.
+      # outside the two-branch model, and a dev-only repository's main, before
+      # any job can publish: every job needs detect.
       - name: Select channel
         id: channel
         env:
@@ -101,6 +106,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REPO_PRIVATE: ${{ github.event.repository.private }}
           REPO_FORK: ${{ github.event.repository.fork }}
+          REPO_NAME: ${{ github.event.repository.name }}
           # A dispatch input read off the event: the synced caller forwards no
           # `with:`.
           INPUT_MODE: ${{ github.event.inputs.mode }}
@@ -111,16 +117,26 @@ jobs:
             gha_annotate error "release.yaml publishes only from a public, non-fork repository whose default branch is dev (this one: default branch %s, private %s, fork %s). Make dev the default branch, or remove the release.yaml caller and publish from the repository's own workflow." "${DEFAULT_BRANCH:-<unknown>}" "${REPO_PRIVATE:-<unknown>}" "${REPO_FORK:-<unknown>}"
             exit 1
           fi
+          DEV_ONLY=$(python3 "$CI_TOOLS/release_channels.py" dev-only "$REPO_NAME")
           case "$GITHUB_REF" in
             refs/heads/dev) CHANNEL=dev ;;
-            refs/heads/main) CHANNEL=stable ;;
+            refs/heads/main)
+              if [ "$DEV_ONLY" = true ]; then
+                gha_annotate error 'release.yaml publishes nothing from refs/heads/main of %s, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository), which publishes dev pre-releases only. Push or dispatch on dev.' "$REPO_NAME"
+                exit 1
+              fi
+              CHANNEL=stable
+              ;;
             *)
               gha_annotate error 'release.yaml publishes only from refs/heads/dev (the dev channel) or refs/heads/main (the stable channel), not %s. Push or dispatch on dev or main.' "${GITHUB_REF:-<unknown>}"
               exit 1
               ;;
           esac
-          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "Channel: $CHANNEL ($GITHUB_REF)"
+          {
+            echo "channel=$CHANNEL"
+            echo "dev_only=$DEV_ONLY"
+          } >> "$GITHUB_OUTPUT"
+          gha_say 'Channel: %s (%s), dev-only: %s' "$CHANNEL" "$GITHUB_REF" "$DEV_ONLY"
           MODE=normal
           case "$INPUT_MODE" in
             '' | normal) ;;
@@ -259,11 +275,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "nested Go module lanes: $LANES, TS halves: $HALVES"
 
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-
       # Before any step runs the repository's cliff config, since it holds a
       # token: the root's tags claimed and never proven published, which
       # compute.sh reads (release-state.sh claims).
@@ -285,6 +296,7 @@ jobs:
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           CHANNEL: ${{ steps.channel.outputs.channel }}
+          DEV_ONLY: ${{ steps.channel.outputs.dev_only }}
           REPO_TYPE: ${{ steps.type.outputs.type }}
           SUBPACKAGES_JSON: ${{ steps.type.outputs.subpackages }}
           GO_LANES_JSON: ${{ steps.gomodules.outputs.go_modules }}

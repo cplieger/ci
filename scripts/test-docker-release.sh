@@ -43,6 +43,18 @@ WORKFLOW="$ROOT/.github/workflows/docker-release.yaml"
 WORK="$(mktemp -d /tmp/docker-release-probe.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
+# A copy of the scripts whose DEV_ONLY_REPOS is the stand-in devonly-app.
+DEVONLY_TOOLS="$WORK/devonly-tools"
+cp -a "$ROOT/scripts" "$DEVONLY_TOOLS"
+python3 - "$DEVONLY_TOOLS/release_channels.py" <<'PY'
+import re, sys
+p = sys.argv[1]
+text, n = re.subn(r"^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$", "DEV_ONLY_REPOS = frozenset({'devonly-app'})",
+                  open(p).read(), flags=re.M)
+assert n == 1, f"{p}: {n} DEV_ONLY_REPOS lines rewritten"
+open(p, "w").write(text)
+PY
+
 # ── Extract the subjects ─────────────────────────────────────────────────────
 RELEASE_YAML="$ROOT/.github/workflows/release.yaml"
 python3 - "$WORKFLOW" "$RELEASE_YAML" "$WORK" <<'PY'
@@ -303,6 +315,27 @@ gates["finalize-runs"] = {
         ("no-amd64-leg", {"image-test": "skipped"}, False),
     )
 }
+# Every step that writes or reads Docker Hub or writes an image tag, with the
+# gate that keeps it off the dev channel: an unclassified one reads UNGATED.
+HUB_VERIFY = '"$CHANNEL" == stable && "$REGISTRIES" == *dockerhub*'
+def tag_gate(job_name, job, step):
+    cond = " ".join(str(step.get("if", "")).split())
+    if "inputs.channel == 'stable'" in cond:
+        return "stable-if"
+    if job_name == "verify-publish" and HUB_VERIFY in (step.get("run") or ""):
+        return "stable-shell"
+    if (job_name == "finalize" and (step.get("env") or {}).get("TAGS") == "${{ needs.prepare.outputs.tags }}"
+            and job.get("env", {}).get("PROMOTE_DIGEST") == "${{ needs.prepare.outputs.promote_digest }}"):
+        return "prepare-tags-or-promoted"
+    return "UNGATED"
+gates["hub-and-tag-steps"] = [
+    f"{jn}|{s.get('name')}|{tag_gate(jn, j, s)}"
+    for jn, j in jobs.items()
+    for s in j.get("steps") or []
+    if re.search(r"docker\.io|DOCKERHUB|dockerhub", json.dumps({k: s.get(k) for k in ("run", "uses", "with", "env")}))
+    or re.search(r"oras tag|imagetools create", s.get("run") or "")
+]
+gates["prepare-tags-output"] = jobs["prepare"]["outputs"]["tags"]
 json.dump(gates, open(f"{out}/gates.json", "w"))
 # The release-kind line: detect hands the root lane's sentence to every
 # stable notes step, docker-release included.
@@ -420,7 +453,7 @@ done
 chk "D-P4 derive reads the four inputs" "$(tr '\n' ' ' <"$WORK/derive.sh.env")" \
   "CHANNEL CI_TOOLS DEV_VERSION RELEASE_NEEDED VERSION_INPUT "
 chk "D-P4 the caller check reads the event's repository alone" "$(cat "$WORK/caller.sh.envmap" | tr '\n' ' ')" \
-  'CI_TOOLS=${{ github.workspace }}/.cplieger-ci/scripts DEFAULT_BRANCH=${{ github.event.repository.default_branch }} REPO_FORK=${{ github.event.repository.fork }} REPO_PRIVATE=${{ github.event.repository.private }} '
+  'CI_TOOLS=${{ github.workspace }}/.cplieger-ci/scripts DEFAULT_BRANCH=${{ github.event.repository.default_branch }} REPO_FORK=${{ github.event.repository.fork }} REPO_NAME=${{ github.event.repository.name }} REPO_PRIVATE=${{ github.event.repository.private }} '
 chk "D-P5 promote reads the exclusion list and the subpackages" "$(tr '\n' ' ' <"$WORK/promote.sh.env")" "CI_TOOLS EXCLUDE_RE SUBPACKAGES_JSON "
 chk "D-P5 the subpackages are the caller's declared list" "$(sed -n 's/^SUBPACKAGES_JSON=//p' "$WORK/promote.sh.envmap")" '${{ inputs.subpackages }}'
 chk_has "D-P5 promote runs the shared digest resolver" "$(cat "$WORK/promote.sh")" 'bash "$CI_TOOLS/promote-digest.sh" "$GITHUB_SHA"'
@@ -611,7 +644,7 @@ run_step() { # <script> -> runs it with GITHUB_OUTPUT/STEP_SUMMARY captured; pri
   : >"$WORK/out"
   : >"$WORK/summary"
   PATH="$PBIN:$BIN:$PATH" GITHUB_OUTPUT="$WORK/out" GITHUB_STEP_SUMMARY="$WORK/summary" CI_TOOLS="${CI_TOOLS:-$ROOT/scripts}" \
-    RUNNER_TEMP="$WORK" REGISTRY=ghcr.io IMAGE_NAME=owner/app GITHUB_REPOSITORY=owner/app READBACK_SLEEP=0 \
+    RUNNER_TEMP="$WORK" REGISTRY=ghcr.io IMAGE_NAME=owner/app GITHUB_REPOSITORY=owner/app REPO_NAME="${REPO_NAME-app}" READBACK_SLEEP=0 \
     SUBPACKAGES_JSON="${SUBPACKAGES_JSON-[]}" bash "$WORK/$1" 2>&1 || echo "EXIT=$?"
 }
 out() { # <key> -> value from GITHUB_OUTPUT
@@ -650,6 +683,10 @@ chk "D-V11 the stable version tag has the highest priority" "$(top_rule)" "type=
 export CHANNEL=dev DEV_VERSION=v1.3.0-dev.4
 run_step derive.sh >/dev/null
 chk "D-V11 the dev version tag has the highest priority" "$(top_rule)" "type=raw,value=v1.3.0-dev.4"
+dev_rules=$(sed -n '/^meta_tags<<EOF$/,/^EOF$/p' "$WORK/out" | sed '1d;$d')
+chk "D-V1b a dev build is tagged its dev version, dev and sha-<commit> only" "$(tr '\n' ' ' <<<"$dev_rules")" \
+  "type=raw,value=v1.3.0-dev.4,priority=500 type=raw,value=dev,priority=400 type=sha,format=long,priority=100 "
+chk "D-V1b never latest, vX or vX.Y" "$(grep -cE 'value=(latest|v1|v1\.3),' <<<"$dev_rules" || true)" "0"
 unset CHANNEL VERSION_INPUT DEV_VERSION RELEASE_NEEDED
 
 # ── The caller check, ahead of both modes ────────────────────────────────────
@@ -676,9 +713,36 @@ for ref in refs/heads/feature/probe refs/tags/v1.2.3 refs/pull/7/merge ""; do
   chk "D-V12 failing the step on '${ref:-<unset>}', having written no output" \
     "$(tail -n1 <<<"$said")|$(wc -c <"$WORK/out" | tr -d ' ')" "EXIT=1|0"
 done
+DEVONLY_MAIN="::error::docker-release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository)."
+said=$(REPO_NAME=devonly-app CI_TOOLS="$DEVONLY_TOOLS" GITHUB_REF=refs/heads/main DEFAULT_BRANCH=dev REPO_PRIVATE=false REPO_FORK=false run_step caller.sh)
+chk_has "D-V12 a dev-only repository's main is refused" "$said" "$DEVONLY_MAIN"
+chk "D-V12 failing the step on a dev-only main, having written no output" \
+  "$(tail -n1 <<<"$said")|$(wc -c <"$WORK/out" | tr -d ' ')" "EXIT=1|0"
+chk "D-V12 a dev-only repository passes on dev" \
+  "$(REPO_NAME=devonly-app CI_TOOLS="$DEVONLY_TOOLS" GITHUB_REF=refs/heads/dev DEFAULT_BRANCH=dev REPO_PRIVATE=false REPO_FORK=false run_step caller.sh)" ""
+chk "D-V12 a repository outside the set passes on main" \
+  "$(CI_TOOLS="$DEVONLY_TOOLS" GITHUB_REF=refs/heads/main DEFAULT_BRANCH=dev REPO_PRIVATE=false REPO_FORK=false run_step caller.sh)" ""
+said=$(REPO_NAME='' GITHUB_REF=refs/heads/dev DEFAULT_BRANCH=dev REPO_PRIVATE=false REPO_FORK=false run_step caller.sh)
+chk_has "D-V12 an empty repository name is refused by the dev-only verb's usage line" "$said" "release_channels.py dev-only <repository name>"
+chk "D-V12 failing the step on an empty name" "$(tail -n1 <<<"$said")" "EXIT=1"
+chk "D-V12 the refusal reads the repository name off the event" "$(sed -n 's/^REPO_NAME=//p' "$WORK/caller.sh.envmap")" \
+  '${{ github.event.repository.name }}'
 chk "D-V12 the check runs in both modes, first, holding only the checkout's read" \
   "$(gate '."caller-if"')|$(gate '."caller-needs"')|$(gate '."caller-perms" | tojson')|$(gate '."caller-steps" | join(",")')" \
-  '|null|{"contents":"read"}|Check out the ci source,Refuse a caller outside the two-branch model'
+  '|null|{"contents":"read"}|Check out the ci source,Setup Python,Refuse a caller outside the two-branch model'
+
+# ── Docker Hub and tag writes stay off the dev channel ───────────────────────
+chk "D-V13 every Docker Hub or tag step, by its stable gate" "$(gate '."hub-and-tag-steps" | join("\n")')" \
+  "finalize|Publish channel tags on GHCR|prepare-tags-or-promoted
+finalize|Log in to Docker Hub|stable-if
+finalize|Ensure Docker Hub repository exists|stable-if
+finalize|Copy image to Docker Hub|stable-if
+finalize|Render Docker Hub overview|stable-if
+finalize|Push README to Docker Hub|stable-if
+verify-publish|Verify published image|stable-shell"
+chk "D-V13 the GHCR tags are prepare's channel rules (D-V1b), or a promoted digest on stable only" \
+  "$(gate '."prepare-tags-output"')|$(gate '."promote-if"')" \
+  "\${{ steps.meta.outputs.tags }}|\${{ inputs.channel == 'stable' && steps.tags.outputs.publish == 'true' }}"
 chk "D-V12 and both modes need it" "$(gate '."prepare-needs"')|$(gate '."ra-needs"')" "caller|caller"
 chk "D-V12 so a refused release call starts nothing after it" "$(gate '."release-call-runs-refused" | join(" ")')" "caller"
 chk "D-V12 nor does a refused repair call" "$(gate '."repair-call-runs-refused" | join(" ")')" "caller"

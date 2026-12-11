@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +18,9 @@ from pathlib import Path
 import inventory
 import owner_fixture
 
-FIXTURES = Path(__file__).resolve().parent / 'testdata' / 'inventory'
+SCRIPTS = Path(__file__).resolve().parent
+FIXTURES = SCRIPTS / 'testdata' / 'inventory'
+CORPUS = SCRIPTS / 'inventory-corpus.sh'
 HEX1 = '1' * 64
 HEX2 = '2' * 64
 
@@ -2291,6 +2295,7 @@ class CoverageCorpus(unittest.TestCase):
         per_base: dict | None = None,
         entries: dict | None = None,
         context: dict | None = None,
+        script: Path = CORPUS,
     ) -> subprocess.CompletedProcess:
         report = self.tmp / 'fixture-report.json'
         for path, files in (
@@ -2312,6 +2317,7 @@ class CoverageCorpus(unittest.TestCase):
                                 'cplieger/other',
                                 'escarcelle/app',
                                 'escarcelle/other',
+                                'cplieger/devonly-app',
                             )
                         }
                         | (entries or {}),
@@ -2339,7 +2345,6 @@ class CoverageCorpus(unittest.TestCase):
         )
         if gh_fail:
             env['STUB_GH_FAIL'] = '1'
-        script = Path(__file__).resolve().parent / 'inventory-corpus.sh'
         argv = ['bash', str(script), *(['--base', base] if base else [])]
         argv += [arg for b in bases for arg in ('--base', b)]
         return subprocess.run(
@@ -2776,6 +2781,88 @@ class CoverageCorpus(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('a repository row names no owner login or full name', proc.stderr)
         self.assertFalse((self.tmp / 'args.txt').exists())
+
+    def devonly_script(self) -> Path:
+        """A copy of inventory-corpus.sh and what it runs, whose DEV_ONLY_REPOS is
+        {'devonly-app'}, beside a `devonly-app` remote that has a dev and no main."""
+        tools = self.tmp / 'tools'
+        tools.mkdir()
+        for name in ('inventory-corpus.sh', 'gha-log.sh', 'owner.sh', 'inventory.py'):
+            shutil.copy(SCRIPTS / name, tools / name)
+        text, n = re.subn(
+            r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',
+            "DEV_ONLY_REPOS = frozenset({'devonly-app'})",
+            (SCRIPTS / 'release_channels.py').read_text(),
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(n, 1)
+        (tools / 'release_channels.py').write_text(text)
+        remote = self.tmp / 'remote' / 'cplieger'
+        subprocess.run(
+            [
+                *('git', 'clone', '-q', '--bare', '--single-branch', '--branch', 'dev'),
+                *(str(remote / 'app.git'), str(remote / 'devonly-app.git')),
+            ],
+            check=True,
+        )
+        heads = subprocess.run(
+            ['git', '-C', str(remote / 'devonly-app.git'), 'for-each-ref', 'refs/heads'],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertEqual([line.split()[-1] for line in heads.splitlines()], ['refs/heads/dev'])
+        return tools / 'inventory-corpus.sh'
+
+    def test_a_dev_only_repo_is_checked_on_dev_and_never_cloned_on_main(self):
+        proc = self.run_corpus(
+            {'dockerfile': [self.pf('Dockerfile')]},
+            repos=(),
+            listing=(self.listed('app'), self.listed('devonly-app')),
+            bases=('dev', 'main'),
+            script=self.devonly_script(),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('== Renovate lookup on main over 1 repo(s)', proc.stdout)
+        self.assertIn('== Renovate lookup on dev over 2 repo(s)', proc.stdout)
+        self.assertIn('checked cplieger/app@main: 1 package file(s)', proc.stdout)
+        for name in ('app', 'devonly-app'):
+            self.assertIn(f'checked cplieger/{name}@dev: 1 package file(s)', proc.stdout)
+        self.assertNotIn('devonly-app@main', proc.stdout)
+        self.assertEqual(
+            sorted(p.name for p in (self.tmp / 'work').iterdir() if p.name.startswith('clone-')),
+            ['clone-dev-cplieger_app', 'clone-dev-cplieger_devonly-app', 'clone-main-cplieger_app'],
+        )
+
+    def test_a_base_left_with_no_repo_fails_before_renovate(self):
+        script = self.devonly_script()
+        listing = (self.listed('devonly-app'),)
+        proc = self.run_corpus(
+            {'dockerfile': [self.pf('Dockerfile')]}, repos=(), listing=listing, script=script
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('::error::no repo to check on main', proc.stderr)
+        self.assertFalse((self.tmp / 'args.txt').exists())
+        proc = self.run_corpus(
+            {'dockerfile': [self.pf('Dockerfile')]},
+            repos=(),
+            listing=listing,
+            base='dev',
+            script=script,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('checked cplieger/devonly-app@dev: 1 package file(s)', proc.stdout)
+
+    def test_an_explicit_dev_only_repo_is_checked_on_every_base(self):
+        proc = self.run_corpus(
+            {'dockerfile': [self.pf('Dockerfile')]},
+            repos=('cplieger/devonly-app',),
+            base='main',
+            script=self.devonly_script(),
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('== Renovate lookup on main over 1 repo(s)', proc.stdout)
+        self.assertIn('Remote branch main not found', proc.stderr)
 
     def test_a_failed_listing_fails_before_renovate(self):
         proc = self.run_corpus(

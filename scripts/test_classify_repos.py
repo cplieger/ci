@@ -726,7 +726,7 @@ class TwoBranch(unittest.TestCase):
         self.assertIn('edgeapp', self.groups[f'{stable} (base: dev)', 'dev'])
 
     def test_a_two_branch_repo_gets_the_two_branch_renovate_file_on_dev(self):
-        renovate = 'Two-branch Renovate delta (repos whose default branch is dev)'
+        renovate = 'Two-branch Renovate delta (dev-default repos outside DEV_ONLY_REPOS)'
         self.assertEqual(self.groups[f'{renovate} (base: dev)', 'dev'], ['edgeapp', 'edgelib'])
         doc = yaml.safe_load(self.out)
         files = [g['files'] for g in doc['group'] if g.get('base') and 'edgelib' in g['repos']]
@@ -808,7 +808,7 @@ class RootLessGo(unittest.TestCase):
     TS = 'TypeScript lint/format configs'
     RELEASE = 'Release (unified auto-detect)'
     CLIFF = 'Cliff config (stable — v1.x+)'
-    RENOVATE = 'Two-branch Renovate delta (repos whose default branch is dev)'
+    RENOVATE = 'Two-branch Renovate delta (dev-default repos outside DEV_ONLY_REPOS)'
 
     def classify(self, fx, name='lanes'):
         rc, out, err, _calls = run_classify(SCRIPTS / 'classify-repos.py', fx)
@@ -1107,6 +1107,80 @@ class LocalTree(unittest.TestCase):
         self.assertEqual(set(want) - seen, set())
         self.assertIn(('edgeapp', 'dev'), seen)
         self.assertIn(('tool-catalog', None), seen)
+
+
+class DevOnly(unittest.TestCase):
+    """A dev-only repository (outside has_main_channel) syncs every two-branch group
+    on dev but the Renovate delta, so it inherits default.json."""
+
+    RENOVATE = 'Two-branch Renovate delta (dev-default repos outside DEV_ONLY_REPOS)'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.classify = load_classify()
+        fx = two_branch_fixture()
+        fx['repos'].append(repo('devonly-app', 'dev'))
+        cls.tree = ['go.mod', 'Dockerfile', 'main.go']
+        fx['trees']['devonly-app@dev'] = cls.tree
+        fx['tags']['devonly-app'] = ['v1.0.0-dev.1']
+        gh = StubGh(fx)
+        out = io.StringIO()
+        try:
+            with (
+                gh.patched(),
+                unittest.mock.patch.object(
+                    release_channels, 'DEV_ONLY_REPOS', frozenset({'devonly-app'})
+                ),
+                unittest.mock.patch('sys.stdout', out),
+                unittest.mock.patch('sys.stderr', io.StringIO()),
+            ):
+                cls.classify.main()
+        finally:
+            gh.close()
+        cls.out = out.getvalue()
+        cls.groups = groups_by_base(cls.out)
+
+    def test_it_gets_the_release_and_cliff_groups_on_dev_but_no_renovate_delta(self):
+        release = 'Release (unified auto-detect) (base: dev)'
+        cliff = 'Cliff config (stable — v1.x+) (base: dev)'
+        self.assertIn('devonly-app', self.groups[release, 'dev'])
+        self.assertIn('devonly-app', self.groups[cliff, 'dev'])
+        self.assertEqual(self.groups[f'{self.RENOVATE} (base: dev)', 'dev'], ['edgeapp', 'edgelib'])
+        for (_comment, base), names in self.groups.items():
+            if base is None:
+                self.assertNotIn('devonly-app', names)
+
+    def test_the_sync_engine_writes_no_renovate_json_to_its_dev(self):
+        spec = importlib.util.spec_from_file_location('sync_files', SCRIPTS / 'sync-files.py')
+        sync = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync)
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = pathlib.Path(tmp) / 'sync.yml'
+            manifest.write_text(self.out)
+            mapping = sync.load_mapping(manifest)
+        dev = mapping['cplieger/devonly-app', 'dev']
+        self.assertIn('.github/workflows/release.yaml', dev)
+        self.assertNotIn('renovate.json', dev)
+        self.assertEqual(
+            mapping['cplieger/edgeapp', 'dev']['renovate.json'], 'configs/renovate-two-branch.json'
+        )
+
+    def test_its_synced_dests_match_the_manifest_and_drop_renovate_json(self):
+        manifest = set()
+        for group in yaml.safe_load(self.out)['group']:
+            if group.get('base') == 'dev' and 'cplieger/devonly-app' in group['repos'].split():
+                manifest.update(e if isinstance(e, str) else e['dest'] for e in group['files'])
+        profile = self.classify.classify_tree(self.tree, releasing=True, dev_only=True)
+        self.assertTrue(profile['dev_only'])
+        dests = self.classify.synced_dests(profile)
+        self.assertEqual(dests, sorted(manifest))
+        self.assertNotIn('renovate.json', dests)
+        for present in ('.github/workflows/release.yaml', 'cliff.toml'):
+            self.assertIn(present, dests)
+        two_branch = self.classify.synced_dests(
+            self.classify.classify_tree(self.tree, releasing=True)
+        )
+        self.assertEqual(sorted({*dests, 'renovate.json'}), two_branch)
 
 
 class Consumers(unittest.TestCase):

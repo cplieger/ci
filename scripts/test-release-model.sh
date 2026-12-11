@@ -152,7 +152,7 @@ def git(*args, stdin=None):
 def gh_json(path):
     log(f'GET {path}')
     if path == 'repos/cplieger/app':
-        return {'name': 'app', 'default_branch': 'dev', 'visibility': 'public', 'archived': False, 'fork': False}
+        return {'name': 'app', 'full_name': 'cplieger/app', 'default_branch': 'dev', 'visibility': 'public', 'archived': False, 'fork': False}
     if path.startswith('repos/cplieger/app/git/commits/'):
         sha = path.rsplit('/', 1)[1]
         return {'sha': sha, 'tree': {'sha': git('rev-parse', f'{sha}^{{tree}}')},
@@ -266,8 +266,9 @@ published yamlenv/v1.0.0 "$C0" yes
 # ── A release run: release.yaml's detect, then go-nested per lane ───────────
 # env: AT (commit, default the branch head), NO_RECEIPT and FAIL_LANES (lane
 # keys, '.' the root), NO_PUBLISH=1 (the run dies before its first tag),
-# DEFAULT_BRANCH (default dev), TREE (the ci tree whose release.yaml and
-# scripts run, default this one).
+# DEFAULT_BRANCH (default dev), REPO_NAME (the event's repository name,
+# default app), TREE (the ci tree whose release.yaml and scripts run, default
+# this one).
 # Sets RUN (its clone); result() prints the tags it published, or "refused: <why>".
 run_release() { # <branch> <label>
   local branch=$1 label=$2 sha before outs dir rel ver lane_ctx repairs tree=${TREE:-$ROOT}
@@ -276,9 +277,10 @@ run_release() { # <branch> <label>
   sha=${AT:-$(git -C "$RUN" rev-parse "origin/$branch")}
   git -C "$RUN" checkout -q --detach "$sha"
   before=$(git -C "$RUN" rev-parse "$sha^1")
-  jq -n --arg sha "$sha" --arg ref "refs/heads/$branch" --arg before "$before" --arg default "${DEFAULT_BRANCH:-dev}" '{
+  jq -n --arg sha "$sha" --arg ref "refs/heads/$branch" --arg before "$before" --arg default "${DEFAULT_BRANCH:-dev}" \
+    --arg name "${REPO_NAME:-app}" '{
     github: {sha: $sha, ref: $ref, repository: "o/app", token: "", server_url: "https://gh",
-      event: {before: $before, inputs: {}, repository: {default_branch: $default, name: "app", license: {spdx_id: "Apache-2.0"}}}},
+      event: {before: $before, inputs: {}, repository: {default_branch: $default, name: $name, license: {spdx_id: "Apache-2.0"}}}},
     inputs: {}, secrets: {}, needs: {}, matrix: {}}' >"$RUN.ctx"
   if ! GITHUB_SHA=$sha GITHUB_REF="refs/heads/$branch" "$REAL_PY" "$REPLAY" --workflow "$tree/.github/workflows/release.yaml" \
     --job detect --actions-root "$tree" --context "$RUN.ctx" --cwd "$RUN" --out "$RUN.detect.json" \
@@ -724,7 +726,7 @@ commit_on main "fix: a main-only fix" main.go='package main\n// main-only' >/dev
 DEFAULT_BRANCH=main run_release main maindefault
 chk "M34 a main-default repository's release run is refused at detect" "$(result)" \
   "refused: ::error::release.yaml publishes only from a public, non-fork repository whose default branch is dev (this one: default branch main, private <unknown>, fork <unknown>). Make dev the default branch, or remove the release.yaml caller and publish from the repository's own workflow."
-chk "M34 running no step after Select channel" "$(jq -r '[.ran[] | select(endswith(" (if false)") | not)] | join(",")' "$RUN.detect.json")" "Checkout (checkout: --cwd),Check out the ci source (checkout: --actions-root),Select channel"
+chk "M34 running no step after Select channel" "$(jq -r '[.ran[] | select(endswith(" (if false)") | not)] | join(",")' "$RUN.detect.json")" "Checkout (checkout: --cwd),Check out the ci source (checkout: --actions-root),Setup Python,Select channel"
 
 # ── 17. queued dev merges: one version each, and a handoff ships in the next ─
 # Runs on one ref queue, so the second merge's detect reads the tags the
@@ -749,5 +751,74 @@ AT=$H2 run_release dev h2
 chk "M44 the sync commit after it releases that version" "$(result)|$(tag_of "$h1_ver")" "$h1_ver|$H2"
 chk "M44 over a changed-path range from the last dev tag, which holds the handed-off merge" \
   "$(step_out cliff anchor_sha)|$(detect root_changed)|$(git -C "$O" merge-base --is-ancestor "$H1" "$H2" && echo held)" "$Q2|true|held"
+
+# ── 18. a dev-only image repository with no main ─────────────────────────────
+# A ci tree whose DEV_ONLY_REPOS is {'devonly-app'}, so no check depends on
+# which real repositories are dev-only, and an origin that never has a main.
+DTREE="$WORK/ci-devonly"
+mkdir -p "$DTREE"
+cp -a "$ROOT/.github" "$ROOT/actions" "$ROOT/scripts" "$ROOT/configs" "$DTREE/"
+"$REAL_PY" - "$DTREE/scripts/release_channels.py" <<'PY'
+import re, sys
+p = sys.argv[1]
+text, n = re.subn(r"^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$", "DEV_ONLY_REPOS = frozenset({'devonly-app'})",
+                  open(p).read(), flags=re.M)
+assert n == 1, f"{p}: {n} DEV_ONLY_REPOS lines rewritten"
+open(p, "w").write(text)
+PY
+SAVED_O=$O SAVED_GH_DIR=$GH_DIR
+O="$WORK/devonly-origin" GH_DIR="$WORK/gh-devonly"
+mkdir -p "$GH_DIR"
+git init -q --bare -b dev "$O"
+commit_on dev "chore: scaffold" cliff.toml=@"$ROOT/configs/cliff-stable.toml" \
+  Dockerfile='FROM scratch\nCOPY app /app' main.go='package main\n// v1' >/dev/null
+E1=$(commit_on dev "feat: first image" main.go='package main\n// v2')
+E2=$(commit_on dev "fix: second image" main.go='package main\n// v3')
+TREE=$DTREE REPO_NAME=devonly-app AT=$E1 run_release dev devonly-1
+chk "M50 a dev-only repository's first dev build" "$(result)|$(tag_of v1.0.0-dev.1)" "v1.0.0-dev.1|$E1"
+chk "M50 on the dev channel, as an image, marked dev-only" \
+  "$(detect channel)|$(detect type)|$(step_out channel dev_only)" "dev|docker|true"
+chk "M50 from a clone with no main" "$(git -C "$RUN" for-each-ref refs/remotes/origin/main)" ""
+TREE=$DTREE REPO_NAME=devonly-app AT=$E2 run_release dev devonly-2
+chk "M51 the next dev build takes the next counter" "$(result)|$(tag_of v1.0.0-dev.2)" "v1.0.0-dev.2|$E2"
+chk "M51 releasing the root" "$(detect release)|$(detect root_changed)" "true|true"
+chk_has "M51 with no promotion to look for" "$(step_log 'Find pending promotions')" "pending promotion <none>"
+# docker-release.yaml with the inputs release.yaml's docker job maps from that detect.
+jq -n --slurpfile d "$RUN.detect.json" '{
+  github: {ref: "refs/heads/dev", repository: "o/app", token: "", server_url: "https://gh",
+    event: {repository: {default_branch: "dev", private: false, fork: false, name: "devonly-app"}}},
+  inputs: {channel: $d[0].outputs.channel, version: $d[0].outputs.base, "dev-version": $d[0].outputs.dev_version,
+    "release-needed": "true", "repair-tag": ""},
+  secrets: {}, needs: {caller: {result: "success"}}, matrix: {}}' >"$WORK/devonly-docker.ctx"
+"$REAL_PY" "$REPLAY" --workflow "$DTREE/.github/workflows/docker-release.yaml" --job prepare --actions-root "$DTREE" \
+  --context "$WORK/devonly-docker.ctx" --cwd "$RUN" --out "$WORK/devonly-prepare.json" \
+  --stop-before "Verify root module path" 2>"$WORK/devonly-prepare.err" \
+  || fail "M52 prepare failed: $(tail -n5 "$WORK/devonly-prepare.err")"
+chk "M52 docker-release.yaml tags the image with the dev version" \
+  "$(jq -r '.steps.tags.outputs | "\(.tag)|\(.publish)"' "$WORK/devonly-prepare.json")" "v1.0.0-dev.2|true"
+chk "M52 its tag rules are the dev version, dev and sha: no latest, v1 or v1.0" \
+  "$(jq -r .steps.tags.outputs.meta_tags "$WORK/devonly-prepare.json" | tr '\n' ' ')" \
+  "type=raw,value=v1.0.0-dev.2,priority=500 type=raw,value=dev,priority=400 type=sha,format=long,priority=100 "
+devonly_caller() { # <ref> -> ok, or refused: <error>
+  jq --arg ref "$1" '.github.ref = $ref' "$WORK/devonly-docker.ctx" >"$WORK/devonly-caller.ctx"
+  if GITHUB_REF=$1 "$REAL_PY" "$REPLAY" --workflow "$DTREE/.github/workflows/docker-release.yaml" --job caller \
+    --actions-root "$DTREE" --context "$WORK/devonly-caller.ctx" --cwd "$RUN" --out "$WORK/devonly-caller.json" \
+    2>"$WORK/devonly-caller.err"; then
+    echo ok
+  else
+    echo "refused: $(grep -m1 -oE '::error::.*' "$WORK/devonly-caller.err" || tail -n3 "$WORK/devonly-caller.err")"
+  fi
+}
+chk "M53 docker-release.yaml's caller check passes the dev-only repository's dev" "$(devonly_caller refs/heads/dev)" "ok"
+chk "M53 and refuses its main" "$(devonly_caller refs/heads/main)" \
+  "refused: ::error::docker-release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository)."
+TREE=$DTREE REPO_NAME=devonly-app AT=$E2 run_release main devonly-main
+chk "M54 a release run on a dev-only repository's main is refused at detect" "$(result)" \
+  "refused: ::error::release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository), which publishes dev pre-releases only. Push or dispatch on dev."
+chk "M54 running no step after Select channel" "$(jq -r '[.ran[] | select(endswith(" (if false)") | not)] | join(",")' "$RUN.detect.json")" \
+  "Checkout (checkout: --cwd),Check out the ci source (checkout: --actions-root),Setup Python,Select channel"
+chk "M54 leaving no stable tag and no branch but dev" \
+  "$(git -C "$O" tag -l 'v*' | grep -v -- '-dev\.' | tr '\n' ' ')|$(git -C "$O" for-each-ref --format='%(refname)' refs/heads)" "|refs/heads/dev"
+O=$SAVED_O GH_DIR=$SAVED_GH_DIR
 
 echo "PASS: two-branch release model end to end ($PASS checks)"
