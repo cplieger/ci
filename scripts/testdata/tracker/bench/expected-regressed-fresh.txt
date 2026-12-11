@@ -3,7 +3,7 @@
 Weekly medians for `pathinside`, compared against the median of the previous 6 runs.
 Updated 2026-09-14 22:30 UTC by [this run](https://github.com/cplieger/ci/actions/runs/34900000001).
 
-Full series and charts: [`benchmarks` branch](https://github.com/cplieger/ci/tree/benchmarks).
+Full series and charts: [`benchmarks` branch](https://github.com/cplieger/pathinside/tree/benchmarks).
 
 ## Trend
 

@@ -598,7 +598,8 @@ class PlainWriters(unittest.TestCase):
             'audit': lambda: self.call(lambda: load(SCRIPTS / 'audit.py').load_findings(nothing)),
             'bench-aggregate': lambda: self.py(
                 'bench-aggregate.py',
-                *('--repo', INJECT, '--data-file', nothing, '--week', 'w', '--run-url', 'u'),
+                *('--repo', INJECT, '--repo-url', 'u', '--data-file', nothing),
+                *('--week', 'w', '--run-url', 'u'),
             ),
             'bench-fix-attribution': lambda: self.py(
                 'bench-fix-attribution.py',

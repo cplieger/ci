@@ -46,19 +46,22 @@ jobs:
           # does not, so the clones below go over anonymous HTTPS and no token
           # is in scope while another repo's content lands on disk.
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           # Injected via env (never inline ${{ }} in the body) so a crafted
           # dispatch input cannot expand into shell code.
           ONLY: ${{ github.event.inputs.only }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
-          mkdir -p /tmp/hubsync
+          . "$GITHUB_WORKSPACE/scripts/owner.sh"
+          owner_known "$OWNER" github.repository_owner
+          mkdir -p "$RUNNER_TEMP/hubsync"
 
-          # Archived and fork repos are excluded org-wide (an archived repo is
-          # read-only and a fork's tree is upstream's).
+          # Archived and fork repos are excluded (an archived repo is read-only
+          # and a fork's tree is upstream's).
+          listing=$(owner_repos "$OWNER")
           mapfile -t candidates < <(
-            gh api --paginate 'user/repos?per_page=100&affiliation=owner' \
-              --jq '.[] | select(.archived == false and .fork == false and .visibility == "public") | .name' \
+            jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing" \
               | sort
           )
 
@@ -68,7 +71,8 @@ jobs:
           fi
 
           count=0
-          for r in "${candidates[@]}"; do
+          for full in "${candidates[@]}"; do
+            r=${full#*/}
             if [ -n "$want" ]; then
               case "$want" in
                 *" $r "*) ;;
@@ -77,11 +81,11 @@ jobs:
             fi
             # An image repo is one with a root Dockerfile. Checking via the API
             # avoids cloning the ~30 library repos to discover they have none.
-            if ! gh api "repos/cplieger/$r/contents/Dockerfile" --silent >/dev/null 2>&1; then
+            if ! gh api "repos/$full/contents/Dockerfile" --silent >/dev/null 2>&1; then
               continue
             fi
             git clone --quiet --depth 1 --single-branch \
-              "https://github.com/cplieger/$r.git" "/tmp/hubsync/$r"
+              "https://github.com/$full.git" "$RUNNER_TEMP/hubsync/$r"
             count=$((count + 1))
           done
 
@@ -103,11 +107,12 @@ jobs:
           APPLY: ${{ github.event.inputs.apply }}
         run: |
           set -euo pipefail
+          . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
           if [ -z "${DOCKERHUB_TOKEN:-}" ] || [ -z "${DOCKERHUB_USERNAME:-}" ]; then
-            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN must be set on cplieger/ci"
+            gha_annotate error 'DOCKERHUB_USERNAME and DOCKERHUB_TOKEN must be set on %s' "$GITHUB_REPOSITORY"
             exit 1
           fi
-          args=(--workspace /tmp/hubsync)
+          args=(--workspace "$RUNNER_TEMP/hubsync")
           if [ "${APPLY}" = "true" ]; then
             args+=(--apply)
           fi

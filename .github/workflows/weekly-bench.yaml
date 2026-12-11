@@ -1,4 +1,4 @@
-# Weekly Go benchmark regression tracking across cplieger consumer repos.
+# Weekly Go benchmark regression tracking across the owner's consumer repos.
 # Pattern C, like weekly-gremlins / weekly-fuzz / weekly-stryker: this workflow
 # owns the matrix and the max-parallel cap. Nothing else executes the repos'
 # `func Benchmark` suites, so without this a performance regression lands
@@ -86,7 +86,8 @@ jobs:
 
           : > "${RUNNER_TEMP}/bench-smoke-units"
           skipped=0
-          for r in $LIVE; do
+          for full in $LIVE; do
+            r=${full#*/}
             dest="scan/${r}"
             # Bounded individually. This loop is serial over every live repo, so
             # one wedged clone would otherwise consume the job timeout and the
@@ -94,7 +95,7 @@ jobs:
             # --depth 1 clone. Plain git over HTTPS draws no API quota, so a
             # rate-limited run can still clone; the gh CLI would resolve through
             # GraphQL, whose quota this run may already have spent.
-            if ! timeout 120 git clone --depth 1 "https://github.com/cplieger/${r}.git" "$dest" >/dev/null 2>&1; then
+            if ! timeout 120 git clone --depth 1 "https://github.com/${full}.git" "$dest" >/dev/null 2>&1; then
               gha_annotate warning 'clone failed or timed out for %s, so it is skipped' "${r}"
               rm -rf "$dest"
               continue
@@ -206,7 +207,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.fanout.outputs.matrix }}
-      # The live public repositories and the enrolled keys, for the smoke job,
+      # The live public repositories' full names and the enrolled keys, for the smoke job,
       # which runs their code and so cannot hold the token the listing needs.
       live: ${{ steps.fanout.outputs.live }}
       enrolled: ${{ steps.fanout.outputs.enrolled }}
@@ -221,18 +222,22 @@ jobs:
           sparse-checkout: |
             scripts/go-units.sh
             scripts/gha-log.sh
+            scripts/owner.sh
           sparse-checkout-cone-mode: false
 
       - name: Discover Go modules carrying benchmarks
         id: fanout
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           # Injected via env (never inline ${{ }} in the body) so a crafted
           # dispatch input cannot expand into shell code.
           ONLY: ${{ github.event.inputs.only }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          owner_known "$OWNER" github.repository_owner
 
           # The enrolled set, by three criteria: (1) deterministic compute in the
           # TIMED region (no disk, network, sleep or wall clock, enforced per
@@ -251,24 +256,25 @@ jobs:
 
           # REST, not the GraphQL `gh repo list`, whose quota the per-repo clones
           # draw too. A fork's tree is UPSTREAM's. Public only: this repository's
-          # run logs and artifacts are world-readable (CONTRIBUTING.md). `tr` is
-          # load-bearing: the liveness test below matches `*" $r "*`, which a
-          # newline-separated list never satisfies, emptying the matrix.
-          live=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public") | .name
-          ' | tr '\n' ' ')
+          # run logs and artifacts are world-readable (CONTRIBUTING.md).
+          listing=$(owner_repos "$OWNER")
+          live=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing" | tr '\n' ' ')
           # The smoke job runs every unit of these repos that ENROLLED leaves out.
           {
             echo "live=${live% }"
             echo "enrolled=${ENROLLED}"
           } >> "$GITHUB_OUTPUT"
+          declare -A full_of=()
+          for full in $live; do full_of[${full#*/}]=$full; done
 
           keys=""
           for k in $ENROLLED; do
             r=${k%%/*}
-            case " $live " in *" $r "*) keys="$keys $k" ;; *)
-              gha_annotate warning "enrolled repo '%s' is not live (archived, fork, private, or renamed), so %s is skipped" "$r" "$k" ;;
-            esac
+            if [ -n "${full_of[$r]:-}" ]; then
+              keys="$keys $k"
+            else
+              gha_annotate warning "enrolled repo '%s' is not live (archived, fork, private, or renamed), so %s is skipped" "$r" "$k"
+            fi
           done
 
           # Fail closed when the whole enrolled set fails to resolve. ENROLLED
@@ -301,6 +307,7 @@ jobs:
           cloned=""
           for k in $keys; do
             r=${k%%/*}
+            full=${full_of[$r]}
             dir=.
             [ "$k" = "$r" ] || dir=${k#*/}
             if [ "$cloned" != "$r" ]; then
@@ -313,7 +320,7 @@ jobs:
               # A failure leaves sha empty, and every key of the repo, this one
               # included, is logged as skipped below. Bounded as the fanout's clone is.
               if ! timeout 120 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
-                clone --depth 1 "https://github.com/cplieger/${r}.git" scan 2>/dev/null; then
+                clone --depth 1 "https://github.com/${full}.git" scan 2>/dev/null; then
                 gha_annotate warning 'clone failed or timed out for %s, so it is skipped' "${r}"
               # Guarded for the same reason as weekly-stryker's copy: a clone that
               # exits 0 with no resolvable HEAD makes rev-parse exit 128, and
@@ -347,8 +354,8 @@ jobs:
             fi
             gha_say 'include %s @ %s (%s benchmark(s))' "${k}" "${sha:0:12}" "${n}"
             matrix=$(printf '%s' "$matrix" | jq -c \
-              --arg r "$r" --arg s "$sha" --arg d "$dir" --arg slug "$slug" --arg k "$k" \
-              '. + [{repo: $r, sha: $s, dir: $d, slug: $slug, key: $k}]')
+              --arg r "$r" --arg f "$full" --arg s "$sha" --arg d "$dir" --arg slug "$slug" --arg k "$k" \
+              '. + [{repo: $r, full_name: $f, sha: $s, dir: $d, slug: $slug, key: $k}]')
           done
           rm -rf scan
 
@@ -394,7 +401,7 @@ jobs:
       - name: Checkout consumer at the discovered SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: cplieger/${{ matrix.repo }}
+          repository: ${{ matrix.full_name }}
           ref: ${{ matrix.sha }}
           persist-credentials: false
           path: app
@@ -623,12 +630,12 @@ jobs:
       - name: Ensure benchmarks branch exists
         if: ${{ steps.medians.outputs.ok == 'true' }}
         env:
-          REPO: ${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
         run: |
           set -euo pipefail
           if git ls-remote --exit-code --heads \
-            "https://github.com/cplieger/${REPO}.git" benchmarks >/dev/null 2>&1; then
+            "https://github.com/${REPO}.git" benchmarks >/dev/null 2>&1; then
             echo "benchmarks branch exists in ${REPO}"
             exit 0
           fi
@@ -638,10 +645,10 @@ jobs:
           git -C "$tmp" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C "$tmp" commit -q --allow-empty -m 'ci: bootstrap benchmark data branch'
           if ! git -C "$tmp" push -q \
-            "https://x-access-token:${GH_TOKEN}@github.com/cplieger/${REPO}.git" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" \
             benchmarks:benchmarks; then
             git ls-remote --exit-code --heads \
-              "https://github.com/cplieger/${REPO}.git" benchmarks >/dev/null
+              "https://github.com/${REPO}.git" benchmarks >/dev/null
             echo "benchmarks branch was created in ${REPO} by another entry"
           fi
           rm -rf "$tmp"
@@ -659,14 +666,14 @@ jobs:
           tool: customSmallerIsBetter
           output-file-path: bench/bench.json
           github-token: ${{ secrets.CI_SCHEDULE }}
-          gh-repository: github.com/cplieger/${{ matrix.repo }}
+          gh-repository: github.com/${{ matrix.full_name }}
           gh-pages-branch: benchmarks
           # Each module keeps its own series under its dir; the root's stays at `.`.
           benchmark-data-dir-path: ${{ matrix.dir }}
           auto-push: true
           alert-threshold: "150%"
           # The action comments on github.context.repo (dist/src/write.js:136), which
-          # is cplieger/ci under Pattern C and cannot be overridden, so an alert would
+          # is this ci under Pattern C and cannot be overridden, so an alert would
           # be misfiled on a ci commit. summary-always puts the comparison in this
           # job's summary instead.
           comment-on-alert: false
@@ -674,7 +681,7 @@ jobs:
           fail-on-alert: false
           max-items-in-chart: 100
 
-      # The action stamps each data point with the cplieger/ci commit it runs in
+      # The action stamps each data point with the ci commit it runs in
       # (github.context.repo; GITHUB_REPOSITORY cannot be overridden, the runner
       # reserves it), so the point is re-pointed at the benchmarked commit here.
       # bench-fix-attribution.py refuses any file that is not exactly the pinned
@@ -686,7 +693,7 @@ jobs:
         if: ${{ steps.medians.outputs.ok == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
-          REPO: ${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
           SHA: ${{ matrix.sha }}
           DIR: ${{ matrix.dir }}
         run: |
@@ -697,19 +704,19 @@ jobs:
           data="${DIR}/data.js"
           [ "$DIR" = . ] && data=data.js
 
-          gh api "repos/cplieger/${REPO}/commits/${SHA}" > "$work/commit.json"
+          gh api "repos/${REPO}/commits/${SHA}" > "$work/commit.json"
 
           for attempt in 1 2 3 4 5; do
             rm -rf "$work/data"
             git clone --quiet --depth 1 --branch benchmarks \
-              "https://x-access-token:${GH_TOKEN}@github.com/cplieger/${REPO}.git" \
+              "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" \
               "$work/data"
 
             python3 _ci/scripts/bench-fix-attribution.py \
               --data-file "$work/data/${data}" \
               --expect-commit "$GITHUB_SHA" \
               --commit-json "$work/commit.json" \
-              --repo-url "https://github.com/cplieger/${REPO}"
+              --repo-url "https://github.com/${REPO}"
 
             if git -C "$work/data" diff --quiet -- "$data"; then
               echo "${data} already correct - nothing to push"
@@ -770,7 +777,7 @@ jobs:
           WEEK=$(date -u +'%Y-%m-%d %H:%M')
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           process_entry() {
-            local repo="$1" dir="$2" slug="$3" R="cplieger/$1" work ent flag=off
+            local repo="$1" dir="$2" slug="$3" R="$4" work ent flag=off
             local title='Benchmark regression tracker' data=data.js tag="$1"
             if [ "$dir" != . ]; then
               title="Benchmark regression tracker: ${dir}"
@@ -796,7 +803,8 @@ jobs:
               --mode fetch --body-file "/tmp/existing-${tag}.md" || { rm -rf "$work"; return 1; }
 
             python3 scripts/bench-aggregate.py \
-              --repo "$repo" --module "$dir" --data-file "$work/data/${data}" \
+              --repo "$repo" --repo-url "https://github.com/${R}" \
+              --module "$dir" --data-file "$work/data/${data}" \
               --week "$WEEK" --run-url "$RUN_URL" \
               --regression-marker-file "/tmp/regression-${tag}.txt" \
               --entries-marker-file "/tmp/entries-${tag}.txt" \
@@ -821,16 +829,16 @@ jobs:
             return 0
           }
 
-          entries=$(printf '%s' "$MATRIX" | jq -r '.[] | [.repo, .dir, .slug, .key] | @tsv' | LC_ALL=C sort -u)
+          entries=$(printf '%s' "$MATRIX" | jq -r '.[] | [.repo, .dir, .slug, .key, .full_name] | @tsv' | LC_ALL=C sort -u)
           if [ -z "$entries" ]; then
             echo "::error::the fanout produced no entries, so there is nothing to track"
             exit 1
           fi
 
           had_failure=0
-          while IFS=$'\t' read -r repo dir slug key; do
+          while IFS=$'\t' read -r repo dir slug key full; do
             gha_annotate group '%s' "$key"
-            if ! process_entry "$repo" "$dir" "$slug"; then
+            if ! process_entry "$repo" "$dir" "$slug" "$full"; then
               gha_annotate warning 'tracker update failed for %s, and the other trackers are still updated' "${key}"
               had_failure=1
             fi

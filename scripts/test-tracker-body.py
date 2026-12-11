@@ -130,6 +130,8 @@ class GoldenBodyTest(unittest.TestCase):
             'bench-aggregate.py',
             '--repo',
             'pathinside',
+            '--repo-url',
+            'https://github.com/cplieger/pathinside',
             '--data-file',
             str(FIXTURES / 'bench' / 'data.txt'),
         )
@@ -146,6 +148,8 @@ class GoldenBodyTest(unittest.TestCase):
             'bench-aggregate.py',
             '--repo',
             'pathinside',
+            '--repo-url',
+            'https://github.com/cplieger/pathinside',
             '--data-file',
             str(FIXTURES / 'bench' / 'data-regressed.txt'),
             expected='expected-regressed',
@@ -158,7 +162,8 @@ class GoldenBodyTest(unittest.TestCase):
 
     def test_bench_module_body_names_the_module_and_links_its_series(self) -> None:
         """A nested module's tracker differs from the root's only in its header."""
-        args = ('--repo', 'go', '--data-file', str(FIXTURES / 'bench' / 'data.txt'))
+        args = ('--repo', 'go', '--repo-url', 'https://github.com/cplieger/go')
+        args += ('--data-file', str(FIXTURES / 'bench' / 'data.txt'))
         root = render('bench-aggregate.py', *args)
         module = render('bench-aggregate.py', *args, '--module', 'pathinside')
         self.assertTrue(module.startswith('# Benchmark regression tracker: pathinside\n'))
@@ -174,6 +179,20 @@ class HistoryBlockTest(unittest.TestCase):
 
     def rows(self, block: str) -> list[str]:
         return trackerlib.history_lines(block, 'x-data')
+
+    def test_bench_links_the_benchmarks_branch_of_the_given_repository(self) -> None:
+        # The action stamps repoUrl with the ci it runs in until the re-point step
+        # rewrites it, which the fixture's series still shows.
+        data = str(FIXTURES / 'bench' / 'data.txt')
+        self.assertIn('"repoUrl":"https://github.com/cplieger/ci"', Path(data).read_text())
+        for owner in ('cplieger', 'escarcelle'):
+            with self.subTest(owner):
+                url = f'https://github.com/{owner}/go'
+                body = render(
+                    'bench-aggregate.py', '--repo', 'go', '--repo-url', url, '--data-file', data
+                )
+                self.assertIn(f'({url}/tree/benchmarks)', body)
+                self.assertNotIn('/ci/tree/', body)
 
     def test_first_row_has_no_delta_and_carries_the_run_marker(self) -> None:
         block = self.block('', '| 2026-09-14 22:30 | 80.0% |', '101')
