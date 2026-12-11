@@ -1464,10 +1464,10 @@ def cmd_move(args) -> int:
 
 
 def repo_name(value: str) -> str:
-    """argparse type of every --repo: owner.check_name, so no path is built from a
-    name that leaves the owner."""
+    """argparse type of every repository name argument: owner.check_name, so no path
+    is built from a name that leaves the owner."""
     try:
-        return owner.check_name(value, '--repo')
+        return owner.check_name(value, 'the name')
     except owner.OwnerError as err:
         raise argparse.ArgumentTypeError(str(err)) from None
 

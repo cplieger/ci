@@ -7,6 +7,8 @@ to five, so its signature no longer verifies; cosign verified the original."""
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -460,6 +462,24 @@ class NotCovered(unittest.TestCase):
             self.assertEqual(
                 self.components('docker-nut-upsd', ''), (['libmodbus', 'net-snmp'], [])
             )
+
+
+class RepositoryName(unittest.TestCase):
+    def test_platforms_and_sbom_refuse_a_name_that_leaves_the_owner_before_any_call(self):
+        for argv in (['platforms'], ['sbom']):
+            for repo in ('../x', 'a/b', '..', '.', '', '../../github/docs'):
+                with self.subTest(argv[0], repo=repo):
+                    rest = ['sha256:i', '--out', 'o.json'] if argv == ['sbom'] else []
+                    err = io.StringIO()
+                    with (
+                        unittest.mock.patch.object(sc, 'signed_sboms') as sboms,
+                        contextlib.redirect_stderr(err),
+                        self.assertRaises(SystemExit) as caught,
+                    ):
+                        sc.main([*argv, repo, *rest])
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn(f'the name is {repo!r}, not one repository name', err.getvalue())
+                    sboms.assert_not_called()
 
 
 class Platforms(unittest.TestCase):

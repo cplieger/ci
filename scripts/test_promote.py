@@ -2756,7 +2756,7 @@ class RepositoryName(unittest.TestCase):
                     ):
                         promote.parse_args(self.argv(command, repo))
                     self.assertEqual(caught.exception.code, 2)
-                    self.assertIn(f'--repo is {repo!r}, not one repository name', err.getvalue())
+                    self.assertIn(f'the name is {repo!r}, not one repository name', err.getvalue())
                     gh_json.assert_not_called()
                     clone.assert_not_called()
             with self.subTest(command, repo='demo'):
