@@ -1,10 +1,10 @@
 # Synced files
 
-This page lists every file cplieger/ci copies into other cplieger repositories, where each one lands and which repositories receive it. It is for anyone who wants to copy one of these configs, or to know why a file in a cplieger repository says it is synced.
+This page lists every file this repository copies into the other repositories of its owner, where each one lands and which repositories receive it. It is for anyone who wants to copy one of these configs, or to know why a file in one of those repositories says it is synced.
 
 ## How the sync works
 
-`sync.yaml` runs on a push to `main` that changes a synced file, every day at 02:00 UTC, and on demand. It first runs `scripts/classify-repos.py`, which reads each cplieger repository's files and tags to decide what it receives. Then it opens one `chore(sync):` pull request per repository with the new contents and turns on auto-merge. The pull request merges once that repository's `ci / validate` check passes. Forks and archived repositories are skipped.
+`sync.yaml` runs on a push to `main` that changes a synced file, every day at 02:00 UTC, and on demand. It first runs `scripts/classify-repos.py`, which reads the files and tags of each repository of this repository's owner that the sync App can reach, to decide what it receives. Then it opens one `chore(sync):` pull request per repository with the new contents and turns on auto-merge. The pull request merges once that repository's `ci / validate` check passes. Forks and archived repositories are skipped.
 
 A two-branch repository is one that is public, is not a fork, is not archived, is not in `SINGLE_MAIN_REPOS` in `scripts/release_channels.py`, and whose default branch is `dev`. It gets one pull request, from `repo-sync/ci/dev` into `dev`, carrying the files its `dev` tree calls for. Its `main` receives nothing from the sync: a promotion replaces `main`'s tree with the tree of the `dev` commit it promotes, so every synced file that commit holds reaches `main` at that promotion. A repository that stops promoting therefore keeps `main`'s synced files, and the action and image pins inside them, at its last promotion, and nothing here reports that lag. The pull request gets auto-merge only while it still targets `dev` from this repository. When GitHub refuses to arm it, it is merged directly once `ci / validate` is green at its head.
 
@@ -37,8 +37,8 @@ The synced `codeql.yml` skips CodeQL on a pull request that changes only depende
 
 ## Renovate settings
 
-The Renovate preset is `default.json` in [cplieger/.github](https://github.com/cplieger/.github), not in this repository. Renovate applies it to every cplieger repository through its inherited-config file there, `org-inherited-config.json`, so a repository needs no `renovate.json` of its own. A two-branch repository receives one from the sync. It extends only the `two-branch` preset there, which holds the rules for `dev` and `main`. Extending `default.json` again would apply its rules twice.
+The Renovate preset is `default.json` in the owner's `.github` repository, not in this repository. Renovate applies it to every repository of the owner through its inherited-config file there, `org-inherited-config.json`, so a repository needs no `renovate.json` of its own. A two-branch repository receives one from the sync. It extends only the `two-branch` preset there, which holds the rules for `dev` and `main`. Extending `default.json` again would apply its rules twice.
 
 ## README badges
 
-Badges are not synced, because each badge row carries the repository's own URLs. [BADGES.md](../BADGES.md) has the badge block for each kind of cplieger repository.
+Badges are not synced, because each badge row carries the repository's own URLs. [BADGES.md](../BADGES.md) has the badge block for each kind of repository.

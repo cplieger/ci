@@ -339,7 +339,7 @@ jobs:
       # tag may add one without moving schema_version, so a deadset pin on an
       # older spec than an analyzer pin fails any run whose analyzer writes such
       # a value (exit 3), which the canary's targets may never do. The pins move
-      # only in a cplieger/ci pull request, whose deadset-canary (the one caller
+      # only in a pull request on ci itself, whose deadset-canary (the one caller
       # that passes repository) checks each pin set here before it merges. A Go
       # product's spec is its build info's deadset-spec dependency; deadset-ts's
       # npm package names none, so its corpus.lock.json does.

@@ -65,7 +65,7 @@ MACHINE_HEAD_PREFIXES = ('renovate/', 'repo-sync/', 'rebuild/')
 # synced file from dev at its next promotion (docs/synced-files.md).
 MAIN_INTAKE_PREFIXES = {'renovate/main-': 'renovate', 'rebuild/main-': 'rebuild'}
 
-# The two-branch preset's single `main` group (cplieger/.github two-branch.json
+# The two-branch preset's single `main` group (the owner's .github two-branch.json
 # `groupName`) and the branch Renovate names it in multi-base mode: the base
 # joins branchPrefix, then the slugified group name.
 MAIN_GROUP_NAME = 'weekly dependencies'

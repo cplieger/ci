@@ -326,7 +326,7 @@ _SURFACE_NAMES = {
 
 # Trees a Renovate postUpgradeTask regenerates in the commit that moves one pin,
 # by path prefix: no inventory surface, but a function of that pin's version. The
-# cplieger/.github preset's rule for those pins lists the tree in fileFilters. A tree
+# .github preset's rule for those pins lists the tree in fileFilters. A tree
 # several pins regenerate is another repository's build for each (fclones' crate
 # licences, ripgrep's), so a move of any one accounts for it.
 REGENERATED_TREES = {'licenses/crates/': ('pkolaczk/fclones', 'BurntSushi/ripgrep')}

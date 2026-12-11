@@ -1,4 +1,4 @@
-# Unified release pipeline for cplieger consumer repos, in two channels. Only
+# Unified release pipeline for consumer repos, in two channels. Only
 # detect's `Select channel` maps the branch to a channel, which travels as data:
 # `dev` publishes the dev channel (`vX.Y.Z-dev.N` tags, `:dev` GHCR images, the
 # npm `dev` dist-tag, no GitHub Release), `main` the stable channel (`vX.Y.Z`,

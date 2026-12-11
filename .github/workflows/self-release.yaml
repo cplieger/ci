@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${RELEASE_PAT:-}" ]; then
-            echo "::error::RELEASE_PAT secret is missing or empty. Set it to a fine-grained PAT scoped to cplieger/ci with Contents: write + Workflows: write (the tag commit touches .github/workflows/, and the push must trigger move-major-tag.yaml — neither is possible with GITHUB_TOKEN)."
+            echo "::error::RELEASE_PAT secret is missing or empty. Set it to a fine-grained PAT scoped to this repository with Contents: write + Workflows: write (the tag commit touches .github/workflows/, and the push must trigger move-major-tag.yaml — neither is possible with GITHUB_TOKEN)."
             exit 1
           fi
 
@@ -211,7 +211,7 @@ jobs:
             # docker-release.yaml, ts-ci.yaml). Those edit a Channel-2 file yet
             # change no behaviour; cutting a tag for one advances vN,
             # which makes Renovate bump the self-pin again, an unbounded
-            # tag -> sync -> digest loop across every consumer (~99% of all cplieger-repo
+            # tag -> sync -> digest loop across every consumer (~99% of all consumer-repo
             # CI runs were this churn). So a propagatable file counts as changed
             # ONLY if it differs beyond its cplieger/ci self-pin digest: compare
             # the file at the last tag against HEAD with those SHAs normalised to

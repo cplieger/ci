@@ -1409,7 +1409,7 @@ jobs:
 
   # Python lint (ruff). Inline + canonical config, same rationale as markdown:
   # no self-referencing pinned tag, no per-repo config sync. Fires on any *.py
-  # (e.g. cplieger/ci's audit.py + scripts/*.py).
+  # (e.g. ci's own audit.py + scripts/*.py).
   python:
     needs: detect
     if: ${{ needs.detect.outputs.run_python == 'true' }}
@@ -1582,7 +1582,7 @@ jobs:
           ) || { echo "Validate TOML" >> /tmp/_ci_failures; exit 1; }
 
       # git-cliff semantics probe (opt-in by file presence; today only
-      # cplieger/ci ships it). Every consumer's release boolean depends on
+      # ci itself ships it). Every consumer's release boolean depends on
       # UNDOCUMENTED git-cliff bump behaviors (see the probe's header); this
       # step re-verifies them against the pinned binary and the shipped
       # consumer cliff config, so a Renovate bump of the git-cliff pin (or a
@@ -1805,7 +1805,7 @@ jobs:
             fi
           ) || { echo "Probe port registry check" >> /tmp/_ci_failures; exit 1; }
 
-      # ports.yaml is cplieger/ci's own. The never-reused rule compares it with
+      # ports.yaml is ci's own. The never-reused rule compares it with
       # the file at the pull request's base, or the pushed range's start, which
       # this depth-1 checkout lacks. A base with no ports.yaml leaves nothing to
       # compare. errexit does not reach inside a subshell left of ||, so each

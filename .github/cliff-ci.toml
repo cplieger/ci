@@ -1,7 +1,7 @@
 # Dedicated git-cliff config for THIS repo's self-release workflow
 # (.github/workflows/self-release.yaml). It is NOT synced to consumers — the
 # shared config is configs/cliff-stable.toml (synced as cliff.toml). Kept
-# separate so ci's self-versioning policy can diverge from the other cplieger repos without
+# separate so ci's self-versioning policy can diverge from the consumers' policy without
 # touching the shared config, and so editing it never triggers sync.yaml (which
 # watches cliff.toml / configs/** — this path matches neither).
 #

@@ -145,7 +145,7 @@ env:
   # regenerates AFTER each buildx release, so a same-day pin fails every docker
   # release with "Cannot find Buildx release <v> in releases JSON". The
   # durable guard is a minimumReleaseAge for docker/buildx in the shared preset
-  # (cplieger/.github default.json). ci.yaml's build-ability job passes NO
+  # (default.json in the owner's .github). ci.yaml's build-ability job passes NO
   # version input, so PRs stay green while releases fail.
   # renovate: datasource=github-releases depName=docker/buildx
   BUILDX_VERSION: v0.39.1
