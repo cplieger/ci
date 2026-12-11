@@ -95,6 +95,7 @@ for name in ("Find pending promotions", "Install git-cliff for promotion numberi
     facts[f"if:{name}"] = d[name].get("if", "")
 facts["cliff-with"] = d["Compute version (cliff)"]["with"]
 facts["names"] = [s.get("name") for s in jobs["detect"]["steps"]]
+facts["pending-env"] = d["Find pending promotions"].get("env", {})
 facts["channel-continue"] = f'{str(d["Select channel"].get("continue-on-error", False)).lower()} {str(jobs["detect"].get("continue-on-error", False)).lower()}'
 facts["detect-status-ifs"] = [s.get("name") for s in jobs["detect"]["steps"][facts["names"].index("Select channel") + 1:]
                               if re.search(r"always\(\)|failure\(\)|cancelled\(\)", str(s.get("if", "")))]
@@ -405,13 +406,25 @@ facts["dr-repair-assets-if"] = " ".join(str(dr["jobs"]["repair-assets"]["if"]).s
 json.dump(facts, open(f"{out}/facts.json", "w"))
 PY
 fact() { jq -r "$1" "$WORK/facts.json"; }
+# A copy of the ci scripts whose DEV_ONLY_REPOS is {'devonly-app'}, so no check
+# depends on which real repositories are dev-only.
+DEVONLY_TOOLS="$WORK/devonly-tools"
+cp -a "$ROOT/scripts" "$DEVONLY_TOOLS"
+python3 - "$DEVONLY_TOOLS/release_channels.py" <<'PY2'
+import re, sys
+p = sys.argv[1]
+text, n = re.subn(r"^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$", "DEV_ONLY_REPOS = frozenset({'devonly-app'})",
+                  open(p).read(), flags=re.M)
+assert n == 1, f"{p}: {n} DEV_ONLY_REPOS lines rewritten"
+open(p, "w").write(text)
+PY2
 
 # ── Select channel: the caller refusal, the channel and the mode ────────────
-channel_out() { # <ref> <default branch> <mode> [private] [fork] -> the step's outputs, or EXIT=n
+channel_out() { # <ref> <default branch> <mode> [private] [fork] -> the step's outputs, or EXIT=n; env REPO_NAME (app), TOOLS
   local rc=0
   : >"$WORK/out"
   GITHUB_REF="$1" DEFAULT_BRANCH="$2" INPUT_MODE="$3" REPO_PRIVATE="${4:-false}" REPO_FORK="${5:-false}" \
-    GITHUB_OUTPUT="$WORK/out" CI_TOOLS="$ROOT/scripts" \
+    REPO_NAME="${REPO_NAME-app}" GITHUB_OUTPUT="$WORK/out" CI_TOOLS="${TOOLS:-$ROOT/scripts}" \
     bash "$WORK/channel.sh" >"$WORK/channel.err" 2>&1 || rc=$?
   cat "$WORK/out"
   [ "$rc" -eq 0 ] || echo "EXIT=$rc"
@@ -429,9 +442,9 @@ refused_caller dev true false
 refused_caller dev false true
 refused_caller "" false false
 chk "C2 a public dev-default repo's main push is stable" "$(channel_out refs/heads/main dev "" | tr '\n' ' ')" \
-  "channel=stable mode=normal "
-chk "C2 its dev push is dev" "$(channel_out refs/heads/dev dev normal | tr '\n' ' ')" "channel=dev mode=normal "
-chk "C2 renumber on dev" "$(channel_out refs/heads/dev dev renumber | tr '\n' ' ')" "channel=dev mode=renumber "
+  "channel=stable dev_only=false mode=normal "
+chk "C2 its dev push is dev" "$(channel_out refs/heads/dev dev normal | tr '\n' ' ')" "channel=dev dev_only=false mode=normal "
+chk "C2 renumber on dev" "$(channel_out refs/heads/dev dev renumber | tr '\n' ' ')" "channel=dev dev_only=false mode=renumber "
 for ref in refs/heads/feature/probe refs/heads/maint/v2 refs/tags/v1.2.3 refs/pull/7/merge ""; do
   chk "C2 a run on '${ref:-<unset>}' is refused before any output" "$(channel_out "$ref" dev "" | tr '\n' ' ')" "EXIT=1 "
   chk_has "C2 naming the two refs it accepts" "$(cat "$WORK/channel.err")" \
@@ -453,7 +466,23 @@ chk "C4 the refusal reads the default branch" "$(jq -r .DEFAULT_BRANCH "$WORK/ch
 chk "C4 and the repository's visibility and fork flag" \
   "$(jq -r '.REPO_PRIVATE + " " + .REPO_FORK' "$WORK/channel-env.json")" \
   '${{ github.event.repository.private }} ${{ github.event.repository.fork }}'
-chk "C4 every detect step but the two checkouts follows Select channel" "$(fact '.names | index("Select channel")')" "2"
+chk "C4 and the repository's name" "$(jq -r .REPO_NAME "$WORK/channel-env.json")" '${{ github.event.repository.name }}'
+chk "C4 every detect step but the two checkouts and Setup Python follows Select channel" \
+  "$(fact '.names[2] + " " + (.names | index("Select channel") | tostring)')" "Setup Python 3"
+DEVONLY_MAIN="::error::release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py), which publishes dev pre-releases only. Push or dispatch on dev."
+chk "C9 a dev-only repository's main run is refused before any output" \
+  "$(REPO_NAME=devonly-app TOOLS="$DEVONLY_TOOLS" channel_out refs/heads/main dev "" | tr '\n' ' ')" "EXIT=1 "
+chk_has "C9 naming the repository and its dev-only listing" "$(cat "$WORK/channel.err")" "$DEVONLY_MAIN"
+chk "C9 its dev push is dev, marked dev-only" \
+  "$(REPO_NAME=devonly-app TOOLS="$DEVONLY_TOOLS" channel_out refs/heads/dev dev "" | tr '\n' ' ')" "channel=dev dev_only=true mode=normal "
+chk "C9 renumber on its dev" \
+  "$(REPO_NAME=devonly-app TOOLS="$DEVONLY_TOOLS" channel_out refs/heads/dev dev renumber | tr '\n' ' ')" "channel=dev dev_only=true mode=renumber "
+chk "C9 a repository outside the set keeps its stable channel" \
+  "$(TOOLS="$DEVONLY_TOOLS" channel_out refs/heads/main dev "" | tr '\n' ' ')" "channel=stable dev_only=false mode=normal "
+chk "C9 an empty repository name is refused before any output" "$(REPO_NAME='' channel_out refs/heads/dev dev "" | tr '\n' ' ')" "EXIT=1 "
+chk_has "C9 by the dev-only verb's usage line" "$(cat "$WORK/channel.err")" "release_channels.py dev-only <repository name>"
+chk "C9 the pending step reads the channel step's dev-only flag" "$(fact '."pending-env".DEV_ONLY')" \
+  '${{ steps.channel.outputs.dev_only }}'
 
 # ── Select version: the release decision ─────────────────────────────────────
 select_out() { # <channel> <mode> <root_changed> <subs> <anchor> <base> [repo type] -> outputs on one line
@@ -1073,6 +1102,19 @@ chk "N6 a dev build above a pending promotion reads its change level from that p
 git -C "$W" update-ref -d refs/remotes/origin/main
 chk "P6 a dev run without origin/main is refused" \
   "$( (cd "$W" && CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >/dev/null 2>&1 && echo ran || echo refused)" "refused"
+: >"$WORK/out"
+s=$( (cd "$W" && DEV_ONLY=true CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 && echo ran || echo refused)
+chk "P6b a dev-only repository's dev run needs no origin/main and finds nothing pending" \
+  "$s|$(outkey any)|$(outkey root_commit)|$(outkey root_in_range)|$(outkey in_range_any)" "ran|false||false|false"
+chk_has "P6b and says so for each lane" "$(cat "$WORK/pending.log")" "pending promotion <none>"
+chk "P6b a dev-only repository's stable run is refused" \
+  "$( (cd "$W" && DEV_ONLY=true CHANNEL=stable GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 && echo ran || echo refused)" "refused"
+chk_has "P6b and names why" "$(cat "$WORK/pending.log")" "a dev-only repository publishes no stable release"
+chk "P6b a DEV_ONLY that is not true or false is refused" \
+  "$( (cd "$W" && DEV_ONLY=yes CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >"$WORK/pending.log" 2>&1 && echo ran || echo refused)" "refused"
+chk_has "P6b by name" "$(cat "$WORK/pending.log")" "DEV_ONLY must be true or false, got 'yes'"
+chk "P6b an explicit DEV_ONLY=false without origin/main is still refused" \
+  "$( (cd "$W" && DEV_ONLY=false CHANNEL=dev GITHUB_OUTPUT="$WORK/out" bash "$RS" pending) >/dev/null 2>&1 && echo ran || echo refused)" "refused"
 
 # ── Numbering and the version arithmetic it feeds ────────────────────────────
 number() { # <state> -> the state with versions; outputs in $WORK/out

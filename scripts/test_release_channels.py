@@ -347,6 +347,7 @@ class TwoBranch(unittest.TestCase):
         'scripts/inventory-corpus.sh': 'release_channels.py" two-branch',
         '.github/workflows/daily-security.yaml': 'python3 scripts/dispatch_scans.py',
         'scripts/dispatch_scans.py': 'release_channels.has_main_channel(',
+        '.github/workflows/release.yaml': 'release_channels.py" dev-only',
     }
 
     @staticmethod
