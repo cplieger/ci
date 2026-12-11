@@ -1,0 +1,692 @@
+{
+  "doc": {
+    "about": "The expected owner of each cplieger repository while the repositories move to the escarcelle organization, and of the organization's own ci and .github repositories. Archived repositories are not listed: they stay with cplieger. A writer matches a row on repo_id, never on repo, so a rename keeps its row.",
+    "updates": "This file is the only copy, and every row change is a pull request to cplieger/ci. scripts/expected-owners-check.py checks it on each pull request: every row holds exactly the fields below, each field holds a value its definition allows, and no two rows share a repo_id, a repo or a renames_to target.",
+    "fields": {
+      "repo": {
+        "about": "The repository's name, under cplieger unless the name carries its owner. Updated when a rename lands; repo_id does not change.",
+        "type": [
+          "string"
+        ]
+      },
+      "repo_id": {
+        "about": "The GitHub repository ID, null until the repository is created.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "decision": {
+        "about": "transfer: moves on its own, one repository at a time. transfer archived: archived first, then transferred so its URLs redirect. copy: never transferred; escarcelle/<repo> is seeded from it as a git copy and then diverges, while this repository keeps serving the cplieger repositories. stay: never moves. canary: the throwaway first move. diverge-org: the organization's own repository seeded from a copy repository, with its own release line and credentials, serving only escarcelle repositories.",
+        "values": [
+          "transfer",
+          "transfer archived",
+          "copy",
+          "stay",
+          "canary",
+          "diverge-org"
+        ]
+      },
+      "expected_owner": {
+        "about": "The owner a writer expects to find: it writes the repository only when the live owner agrees, and skips it while moving. Every cplieger repository starts at personal.",
+        "values": [
+          "personal",
+          "moving",
+          "org"
+        ]
+      },
+      "state": {
+        "about": "not-created: the repository does not exist yet. stays: decision copy or stay, expected_owner personal for good. waiting: moves later, expected_owner personal. in-cut: its move is under way, expected_owner moving. moved: the move is done, expected_owner org. created and retired: decision diverge-org only; created once seeded with its own credentials, retired once no moved repository uses the cplieger copy.",
+        "values": [
+          "not-created",
+          "stays",
+          "waiting",
+          "in-cut",
+          "moved",
+          "created",
+          "retired"
+        ]
+      },
+      "position": {
+        "about": "The rough place in the move order, null for copy and stay. The order within a position is not a schedule: a repository moves when it is ready.",
+        "values": [
+          "first",
+          "early",
+          "middle",
+          "late",
+          null
+        ]
+      },
+      "renames_to": {
+        "about": "The repository's new name, or null.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
+  },
+  "repos": [
+    {
+      "repo": "move-canary",
+      "repo_id": null,
+      "decision": "canary",
+      "expected_owner": "personal",
+      "state": "not-created",
+      "position": "first",
+      "renames_to": null
+    },
+    {
+      "repo": "ci",
+      "repo_id": 1255188155,
+      "decision": "copy",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": ".github",
+      "repo_id": 1255188120,
+      "decision": "copy",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "docker-keepalived",
+      "repo_id": 1255571591,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-radvd",
+      "repo_id": 1255569907,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-caddy",
+      "repo_id": 1255571622,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-smtp-relay",
+      "repo_id": 1172566898,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "unraid-templates",
+      "repo_id": 1373060156,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "langtag",
+      "repo_id": 1335459353,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "docs",
+      "repo_id": 1406487886,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "early",
+      "renames_to": null
+    },
+    {
+      "repo": "go",
+      "repo_id": 1445553063,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "forgeapi",
+      "repo_id": 1405549584,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "bolttable",
+      "repo_id": 1423572551,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "access",
+      "repo_id": 1446698890,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "reactive",
+      "repo_id": 1255188631,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "ui",
+      "repo_id": 1445043339,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "deadset",
+      "repo_id": 1374294735,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": "potence"
+    },
+    {
+      "repo": "deadset-go",
+      "repo_id": 1374294470,
+      "decision": "transfer archived",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "deadset-ts",
+      "repo_id": 1374295011,
+      "decision": "transfer archived",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "deadset-spec",
+      "repo_id": 1374292918,
+      "decision": "transfer archived",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "animap",
+      "repo_id": 1405534542,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "animap-source",
+      "repo_id": 1425319361,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "toolbelt",
+      "repo_id": 1303886139,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "tool-catalog",
+      "repo_id": 1308851884,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "plexapi",
+      "repo_id": 1299899011,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "arrapi",
+      "repo_id": 1294321860,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "jellyapi",
+      "repo_id": 1486885619,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "web-terminal-engine",
+      "repo_id": 1255188580,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "web-terminal-glyphs",
+      "repo_id": 1370658270,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "web-terminal-ui",
+      "repo_id": 1283997240,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "web-terminal-server",
+      "repo_id": 1283997384,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "web-terminal-kiro",
+      "repo_id": 1246315545,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-nut-upsd",
+      "repo_id": 1172566487,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-age",
+      "repo_id": 1255571695,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-fclones-scheduler",
+      "repo_id": 1172565928,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "docker-renovate-scheduler",
+      "repo_id": 1266561600,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "cert-converter",
+      "repo_id": 1172565447,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "pg-autodump",
+      "repo_id": 1268721864,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "knell",
+      "repo_id": 1309944700,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": "tocsin"
+    },
+    {
+      "repo": "plex-exporter",
+      "repo_id": 1180344569,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "plex-language-sync",
+      "repo_id": 1181303859,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "tautulli-remap",
+      "repo_id": 1172567390,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "middle",
+      "renames_to": null
+    },
+    {
+      "repo": "forge-scout",
+      "repo_id": 1276325291,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "grelot",
+      "repo_id": 1444738584,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "seadex-scout",
+      "repo_id": 1295872637,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "subflux",
+      "repo_id": 1246310716,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "manade",
+      "repo_id": 1455114470,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "marotte",
+      "repo_id": 1246315859,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": ".kiro",
+      "repo_id": 1250987998,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "homelab",
+      "repo_id": 1117013208,
+      "decision": "transfer",
+      "expected_owner": "personal",
+      "state": "waiting",
+      "position": "late",
+      "renames_to": null
+    },
+    {
+      "repo": "AWS",
+      "repo_id": 1332985411,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "anime-lists",
+      "repo_id": 1404880776,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "aqua-registry",
+      "repo_id": 1452543860,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "axe-core",
+      "repo_id": 1460527890,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "career-tailor",
+      "repo_id": 1355947875,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "codeql",
+      "repo_id": 1419598671,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "fclones",
+      "repo_id": 1335397686,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "gatus",
+      "repo_id": 1452580564,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "go-pkcs12",
+      "repo_id": 1313797546,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "gremlins",
+      "repo_id": 1451152524,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "komodo",
+      "repo_id": 1323301605,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "loki",
+      "repo_id": 1306042154,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "Sonarr",
+      "repo_id": 1423766295,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "text",
+      "repo_id": 1446248649,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "typed-rest-client",
+      "repo_id": 1371164881,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "TypeScript",
+      "repo_id": 1420018415,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "watcher",
+      "repo_id": 1402447935,
+      "decision": "stay",
+      "expected_owner": "personal",
+      "state": "stays",
+      "position": null,
+      "renames_to": null
+    },
+    {
+      "repo": "escarcelle/ci",
+      "repo_id": null,
+      "decision": "diverge-org",
+      "expected_owner": "org",
+      "state": "not-created",
+      "position": "first",
+      "renames_to": null
+    },
+    {
+      "repo": "escarcelle/.github",
+      "repo_id": null,
+      "decision": "diverge-org",
+      "expected_owner": "org",
+      "state": "not-created",
+      "position": "first",
+      "renames_to": null
+    }
+  ]
+}

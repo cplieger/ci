@@ -11,6 +11,7 @@ Reusable GitHub Actions workflows that lint, test, sign and release every cplieg
 - Lint, format and changelog configs for golangci-lint, ESLint, Prettier, Stylelint, html-validate, Ruff and git-cliff. A sync job copies them into each cplieger repository as pull requests.
 - Eight composite actions.
 - `ports.yaml`, the port registry of the cplieger apps. This repository's CI checks it on every pull request, against its version at the pull request's base.
+- `configs/expected-owners.json`, the owner each cplieger repository is expected to have while the repositories move to the escarcelle organization. This repository's CI checks its shape against the field definitions the file itself holds.
 
 [Reusable workflows](docs/workflows.md) lists what each workflow runs. [Synced files](docs/synced-files.md) lists every config and which repositories receive it.
 
