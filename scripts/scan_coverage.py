@@ -3,7 +3,7 @@
 
 Subcommands, run by security-scan.yaml on a scheduled or dispatched run of `main`:
 
-    platforms <repo>  the platforms of ghcr.io/cplieger/<repo>:latest as GITHUB_OUTPUT
+    platforms <repo>  the platforms of ghcr.io/<owner>/<repo>:latest as GITHUB_OUTPUT
                       lines; a failed read is an `error=` line, never an empty image.
     sbom <repo> <index> --out FILE
                       the SPDX documents attested to that image index by the release

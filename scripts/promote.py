@@ -42,11 +42,12 @@ from pathlib import Path
 
 import ghrest
 import inventory
+import owner
 import release_channels as rc
 import workflow_commands
 from purity import PurityInputError, first_party, lane_holds, purity_violations, tree_files
 
-OWNER = 'cplieger'
+OWNER = owner.module_owner()
 SCRIPTS = Path(__file__).resolve().parent
 CI_ROOT = SCRIPTS.parent
 COMPUTE = CI_ROOT / 'actions/git-cliff-version/compute.sh'
@@ -477,6 +478,8 @@ def registry_token(repo: str) -> str:
 
 
 def registry_push_token(repo: str, credential: str) -> str:
+    # GHCR authenticates the token and only needs a non-empty user name, so an
+    # organization owner's name serves too.
     basic = base64.b64encode(f'{OWNER}:{credential}'.encode()).decode()
     _, body = registry_request(
         f'https://{REGISTRY}/token?scope=repository:{OWNER}/{repo}:pull,push&service={REGISTRY}',
@@ -799,6 +802,11 @@ def enrolment_refusal(repo: str) -> str:
     if repo in rc.SINGLE_MAIN_REPOS:
         return f'{repo} publishes from main directly and has no dev branch'
     meta = gh_json(f'repos/{OWNER}/{repo}') or {}
+    # GitHub answers a moved or renamed repository at its old path.
+    if meta.get('full_name') != f'{OWNER}/{repo}':
+        return (
+            f'GitHub answers {OWNER}/{repo} as {meta.get("full_name")}, not a repository of {OWNER}'
+        )
     if meta.get('archived') or meta.get('fork'):
         return f'{repo} is archived or a fork'
     if meta.get('visibility') != 'public':

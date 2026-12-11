@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Create or update one repo's rulesets from configs/rulesets/, matched by name: dev
 # and main on a two-branch repo, perf-trend on a repo whose default branch runs the
-# synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>.
-# Refuses a repo that is neither (exit 2). Applies main only when a job of ci.yaml on
+# synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>, a
+# repository of the ci's owner (owner.sh). Refuses a repo that is neither (exit 2). Applies main only when a job of ci.yaml on
 # both branches calls a meta-workflow pin whose validate needs the pr-policy intake job, else
 # exit 1: without the intake, main's ruleset would admit any head.
 set -euo pipefail
 
-OWNER=cplieger
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=SCRIPTDIR/gha-log.sh
+. "$ROOT/scripts/gha-log.sh"
+# shellcheck source=SCRIPTDIR/owner.sh
+. "$ROOT/scripts/owner.sh"
+OWNER=$(ci_owner) || exit 2
 
 dry_run=false
 if [ "${1:-}" = --dry-run ]; then
@@ -32,6 +36,12 @@ raw() { # <path> <ref> -> the file's bytes at <ref>
 }
 
 meta="$(gh api "repos/${OWNER}/${repo}")"
+# GitHub answers a moved or renamed repository at its old path.
+full="$(jq -r .full_name <<<"$meta")"
+if [ "$full" != "${OWNER}/${repo}" ]; then
+  echo "refusing ${OWNER}/${repo}: GitHub answers it as ${full}, not a repository of ${OWNER}" >&2
+  exit 2
+fi
 two_branch=true
 python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; sys.exit(0 if rc.is_two_branch(json.loads(sys.stdin.read())) else 1)' \
   "$ROOT/scripts" <<<"$meta" || two_branch=false
@@ -49,12 +59,12 @@ if [ "$two_branch" = false ] && [ "$trend" = false ]; then
   exit 2
 fi
 
-# stdin: a workflow. Prints each distinct pin of the meta workflow that a job's
-# `uses:` names, one per line; exits non-zero when the workflow does not parse.
+# stdin: a workflow. Prints each distinct pin of the owner's meta workflow that a
+# job's `uses:` names, one per line; exits non-zero when the workflow does not parse.
 meta_pins() {
-  python3 -c '
-import re, sys, yaml
-pin = re.compile(r"cplieger/ci/\.github/workflows/ci\.yaml@([0-9a-f]{40})")
+  OWNER="$OWNER" python3 -c '
+import os, re, sys, yaml
+pin = re.compile(re.escape(os.environ["OWNER"]) + r"/ci/\.github/workflows/ci\.yaml@([0-9a-f]{40})")
 try:
     jobs = (yaml.safe_load(sys.stdin) or {}).get("jobs") or {}
     uses = [job.get("uses") for job in jobs.values() if isinstance(job, dict)]
@@ -98,12 +108,12 @@ main_blocker() {
       return
     fi
     if [ "$(grep -c . <<<"$pins")" -ne 1 ]; then
-      echo "${base}: want exactly one cplieger/ci ci.yaml pin, found '${pins//$'\n'/ }'"
+      echo "${base}: want exactly one ${OWNER}/ci ci.yaml pin, found '${pins//$'\n'/ }'"
       return
     fi
     pin="$pins"
     if ! content="$(raw "${OWNER}/ci/contents/.github/workflows/ci.yaml" "$pin")"; then
-      echo "${base}: cplieger/ci ci.yaml at ${pin} unreadable"
+      echo "${base}: ${OWNER}/ci ci.yaml at ${pin} unreadable"
       return
     fi
     rc=0
@@ -111,11 +121,11 @@ main_blocker() {
     case "$rc" in
       0) ;;
       1)
-        echo "${base}: pinned cplieger/ci ${pin} has no pr-policy job that validate needs"
+        echo "${base}: pinned ${OWNER}/ci ${pin} has no pr-policy job that validate needs"
         return
         ;;
       *)
-        echo "${base}: pinned cplieger/ci ${pin} ci.yaml does not parse as a workflow"
+        echo "${base}: pinned ${OWNER}/ci ${pin} ci.yaml does not parse as a workflow"
         return
         ;;
     esac
@@ -129,7 +139,7 @@ if [ "$two_branch" = true ]; then
   files+=("$ROOT/configs/rulesets/dev.json")
   if [ -z "$blocker" ]; then
     files+=("$ROOT/configs/rulesets/main.json")
-    echo "main ruleset allowed: dev and main pin a cplieger/ci meta workflow whose validate needs pr-policy"
+    echo "main ruleset allowed: dev and main pin a meta workflow of ${OWNER}/ci whose validate needs pr-policy"
   else
     echo "main ruleset refused: ${blocker}" >&2
   fi

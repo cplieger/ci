@@ -802,6 +802,7 @@ class PlainWriters(unittest.TestCase):
     def ghcr_retention(self) -> str:
         gr = load(SCRIPTS / 'ghcr_retention.py')
         with (
+            unittest.mock.patch.object(gr, 'packages_root', return_value='users/cplieger/packages'),
             unittest.mock.patch.object(gr, 'list_packages', return_value=[]),
             unittest.mock.patch.object(gr, 'render_table', return_value=f'{INJECT}\n'),
             unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}),

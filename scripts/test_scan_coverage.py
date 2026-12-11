@@ -658,7 +658,7 @@ class Summarize(unittest.TestCase):
     def sbom(self, record):
         (self.reports / 'sbom.json').write_text(json.dumps(record))
 
-    def summarize(self, repo='docker-nut-upsd', **over):
+    def summarize(self, repo='docker-nut-upsd', context=None, **over):
         if self.write_sbom and not (self.reports / 'sbom.json').exists():
             doc = STATEMENT['predicate'] if repo == 'docker-nut-upsd' else spdx()
             self.sbom({'index': over.get('--index', 'sha256:i'), 'documents': [doc]})
@@ -682,7 +682,7 @@ class Summarize(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
-            env=GIT_ENV,
+            env={**GIT_ENV, **(context or {})},
         )
         doc = json.loads((self.root / 'security-main.json').read_text())
         return proc, doc, (self.root / 'summary.md').read_text()
@@ -711,6 +711,28 @@ class Summarize(unittest.TestCase):
         self.assertIn('- net-snmp', summary)
         self.assertIn('| CVE-2021-23337 | lodash | 4.17.20 | 4.17.21 | HIGH | lockfile |', summary)
         self.assertIn('1 finding(s) have no fix yet', summary)
+
+    def test_an_organization_owner_records_its_own_repository_and_image(self):
+        context = {
+            'GITHUB_REPOSITORY_OWNER': 'escarcelle',
+            'GITHUB_REPOSITORY': 'escarcelle/docker-nut-upsd',
+        }
+        proc, doc, _ = self.summarize(context=context)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(doc['repo'], 'escarcelle/docker-nut-upsd')
+        self.assertEqual(doc['image']['ref'], 'ghcr.io/escarcelle/docker-nut-upsd:latest')
+
+    def test_the_script_refuses_a_third_owner_before_any_read(self):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'scan_coverage.py'), 'go-modules'],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**GIT_ENV, 'GITHUB_REPOSITORY_OWNER': 'evil'},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("'evil', which is not one of the known owners", proc.stderr)
 
     def test_a_clean_scan_still_lists_the_not_covered_components(self):
         empty = {'SchemaVersion': 2, 'ArtifactName': 'x', 'ArtifactType': 'filesystem'}

@@ -6,6 +6,9 @@ import contextlib
 import io
 import json
 import os
+import pathlib
+import subprocess
+import sys
 import unittest
 import unittest.mock
 from datetime import UTC, datetime, timedelta
@@ -158,6 +161,8 @@ class PromotedImages(unittest.TestCase):
         def gh(*args):
             calls.append(args)
             path = args[-1]
+            if path == 'users/cplieger':
+                return json.dumps({'login': 'cplieger', 'type': 'User'})
             if path.startswith('users/cplieger/packages?'):
                 return json.dumps([[{'name': 'demo'}]])
             if path.endswith('/demo/versions?per_page=100'):
@@ -174,7 +179,7 @@ class PromotedImages(unittest.TestCase):
             self.assertEqual(gr.main([]), 0)
         deletes = [c[-1].rsplit('/', 1)[-1] for c in calls if c[:3] == ('api', '-X', 'DELETE')]
         self.assertEqual(deletes, ['51'])
-        self.assertEqual(len(calls), 3, calls)
+        self.assertEqual(len(calls), 4, calls)
         self.assertNotIn('| 50 |', out.getvalue())
 
 
@@ -185,9 +190,106 @@ class Rendering(unittest.TestCase):
 
     def test_package_path_encodes_slashes(self):
         self.assertEqual(
-            gr.package_path('knell/dashboard'),
+            gr.package_path('users/cplieger/packages', 'knell/dashboard'),
             'users/cplieger/packages/container/knell%2Fdashboard',
         )
+
+
+def aged_version(vid: int, tag: str, days: float) -> dict:
+    created = datetime.now(UTC) - timedelta(days=days)
+    return {
+        'id': vid,
+        'created_at': created.isoformat(),
+        'metadata': {'container': {'tags': [tag]}},
+    }
+
+
+PACKAGE_ROOTS = {'users/cplieger/packages': 'mine', 'orgs/escarcelle/packages': 'theirs'}
+
+
+class Owner(unittest.TestCase):
+    """The packages read and deleted are the context owner's, at the root its account
+    type names; both roots answer, so a wrong root shows as the other owner's package."""
+
+    def run_main(self, as_owner, types=owner_fixture.ACCOUNT_TYPES):
+        calls = []
+        # Eleven aged dev versions: the oldest falls outside the ten kept.
+        versions = [aged_version(i, f'v1.0.0-dev.{i}', 40 + i) for i in range(11)]
+
+        def gh(*args):
+            calls.append(args)
+            path = args[-1]
+            if path.startswith('users/') and '/' not in path.removeprefix('users/'):
+                login = path.removeprefix('users/')
+                return json.dumps({'login': login, 'type': types.get(login)})
+            root, _, query = path.partition('?')
+            if root in PACKAGE_ROOTS and query.startswith('package_type=container'):
+                return json.dumps([[{'name': PACKAGE_ROOTS[root]}]])
+            if path.endswith('/versions?per_page=100'):
+                return json.dumps([versions])
+            if args[:3] == ('api', '-X', 'DELETE'):
+                return ''
+            raise RuntimeError(f'gh {path} failed: HTTP 404')
+
+        with (
+            unittest.mock.patch.object(gr, 'OWNER', as_owner),
+            unittest.mock.patch.object(gr, 'gh', side_effect=gh),
+            unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            rc = gr.main([])
+        return rc, [c[-1] for c in calls], err.getvalue()
+
+    def test_two_owners_each_read_and_delete_only_their_own_packages(self):
+        for as_owner, root, package in (
+            ('cplieger', 'users/cplieger/packages', 'mine'),
+            ('escarcelle', 'orgs/escarcelle/packages', 'theirs'),
+        ):
+            with self.subTest(owner=as_owner):
+                rc, paths, _ = self.run_main(as_owner)
+                self.assertEqual(rc, 0)
+                self.assertEqual(
+                    paths,
+                    [
+                        f'users/{as_owner}',
+                        f'{root}?package_type=container&per_page=100',
+                        f'{root}/container/{package}/versions?per_page=100',
+                        f'{root}/container/{package}/versions/10',
+                    ],
+                )
+
+    def test_an_unknown_account_type_or_a_third_owner_lists_and_deletes_nothing(self):
+        for as_owner, types, read, named in (
+            ('cplieger', {'cplieger': 'Bot'}, ['users/cplieger'], "type 'Bot'"),
+            ('cplieger', {}, ['users/cplieger'], 'type None'),
+            ('evil', owner_fixture.ACCOUNT_TYPES, [], "'evil'"),
+        ):
+            with self.subTest(owner=as_owner, types=types):
+                rc, paths, err = self.run_main(as_owner, types)
+                self.assertEqual(rc, 1)
+                self.assertEqual(paths, read)
+                self.assertIn('::error::', err)
+                self.assertIn(named, err)
+
+
+class Context(unittest.TestCase):
+    def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        for env, named in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(env=env):
+                done = subprocess.run(
+                    [sys.executable, str(pathlib.Path(gr.__file__)), '--dry-run'],
+                    env={**base, **env, 'GH_TOKEN': '', 'PATH': '/nonexistent'},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(named, done.stderr)
 
 
 if __name__ == '__main__':
