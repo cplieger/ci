@@ -1,0 +1,64 @@
+# Daily count of the primary copy's commits this copy of ci has not merged yet
+# (scripts/behind_check.py; configs/behind-check.json names the primary). It
+# keeps one `behind-check` issue open while any are left. In the primary copy
+# the script ends at once with a notice. cplieger/.github runs the same script
+# from its own behind-check.yaml.
+name: Behind check
+
+on:
+  schedule:
+    - cron: "37 6 * * *"   # daily 06:37 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: behind-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # The count reads the whole default-branch history under refs/remotes/origin.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      - name: Count and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # owner.ACCOUNT_HOLDER: an organization owner cannot be an assignee.
+          ASSIGNEE: cplieger
+        run: |
+          set -euo pipefail
+          python3 scripts/behind_check.py --repo "$REPO" --repo-dir . \
+            --run-url "$RUN_URL" --summary-file "$GITHUB_STEP_SUMMARY" --assignee "$ASSIGNEE"
+
+  # `needs:` must list every other job in this workflow.
+  notify:
+    needs: [check]
+    if: always()
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/notify-failure.yaml
+    with:
+      workflow: ${{ github.workflow }}
+      run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

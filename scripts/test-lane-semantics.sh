@@ -892,7 +892,7 @@ chk "M-S6 a path in a folder that is no longer a module keeps every module" \
 chk "M-S7 a push keeps every module" "$(scope false 'measure/exposition.go')" "$ALL"
 chk "M-S8 a repo with a root go.mod keeps every module" "$(scope true 'measure/exposition.go' root)" "$ALL"
 chk "M-S9 detect lists both sides of a rename, so a moved file's old module is validated" \
-  "$(grep -c 'git diff --name-only --no-renames' "$CI_YAML")" "2"
+  "$(grep -c 'git -c core.quotePath=false diff --name-only --no-renames' "$CI_YAML")" "2"
 chk "M-S10 a module replacing a sibling by a local path is kept when the sibling changes" \
   "$(scope true 'ssrf/ssrf.go' replaced)" 'nested=["measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
 chk "M-S10 and a change to the replacing module alone keeps the scope" \
@@ -906,7 +906,7 @@ chk "M-S13 a web half that is itself a module keeps its ts-nested leg" \
   'nested=["keyenc/web"] os=[] ts=["keyenc/web"] run=true,false,true'
 # shellcheck disable=SC2016 # literal single-quoted grep pattern, no expansion wanted
 chk "M-S9 and self-release lists both sides of a rename since the last tag" \
-  "$(grep -c 'git diff --name-only --no-renames "\${LAST_TAG}..HEAD"' "$ROOT/.github/workflows/self-release.yaml")" "1"
+  "$(grep -c 'git -c core.quotePath=false diff --name-only --no-renames "\${LAST_TAG}..HEAD"' "$ROOT/.github/workflows/self-release.yaml")" "1"
 chk "M-S10 and a sibling required by version alone keeps the scope" \
   "$(scope true 'measure/exposition.go' required)" 'nested=["measure"] os=["measure"] ts=[] run=true,true,false'
 chk "M-S14 a symlink loop does not fail detect" "$(scope true 'measure/a.go' loop | wc -l)" "1"
