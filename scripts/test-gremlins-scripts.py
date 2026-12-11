@@ -2019,9 +2019,7 @@ def test_aggregate_flags_disagreeing_verdicts(tmp: Path) -> None:
 def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> None:
     """A verdict that differs only between modes is the modes' difference, not a flaky test.
 
-    arrapi's week of 2026-12-06 ran attempts 1 and 3 in integration and 2 in
-    per-package, and the 13 mutants only another package's test kills, KILLED twice
-    and LIVED once, read as rare flakes. A disagreement inside one mode reads as before.
+    A disagreement inside one mode reads as before.
     """
 
     def week(
@@ -2110,9 +2108,10 @@ def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> No
     )
     check(
         'mode difference: a mutant KILLED and LIVED inside one mode is a flaky verdict as before, '
-        'whatever another mode saw',
+        'whatever another mode saw, and the caution names each run mode',
         ok=same.returncode == 0
         and '**Verdicts disagree across attempts.** 1 mutant came back' in same.stdout
+        and 'The 3 runs ran integration, integration, per-package.' in same.stdout
         and 'Verdicts differ between modes' not in same.stdout
         and 'Weakly flaky — LIVED in 2 of 3 runs, KILLED in the others — 1' in same.stdout
         and 'Mode difference —' not in same.stdout,
@@ -2131,6 +2130,7 @@ def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> No
         ok=one_mode.returncode == 0
         and '**Verdicts disagree across attempts.** 1 mutant came back' in one_mode.stdout
         and 'Rare flake — LIVED in 1 of 3 runs, KILLED in the others — 1' in one_mode.stdout
+        and 'The 3 runs ran' not in one_mode.stdout
         and 'Verdicts differ between modes' not in one_mode.stdout,
         detail=f'rc={one_mode.returncode} {one_mode.stdout[:1500]} {one_mode.stderr[-300:]}',
     )
@@ -2925,6 +2925,8 @@ def test_runner_mode_selection(tmp: Path) -> None:
                 'OUT',
                 'SEED_ROOT',
                 'SCRATCH',
+                'PLAN_DIR',
+                'PLAN_DEADLINE',
             ),
             'x',
         ),
@@ -2990,6 +2992,24 @@ def test_runner_mode_selection(tmp: Path) -> None:
         and proc.stdout == 'per-package\n'
         and proc.stderr
         == 'mode=per-package (suite=unmeasured mutants=unmeasured workers=1 cap=350min)\n',
+        detail=f'rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}',
+    )
+    run_role = {k: v for k, v in base.items() if k not in ('PLAN_DIR', 'PLAN_DEADLINE')}
+    _, proc = call_shell(
+        'select_mode',
+        '60',
+        '20',
+        '4',
+        deps=('integration_wanted',),
+        prelude=guards,
+        env={**run_role, 'JOB_TIMEOUT_MINUTES': '350'},
+    )
+    check(
+        'runner mode: a mutation run with no plan mode runs per-package where the cost fits '
+        'integration, logged with why',
+        ok=proc.returncode == 0
+        and proc.stdout == 'per-package\n'
+        and proc.stderr.startswith('mode=per-package (no plan mode: '),
         detail=f'rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}',
     )
 
@@ -6178,11 +6198,8 @@ def test_runner_takes_the_mode_the_plan_set(tmp: Path) -> None:
 def test_workflow_every_attempt_runs_the_mode_the_plan_chose(tmp: Path) -> None:
     """Every attempt of a week runs each module in the mode its plan measured, sharded or not.
 
-    arrapi's week of 2026-12-06 ran one job per attempt, and each chose its own mode
-    from a suite time either side of the threshold (17 s integration, 19 s
-    per-package), so the mutants only another package's test kills read as flaky.
-    The container stub is the runner's own select_mode at 17 s of suite, 1185
-    mutants and 4 workers under a 350-minute cap, which picks integration.
+    The container stub is the mutation run's own select_mode at 17 s of suite,
+    1185 mutants and 4 workers under a 350-minute cap, a cost that fits integration.
     """
     import workflow_replay as wr
 
@@ -6306,11 +6323,14 @@ def test_workflow_every_attempt_runs_the_mode_the_plan_chose(tmp: Path) -> None:
             ['.|per-package|4|per-package'],
         ),
         (
-            'an unsharded attempt with no run plan still chooses from its own cost',
+            (
+                'an unsharded attempt with no run plan runs per-package where its own cost fits '
+                'integration'
+            ),
             {'repo': 'x', 'attempt': 2},
             None,
             '.',
-            ['.|||integration'],
+            ['.|||per-package'],
         ),
         (
             "a shard runs its shard plan's per-package where its own cost picks integration",
@@ -6320,11 +6340,14 @@ def test_workflow_every_attempt_runs_the_mode_the_plan_chose(tmp: Path) -> None:
             ['.|per-package|4|per-package'],
         ),
         (
-            'a shard runs the module its plan could not size in the mode its own cost picks',
+            (
+                'a shard runs the module its plan could not size per-package where its own cost '
+                'fits integration'
+            ),
             {'repo': 'x', 'attempt': 2, 'shard': 2, 'shards': 2},
             two,
             '. failed',
-            ['failed|||integration'],
+            ['failed|||per-package'],
         ),
     ):
         for name in ('container.log', 'merge.args', 'shard.args'):
@@ -6373,11 +6396,11 @@ def test_workflow_every_attempt_runs_the_mode_the_plan_chose(tmp: Path) -> None:
 
 
 def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
-    """An attempt that cannot finish the run plan's mode inside its cap says so and keeps it.
+    """An attempt that cannot finish the run plan's mode by its run deadline says so.
 
     The plan's mode is what every attempt of the week measures, so the deadline that
     stops one is a capacity problem the plan must size for, named with the mode and
-    what the attempt measured by then, never a cue to run the other mode.
+    what the attempt measured by then.
     """
     check(
         'capacity: unleash_mutants and the deadline block extracted from gremlins-run.sh',
@@ -6400,8 +6423,9 @@ def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
             plan_mode,
             (
                 r'::error::a capacity problem: integration mode, which the run plan set for '
-                r'every attempt, does not fit inside the 350-minute cap, where 2 mutants '
-                r'finished in \d+s at 4 workers'
+                r'every attempt, does not fit inside the run deadline \(the 350-minute cap '
+                r'less the upload reserve\), where 2 mutants finished in \d+s of mutating at '
+                r'4 workers'
             ),
         ),
         (
@@ -6409,7 +6433,7 @@ def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
             'exit 0',
             str(now - 1),
             plan_mode,
-            r'::error::a capacity problem: integration mode, .* where 0 mutants finished in \d+s',
+            r'::error::a capacity problem: integration mode, .* where 0 mutants finished in 0s of',
         ),
         (
             'the deadline stopping a mode the attempt chose itself',
@@ -6459,11 +6483,8 @@ def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
                 'named a capacity problem with the mode and its measured cost'
                 if want
                 else 'named no capacity problem'
-            )
-            + ', and runs no other mode',
-            ok=proc.returncode == 124
-            and bool(named) == bool(want)
-            and all('--integration' in c for c in calls),
+            ),
+            ok=proc.returncode == 124 and bool(named) == bool(want),
             detail=f'rc={proc.returncode} {calls} {proc.stdout[-500:]}',
         )
 
@@ -6726,6 +6747,9 @@ def test_runner_probes_a_module_that_only_builds_in_place(tmp: Path) -> None:
             'PROBE_TIMEOUT': '60',
             'SEED_ROOT': str(root),
             'MODULE_REL': rel,
+            # The sizing role, whose probe runs every phase, the dry run included.
+            'PLAN_DIR': str(tmp / 'plan'),
+            'PLAN_DEADLINE': '',
         },
         capture_output=True,
         text=True,
@@ -10538,7 +10562,9 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
     out = tmp / 'out.json'
     phase = out.with_name('out.phase')
 
-    def run(deadline: str, sleep: str = '0') -> tuple[subprocess.CompletedProcess, float]:
+    def run(
+        deadline: str, sleep: str = '0', role: dict[str, str] | None = None
+    ) -> tuple[subprocess.CompletedProcess, float]:
         for stale in (log, tlog, phase):
             stale.unlink(missing_ok=True)
         started = time.monotonic()
@@ -10566,6 +10592,7 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
                 # What the run step exports when it has no shard plan to read.
                 'GREMLINS_WORKERS': '',
                 **({'RUN_DEADLINE': deadline} if deadline else {}),
+                **(role or {}),
             },
             capture_output=True,
             text=True,
@@ -10630,11 +10657,18 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
     )
     proc, _ = run('')
     check(
-        'probe deadline: with no deadline every phase, the download included, keeps PROBE_TIMEOUT',
+        'probe deadline: with no deadline every phase, the download included, keeps PROBE_TIMEOUT, '
+        'and the mutation run runs no dry run, whose count only the sizing role reads',
         ok=proc.returncode == 0
         and bounds('go test') == [600, 600, 600]
-        and bounds('gremlins') == [600]
+        and bounds('gremlins') == []
         and bounds('go mod') == [600],
+        detail=f'rc={proc.returncode} rows={tlog.read_text() if tlog.exists() else ""!r}',
+    )
+    proc, _ = run('', role={'PLAN_DIR': str(tmp / 'plan'), 'PLAN_DEADLINE': ''})
+    check(
+        "probe deadline: with no deadline the sizing role's dry run keeps PROBE_TIMEOUT too",
+        ok=proc.returncode == 0 and bounds('gremlins') == [600],
         detail=f'rc={proc.returncode} rows={tlog.read_text() if tlog.exists() else ""!r}',
     )
 

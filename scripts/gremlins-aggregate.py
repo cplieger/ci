@@ -518,9 +518,10 @@ LEGEND = """## How to read
 - **Mutant coverage**: % of mutants reached by the test suite (test depth)
 - **Mode**: `per-package` runs each mutant against its own package's tests;
   `integration` runs the whole module's suite with coverage credited across
-  packages, and is chosen once a week, for every run of that week, when its
-  measured cost fits a quarter of the job's time cap. A row marked as switched
-  starts a new baseline, so its score jump is expected.
+  packages. The weekly run plan picks integration when its measured cost fits
+  a quarter of the job's time cap, and its mode binds every run of that week;
+  a module the plan did not size runs per-package on every run. A row marked
+  as switched starts a new baseline, so its score jump is expected.
 - **Mutators**: the gremlins mutator types the week ran: `all` eleven,
   gremlins' `default` five, or the enabled types joined by `+`. Rows from
   before this column ran `default`. A row marked as switched starts a new
@@ -561,7 +562,7 @@ mutant LIVED in** (N = attempts that week, normally 3):
 
 The three frequency buckets count only identities every run judged, and none
 whose verdicts differ only between modes, so "usually catches it" is never said
-over fewer verdicts than runs or across two modes.
+over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
 >5% below the rolling 12-week mean of the weeks run in the same mode with the
@@ -798,6 +799,11 @@ def measurement_cautions(
             'polling for (the weekly runner probes for that and drops to `--workers 1` when it '
             'reproduces). Equivalent mutants cannot all be killed, so a 100% attempt next to a '
             'survivor in another attempt is a measurement failure, not a perfect score.'
+            + (
+                f' The {n} runs ran {", ".join(agg["run_modes"])}.'
+                if len(set(agg['run_modes'])) > 1
+                else ''
+            )
         )
     split = agg['mode_split']
     if n > 1 and split:

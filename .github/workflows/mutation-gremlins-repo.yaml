@@ -441,7 +441,7 @@ jobs:
           python-version: "3.15"
 
       - name: Download the run plan
-        if: ${{ matrix.shards || needs.shard.outputs.run_plan }}
+        if: ${{ needs.shard.outputs.run_plan }}
         timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -524,7 +524,7 @@ jobs:
           # in the mode and at the worker count the plan measured for the whole
           # module, so all attempts measure the same thing, and skips the rest
           # and any the module input left out. An unsized module, or every
-          # module when there is no run plan, measures its own.
+          # module when there is no run plan, runs per-package on every attempt.
           # slots[i] is runs[i]'s index in MODULES, the slot gremlins-prepare.sh
           # keyed its image, config and blob map by.
           runs=()
@@ -534,7 +534,7 @@ jobs:
           MERGE_ARGS=()
           COST_ARGS=()
           for m in ${UNTESTED:-}; do MERGE_ARGS+=("--skip-module=${m}"); done
-          if [ -n "${SHARDS}" ] || [ -n "${RUN_PLAN}" ]; then
+          if [ -n "${RUN_PLAN}" ]; then
             plan_lines=$(python3 scripts/gremlins-shard.py modules --plan plan/plan.json \
               --shard "${SHARD:-1}" "--modules=${MODULES}") \
               || fail "no module list for ${REPO} shard ${SHARD:-1} of ${SHARDS:-1}" 1
