@@ -28,6 +28,15 @@ FAILURES: list[str] = []
 
 
 FIRST = f'row #1 ({REAL["repos"][0]["repo"]})'
+ALLOWED = REAL['doc']['combinations']['allowed']
+NEW = {
+    'repo_id': None,
+    'decision': 'canary',
+    'expected_owner': 'personal',
+    'state': 'not-created',
+    'position': 'first',
+    'renames_to': None,
+}
 
 
 def who(index: int, repo: str) -> str:
@@ -36,10 +45,10 @@ def who(index: int, repo: str) -> str:
 
 
 def appended(document: dict, *rows: dict) -> list[str]:
-    """Append ROWS to DOCUMENT, each a valid row with a null repo_id unless it says otherwise, and return their labels."""
+    """Append ROWS to DOCUMENT, each NEW unless it says otherwise, and return their labels."""
     labels = []
     for extra in rows:
-        document['repos'].append({**REAL['repos'][0], 'repo_id': None, 'renames_to': None, **extra})
+        document['repos'].append({'repo': extra['repo'], **NEW, **extra})
         labels.append(who(len(document['repos']), extra['repo']))
     return labels
 
@@ -203,9 +212,17 @@ def test_enums() -> None:
         [f'{FIRST}: position False is not one of doc.fields.position.values'],
     )
     dropped = REAL['repos'][0]['decision']
+
+    def drop(d: dict) -> None:
+        d['doc']['fields']['decision']['values'].remove(dropped)
+        d['doc']['combinations']['allowed'] = [e for e in ALLOWED if e.get('decision') != dropped]
+        for rule in d['doc']['combinations']['null_when'].values():
+            if dropped in rule.get('decision', []):
+                rule['decision'].remove(dropped)
+
     edited(
         'a value doc stops listing fails every row holding it',
-        lambda d: d['doc']['fields']['decision']['values'].remove(dropped),
+        drop,
         [
             f'{who(i, r["repo"])}: decision {dropped!r} is not one of doc.fields.decision.values'
             for i, r in enumerate(REAL['repos'], 1)
@@ -215,7 +232,15 @@ def test_enums() -> None:
 
     def new_value(d: dict) -> None:
         d['doc']['fields']['state']['values'].append('paused')
-        d['repos'][0]['state'] = 'paused'
+        d['doc']['combinations']['allowed'].append(
+            {
+                **ALLOWED[0],
+                'decision': d['repos'][0]['decision'],
+                'expected_owner': d['repos'][0]['expected_owner'],
+                'state': 'paused',
+            }
+        )
+        d['repos'][0].update(state='paused', repo_id=1)
 
     edited('a value doc starts listing passes', new_value, [])
 
@@ -246,8 +271,8 @@ def test_unique() -> None:
     pair('two rows with a null repo_id pass', {'repo': 'x-one'}, {'repo': 'x-two'}, None)
     pair(
         'two rows sharing a repo_id exit 1',
-        {'repo': 'x-one', 'repo_id': 1},
-        {'repo': 'x-two', 'repo_id': 1},
+        {'repo': 'x-one', 'repo_id': 1, 'state': 'waiting'},
+        {'repo': 'x-two', 'repo_id': 1, 'state': 'waiting'},
         '{two}: repo_id 1 already belongs to {one}',
     )
     pair(
@@ -330,6 +355,175 @@ def test_unique() -> None:
     )
 
 
+def test_combinations_doc() -> None:
+    def combinations(name: str, edit, line: str) -> None:
+        edited(name, lambda d: edit(d['doc']['combinations']), [line])
+
+    where = 'doc.combinations'
+    edited(
+        'a doc without combinations exits 1',
+        lambda d: d['doc'].pop('combinations'),
+        [f'{where} must be an object holding an about text, allowed and null_when'],
+    )
+    combinations(
+        'an empty allowed list exits 1',
+        lambda c: c.update(allowed=[]),
+        f'{where}.allowed must be a non-empty list of non-empty objects',
+    )
+    combinations(
+        'an allowed entry holding other fields than the first exits 1',
+        lambda c: c['allowed'][1].pop('state'),
+        f'{where}.allowed[1] must hold exactly the fields allowed[0] holds: {", ".join(ALLOWED[0])}',
+    )
+    combinations(
+        'an allowed entry holding a value doc.fields does not list exits 1',
+        lambda c: c['allowed'][0].update(state='gone'),
+        f"{where}.allowed[0]: state 'gone' is not one of doc.fields.state.values",
+    )
+    combinations(
+        'an allowed entry naming a field with no values exits 1',
+        lambda c: c.update(allowed=[{'repo': 'x-one'}]),
+        f'{where}.allowed[0]: repo is not a doc.fields field with values',
+    )
+    combinations(
+        'a null_when that is not an object exits 1',
+        lambda c: c.update(null_when=[]),
+        f'{where}.null_when must be an object',
+    )
+    combinations(
+        'a null_when naming a field that cannot be null exits 1',
+        lambda c: c['null_when'].update(decision={'state': ['stays']}),
+        f'{where}.null_when.decision: decision is not a doc.fields field that allows null',
+    )
+    combinations(
+        'a null_when rule with no values exits 1',
+        lambda c: c['null_when'].update(position={'decision': []}),
+        f'{where}.null_when.position must map one field to a non-empty list of its values',
+    )
+    combinations(
+        'a null_when rule holding a value doc.fields does not list exits 1',
+        lambda c: c['null_when'].update(position={'decision': ['keep']}),
+        f"{where}.null_when.position: decision 'keep' is not one of doc.fields.decision.values",
+    )
+
+
+def test_combinations() -> None:
+    def row(name: str, extra: dict, line: str | None) -> None:
+        """Append one row, NEW with EXTRA; LINE is its refusal with {who} for its label, None that it passes."""
+        (label,) = added({'repo': 'x-one', **extra})
+        edited(
+            name,
+            lambda d: appended(d, {'repo': 'x-one', **extra}),
+            [line.format(who=label)] if line else [],
+        )
+
+    def unlisted(decision: str, state: str, owner: str) -> str:
+        return (
+            f'{{who}}: decision {decision!r}, state {state!r}, expected_owner {owner!r}'
+            ' is not a combination doc.combinations.allowed lists'
+        )
+
+    moved = {'repo_id': 1, 'decision': 'transfer', 'position': 'middle'}
+    stays = {'repo_id': 1, 'state': 'stays', 'expected_owner': 'personal', 'position': None}
+    null_id = (
+        '{who}: repo_id is null, which doc.combinations.null_when.repo_id allows only'
+        " when state is one of 'not-created'"
+    )
+    row(
+        'stay with expected_owner moving exits 1',
+        {**stays, 'decision': 'stay', 'expected_owner': 'moving'},
+        unlisted('stay', 'stays', 'moving'),
+    )
+    row(
+        'state waiting with expected_owner org exits 1',
+        {**moved, 'state': 'waiting', 'expected_owner': 'org'},
+        unlisted('transfer', 'waiting', 'org'),
+    )
+    row(
+        'state moved with expected_owner personal exits 1',
+        {**moved, 'state': 'moved', 'expected_owner': 'personal'},
+        unlisted('transfer', 'moved', 'personal'),
+    )
+    row(
+        'state in-cut with expected_owner org exits 1',
+        {**moved, 'state': 'in-cut', 'expected_owner': 'org'},
+        unlisted('transfer', 'in-cut', 'org'),
+    )
+    row(
+        'decision diverge-org with state waiting exits 1',
+        {**moved, 'decision': 'diverge-org', 'state': 'waiting', 'expected_owner': 'org'},
+        unlisted('diverge-org', 'waiting', 'org'),
+    )
+    row(
+        'state created with a decision other than diverge-org exits 1',
+        {**moved, 'state': 'created', 'expected_owner': 'org'},
+        unlisted('transfer', 'created', 'org'),
+    )
+    row(
+        'decision copy with state waiting exits 1',
+        {**stays, 'decision': 'copy', 'state': 'waiting'},
+        unlisted('copy', 'waiting', 'personal'),
+    )
+    row(
+        'decision transfer with state not-created exits 1',
+        {'decision': 'transfer', 'position': 'middle'},
+        unlisted('transfer', 'not-created', 'personal'),
+    )
+    row(
+        'decision transfer with a null repo_id exits 1',
+        {**moved, 'repo_id': None, 'state': 'waiting', 'expected_owner': 'personal'},
+        null_id,
+    )
+    row(
+        'state not-created with a repo_id exits 1',
+        {'repo_id': 1},
+        "{who}: repo_id 1 must be null when state is 'not-created'",
+    )
+    for decision in ('stay', 'copy'):
+        row(
+            f'decision {decision} with a position exits 1',
+            {**stays, 'decision': decision, 'position': 'early'},
+            f"{{who}}: position 'early' must be null when decision is {decision!r}",
+        )
+    row(
+        'decision transfer with a null position exits 1',
+        {**moved, 'state': 'waiting', 'expected_owner': 'personal', 'position': None},
+        '{who}: position is null, which doc.combinations.null_when.position allows only'
+        " when decision is one of 'copy', 'stay'",
+    )
+
+    def every(d: dict) -> None:
+        nulls = d['doc']['combinations']['null_when']
+        for index, entry in enumerate(ALLOWED):
+            extra = {'repo': f'x-{index}', 'repo_id': index + 1, 'position': 'late', **entry}
+            for field, rule in nulls.items():
+                ((trigger, values),) = rule.items()
+                if extra[trigger] in values:
+                    extra[field] = None
+            appended(d, extra)
+
+    edited('a row in each allowed combination passes', every, [])
+
+    def listing(d: dict) -> None:
+        d['doc']['combinations']['allowed'].append(
+            {
+                **ALLOWED[0],
+                'decision': 'transfer',
+                'state': 'not-created',
+                'expected_owner': 'personal',
+            }
+        )
+        appended(d, {'repo': 'x-one', 'decision': 'transfer'})
+
+    edited('a combination doc starts allowing passes', listing, [])
+
+    def unnulled(d: dict) -> None:
+        d['doc']['combinations']['null_when'].pop('position')
+        appended(d, {'repo': 'x-one', **stays, 'decision': 'stay', 'position': 'early'})
+
+    edited('a field doc drops from null_when may hold a value', unnulled, [])
+
+
 def test_annotations() -> None:
     document = copy.deepcopy(REAL)
     document['repos'][0]['state'] = 'gone'
@@ -355,6 +549,8 @@ def main() -> int:
         test_enums,
         test_types,
         test_unique,
+        test_combinations_doc,
+        test_combinations,
         test_annotations,
     ):
         print(f'{t.__name__}:')

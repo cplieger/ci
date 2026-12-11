@@ -1,7 +1,7 @@
 {
   "doc": {
     "about": "The expected owner of each cplieger repository while the repositories move to the escarcelle organization, and of the organization's own ci and .github repositories. Two kinds of repository are not listed: archived repositories, which stay with cplieger, and repositories created in escarcelle outside the move (today forgeapi-sandbox). An escarcelle repository with no row is deliberate, not drift, so a writer neither writes to it nor flags it. A writer matches a row on repo_id, never on repo, so a rename keeps its row.",
-    "updates": "This file is the only copy, and every row change is a pull request to cplieger/ci. scripts/expected-owners-check.py checks it on each pull request: every row holds exactly the fields below, each field holds a value its definition allows, no two rows share a non-null repo_id, a repository or a renames_to target, and no renames_to names another row's repository. Names compare as repositories: a name without an owner is under cplieger for repo and under the row's own owner for renames_to, and case does not count.",
+    "updates": "This file is the only copy, and every row change is a pull request to cplieger/ci. scripts/expected-owners-check.py checks it on each pull request: every row holds exactly the fields below, each field holds a value its definition allows, no two rows share a non-null repo_id, a repository or a renames_to target, no renames_to names another row's repository, and each row's decision, state, expected_owner, position and repo_id form a combination doc.combinations allows. Names compare as repositories: a name without an owner is under cplieger for repo and under the row's own owner for renames_to, and case does not count.",
     "fields": {
       "repo": {
         "about": "The repository's name, under cplieger unless the name carries its owner. Updated when a rename lands; repo_id does not change.",
@@ -63,6 +63,99 @@
           "string",
           "null"
         ]
+      }
+    },
+    "combinations": {
+      "about": "The field combinations a row may hold, as the state, position and repo_id texts state them. A row's decision, state and expected_owner together match one entry of allowed: a repository that moves goes from waiting and personal to in-cut and moving when its move starts and to moved and org when it ends, the canary starts at not-created, copy and stay stay personal for good, and the organization's own repositories are org from the start. Each field null_when names is null exactly when the field it maps to holds one of the listed values: position for copy and stay, and repo_id until the repository is created.",
+      "allowed": [
+        {
+          "decision": "transfer",
+          "state": "waiting",
+          "expected_owner": "personal"
+        },
+        {
+          "decision": "transfer",
+          "state": "in-cut",
+          "expected_owner": "moving"
+        },
+        {
+          "decision": "transfer",
+          "state": "moved",
+          "expected_owner": "org"
+        },
+        {
+          "decision": "transfer archived",
+          "state": "waiting",
+          "expected_owner": "personal"
+        },
+        {
+          "decision": "transfer archived",
+          "state": "in-cut",
+          "expected_owner": "moving"
+        },
+        {
+          "decision": "transfer archived",
+          "state": "moved",
+          "expected_owner": "org"
+        },
+        {
+          "decision": "copy",
+          "state": "stays",
+          "expected_owner": "personal"
+        },
+        {
+          "decision": "stay",
+          "state": "stays",
+          "expected_owner": "personal"
+        },
+        {
+          "decision": "canary",
+          "state": "not-created",
+          "expected_owner": "personal"
+        },
+        {
+          "decision": "canary",
+          "state": "waiting",
+          "expected_owner": "personal"
+        },
+        {
+          "decision": "canary",
+          "state": "in-cut",
+          "expected_owner": "moving"
+        },
+        {
+          "decision": "canary",
+          "state": "moved",
+          "expected_owner": "org"
+        },
+        {
+          "decision": "diverge-org",
+          "state": "not-created",
+          "expected_owner": "org"
+        },
+        {
+          "decision": "diverge-org",
+          "state": "created",
+          "expected_owner": "org"
+        },
+        {
+          "decision": "diverge-org",
+          "state": "retired",
+          "expected_owner": "org"
+        }
+      ],
+      "null_when": {
+        "position": {
+          "decision": [
+            "copy",
+            "stay"
+          ]
+        },
+        "repo_id": {
+          "state": [
+            "not-created"
+          ]
+        }
       }
     }
   },

@@ -3,12 +3,15 @@
 
 FILE is a JSON object holding doc and repos. doc.fields defines each row
 field: an about text and either values (the field's enum) or type (a list of
-string, integer and null). Every row holds exactly the fields doc.fields
-defines, each with a value its definition allows; no two rows share a repo_id
-(null aside) or a repo, and no row renames to another row's repo or to the
-name another row renames to, so a repository has one row. Names compare as
-repositories: a repo without an owner is under cplieger, a renames_to without
-one is under its row's owner, and case does not count.
+string, integer and null). doc.combinations lists the combinations of enum
+values a row may hold (allowed, entries sharing one set of fields) and the
+fields that are null exactly when another field holds one of a list of values
+(null_when). Every row holds exactly the fields doc.fields defines, each with
+a value its definition allows, in a combination doc.combinations allows; no
+two rows share a repo_id (null aside) or a repo, and no row renames to another
+row's repo or to the name another row renames to, so a repository has one row.
+Names compare as repositories: a repo without an owner is under cplieger, a
+renames_to without one is under its row's owner, and case does not count.
 
 Exit 0 passes, 1 lists the refusals, 2 means FILE cannot be read.
 """
@@ -65,6 +68,87 @@ def check_doc(doc: object) -> tuple[dict, list[str]]:
     return fields, refusals
 
 
+def listed(fields: dict, where: str, field: str, value: object) -> list[str]:
+    """The refusal of WHERE naming FIELD with VALUE, unless FIELD is an enum field listing VALUE."""
+    spec = fields.get(field)
+    if 'values' not in (spec or {}):
+        return [f'{where}: {field} is not a doc.fields field with values']
+    if not allowed(spec, value):
+        return [f'{where}: {field} {value!r} is not one of doc.fields.{field}.values']
+    return []
+
+
+def check_combinations(fields: dict, combinations: object) -> list[str]:
+    """The refusals of a doc.combinations malformed or naming what doc.fields does not define."""
+    where = 'doc.combinations'
+    if (
+        not isinstance(combinations, dict)
+        or set(combinations) != {'about', 'allowed', 'null_when'}
+        or not isinstance(combinations['about'], str)
+    ):
+        return [f'{where} must be an object holding an about text, allowed and null_when']
+    refusals = []
+    entries = combinations['allowed']
+    if (
+        not isinstance(entries, list)
+        or not entries
+        or not all(isinstance(e, dict) and e for e in entries)
+    ):
+        refusals.append(f'{where}.allowed must be a non-empty list of non-empty objects')
+    else:
+        keys = list(entries[0])
+        for index, entry in enumerate(entries):
+            at = f'{where}.allowed[{index}]'
+            if set(entry) != set(keys):
+                refusals.append(
+                    f'{at} must hold exactly the fields allowed[0] holds: {", ".join(keys)}'
+                )
+            for field, value in entry.items():
+                refusals.extend(listed(fields, at, field, value))
+    null_when = combinations['null_when']
+    if not isinstance(null_when, dict):
+        return [*refusals, f'{where}.null_when must be an object']
+    for field, rule in null_when.items():
+        at = f'{where}.null_when.{field}'
+        if field not in fields or not allowed(fields[field], None):
+            refusals.append(f'{at}: {field} is not a doc.fields field that allows null')
+        trigger, values = (
+            next(iter(rule.items())) if isinstance(rule, dict) and len(rule) == 1 else ('', None)
+        )
+        if not isinstance(values, list) or not values:
+            refusals.append(f'{at} must map one field to a non-empty list of its values')
+            continue
+        for value in values:
+            refusals.extend(listed(fields, at, trigger, value))
+    return refusals
+
+
+def check_combination(who: str, row: dict, valid: set[str], combinations: dict) -> list[str]:
+    """The refusals of ROW, labelled WHO, against COMBINATIONS; a field outside VALID is refused already."""
+    refusals = []
+    entries = combinations['allowed']
+    keys = list(entries[0])
+    if valid.issuperset(keys) and not any(all(same(row[k], e[k]) for k in keys) for e in entries):
+        held = ', '.join(f'{k} {row[k]!r}' for k in keys)
+        refusals.append(f'{who}: {held} is not a combination doc.combinations.allowed lists')
+    for field, rule in combinations['null_when'].items():
+        ((trigger, values),) = rule.items()
+        if field not in valid or trigger not in valid:
+            continue
+        held = row[trigger]
+        if any(same(held, v) for v in values):
+            if row[field] is not None:
+                refusals.append(
+                    f'{who}: {field} {row[field]!r} must be null when {trigger} is {held!r}'
+                )
+        elif row[field] is None:
+            refusals.append(
+                f'{who}: {field} is null, which doc.combinations.null_when.{field} allows only'
+                f' when {trigger} is one of {", ".join(map(repr, values))}'
+            )
+    return refusals
+
+
 def repository(name: str, owner: str) -> tuple[str, str]:
     """The (owner, name) NAME denotes, under OWNER when NAME carries none; casefolded, as GitHub ignores case."""
     found, slash, rest = name.partition('/')
@@ -79,7 +163,7 @@ def allowed(spec: dict, value: object) -> bool:
     return any(type(value) is TYPES[k] for k in spec['type'])
 
 
-def check_rows(fields: dict, repos: list) -> list[str]:
+def check_rows(fields: dict, combinations: dict, repos: list) -> list[str]:
     refusals = []
     row_of_id: dict[int, str] = {}
     row_of_repo: dict[tuple[str, str], str] = {}
@@ -96,10 +180,16 @@ def check_rows(fields: dict, repos: list) -> list[str]:
             for field in row
             if field not in fields
         )
+        valid = set()
         for field, spec in fields.items():
-            if field in row and not allowed(spec, row[field]):
+            if field not in row:
+                continue
+            if allowed(spec, row[field]):
+                valid.add(field)
+            else:
                 rule = 'one of doc.fields.{0}.values' if 'values' in spec else 'doc.fields.{0}.type'
                 refusals.append(f'{who}: {field} {row[field]!r} is not {rule.format(field)}')
+        refusals.extend(check_combination(who, row, valid, combinations))
         repo_id = row.get('repo_id')
         if type(repo_id) is int:
             if repo_id in row_of_id:
@@ -137,9 +227,12 @@ def check(document: object) -> tuple[int, list[str]]:
     if not isinstance(repos, list):
         return 0, ['repos must be a list of rows']
     fields, refusals = check_doc(document['doc'])
+    combinations = document['doc'].get('combinations') if not refusals else None
+    if not refusals:
+        refusals = check_combinations(fields, combinations)
     if refusals:
         return len(repos), refusals
-    return len(repos), check_rows(fields, repos)
+    return len(repos), check_rows(fields, combinations, repos)
 
 
 def main(argv: list[str]) -> int:
