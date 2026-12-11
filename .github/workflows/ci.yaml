@@ -1750,6 +1750,30 @@ jobs:
             python3 scripts/ports-check.py --github ports.yaml "${base_args[@]}"
           ) || { echo "Check port registry" >> /tmp/_ci_failures; exit 1; }
 
+      - name: Probe expected-owners check
+        id: probe-expected-owners-check
+        continue-on-error: true
+        run: |
+          (
+            if [ -f scripts/test-expected-owners-check.py ]; then
+              python3 scripts/test-expected-owners-check.py
+            else
+              echo "no expected-owners probe in this repo - skipping"
+            fi
+          ) || { echo "Probe expected-owners check" >> /tmp/_ci_failures; exit 1; }
+
+      - name: Check expected owners
+        id: check-expected-owners
+        continue-on-error: true
+        run: |
+          (
+            if [ -f scripts/expected-owners-check.py ]; then
+              python3 scripts/expected-owners-check.py --github configs/expected-owners.json
+            else
+              echo "no expected-owners file in this repo - skipping"
+            fi
+          ) || { echo "Check expected owners" >> /tmp/_ci_failures; exit 1; }
+
       # configs/collect-licenses.sh runs in consumers' image builds and never
       # in this repo, so its fail-closed contract is measured here or nowhere.
       # Go is on the runner image; the fixture module needs no network.
@@ -1828,6 +1852,8 @@ jobs:
             probe-notice-gate ${{ steps.probe-notice-gate.outcome }}
             probe-port-registry-check ${{ steps.probe-port-registry-check.outcome }}
             check-port-registry ${{ steps.check-port-registry.outcome }}
+            probe-expected-owners-check ${{ steps.probe-expected-owners-check.outcome }}
+            check-expected-owners ${{ steps.check-expected-owners.outcome }}
             probe-license-collector ${{ steps.probe-license-collector.outcome }}
             probe-wiregen-drift ${{ steps.probe-wiregen-drift.outcome }}
             probe-dashboard-check ${{ steps.probe-dashboard-check.outcome }}
