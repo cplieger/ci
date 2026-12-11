@@ -588,7 +588,8 @@ jobs:
       # raw TypeScript, so a published test helper breaks the consumer's compile,
       # and this job's own typecheck has the test dependencies installed. Deriving
       # the set means no hand-kept pattern list can miss a file; a package with no
-      # `exports` map fails the step.
+      # `exports` map fails the step. Its JSR half is `jsr publish --dry-run` at the
+      # action's jsr pin, so a package JSR would refuse fails here.
       - name: Publish surface (registries ship exactly the public API)
         id: publish_surface
         if: ${{ matrix.shard == 1 }}
