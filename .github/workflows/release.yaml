@@ -1924,15 +1924,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      # API-compatibility check, PRE-TAG, and it fails the release. Versions
-      # come from commit messages, so a `feat:` that renames an exported symbol
-      # mints a minor and breaks consumers while every other check stays green.
-      # It must run before the tag exists, since the proxy serves a tag at once.
-      # gorelease, not apidiff, because it judges the proposed -version against
-      # the change. Skipped for apps and major bumps (a major IS the break), and
-      # skipped rather than failed when the tool cannot install or run. It
-      # refuses a dirty tree, so it cannot preview a release from local edits.
-      # A decided break ships under a minor through the caller's api-accept.txt.
+      # Before the tag; scripts/gorelease-check.sh owns the check.
       - name: API compatibility (gorelease)
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
@@ -1940,226 +1932,8 @@ jobs:
           # previous dev build would be refused for a legitimate minor.
           VERSION: ${{ needs.detect.outputs.base }}
         run: |
-          set -uo pipefail
-          . "$CI_TOOLS/gha-log.sh"
-
-          if ls ./*.go >/dev/null 2>&1 && grep -qE '^package main$' ./*.go 2>/dev/null; then
-            echo "::notice::root package is main (application, not a consumed module) - skipping API check"
-            exit 0
-          fi
-
-          ver="${VERSION#v}"
-          major="${ver%%.*}"
-          prev=$(grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' < <(git tag --list 'v[0-9]*' --sort=-v:refname) || true)
-          if [ -z "$prev" ]; then
-            echo "::notice::no previous stable tag - nothing to compare, skipping API check"
-            exit 0
-          fi
-          prev_major="${prev#v}"; prev_major="${prev_major%%.*}"
-          if [ "$major" != "$prev_major" ]; then
-            gha_annotate notice 'major bump %s -> %s: a break is deliberate here, so a report carries no information and gorelease is skipped' "${prev}" "${VERSION}"
-            exit 0
-          fi
-
-          # renovate: datasource=go depName=golang.org/x/exp
-          XEXP_VERSION=v0.0.0-20261210151726-b1bff2ab1152
-          # gorelease TYPE-CHECKS the target module, so its own binary must be
-          # built with a toolchain at least as new as that module's `go`
-          # directive. A bare GOTOOLCHAIN=auto resolves the minimum x/exp needs
-          # (go1.26.7 at this pin), NOT what the target needs, so a module on a
-          # newer Go cannot be loaded at all. `go<ver>+auto` sets that floor and
-          # still upgrades when x/exp asks for more.
-          #
-          # Measured on cplieger/scheduler v4.0.1 (`go 1.27.0`): rejected on two
-          # consecutive pushes and a dispatch, with the report reading `package
-          # requires newer Go version go1.27 (application built with go1.26)` for
-          # BOTH the base and the release version. It reproduced nowhere locally
-          # because a workstation's toolchain already satisfies the directive.
-          # Every repo here tracks the latest Go patch, so this reaches any
-          # library whose directive outruns x/exp's floor.
-          mod_go=$(go mod edit -json 2>/dev/null | sed -n 's/^[[:space:]]*"Go": "\([^"]*\)".*/\1/p' | head -1)
-          if [ -n "$mod_go" ]; then
-            TOOLCHAIN="go${mod_go}+auto"
-          else
-            TOOLCHAIN=auto
-          fi
-          GOTOOLCHAIN="$TOOLCHAIN" go install "golang.org/x/exp/cmd/gorelease@${XEXP_VERSION}" || {
-            echo "::warning::gorelease install failed - skipping API check (infrastructure fault, not an API verdict)"
-            exit 0
-          }
-
-          out="$RUNNER_TEMP/gorelease.txt"
-          # `|| rc=$?` rather than a bare `rc=$?` on the next line: this step
-          # runs under the runner's default `bash -e`, where an unguarded
-          # non-zero command exits the script IMMEDIATELY - which here would
-          # skip the summary write on exactly the incompatible-change case the
-          # step exists to report, leaving continue-on-error to mask a step
-          # that never said anything. The vacuous-gate class, in report form.
-          rc=0
-          "$(go env GOPATH)/bin/gorelease" -base="$prev" -version="$VERSION" > "$out" 2>&1 || rc=$?
-
-          # Classify the exit before reporting anything. gorelease routes THREE
-          # outcomes through two non-zero codes, and the discriminator is the log
-          # prefix, verified against the pinned source (cmd/gorelease/gorelease.go):
-          #   - `main` sets `log.SetPrefix("gorelease: ")`, so every operational
-          #     failure reaches `log.Fatal(err)` and its stderr line starts with
-          #     that prefix. Module download, proxy reachability, a dirty tree, a
-          #     missing base, package loading: all of these, all exit 1.
-          #   - a genuine verdict is `os.Exit(1)` with NO log call: the report was
-          #     already written to stdout, so no line carries the prefix.
-          #   - a *usageError prints to stderr unprefixed and exits 2. That is this
-          #     step calling gorelease wrongly, so it is a workflow defect.
-          # Without this split a Go proxy outage failed the release while asserting
-          # an exported-surface break and telling the author to add a `!`.
-          #
-          # A LOAD failure is the fourth outcome and it reaches none of the three
-          # above: gorelease writes package errors into the REPORT and exits 1
-          # with no log call, so it is prefix-less exactly like a genuine verdict.
-          # Its own summary line is the discriminator. This must fail OPEN — the
-          # surface was never compared, so there is no verdict to enforce, and
-          # treating it as one told scheduler v4.0.1 to cut a major over a
-          # toolchain mismatch. Anchored to gorelease's exact sentence rather
-          # than to `errors in base version`, which also appears in the
-          # per-package body of a report that DID compare.
-          verdict=api
-          if [ "$rc" -eq 0 ]; then
-            verdict=ok
-          elif [ "$rc" -eq 2 ]; then
-            verdict=usage
-          elif grep -q '^gorelease: ' "$out"; then
-            verdict=operational
-          elif grep -qx 'Errors were found in one or more packages\.' "$out"; then
-            verdict=operational
-          fi
-
-          # api-accept.txt is read from the caller's checkout, the working
-          # directory; the script owns its format and the recomputed verdict.
-          accept_md="$RUNNER_TEMP/api-accept.md"
-          if [ -f api-accept.txt ] && { [ "$verdict" = ok ] || [ "$verdict" = api ]; }; then
-            # The checks gorelease's incompatible-changes verdict hides need these two
-            # lookups; a failed one is omitted, which the script treats as blocking.
-            lookups=()
-            if [ "$verdict" = api ]; then
-              modpath=$(awk '$1=="module"{print $2; exit}' go.mod)
-              if existing=$(cd "$RUNNER_TEMP" && GOFLAGS='' go list -m -versions -f '{{join .Versions " "}}' "$modpath"); then
-                lookups+=(--existing "$existing")
-              fi
-              # gorelease's own lookup (findSelectedVersion after prepareLoadDir in
-              # cmd/gorelease/gorelease.go) runs in a module that requires this one and copies
-              # only go.mod's go and require lines, so the caller's replace and exclude do not
-              # apply. `go list -mod=mod -m all` stands in for the `go get` gorelease runs there
-              # first: it raises each root to its selected version, which a lazy `go list -m` reads.
-              self_version() {
-                local dir args
-                args=$(go mod edit -json | jq -r '(.Go // empty | "-go=" + .), (.Require[]? | "-require=\(.Path)@\(.Version)")') || return 1
-                dir=$(mktemp -d "$RUNNER_TEMP/gorelease-self.XXXXXX") || return 1
-                printf 'module gorelease-self\n' >"$dir/go.mod" || return 1
-                if [ -f go.sum ]; then
-                  cp go.sum "$dir/go.sum" || return 1
-                fi
-                local -a edit=("-require=$modpath@$VERSION" "-replace=$modpath=$PWD")
-                if [ -n "$args" ]; then
-                  mapfile -t -O "${#edit[@]}" edit <<<"$args"
-                fi
-                (cd "$dir" && go mod edit "${edit[@]}" && go list -mod=mod -m all >/dev/null \
-                  && go list -m -f '{{.Version}}' -- "$modpath")
-              }
-              if self=$(self_version); then
-                lookups+=(--self "$self")
-              fi
-            fi
-            arc=0
-            python3 "$CI_TOOLS/gorelease-accept.py" --verdict "$verdict" --report "$out" \
-              --accept api-accept.txt --base "$prev" --version "$VERSION" \
-              "${lookups[@]}" --summary "$accept_md" || arc=$?
-            case "$verdict:$arc" in
-              ok:0 | api:1) ;;
-              api:0) verdict=accepted ;;
-              *) verdict=accept-error ;;
-            esac
-          fi
-
-          {
-            echo "### API compatibility: ${prev} -> ${VERSION}"
-            echo ""
-            case "$verdict" in
-              ok)
-                echo "gorelease accepts ${VERSION} as consistent with the exported-surface changes."
-                ;;
-              api)
-                echo "gorelease REJECTED ${VERSION} for these changes, and this FAILS the release."
-                echo "It reports either an incompatible exported-surface change under a"
-                echo "non-major bump or a release diagnostic (\`isSuccessful\` covers both)."
-                echo "So read the report below before assuming which: if the version is"
-                echo "wrong, the commit that mints it needs a \`!\` to cut a major; if the"
-                echo "change is compatible and the report is wrong, investigate with apidiff;"
-                echo "if the break is decided for a minor, list each line in \`api-accept.txt\`."
-                ;;
-              accepted)
-                echo "gorelease rejected ${VERSION} only for incompatible changes this"
-                echo "repository's \`api-accept.txt\` accepts, so the release proceeds."
-                ;;
-              accept-error)
-                echo "**\`api-accept.txt\` could not be applied, and this FAILS the release.**"
-                echo "The log names the line or argument it could not use."
-                ;;
-              operational)
-                echo "**gorelease could not run, so the API surface was NOT checked.**"
-                echo "This is an operational fault, not a verdict on ${VERSION} — a proxy"
-                echo "or module-download failure, an unavailable base, or a load error."
-                echo "The release proceeds UNVERIFIED. A repo that reports this on every"
-                echo "release has a permanently disabled gate; treat a repeat as a defect."
-                ;;
-              usage)
-                echo "**gorelease rejected this step's own arguments (exit 2).**"
-                echo "That is a defect in this workflow, not a verdict on ${VERSION}."
-                ;;
-            esac
-            echo ""
-            if [ -f "$accept_md" ]; then
-              cat "$accept_md"
-            fi
-            echo '```'
-            head -c 8000 "$out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # The report also goes to the LOG: a step summary is absent from
-          # `gh run view --log` and the check-run API, so a verdict would be
-          # unreadable from a terminal exactly when it needs investigating.
-          # Only for a non-ok verdict, since this step runs on every library release.
-          if [ "$verdict" != ok ]; then
-            gha_annotate group 'gorelease report (%s -> %s, verdict: %s)' "${prev}" "${VERSION}" "${verdict}"
-            head -c 8000 "$out"
-            echo "::endgroup::"
-          fi
-
-          case "$verdict" in
-            api)
-              gha_annotate error 'gorelease rejected %s for these exported-surface changes (report above, and in the run summary)' "${VERSION}"
-              exit 1
-              ;;
-            usage)
-              echo "::error::gorelease usage error - this step invoked it wrongly (report above, and in the run summary)"
-              exit 1
-              ;;
-            accepted)
-              gha_annotate notice 'every incompatible change gorelease reported for %s is in api-accept.txt (report above, and in the run summary)' "${VERSION}"
-              exit 0
-              ;;
-            accept-error)
-              echo "::error::api-accept.txt could not be applied to the gorelease report (see above)"
-              exit 1
-              ;;
-            operational)
-              # Fail OPEN, on the same reasoning as the install failure above: an
-              # unreachable checker is an infrastructure fault, and failing every
-              # release on one teaches every consumer repo to ignore this step.
-              gha_annotate warning 'gorelease could not run, so %s published WITHOUT an API check (report above, and in the run summary)' "${VERSION}"
-              exit 0
-              ;;
-          esac
-          exit 0
+          set -euo pipefail
+          bash "$CI_TOOLS/gorelease-check.sh"
 
       - name: Generate release notes
         # Stable only: a dev build creates no Release. Deliberately
@@ -2711,6 +2485,28 @@ jobs:
           set -euo pipefail
           bash "$CI_TOOLS/release-state.sh" verdict "$DIR" "$RUNNER_TEMP/verdict/held.json" "$GITHUB_SHA"
 
+      # After the verdict, so a held lane is not checked, and before the tag;
+      # scripts/gorelease-check.sh owns the check. A refusal fails this leg,
+      # and the matrix does not fail fast.
+      - name: API compatibility (gorelease)
+        if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
+        working-directory: ${{ matrix.dir }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          DIR: ${{ matrix.dir }}
+          # The stable base on both channels, as the go job's step.
+          VERSION: ${{ steps.lanecliff.outputs.base }}
+          # A go.work would type-check the lane against its siblings' trees.
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          # Keeps the ci source out of the clean tree gorelease-check.sh needs;
+          # it stays put for the cliff action's post step (actions/runner#1300).
+          exclude=$(git rev-parse --git-path info/exclude)
+          mkdir -p "${exclude%/*}"
+          echo /.cplieger-ci/ >>"$exclude"
+          bash "$CI_TOOLS/gorelease-check.sh" "$DIR"
+
       # Before the tag, which reserves the version for the lane's TS half too.
       - name: Check the half's npm versions
         if: ${{ steps.lane.outputs.release == 'true' && steps.verdict.outputs.held == 'false' }}
@@ -2788,8 +2584,11 @@ jobs:
   # precedes a root subpackage's.
   lane-halves:
     needs: [detect, barrier, go-nested]
+    # Also after a failed go-nested leg: each half follows its own lane's tag,
+    # so a lane refused there costs its siblings' halves nothing.
     if: |
-      !cancelled() && needs.go-nested.result == 'success' && needs.detect.outputs.halves_to_publish != '[]'
+      !cancelled() && (needs.go-nested.result == 'success' || needs.go-nested.result == 'failure')
+      && needs.detect.outputs.halves_to_publish != '[]'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -2868,6 +2667,7 @@ jobs:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           LANE: ${{ matrix.lane }}
           CHANNEL: ${{ needs.detect.outputs.channel }}
+          GO_NESTED_RESULT: ${{ needs.go-nested.result }}
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
@@ -2884,7 +2684,11 @@ jobs:
               echo "tag=" >>"$GITHUB_OUTPUT"
               exit 0
             fi
-            gha_annotate error 'lane %s has no %s tag at %s, though go-nested released it. Its TS half is not published without one.' "${LANE}" "${CHANNEL}" "$(git rev-parse HEAD)"
+            if [ "$GO_NESTED_RESULT" = success ]; then
+              gha_annotate error 'lane %s has no %s tag at %s, though go-nested released it. Its TS half is not published without one.' "${LANE}" "${CHANNEL}" "$(git rev-parse HEAD)"
+            else
+              gha_annotate error "lane %s has no %s tag at %s, and go-nested failed, so its TS half is not published: when the lane's own leg there failed, that leg says why." "${LANE}" "${CHANNEL}" "$(git rev-parse HEAD)"
+            fi
             exit 1
           fi
           rc=0

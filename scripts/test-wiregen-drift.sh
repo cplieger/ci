@@ -108,7 +108,16 @@ uses_wiregen() { # uses_wiregen <import path> [extra require] [extra replace]
   printf '\nrequire (\n\t%s v0.0.0\n%s)\n\nreplace (\n\t%s => %s\n%s)\n' \
     "$1" "${2:-}" "$1" "$WORK/stubs/$1" "${3:-}"
 }
-generator() { # generator <dir> <wiregen import> <out path> <content expr> [extra import]
+# generator <dir> <wiregen import> <out path> <content expr> [extra import] [manifest expr]
+generator() {
+  local manifest='' mpath
+  # The real wiregen writes wiregen-manifest.json beside its outputs.
+  if [ -n "${6:-}" ]; then
+    mpath=$(dirname -- "$3")/wiregen-manifest.json
+    manifest="	if err := wiregen.Write(\"$mpath\", $6); err != nil {
+		os.Exit(1)
+	}"
+  fi
   mkdir -p "$1"
   cat >"$1/main.go" <<EOF
 package main
@@ -124,6 +133,7 @@ func main() {
 	if err := wiregen.Write("$3", $4); err != nil {
 		os.Exit(1)
 	}
+$manifest
 }
 EOF
 }
@@ -141,6 +151,19 @@ root_app() { # root_app <tree>: a root module whose cmd/gen writes api.gen.go
   generator "$1/cmd/gen" github.com/cplieger/wiregen api.gen.go \
     '"// generated from "+app.Version+"\n\npackage app\n"' '"example.com/app"'
   printf '// generated from v1\n\npackage app\n' >"$1/api.gen.go"
+}
+# manifest_app <tree>: root_app plus cmd/schema, each writing a manifest beside its output
+manifest_app() {
+  root_app "$1"
+  generator "$1/cmd/gen" github.com/cplieger/wiregen api.gen.go \
+    '"// generated from "+app.Version+"\n\npackage app\n"' '"example.com/app"' \
+    '"{\"api\":\""+app.Version+"\"}\n"'
+  printf '{"api":"v1"}\n' >"$1/wiregen-manifest.json"
+  generator "$1/cmd/schema" github.com/cplieger/wiregen schema/schema.gen.json '"{}\n"' '' \
+    '"{\"schema\":1}\n"'
+  mkdir -p "$1/schema"
+  printf '{}\n' >"$1/schema/schema.gen.json"
+  printf '{"schema":1}\n' >"$1/schema/wiregen-manifest.json"
 }
 
 echo 'generator in the root module'
@@ -299,6 +322,49 @@ run_step "$t"
 expect_rc 'uncommitted: a generated file never committed fails' 1
 expect_has 'uncommitted: the new file is listed' 'api.gen.go'
 expect_marker 'uncommitted: writes the failure marker'
+
+echo 'committed manifests the generators reproduce'
+t="$WORK/manifest"
+manifest_app "$t"
+mkdir -p "$t/testdata"
+printf '{}\n' >"$t/testdata/wiregen-manifest.json"
+commit "$t"
+run_step "$t"
+expect_rc 'manifest: up-to-date manifests pass' 0
+expect_has 'manifest: both manifests are counted, the testdata one is not' \
+  'generated files up to date (4 tracked)'
+
+echo 'a committed manifest the generator rewrites'
+t="$WORK/manifest-stale"
+manifest_app "$t"
+printf '{"api":"v0"}\n' >"$t/wiregen-manifest.json"
+commit "$t"
+run_step "$t"
+expect_rc 'manifest-stale: a stale manifest fails' 1
+expect_has 'manifest-stale: stale output is named' 'wiregen output is stale'
+expect_has 'manifest-stale: the manifest is listed' ' wiregen-manifest.json |'
+expect_lacks 'manifest-stale: the up-to-date output is not listed' 'api.gen.go |'
+expect_marker 'manifest-stale: writes the failure marker'
+
+echo 'a manifest the repository does not track'
+t="$WORK/manifest-untracked"
+manifest_app "$t"
+rm "$t/schema/wiregen-manifest.json"
+commit "$t"
+run_step "$t"
+expect_rc 'manifest-untracked: an untracked manifest fails' 1
+expect_has 'manifest-untracked: the manifest is listed' 'schema/wiregen-manifest.json'
+expect_marker 'manifest-untracked: writes the failure marker'
+
+echo 'a tracked manifest and no generator'
+t="$WORK/manifest-orphan"
+gomod "$t" example.com/app
+printf '{}\n' >"$t/wiregen-manifest.json"
+commit "$t"
+run_step "$t"
+expect_rc 'manifest-orphan: fails' 1
+expect_has 'manifest-orphan: lists the manifest' 'tracked generated file: wiregen-manifest.json'
+expect_marker 'manifest-orphan: writes the failure marker'
 
 echo 'a generator module whose go directive is ahead of the toolchain'
 t="$WORK/newgo"
