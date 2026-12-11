@@ -1573,7 +1573,7 @@ def compliance(s):
         elif s.get('renovate_json'):
             hard.append(
                 f'{two_branch_renovate()[0]} on {s["default_branch"]} of a dev-only repo '
-                '(delete it; the repo inherits default.json)'
+                '(delete it, so the repo inherits default.json)'
             )
     elif s['has_protection'] is False:
         hard.append('no branch protection on default branch')

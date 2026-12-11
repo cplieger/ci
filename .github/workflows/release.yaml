@@ -135,7 +135,7 @@ jobs:
             echo "channel=$CHANNEL"
             echo "dev_only=$DEV_ONLY"
           } >> "$GITHUB_OUTPUT"
-          echo "Channel: $CHANNEL ($GITHUB_REF), dev-only: $DEV_ONLY"
+          gha_say 'Channel: %s (%s), dev-only: %s' "$CHANNEL" "$GITHUB_REF" "$DEV_ONLY"
           MODE=normal
           case "$INPUT_MODE" in
             '' | normal) ;;

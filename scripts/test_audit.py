@@ -1666,7 +1666,7 @@ class DevOnly(unittest.TestCase):
                     [
                         (
                             'renovate.json on dev of a dev-only repo '
-                            '(delete it; the repo inherits default.json)'
+                            '(delete it, so the repo inherits default.json)'
                         )
                     ],
                 )
