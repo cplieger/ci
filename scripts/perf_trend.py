@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import quote
 
 import ghrest
+import owner
 import perf_gate
 import workflow_commands
 
@@ -991,7 +992,7 @@ def fetch_issues(repo: str, client: ghrest.Client | None = None) -> list[dict]:
 def apply(actions: list[dict], repo: str, client: ghrest.Client | None = None) -> list[str]:
     """Send the judge's actions as issue writes: an upsert edits the oldest open
     `performance` issue holding its marker (closing any newer one as its duplicate) or
-    creates it, assigned to the repository owner; a close comments on and closes each
+    creates it, assigned to owner.ACCOUNT_HOLDER; a close comments on and closes each
     open one. Returns a line per write."""
     client = client or ghrest.DEFAULT
     issues = client.pages(f'repos/{repo}/issues?state=open&labels={quote(LABEL, safe="")}')
@@ -1007,7 +1008,6 @@ def apply(actions: list[dict], repo: str, client: ghrest.Client | None = None) -
             continue
         if not mine:
             ensure_label(client, repo)
-            owner = repo.split('/', 1)[0]
             created = client.send(
                 'POST',
                 f'repos/{repo}/issues',
@@ -1015,7 +1015,7 @@ def apply(actions: list[dict], repo: str, client: ghrest.Client | None = None) -
                     'title': a['title'],
                     'body': a['body'],
                     'labels': a['labels'],
-                    'assignees': [owner],
+                    'assignees': [owner.ACCOUNT_HOLDER],
                 },
             )
             found.append(created)

@@ -19,6 +19,10 @@ from pathlib import Path
 # owner would accept anyone's fork of ci.
 KNOWN_OWNERS = ('cplieger', 'escarcelle')
 ACCOUNT_TYPES = ('User', 'Organization')
+# The person a tracker issue is assigned to on either owner: an organization owner
+# cannot be an assignee. The workflows' ASSIGNEE lines repeat it, as YAML cannot
+# import it; test_owner.py holds them equal.
+ACCOUNT_HOLDER = 'cplieger'
 
 
 class OwnerError(Exception):

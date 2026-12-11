@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import owner
 import owner_fixture
+import yaml
 
 SCRIPTS = Path(__file__).resolve().parent
 UNKNOWN_OWNERS = ['evil', 'cpliegerx', 'escarcelle-org', 'Cplieger', 'cplieger/ci']
@@ -377,6 +379,28 @@ class Shell(unittest.TestCase):
                 self.listing([good, bad])
                 res = self.sh('owner_repos cplieger >/dev/null')
                 self.assertNotEqual(res.returncode, 0)
+
+
+class AccountHolder(unittest.TestCase):
+    def test_every_workflow_assignee_is_the_account_holder(self):
+        """An ASSIGNEE from the context names an organization after a move, which
+        GitHub cannot assign; each one is the fixed person instead."""
+        found = []
+        for path in sorted((SCRIPTS.parent / '.github' / 'workflows').glob('*.y*ml')):
+            text = path.read_text()
+            doc = yaml.safe_load(text) or {}
+            for job_name, job in (doc.get('jobs') or {}).items():
+                envs = [job.get('env') or {}]
+                envs += [step.get('env') or {} for step in job.get('steps') or []]
+                for env in envs:
+                    if 'ASSIGNEE' in env:
+                        found.append(path.name)
+                        with self.subTest(path.name, job=job_name):
+                            self.assertEqual(env['ASSIGNEE'], owner.ACCOUNT_HOLDER)
+            with self.subTest(path.name, what='--assignee'):
+                for value in re.findall(r'--assignee\s+(\S+)', text):
+                    self.assertEqual(value, '"$ASSIGNEE"')
+        self.assertEqual(sorted(found), ['notify-failure.yaml', 'renovate-heartbeat.yaml'])
 
 
 if __name__ == '__main__':

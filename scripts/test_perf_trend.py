@@ -1046,7 +1046,8 @@ class Skip(unittest.TestCase):
 class FakeGitHub:
     """The issue endpoints apply and fetch_issues call, answering as `gh api -i` prints."""
 
-    def __init__(self, issues=(), label=True, fail=None):
+    def __init__(self, issues=(), label=True, fail=None, repo=REPO):
+        self.repo = repo
         self.issues = {i['number']: dict(i) for i in issues}
         self.label = label
         self.fail = fail or {}
@@ -1069,8 +1070,8 @@ class FakeGitHub:
             if m == method and path.startswith(prefix):
                 return self.reply(status, {'message': 'Validation Failed'})
         if method != 'GET':
-            self.writes.append((method, path.removeprefix(f'repos/{REPO}/'), body))
-        route = path.split('?')[0].removeprefix(f'repos/{REPO}/')
+            self.writes.append((method, path.removeprefix(f'repos/{self.repo}/'), body))
+        route = path.split('?')[0].removeprefix(f'repos/{self.repo}/')
         if route == 'labels/performance':
             return self.reply(200, {'name': LABEL}) if self.label else self.reply(404, {})
         if route == 'labels':
@@ -1141,6 +1142,15 @@ class Issues(unittest.TestCase):
         again = FakeGitHub()
         self.apply(again, [upsert()])
         self.assertEqual([w[1] for w in again.writes], ['issues'])
+
+    def test_an_issue_of_an_organization_owned_repository_is_assigned_to_the_account_holder(
+        self,
+    ):
+        gh = FakeGitHub(label=False, repo='escarcelle/marotte')
+        client = ghrest.Client(run=gh, sleep=lambda _s: None)
+        perf_trend.apply([upsert()], 'escarcelle/marotte', client)
+        self.assertEqual(gh.writes[-1][:2], ('POST', 'issues'))
+        self.assertEqual(gh.writes[-1][2]['assignees'], ['cplieger'])
 
     def test_an_upsert_edits_the_open_issue_and_never_opens_a_second(self):
         gh = FakeGitHub([issue(5), issue(6, 'docs')])
