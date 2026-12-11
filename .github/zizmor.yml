@@ -30,6 +30,7 @@ rules:
       # The workflows calling notify-failure.yaml.
       - audit.yaml
       - backfill-release-sbom-sigs.yaml
+      - behind-check.yaml
       - community-data-refresh.yaml
       - daily-security.yaml
       - ghcr-retention.yaml
