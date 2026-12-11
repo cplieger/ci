@@ -8,8 +8,8 @@ import json
 import math
 import subprocess
 import unittest
+import unittest.mock
 from datetime import UTC, datetime
-from unittest import mock
 
 import ghrest
 
@@ -1023,7 +1023,7 @@ class Links(unittest.TestCase):
         got = ghrest.next_link(headers, f'{base}repos/o/a/tags', base)
         self.assertEqual(got, 'https://ghes.example/api/v3/graphql')
         c, run, _ = client(reply(200, []))
-        with mock.patch.dict('os.environ', {'GITHUB_API_URL': base}):
+        with unittest.mock.patch.dict('os.environ', {'GITHUB_API_URL': base}):
             c.request('GET', got)
         self.assertEqual(run.calls[0][0][-1], got)
 

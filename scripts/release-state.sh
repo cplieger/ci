@@ -4,14 +4,16 @@
 # [LANE], provenance and complete (IMAGE@DIGEST SOURCE), hold (drop the nested lanes HEAD holds
 # back from a stable run), barrier, renumber-target, renumber-handoff, renumber (re-tag LANE_KEY's
 # newest dev build as DEV_VERSION), renumber-subpackages, half-free LANE TAG COMMIT, signing-window
-# TAG (EXCLUDE_RE, SUBPACKAGES_JSON), release-digest TAG (IMAGE), security-shas [FLOOR]. Lane keys:
-# '.' for the root, else the lane dir. pending, publish, hold, ahead, halves, number and half-free
-# hold no token.
+# TAG (EXCLUDE_RE, SUBPACKAGES_JSON), release-digest TAG (IMAGE), security-shas [FLOOR], resolve LANE
+# REPO (hold back a lane that does not build). Lane keys: '.' for the root, else the lane dir.
+# pending, publish, hold, ahead, halves, number, half-free and resolve hold no token.
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$TOOLS/gha-log.sh"
+# shellcheck source=SCRIPTDIR/go-opt-in-files.sh
+. "$TOOLS/go-opt-in-files.sh"
 # shellcheck source=SCRIPTDIR/reconciliation.sh
 . "$TOOLS/reconciliation.sh"
 # shellcheck source=SCRIPTDIR/retry.sh
@@ -373,6 +375,331 @@ cmd_hold() {
     note "lane ${l}: held back, because it pins a first-party dependency at a dev version (${why}). It publishes from the first stable run whose tree pins it only at stable versions."
   done < <(jq -r --argjson mods "$mods" 'to_entries[] | select(.key as $k | $mods | index($k)) | [.key, (.value | join("; "))] | @tsv' <<<"$held")
   out "go_modules_to_release=${kept}"
+}
+
+# Every lane the barrier plans, beside every lane this run may tag: the
+# barrier leaves a held lane out of its plan, so its verdict comes first.
+cmd_resolve_lanes() {
+  local mods="${GO_MODULES_TO_RELEASE:-[]}" state="${STATE:-}" lanes
+  [ -n "$state" ] || state='{}'
+  lanes=$(jq -cn --argjson m "$mods" --argjson s "$state" \
+    '$m + ($s | to_entries | map(select(.key != "." and .value.in_range) | .key)) | unique') \
+    || die "GO_MODULES_TO_RELEASE '${mods}' must be a JSON array of lane dirs, and STATE a JSON object of lanes"
+  out "resolve_lanes=${lanes}"
+}
+
+# go as a consumer of the lane runs it: GOWORK=off, since a go.work answers a
+# sibling from its directory and hides a pin a consumer cannot resolve; in
+# place, since a relative replace resolves only inside the checkout. This
+# repository's modules go direct, from the checkout's tags only, so a tag made
+# after the checkout is never read; the runner's privacy settings and the
+# checksum database still apply, which catches a moved tag. git's file://
+# transport walks any suffix, so every byte but newline (refused in a key)
+# maps to itself: only the bare repository URL reaches the checkout.
+resolve_go() { # <lane dir> <repo top> <module prefix> <go args...>
+  local url="https://$3" n=1 i h c noproxy
+  local cfg=("GIT_CONFIG_KEY_0=url.file://$2/.git.insteadOf" "GIT_CONFIG_VALUE_0=$url")
+  for i in {1..255}; do
+    [ "$i" != 10 ] || continue
+    printf -v h %02x "$i"
+    printf -v c '%b' "\\x$h"
+    cfg+=("GIT_CONFIG_KEY_$n=url.$url$c.insteadOf" "GIT_CONFIG_VALUE_$n=$url$c")
+    n=$((n + 1))
+  done
+  noproxy=$(cd "$1" && env GOWORK=off GOFLAGS= GOTOOLCHAIN=auto go env GONOPROXY) || return
+  (cd "$1" && env GOWORK=off GOFLAGS=-mod=readonly GOTOOLCHAIN=auto GONOPROXY="${noproxy:+$noproxy,}$3" GIT_TERMINAL_PROMPT=0 \
+    GIT_CONFIG_COUNT="$n" "${cfg[@]}" go "${@:4}")
+}
+resolve_own() { # <module prefix> -> the ERE of a go line naming one of this repository's modules at a version
+  printf '^go: %s(/[^@ ]*)?@[^ :]+: ' "${1//./\\.}"
+}
+# A hold needs every line go printed to be one its code explains, so an
+# outage's line beside a recognised one fails the leg. go prints a missing
+# go.sum line beside a failed fetch of the same version, so that line goes
+# with the fetch's code. A missing or mis-cut tag is read only off this
+# repository's modules, which come from the checkout's own git. A compile
+# error is read by its shape, a position under its package's header from the
+# build: go's messages cannot tell a sibling's changed API from the lane's
+# own mistake, and they change between go releases.
+resolve_class() { # <go log> <module prefix> <code for a compile error, '' when none can occur> -> code, the lines it quotes, the pins they name
+  local own
+  own=$(resolve_own "$2")
+  BUILD=$3 \
+    VM="${own}(invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ :]+\$" \
+    TP="${own}invalid version: ([^ ]+ has (non-\\.\\.\\./v[0-9]+|post-v[0-9]+|malformed) module path \"[^\"]*\"( \\(and \\.\\.\\./v[0-9]+/go\\.mod does not exist\\))?|missing [^ ]*go\\.mod( and \\.\\.\\./v[0-9]+/go\\.mod)?) at revision [^ ]+\$" \
+    PG="${own}parsing go\\.mod:\$" PGC=$'^\n\tmodule declares its path as: [^ \t\n]+\n\t        but was required as: [^ \t\n]+$' \
+    MS='^go: [^ @]+@[^ :]+: missing go\.sum entry for go\.mod file; to add it:$' \
+    CE=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: ' \
+    SB=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: missing go\\.sum entry (for module providing package [^ ]+( \\(imported by [^ )]+\\))?|needed to verify package [^ ]+( \\(imported by [^ )]+\\))? is provided by exactly one module)(; to add:)?$' \
+    SBC=$'^\n\t(go get( -t)? |go mod download )[^\t\n]+$' \
+    RM=$'^[^ \t]+\\.go:[0-9]+:[0-9]+: cannot find module providing package [^ :]+: import lookup disabled by -mod=readonly$' \
+    awk '
+    function text(i, s) { s = h[i] c[i]; gsub(/[ \t\n]+/, " ", s); return s }
+    function at(i, s) { s = h[i]; sub(/^go: /, "", s); sub(/: .*/, "", s); return s }
+    /^go: (downloading|finding) / { cur = 0; next }
+    /^\t/ && cur { c[cur] = c[cur] "\n" $0; k[cur]++; next }
+    { cur = ++n; h[n] = $0; c[n] = ""; k[n] = 0 }
+    END {
+      E["vm"] = "resolve.version-missing"; E["tp"] = "resolve.tag-path-mismatch"; E["si"] = "resolve.sum-incomplete"
+      E["rm"] = "resolve.require-missing"; E["ce"] = ENVIRON["BUILD"]
+      for (i = 1; i <= n; i++) {
+        m = at(i); sub(/@.*/, "", m)
+        if (k[i] == 0 && h[i] ~ ENVIRON["VM"]) t[i] = "vm"
+        else if ((k[i] == 0 && h[i] ~ ENVIRON["TP"]) || (k[i] == 2 && h[i] ~ ENVIRON["PG"] && c[i] ~ ENVIRON["PGC"])) t[i] = "tp"
+        else if (k[i] == 1 && h[i] ~ ENVIRON["MS"] && c[i] == "\n\tgo mod download " m) t[i] = "ms"
+        else if (ENVIRON["BUILD"] == "") t[i] = "bad"
+        else if (k[i] == 0 && h[i] ~ /^# [^ ]+$/) t[i] = "hdr"
+        else if (k[i] == 0 && h[i] ~ ENVIRON["RM"]) t[i] = "rm"
+        else if ((k[i] == 0 || (k[i] == 1 && c[i] ~ ENVIRON["SBC"])) && h[i] ~ ENVIRON["SB"]) t[i] = "si"
+        else if (h[i] ~ ENVIRON["CE"]) t[i] = "ce"
+        else t[i] = "bad"
+        if (t[i] == "vm" || t[i] == "tp") fetch[at(i)] = 1
+      }
+      for (i = 1; i <= n; i++) {
+        if (t[i] == "hdr") { blk = 1; if (t[i + 1] != "ce") t[i] = "bad" }
+        else if (t[i] == "ce") { if (!blk) t[i] = "bad" }
+        else blk = 0
+        if (t[i] == "ms") t[i] = (at(i) in fetch) ? "paired" : "si"
+        if (t[i] == "bad") { if (!bad) bad = i }
+        else if (t[i] in E && !(t[i] in seen)) { seen[t[i]] = 1; cls = t[i]; ncls++ }
+      }
+      if (bad || ncls != 1) {
+        q = bad ? bad : 1
+        if (t[q] == "bad" && h[q] ~ /^# [^ ]+$/ && q < n) q++
+        print "resolve.unclassified"; print text(q); print ""; exit
+      }
+      for (i = 1; i <= n; i++) if (t[i] == cls) {
+        q = q (q == "" ? "" : "; ") text(i)
+        if (h[i] ~ /^go: / && !(at(i) in named)) { named[at(i)] = 1; p = p (p == "" ? "" : ", ") at(i) }
+      }
+      print E[cls]; print q; print p
+    }' "$1"
+}
+# go stops at a missing go.sum entry before it reads the go.mod the entry
+# covers, so a tag cut from another module path reads as untidy. mod download
+# with a version reads that go.mod, and run outside any module it writes no
+# go.mod or go.sum.
+resolve_declared() { # <lane dir> <repo top> <module prefix> <go log> -> "<pin> <path its go.mod declares>" for the first pin that differs, nothing when none does; fails when a go.mod cannot be read
+  local away pin json gomod path rc=0
+  away=$(mktemp -d) || return 1
+  while read -r pin; do
+    json=
+    if ! json=$(resolve_go "$away" "$2" "$3" mod download -json "$pin" 2>"$away.err") \
+      || ! gomod=$(jq -er '.GoMod | strings' <<<"$json") \
+      || ! json=$(resolve_go "$away" "$2" "$3" mod edit -json "$gomod" 2>"$away.err") \
+      || ! path=$(jq -er '.Module.Path | strings' <<<"$json"); then
+      { cat "$away.err" && printf '%s\n' "$json"; } | gha_say_lines >&2
+      printf '%s\n' "$pin"
+      rc=1
+      break
+    fi
+    if [ "$path" != "${pin%@*}" ]; then
+      printf '%s %s\n' "$pin" "$path"
+      break
+    fi
+  done < <(grep -E "$(resolve_own "$3")missing go\.sum entry" "$4" | sed -E 's/^go: ([^ :]+): .*/\1/' | sort -u)
+  return "$rc"
+}
+# A require-missing hold's remedy differs for a sibling module not required
+# yet, a package added after the required version, and a package this commit
+# does not have, so the nearest go.mod above the package names its module.
+resolve_provider() { # <repo top> <module prefix> <package> -> "<module path> present|absent", or " absent" when no module holds it; fails when a go.mod cannot be read
+  local rel=${3#"$2"} d mod pkgdir files
+  rel=${rel#/} d=$rel
+  while :; do
+    if [ -f "$1/${d:+$d/}go.mod" ]; then
+      mod=$(resolve_go "$1" "$1" "$2" mod edit -json "${d:+$d/}go.mod" | jq -er '.Module.Path | strings') || return 1
+      if [ "$3" = "$mod" ] || [ "${3#"$mod"/}" != "$3" ]; then
+        pkgdir=${3#"$mod"} pkgdir=${pkgdir#/}
+        pkgdir=$d${d:+${pkgdir:+/}}$pkgdir
+        files=$(git -C "$1" ls-files --full-name -- "${pkgdir:-.}") || return 1
+        awk -v p="${pkgdir:+$pkgdir/}" 'index($0, p) == 1 && substr($0, length(p) + 1) ~ /^[^\/]+\.go$/ && $0 !~ /_test\.go$/ { f = 1 }
+          END { exit !f }' <<<"$files" && echo "$mod present" || echo "$mod absent"
+        return 0
+      fi
+    fi
+    [ -n "$d" ] || break
+    case $d in */*) d=${d%/*} ;; *) d= ;; esac
+  done
+  echo " absent"
+}
+# A consumer builds the module zip go cuts from the tag, which drops a link
+# and refuses a name that collides by case, so a lane can build in place and
+# not from its tag. GO_ZIP_CHECK (scripts/go-zip-check) applies go's rules.
+resolve_zip() { # <lane dir> <scratch file> -> "<path>: <reason>" per committed file the module zip refuses or leaves out; fails when the files cannot be read, its stderr in <scratch file>
+  local list rc=0
+  list=$(mktemp)
+  git -C "$1" ls-files -z >"$list" 2>"$2" || return 1
+  (cd "$1" && "$GO_ZIP_CHECK" <"$list" 2>"$2") || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 1 ]
+}
+# The builds besides linux/amd64: each OS the lane's .go-os declares, at amd64
+# and arm64 without cgo, then the noui tag and the lane's .go-test-tags, each
+# file read by scripts/go-opt-in-files.sh as ci.yaml and go-ci.yaml read it. A
+# file only linux/arm64 builds is not compiled.
+resolve_builds() { # <lane dir> -> "<GOOS>/<GOARCH>" or "-tags <tags>" per build, one per line; fails when .go-os or .go-test-tags cannot be read or is invalid, the refusal on stderr
+  local oses tags
+  oses=$(go_os_list "$1") || {
+    printf '%s\n' "$oses" >&2
+    return 1
+  }
+  tags=$(go_test_tags "$1") || {
+    printf '%s\n' "$tags" >&2
+    return 1
+  }
+  [ -z "$oses" ] || awk '{ print $0 "/amd64"; print $0 "/arm64" }' <<<"$oses"
+  echo "-tags noui"
+  [ -z "$tags" ] || echo "-tags ${tags}"
+}
+# A lane that does not resolve is held back: this run does not tag it, and
+# its siblings publish. A go failure the check cannot classify fails the leg.
+cmd_resolve() { # <lane dir> <owner/repo>
+  local dir=$1 prefix="github.com/$2" top log json code pkg directives cls rc=0 compile='' declared='' first='' pin=''
+  local zipped='' builds b label='' provider='' required=''
+  top=$(git rev-parse --show-toplevel) || die "lane ${dir}: not inside a git checkout"
+  [ -x "${GO_ZIP_CHECK:-}" ] || die "the module zip checker '${GO_ZIP_CHECK:-}' was not built"
+  log=$(mktemp)
+  # go applies replace and exclude only in the main module, so with either
+  # this build judges code a consumer never builds.
+  if ! json=$(resolve_go "$dir" "$top" "$prefix" mod edit -json 2>"$log") \
+    || ! directives=$(jq -er 'def at: if .Version then "\(.Path) \(.Version)" else .Path end;
+      if (.Module.Path | type) != "string" then error("no module path") else . end
+      | [((.Replace // [])[] | "replace \(.Old | at) => \(.New | at)"), ((.Exclude // [])[] | "exclude \(. | at)")] | join("; ")' <<<"$json" 2>>"$log"); then
+    gha_say_lines <"$log" >&2
+    die "[resolve.unclassified] lane ${dir}: go mod edit -json gave no go.mod this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+  fi
+  # Read before either hold is chosen: a hold would hide the refusal of an
+  # invalid or symlinked .go-os.
+  builds=$(resolve_builds "$dir" 2>"$log") || {
+    gha_say_lines <"$log" >&2
+    die "[resolve.unclassified] lane ${dir}: the lane's .go-os or .go-test-tags gave no list of builds this check can read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+  }
+  if [ -z "$directives" ]; then
+    zipped=$(resolve_zip "$dir" "$log") || {
+      gha_say_lines <"$log" >&2
+      die "[resolve.unclassified] lane ${dir}: the module zip check could not read its committed files, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+    }
+  fi
+  if [ -n "$directives" ]; then
+    code=resolve.local-directive
+  elif [ -n "$zipped" ]; then
+    code=resolve.zip-invalid first=$(paste -sd';' <<<"$zipped" | sed 's/;/; /g')
+  else
+    resolve_go "$dir" "$top" "$prefix" list -m all >"$log" 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then resolve_go "$dir" "$top" "$prefix" mod download >"$log" 2>&1 || rc=$?; fi
+    if [ "$rc" = 0 ]; then
+      compile=resolve.code-mismatch
+      # -o /dev/null: a lane that is one main package would get its binary
+      # written into the checkout.
+      resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1 || rc=$?
+    fi
+    while [ "$rc" = 0 ] && IFS= read -r b; do
+      [ -n "$b" ] || continue
+      if [ "${b#-tags }" != "$b" ]; then
+        label="with ${b}"
+        resolve_go "$dir" "$top" "$prefix" build -tags "${b#-tags }" -o /dev/null ./... >"$log" 2>&1 || rc=$?
+      else
+        label="for ${b} with CGO_ENABLED=0"
+        GOOS=${b%/*} GOARCH=${b#*/} CGO_ENABLED=0 resolve_go "$dir" "$top" "$prefix" build -o /dev/null ./... >"$log" 2>&1 || rc=$?
+      fi
+      [ "$rc" != 0 ] || gha_say 'lane %s: its packages also build %s' "${dir}" "${label}"
+    done <<<"$builds"
+    if [ "$rc" = 0 ]; then
+      gha_say 'lane %s: its module graph resolves and its packages build at this commit with GOWORK=off' "${dir}"
+      out "held=false" "code="
+      return 0
+    fi
+    mapfile -t cls < <(resolve_class "$log" "$prefix" "$compile")
+    code=${cls[0]:-resolve.unclassified} first=${cls[1]:-} pin=${cls[2]:-}
+    # A status above 128 is a signal's: the log go left is cut short.
+    if [ "$rc" -gt 128 ]; then
+      code=resolve.unclassified first="go exited with status ${rc}, stopped by a signal"
+    elif [ -z "$first" ]; then
+      first="go exited with status ${rc} and printed nothing"
+    fi
+    [ -z "$label" ] || first="built ${label}: ${first}"
+  fi
+  gha_say_lines <"$log" >&2
+  if [ "$code" = resolve.sum-incomplete ]; then
+    declared=$(resolve_declared "$dir" "$top" "$prefix" "$log") \
+      || die "[resolve.unclassified] lane ${dir}: go cannot read the go.mod of its pin ${declared}, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+  fi
+  if [ -n "$declared" ]; then
+    code=resolve.tag-path-mismatch pin=${declared%% *}
+    first="go mod download ${pin}: its go.mod declares module ${declared#* }"
+  fi
+  pkg=$(sed -nE 's/.*cannot find module providing package ([^ :]+).*/\1/p' <<<"${first%%; *}")
+  case "$code" in
+    resolve.local-directive)
+      gha_annotate warning "[%s] lane %s: held back, because its go.mod carries %s. go applies replace and exclude only to the module it builds, and a consumer ignores them, so this lane would publish code its consumers do not build. Drop them from %s/go.mod: this lane publishes from that change." \
+        "${code}" "${dir}" "${directives}" "${dir}"
+      ;;
+    resolve.zip-invalid)
+      gha_annotate warning "[%s] lane %s: held back, because the module zip go cuts from its tag would refuse or leave out committed files (%s). A consumer builds that zip, not this checkout, so it would not get the code this check builds. Rename the files whose names collide or break go's rules, and commit each file a link points to in place of the link: this lane publishes from that change." \
+        "${code}" "${dir}" "${first}"
+      ;;
+    resolve.version-missing)
+      gha_annotate warning "[%s] lane %s: held back, because its go.mod pins %s, a version no tag publishes yet (%s). That is a sibling's untagged version or path raise (/vN to /vN+1), whose go.sum entry cannot be written until its tag exists. Such a pin is never written in the commit that changes the sibling: this lane publishes from the first later change that pins the tagged version." \
+        "${code}" "${dir}" "${pin}" "${first}"
+      ;;
+    resolve.tag-path-mismatch)
+      gha_annotate warning "[%s] lane %s: held back, because its go.mod pins %s, a tag that exists but was cut from another module path (%s). A published version cannot change: the sibling retracts it and publishes a version cut from the path this lane imports, and this lane publishes from the first later change that pins that version." \
+        "${code}" "${dir}" "${pin}" "${first}"
+      ;;
+    resolve.sum-incomplete)
+      gha_annotate warning "[%s] lane %s: held back, because its go.sum lacks an entry for a version its go.mod pins (%s). Run go mod tidy in %s with GOWORK=off and commit go.sum: this lane publishes from that change." \
+        "${code}" "${dir}" "${first}" "${dir}"
+      ;;
+    resolve.require-missing)
+      if [ "$pkg" = "$prefix" ] || [ "${pkg#"$prefix"/}" != "$pkg" ]; then
+        provider=$(resolve_provider "$top" "$prefix" "$pkg") \
+          || die "[resolve.unclassified] lane ${dir}: the go.mod of the module holding ${pkg} cannot be read, so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+        required=$(jq -r --arg m "${provider% *}" '[(.Require // [])[] | select(.Path == $m) | .Version][0] // ""' <<<"$json")
+      fi
+      if [ "${provider#* }" = absent ]; then
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, a package this repository does not have at this commit (%s). It was removed or renamed, or the import is mistyped: fix the import in %s, and this lane publishes from that change." \
+          "${code}" "${dir}" "${pkg}" "${first}" "${dir}"
+      elif [ -n "$required" ]; then
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, which %s@%s, the version its go.mod requires, does not provide (%s). This commit's %s has it, so the sibling added it after that version, and it is not tagged yet. Never repin in the commit that adds it: once the sibling's tag exists, a later change repins, and this lane publishes from it." \
+          "${code}" "${dir}" "${pkg}" "${provider% *}" "${required}" "${first}" "${provider% *}"
+      elif [ -n "$provider" ]; then
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, which no module its go.mod requires provides (%s). That is a sibling's path raise (/vN to /vN+1) or a sibling module, whose require may name only a tagged version, so it is never written in the commit that changes the sibling: once the sibling's tag exists, a later change adds the require, and this lane publishes from it." \
+          "${code}" "${dir}" "${pkg}" "${first}"
+      else
+        gha_annotate warning "[%s] lane %s: held back, because it imports %s, which no module its go.mod requires provides (%s). Run go mod tidy in %s with GOWORK=off and commit go.mod and go.sum: this lane publishes from that change." \
+          "${code}" "${dir}" "${pkg}" "${first}" "${dir}"
+      fi
+      ;;
+    resolve.code-mismatch)
+      gha_annotate warning "[%s] lane %s: held back, because its code does not build against the sibling versions its go.mod pins (%s). go's output cannot tell a sibling's API change from an error in this lane's own code, and their remedies differ, so read what the error names. If it is this lane's own code, fix it: this lane publishes from that change. If a sibling removed or changed it inside the same module path, port this lane in the same commit as that change. If this lane was ported to a sibling's untagged change, such as a path raise (/vN to /vN+1) or a version not tagged yet, do not repin it in that commit: the repin comes in a later change, once the sibling's tag exists, and this lane publishes from it." \
+        "${code}" "${dir}" "${first}"
+      ;;
+    *)
+      die "[${code}] lane ${dir}: go failed in a way this check cannot read (${first}), so whether the lane resolves is unknown. It is neither tagged nor held: rerun the job once the cause is fixed."
+      ;;
+  esac
+  out "held=true" "code=${code}"
+}
+
+# A lane is tagged, and its half published, only on an explicit verdict that
+# it resolves at the commit at hand: a missing or unreadable one is no answer.
+cmd_verdict() { # <lane> <verdict file> <commit>; BARRIER_HELD: the barrier's {lane: code}
+  local lane=$1 f=$2 commit=$3 barrier="${BARRIER_HELD:-}" v held code by
+  [ -n "$barrier" ] || barrier='{}'
+  [ -f "$f" ] || die "lane ${lane}: no resolve verdict for ${commit}, so it is neither tagged nor published. Rerun the run's failed jobs."
+  v=$(jq -er --arg l "$lane" --arg c "$commit" 'if type == "object" and .lane == $l and .commit == $c
+    and (.held | type) == "boolean" and (.code | type) == "string" then "\(.held) \(.code)" else error("no verdict") end' "$f") \
+    || die "lane ${lane}: ${f} is no resolve verdict of this lane at ${commit}, so it is neither tagged nor published"
+  held=${v%% *} code=${v#* }
+  by=$(jq -r --arg l "$lane" 'if type == "object" then .[$l] // "" | strings else error("no object") end' <<<"$barrier") \
+    || die "BARRIER_HELD '${barrier}' is not a JSON object of lanes"
+  if [ "$held" = true ]; then
+    note "lane ${lane}: held back at this commit [${code}], so it is neither tagged nor its half published"
+  elif [ -n "$by" ]; then
+    held=true code=$by
+    note "lane ${lane}: held back by the barrier [${code}], so it is neither tagged nor its half published"
+  fi
+  out "held=${held}" "code=${code}"
 }
 
 # A dev build is numbered as the next promotion, so a build of a library lane
@@ -1293,8 +1620,8 @@ head_unfinished() { # <commit> -> how many push release runs of the commit are u
 # head) is dispatched and its own run waited for. A dev tag at the head proves
 # one lane only. A newer queued run cancels the dispatched one, so a cancelled
 # one is dispatched again for dev's head as it then stands. dev_moved is set
-# when it waited.
-settled="" dev_moved=""
+# when it waited, and settled_run names the run that succeeded.
+settled="" settled_run="" dev_moved=""
 settle_dev_head() {
   local head runs
   dev_moved=""
@@ -1303,9 +1630,10 @@ settle_dev_head() {
     head=$(git rev-parse refs/remotes/origin/dev)
     [ "$head" != "$settled" ] || return 0
     runs=$(runs_of "&head_sha=${head}" \
-      | jq -r 'select(.event == "push") | if .status != "completed" then "live" elif .conclusion == "success" then "ok" else "failed" end') \
+      | jq -r 'select(.event == "push") | if .status != "completed" then "live" elif .conclusion == "success" then "ok \(.id)" else "failed" end') \
       || die "could not list the dev release runs of ${head}. Rerun this run."
-    if grep -qx ok <<<"$runs"; then return 0; fi
+    settled_run=$(sed -n 's/^ok //p' <<<"$runs" | head -n1)
+    [ -z "$settled_run" ] || return 0
     dev_moved=1
     if grep -qx live <<<"$runs"; then
       poll "the push release run of dev's head ${head}" 1 head_unfinished "$head"
@@ -1316,12 +1644,39 @@ settle_dev_head() {
     case "$run_conclusion" in
       success)
         [[ $run_head =~ ^[0-9a-f]{40}$ ]] || die "dev release run ${run_id} names no commit it built, so the stable publish stays held"
-        settled=$run_head
+        settled=$run_head settled_run=$run_id
         ;;
       cancelled) echo "dev release run ${run_id} was cancelled; settling dev's head again" ;;
       *) die "dev release run ${run_id} of dev's head ${head} concluded '${run_conclusion}', so the stable publish stays held" ;;
     esac
   done
+}
+
+# download-artifact extracts each verdict artifact into a folder of its name,
+# or a lone one at the top.
+verdicts_in() { # <dir or ''> -> JSON {lane: verdict} of the verdict files there; fails on one that is no verdict
+  local f fs=()
+  [ -n "$1" ] || {
+    echo '{}'
+    return 0
+  }
+  for f in "$1/held.json" "$1"/*/held.json; do [ ! -f "$f" ] || fs+=("$f"); done
+  [ "${#fs[@]}" -gt 0 ] || {
+    echo '{}'
+    return 0
+  }
+  jq -sc 'if all(.[]; type == "object" and (.lane | type) == "string" and (.commit | type) == "string"
+    and (.held | type) == "boolean" and (.code | type) == "string") then map({(.lane): .}) | add else error("no verdict") end' "${fs[@]}"
+}
+run_held() { # <run id> <lane> -> the code that run held the lane back with, nothing when it did not; fails when GitHub cannot tell
+  local id zip
+  id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=$(handoff_name held "$2")" \
+    --jq '[.artifacts[] | select(.expired | not) | .id] | max // ""') || return 1
+  [ -n "$id" ] || return 0
+  zip=$(mktemp)
+  gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"$zip" || return 1
+  python3 -c 'import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read("held.json").decode())' "$zip" \
+    | jq -r --arg l "$2" 'if .lane == $l and (.held | type) == "boolean" then if .held then .code else "" end else error("no verdict") end'
 }
 
 # Invariant: a stable release never outranks newer dev content, so nothing is
@@ -1331,11 +1686,36 @@ settle_dev_head() {
 # already counts: compute.sh numbers dev above the pending promotion's version.
 cmd_barrier() {
   local state="${STATE:?}" plan cutoff key r v c p need="" subrows="" subs s t st lacking waited="" recs rows
+  local verdicts head="" kept="" renumber_run verdict_run="" holds='{}' code
   : "${GITHUB_REPOSITORY:?}" "${WORKFLOW:?}" "${GITHUB_RUN_ID:?}"
   plan=$(jq -r --arg root "${ROOT_VERSION:-}" \
     'to_entries[] | select(.value.in_range) | [.key, .value.commit, (if .key == "." then $root else .value.version end)] | @tsv' <<<"$state")
   [ -n "$plan" ] || {
     echo "no pending promotion in range; nothing to hold"
+    return 0
+  }
+  # A lane held back at this commit, or with no verdict because its resolve
+  # leg died, publishes nothing this barrier could hold for: every job that
+  # tags it or publishes its half needs its verdict.
+  verdicts=$(verdicts_in "${VERDICTS:-}") || die "${VERDICTS} holds a file that is no lane's resolve verdict"
+  while IFS=$'\t' read -r key r v; do
+    if [ "$key" != . ]; then
+      [ -n "$head" ] || head=$(git rev-parse HEAD) || die "cannot read the commit this run publishes"
+      if [ "$(jq --arg k "$key" 'has($k)' <<<"$verdicts")" = false ]; then
+        note "lane ${key}: no resolve verdict, so it is neither tagged nor published and the barrier waits for nothing of it"
+        continue
+      fi
+      code=$(jq -r --arg k "$key" --arg c "$head" '.[$k] | select(.commit == $c and .held) | .code' <<<"$verdicts")
+      if [ -n "$code" ]; then
+        note "lane ${key}: held back at this commit [${code}], so the barrier waits for nothing of it"
+        continue
+      fi
+    fi
+    kept+="${key}"$'\t'"${r}"$'\t'"${v}"$'\n'
+  done <<<"$plan"
+  plan=${kept%$'\n'}
+  [ -n "$plan" ] || {
+    echo "every lane in range is held back; nothing to hold"
     return 0
   }
   while IFS=$'\t' read -r key r v; do
@@ -1430,8 +1810,9 @@ cmd_barrier() {
   done
   read_floor=0
   dispatch_wait renumber mode=renumber
+  renumber_run=$run_id
   case "$run_conclusion" in
-    success) ;;
+    success) verdict_run=$run_id ;;
     # A dev run queued behind the renumber run replaced it in the group, and
     # numbers dev's head itself.
     cancelled) poll "every dev release run, as renumber run ${run_id} was cancelled" 2 pending_runs ;;
@@ -1440,12 +1821,50 @@ cmd_barrier() {
   # The renumber run's publish starts a propagation of its own.
   REGISTRY_WAITED=0
   settle_dev_head
+  [ -n "$verdict_run" ] || verdict_run=$settled_run
+  # A lane the run that numbered dev held back at its build gets no dev build
+  # above the version, so this run holds it back too and its siblings publish.
+  held_by_dev() { # <lane> -> 0 once the lane is in holds, 1 when that run did not hold it back
+    [ "$1" != . ] && [ -n "$verdict_run" ] || return 1
+    [ "$(jq -r --arg k "$1" 'has($k)' <<<"$holds")" = false ] || return 0
+    code=$(run_held "$verdict_run" "$1") || die "lane ${1}: cannot read run ${verdict_run}'s resolve verdict for it, so the stable publish stays held"
+    [ -n "$code" ] || return 1
+    gha_annotate warning "[%s] lane %s: held back, because dev run %s held its build back, so no dev build of it ranks above this run's version. The lane publishes from the first stable run after a dev build of it resolves." \
+      "${code}" "${1}" "${verdict_run}"
+    holds=$(jq -c --arg k "$1" --arg c "$code" '. + {($k): $c}' <<<"$holds")
+  }
+  half_lane() { # <subpackage dir> -> the planned nested lane whose half it is, nothing for a root subpackage
+    local k
+    while IFS=$'\t' read -r k _; do
+      if [ "$k" != . ] && [ "$1" = "$k/web" ]; then
+        echo "$k"
+        return 0
+      fi
+    done <<<"$plan"
+  }
   while IFS=$'\t' read -r key r v; do
     p=$(git rev-parse "$r^2") || die "lane ${key}: cannot read the commit ${r} promoted"
     built_past "$key" "$p" || continue
-    has_dev_above "$key" "$(core "$v")" || die "lane ${key}: renumber run ${run_id} left no dev build above ${v}"
-    gha_say 'lane %s: dev now ranks above %s' "${key}" "${v}"
+    if has_dev_above "$key" "$(core "$v")"; then
+      gha_say 'lane %s: dev now ranks above %s' "${key}" "${v}"
+    else
+      held_by_dev "$key" || die "lane ${key}: renumber run ${renumber_run} left no dev build above ${v}"
+    fi
   done <<<"$plan"
+  # Before the npm wait, which a held lane's half would only run out.
+  if [ -n "$verdict_run" ] && [ -n "$(while IFS=$'\t' read -r s t v; do half_lane "$s"; done <<<"$subrows")" ]; then
+    lacking=$(subs_lacking "$subrows")
+    while read -r s st c; do
+      [ -z "$s" ] || [ -z "$(half_lane "$s")" ] || held_by_dev "$(half_lane "$s")" || true
+    done <<<"$lacking"
+  fi
+  if [ "$holds" != '{}' ]; then
+    subrows=$(while IFS=$'\t' read -r s t v; do
+      [ -n "$s" ] || continue
+      key=$(half_lane "$s")
+      [ -n "$key" ] && [ "$(jq -r --arg k "$key" 'has($k)' <<<"$holds")" = true ] || printf '%s\t%s\t%s\n' "$s" "$t" "$v"
+    done <<<"$subrows")
+  fi
   # npm's packument can trail a publish by minutes. A subs_lacking that
   # cannot tell ends the wait, and the call after it dies saying so.
   subs_served() { [ -z "$(subs_lacking "$subrows")" ]; }
@@ -1453,8 +1872,9 @@ cmd_barrier() {
   lacking=$(subs_lacking "$subrows")
   while read -r s st c; do
     [ -n "$s" ] || continue
-    die "subpackage ${s}: renumber run ${run_id} left dev's change ${c} with no dev build on npm$([ "$st" = incomplete ] || echo " above the version"), so the stable publish stays held"
+    die "subpackage ${s}: renumber run ${renumber_run} left dev's change ${c} with no dev build on npm$([ "$st" = incomplete ] || echo " above the version"), so the stable publish stays held"
   done <<<"$lacking"
+  [ "$holds" = '{}' ] || out "held=${holds}"
 }
 
 # The commit a renumber run numbers and tags must be the same one, so this
@@ -1743,6 +2163,15 @@ case "${1:-}" in
     [ "$#" -eq 4 ] || die "usage: release-state.sh half-free <lane> <tag> <commit>"
     cmd_half_free "$2" "$3" "$4"
     ;;
+  resolve)
+    [ "$#" -eq 3 ] || die "usage: release-state.sh resolve <lane> <owner/repo>"
+    cmd_resolve "$2" "$3"
+    ;;
+  resolve-lanes) cmd_resolve_lanes ;;
+  verdict)
+    [ "$#" -eq 4 ] || die "usage: release-state.sh verdict <lane> <verdict file> <commit>"
+    cmd_verdict "$2" "$3" "$4"
+    ;;
   handoff-read) cmd_handoff_read "${2:?usage: release-state.sh handoff-read <file>}" ;;
   dev-line)
     [ "$#" -eq 4 ] || die "usage: release-state.sh dev-line <lane> <stable tag> <commit>"
@@ -1757,5 +2186,5 @@ case "${1:-}" in
     shift
     "$cmd" "$@"
     ;;
-  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
+  *) die "usage: release-state.sh claims|pending|kind-note|publish|ahead|halves|number|receipts|receipt|readback|provenance|complete|barrier|renumber-target|renumber-handoff|renumber-subpackages|half-free|resolve|resolve-lanes|verdict|handoff-read|handoff-name|dev-line|renumber|signing-window|release-digest|security-shas" ;;
 esac

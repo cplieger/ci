@@ -306,10 +306,16 @@ run_release() { # <branch> <label>
   for dir in $(jq -r '.go_modules_to_release | if . == "" then [] else fromjson end | .[]' <<<"$outs"); do
     lane_ctx="$RUN.lane-${dir//\//_}"
     jq --argjson outs "$outs" --arg dir "$dir" --arg repair "$([ -n "$repairs" ] && [ "$repairs" != '[]' ] && echo success || echo skipped)" \
-      '.needs = {detect: {result: "success", outputs: $outs}, repair: {result: $repair}, barrier: {result: "skipped"}}
+      '.needs = {detect: {result: "success", outputs: $outs}, repair: {result: $repair}, barrier: {result: "skipped", outputs: {}}, resolve: {result: "success"}}
        | .matrix = {dir: $dir}' "$RUN.ctx" >"$lane_ctx.ctx"
+    # The lanes' go.mod files pin modules no fixture serves, so the resolve
+    # job, which test-release-detect.sh covers, is not replayed: its verdict
+    # that the lane resolves is written where the artifact would land.
+    mkdir -p "$lane_ctx.tmp/verdict"
+    jq -n --arg lane "$dir" --arg c "$sha" '{lane: $lane, commit: $c, held: false, code: ""}' >"$lane_ctx.tmp/verdict/held.json"
     GITHUB_SHA=$sha "$REAL_PY" "$REPLAY" --workflow "$tree/.github/workflows/release.yaml" --job go-nested \
-      --actions-root "$tree" --context "$lane_ctx.ctx" --cwd "$RUN" --out "$lane_ctx.json" --skip git-cliff-version/install --stop-before "Tag + GitHub Release (lane)" 2>"$lane_ctx.err" \
+      --actions-root "$tree" --context "$lane_ctx.ctx" --cwd "$RUN" --out "$lane_ctx.json" --skip git-cliff-version/install \
+      --runner-temp "$lane_ctx.tmp" --skip "Fetch the lane's verdict" --stop-before "Tag + GitHub Release (lane)" 2>"$lane_ctx.err" \
       || fail "$label: go-nested $dir failed: $(tail -n5 "$lane_ctx.err")"
     rel=$(jq -r '.steps.lane.outputs.release' "$lane_ctx.json")
     ver=$(jq -r '.steps.lane.outputs.version' "$lane_ctx.json")

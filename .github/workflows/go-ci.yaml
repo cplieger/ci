@@ -233,31 +233,24 @@ jobs:
       # Vet, lint and the tests again under the module's .go-test-tags, without
       # -race for the reason Test (noui) gives. Tags that change no file fail,
       # since the step would then test nothing while reading as covered. The
-      # file is never echoed: a `::` line in it would run as a workflow command.
-      # A byte outside printable ASCII and whitespace fails first, as grep under
-      # a UTF-8 locale drops such a line.
+      # file is read by scripts/go-opt-in-files.sh's rule.
       # errexit is off left of the `||`. scripts/test_go_test_tags.py runs this body.
       - name: Test (tags)
         id: test-tags
         continue-on-error: true
         env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
         run: |
           (
+            . "$CI_TOOLS/gha-log.sh"
+            . "$CI_TOOLS/go-opt-in-files.sh"
             if [ ! -f .go-test-tags ]; then
               echo "tags: no .go-test-tags beside go.mod; skipping"
               exit 0
             fi
-            tags=""
-            if [ "$(LC_ALL=C tr -d '[:print:][:space:]' < .go-test-tags | wc -c)" -eq 0 ]; then
-              tags=$(grep -v '^[[:space:]]*$' .go-test-tags | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
-            fi
-            if ! grep -Eqx '[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*' <<< "$tags" || [ "$(printf '%s\n' "$tags" | wc -l)" -ne 1 ]; then
-              echo "::error file=.go-test-tags::.go-test-tags must hold one line of comma-separated Go build tags (letters, digits, '_' and '.'), such as integration"
-              exit 1
-            fi
-            if [[ ",$tags," == *,noui,* ]]; then
-              echo "::error file=.go-test-tags::remove noui from .go-test-tags: the Test (noui) step runs the noui build"
+            if ! tags=$(go_test_tags .); then
+              gha_annotate error -p file=.go-test-tags '%s' "$tags"
               exit 1
             fi
             files='{{.ImportPath}}:{{range .IgnoredGoFiles}} {{.}}{{end}}{{range .IgnoredOtherFiles}} {{.}}{{end}}'
