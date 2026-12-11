@@ -15,6 +15,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import behind_check
 import ghrest
 
-SHIPPED = Path(__file__).resolve().parent.parent / 'configs' / 'behind-check.json'
+ROOT = Path(__file__).resolve().parent.parent
+SHIPPED = ROOT / 'configs' / 'behind-check.json'
+WORKFLOW = ROOT / '.github' / 'workflows' / 'behind-check.yaml'
 NOW = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
 
 
@@ -129,8 +132,10 @@ class BehindCheckTest(unittest.TestCase):
 
     # ── fixture helpers ─────────────────────────────────────────────────────
 
-    def set_primary(self, repo: str) -> None:
-        self.config.write_text(json.dumps({'primary': repo.partition('/')[0]}))
+    def set_primary(self, repo: str, floor: str | None = None) -> None:
+        owner, _, name = repo.partition('/')
+        doc = {'primary': owner} | ({'floor': {name: floor}} if floor else {})
+        self.config.write_text(json.dumps(doc))
 
     def git(self, cwd: Path, *args: str) -> str:
         return subprocess.run(
@@ -193,7 +198,7 @@ class BehindCheckTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = behind_check.main([*argv, '--summary-file', str(summary)], now=NOW)
-        text = summary.read_text() if summary.exists() else ''
+        text = summary.read_text(newline='') if summary.exists() else ''
         return code, out.getvalue(), err.getvalue(), text
 
     def issue(self) -> dict:
@@ -360,46 +365,66 @@ class BehindCheckTest(unittest.TestCase):
         self.assertEqual(issue['title'], f'Behind {self.PRIMARY} by 2 commits')
         self.assertIn(f'/compare/{self.seed}...', issue['body'])
 
-    def test_a_subject_with_a_unicode_line_separator_is_listed_whole(self):
-        sha = self.commit(self.primary, 'a.txt', 'fix: quote\u2028pasted\x85here')
+    def test_a_subject_with_a_line_separator_or_a_lone_cr_is_listed_whole(self):
+        subject = 'fix: quote\u2028pasted\x85here\rand on'
+        sha = self.commit(self.primary, 'a.txt', subject)
         self.push(self.primary)
-        code, _, _, _ = self.run_check()
+        code, _, _, summary = self.run_check()
         self.assertEqual(code, 0)
-        self.assertIn(f'- `fix: quote\u2028pasted\x85here` ([{sha[:7]}]', self.issue()['body'])
+        self.assertIn(f'- `{subject}` ([{sha[:7]}]', summary)
+        self.assertIn(f'[{sha[:7]}]', self.issue()['body'])
 
-    def test_the_issue_is_assigned_when_an_assignee_is_named(self):
+    def test_the_issue_is_assigned_to_the_person_the_workflow_names(self):
+        (assignee,) = re.findall(r'--assignee (\S+)', WORKFLOW.read_text())
+        self.assertEqual(assignee, 'cplieger')
         self.commit(self.primary, 'a.txt', 'fix: one')
         self.push(self.primary)
-        self.run_check(assignee='someone')
-        self.assertEqual(self.issue()['assignees'], [{'login': 'someone'}])
+        self.run_check(assignee=assignee)
+        self.assertEqual(self.issue()['assignees'], [{'login': 'cplieger'}])
 
-    def test_the_first_run_after_the_flip_counts_no_merge_made_before_it(self):
+    def test_a_commit_made_only_here_before_the_flip_never_counts_after_it(self):
         self.commit(self.primary, 'a.txt', 'fix: one')
         self.commit(self.primary, 'b.txt', 'fix: two')
         self.push(self.primary)
         line = f'Merges personal {self.seed}..{self.head(self.primary)}'
         self.squash_into_org('chore: merge personal', line)
-        mine = self.commit(self.org, 'org.txt', 'feat: org only')
+        self.commit(self.org, 'org.txt', 'feat: org only')
         self.push(self.org)
         self.assertEqual(self.run_check()[0], 0)
         self.assertEqual(self.github.issues, [])
-        self.set_primary(self.ORG)
+        floor = self.head(self.org)
+        self.set_primary(self.ORG, floor)
         self.github.repo = self.PRIMARY
         code, out, _, _ = self.run_check(self.PRIMARY)
         self.assertEqual(code, 0)
         self.assertNotIn('::warning::', out)
+        self.assertIn(f'{self.ORG}: 0 commits not merged into {self.PRIMARY}', out)
+        self.assertIn(f'{self.PRIMARY}: 0 commits of its own since the last merge', out)
+        self.assertEqual(self.github.issues, [])
+        later = self.commit(self.org, 'later.txt', 'feat: after the flip')
+        self.push(self.org)
+        self.run_check(self.PRIMARY)
         issue = self.issue()
         self.assertEqual(issue['title'], f'Behind {self.ORG} by 1 commit')
-        self.assertIn(f'[{mine[:7]}]', issue['body'])
-        self.assertNotIn('chore: merge personal', issue['body'])
-        self.assertIn(f'0 commits that {self.ORG} lacks', issue['body'])
+        self.assertIn(f'[{later[:7]}]', issue['body'])
+        self.assertIn(f'/compare/{floor}...{later})', issue['body'])
+        back = f'Merges personal {floor}..{later}'
+        self.assertIn(back, issue['body'])
         # A squash body carries every brought commit's message, the pre-flip line included.
-        back = f'Merges personal {self.seed}..{self.head(self.org)}'
         self.squash(self.ORG, self.primary, 'chore: merge org', f'{line}\n\n{back}')
         code, out, _, _ = self.run_check(self.PRIMARY)
         self.assertEqual(code, 0)
         self.assertNotIn('::warning::', out)
         self.assertEqual(self.github.open_issues(), [])
+
+    def test_a_flipped_config_with_no_floor_for_the_repository_fails_before_any_read(self):
+        self.config.write_text(
+            json.dumps({'primary': behind_check.OWNERS[1], 'floor': {'.github': 'a' * 40}})
+        )
+        code, _, err, _ = self.run_check(f'{behind_check.OWNERS[0]}/ci')
+        self.assertEqual(code, 1)
+        self.assertIn('gives no floor for ci: the flip sets floor.ci', err)
+        self.assertEqual(self.github.calls, [])
 
     def test_the_issue_body_stays_under_githubs_cap_however_many_commits(self):
         rows = [behind_check.Commit(f'{n:040x}', NOW, f'fix: {"x" * 200} {n}') for n in range(400)]
@@ -446,19 +471,29 @@ class BehindCheckTest(unittest.TestCase):
         self.assertIn(f'::notice::{self.PRIMARY} is the primary copy, so it is behind nothing', out)
         self.assertEqual((self.github.calls, summary), ([], ''))
 
-    def test_the_config_names_one_of_the_known_owners_as_primary(self):
-        self.assertIn(behind_check.primary_of(SHIPPED), behind_check.OWNERS)
+    def test_the_shipped_config_names_a_known_primary_and_a_floor_after_the_flip(self):
+        primary, floor = behind_check.config_of(SHIPPED)
+        self.assertIn(primary, behind_check.OWNERS)
+        if primary != behind_check.OWNERS[0]:
+            self.assertLessEqual({'ci', '.github'}, floor.keys())
         bad = self.tmp / 'bad.json'
         bad.write_text('{"primary": "someone"}')
         with self.assertRaisesRegex(behind_check.CheckError, 'names .someone. as primary'):
-            behind_check.primary_of(bad)
+            behind_check.config_of(bad)
+        bad.write_text('{"primary": "escarcelle", "floor": {"ci": "abc1234"}}')
+        with self.assertRaisesRegex(behind_check.CheckError, 'floor is not an object of full'):
+            behind_check.config_of(bad)
 
 
 class FlippedBehindCheckTest(BehindCheckTest):
-    """Every case with escarcelle as the primary, as after the flip."""
+    """Every case with escarcelle as the primary, as after the flip, which records a floor."""
 
     ORG = 'cplieger/ci'
     PRIMARY = 'escarcelle/ci'
+
+    def setUp(self):
+        super().setUp()
+        self.set_primary(self.PRIMARY, self.seed)
 
 
 if __name__ == '__main__':

@@ -42,13 +42,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # Matches notify-failure's: an issue the workflow token opens notifies nobody otherwise.
-          ASSIGNEE: ${{ github.repository_owner }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # cplieger is a person's login: an organisation owner cannot be assigned.
         run: |
           set -euo pipefail
           python3 scripts/behind_check.py --repo "$REPO" --repo-dir . \
-            --run-url "$RUN_URL" --summary-file "$GITHUB_STEP_SUMMARY" --assignee "$ASSIGNEE"
+            --run-url "$RUN_URL" --summary-file "$GITHUB_STEP_SUMMARY" --assignee cplieger
 
   # `needs:` must list every other job in this workflow.
   notify:

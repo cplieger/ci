@@ -6,12 +6,13 @@ lands in the copy configs/behind-check.json names primary and reaches the other
 by a squash merge whose body carries `Merges personal <sha>..<sha>`. Run in the
 other copy, this counts the primary's default-branch commits since the merge base
 that `git cherry` finds no equal patch of here and no such line names, keeping the
-`behind-check` issue open while any are left. A line on the primary's history
-naming a range of this copy's is a merge made before the direction flipped: its
-commit is not counted, and the commits it names are not this copy's own. This
+`behind-check` issue open while any are left. Once the direction has flipped,
+nothing at or below the config's floor for the repository counts, and the
+commits a line on the primary's history names are not this copy's own. This
 copy's own unshared commits since the newest commit carrying the line are
 reported and never open it. The primary's own run ends at once. An unknown
-owner, a shallow checkout or no shared history fails the run.
+owner, a flipped config with no floor, a shallow checkout or no shared history
+fails the run.
 
 --repo-dir is a full-history checkout with its branches under refs/remotes/origin;
 the public primary is fetched into it anonymously. REST goes through ghrest.py and
@@ -34,11 +35,13 @@ import ghrest
 import tracker_issue
 import workflow_commands
 
+# The first is the primary the copies were seeded from; any other primary is a flip.
 OWNERS = ('cplieger', 'escarcelle')
 CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'behind-check.json'
 LABEL = 'behind-check'
 GITHUB = 'https://github.com'
 PRIMARY_REF = 'refs/behind-check/primary'
+SHA = re.compile(r'[0-9a-f]{40}')
 MERGE_LINE = re.compile(
     r'^Merges personal ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})[ \t\r]*$', re.MULTILINE
 )
@@ -72,10 +75,11 @@ class Count(NamedTuple):
 
 
 def git(repo_dir: Path, *args: str) -> str:
-    proc = subprocess.run(['git', '-C', str(repo_dir), *args], capture_output=True, text=True)
+    # Decoded here because text=True would turn a lone CR in a subject into a newline.
+    proc = subprocess.run(['git', '-C', str(repo_dir), *args], capture_output=True)
     if proc.returncode:
-        raise CheckError(f'git {" ".join(args)} failed with {proc.stderr.strip()}')
-    return proc.stdout
+        raise CheckError(f'git {" ".join(args)} failed with {proc.stderr.decode().strip()}')
+    return proc.stdout.decode()
 
 
 def commit_of(repo_dir: Path, rev: str) -> str | None:
@@ -98,14 +102,20 @@ def is_ancestor(repo_dir: Path, rev: str, head: str) -> bool:
     return proc.returncode == 0
 
 
-def primary_of(config: Path) -> str:
+def config_of(config: Path) -> tuple[str, dict[str, str]]:
+    """The primary owner CONFIG names and its floor, a commit of the primary per repository name."""
     try:
-        primary = json.loads(config.read_text()).get('primary')
+        doc = json.loads(config.read_text())
+        primary, floor = doc.get('primary'), doc.get('floor', {})
     except (OSError, ValueError, AttributeError) as err:
         raise CheckError(f'{config} is not a JSON object with a primary owner: {err}') from None
     if primary not in OWNERS:
         raise CheckError(f'{config} names {primary!r} as primary, not one of {", ".join(OWNERS)}')
-    return primary
+    if not isinstance(floor, dict) or not all(
+        isinstance(sha, str) and SHA.fullmatch(sha) for sha in floor.values()
+    ):
+        raise CheckError(f'{config} floor is not an object of full commit SHAs: {floor!r}')
+    return primary, floor
 
 
 def cherry(repo_dir: Path, upstream: str, head: str, limit: str) -> set[str]:
@@ -117,7 +127,7 @@ def cherry(repo_dir: Path, upstream: str, head: str, limit: str) -> set[str]:
 def commits(repo_dir: Path, limit: str, head: str, wanted: set[str]) -> list[Commit]:
     """The commits of `wanted` in limit..head, oldest first."""
     out = git(repo_dir, 'log', '--reverse', '--format=%H%x00%cI%x00%s', f'{limit}..{head}')
-    # Only git's own newline ends a row: splitlines() also splits a subject at U+2028 or NEL.
+    # Only git's own newline ends a row: splitlines() also splits a subject at CR, U+2028 or NEL.
     rows = (line.split('\0', 2) for line in out.split('\n') if line)
     return [
         Commit(sha, datetime.fromisoformat(date), subj) for sha, date, subj in rows if sha in wanted
@@ -149,15 +159,14 @@ class Ranges(NamedTuple):
     merged: set[str]
     end: str | None
     last_merge: str | None
-    brought: set[str]
     taken: set[str]
 
 
 def ranges(repo_dir: Path, head: str, primary_head: str, primary_repo: str) -> Ranges:
     """What the `Merges personal` lines on both histories account for: the primary
     commits this copy's lines name, the end of the newest such range, this copy's
-    newest commit carrying a line, the primary commits whose line names a range of
-    this copy's, and the commits of this copy those ranges name."""
+    newest commit carrying a line, and the commits of this copy that lines on the
+    primary's history name, which merges made before the flip brought there."""
     theirs = [line for line in merge_lines(repo_dir, primary_head) if on(repo_dir, line, head)]
     # A squash body lists the messages of every commit it brings, so a merge back after
     # the flip repeats each of those lines here.
@@ -181,12 +190,11 @@ def ranges(repo_dir: Path, head: str, primary_head: str, primary_repo: str) -> R
         merged,
         end,
         ours[0].commit if ours else None,
-        {line.commit for line in theirs},
         set().union(*(span(repo_dir, line) for line in theirs)),
     )
 
 
-def count(repo_dir: Path, repo: str, primary: str) -> Count:
+def count(repo_dir: Path, repo: str, primary: str, floor: str | None) -> Count:
     branch = ghrest.get(f'repos/{repo}')['default_branch']
     head = commit_of(repo_dir, f'refs/remotes/origin/{branch}')
     if head is None:
@@ -215,8 +223,9 @@ def count(repo_dir: Path, repo: str, primary: str) -> Count:
             ' or every commit would count as behind'
         )
     base = proc.stdout.strip()
+    start = floor or base
     named = ranges(repo_dir, head, primary_head, primary_repo)
-    behind = cherry(repo_dir, head, primary_head, base) - named.merged - named.brought
+    behind = cherry(repo_dir, head, primary_head, start) - named.merged
     end = named.end
     # Only a start every unmerged commit follows gives a link and a line that bring them all.
     if end and not behind <= set(git(repo_dir, 'rev-list', f'{end}..{primary_head}').split()):
@@ -226,8 +235,8 @@ def count(repo_dir: Path, repo: str, primary: str) -> Count:
     return Count(
         primary_repo,
         primary_head,
-        end or base,
-        commits(repo_dir, base, primary_head, behind),
+        end or start,
+        commits(repo_dir, start, primary_head, behind),
         commits(repo_dir, since, head, own),
     )
 
@@ -332,12 +341,21 @@ def report(repo: str, result: Count, run_url: str, now: datetime, assignee: str)
         )
 
 
-def primary_for(owner: str, config: Path) -> str | None:
-    """The owner whose copy OWNER's is compared against, None when OWNER's is the primary."""
+def primary_for(repo: str, config: Path) -> tuple[str, str | None] | None:
+    """The owner whose copy of REPO it is compared against and the floor of that count,
+    None when REPO is the primary copy."""
+    owner, _, name = repo.partition('/')
     if owner not in OWNERS:
         raise CheckError(f'{owner} is not one of the owners this check knows, {", ".join(OWNERS)}')
-    primary = primary_of(config)
-    return None if owner == primary else primary
+    primary, floor = config_of(config)
+    if owner == primary:
+        return None
+    if primary != OWNERS[0] and name not in floor:
+        raise CheckError(
+            f'{config} names {primary} as primary and gives no floor for {name}: the flip'
+            f' sets floor.{name} to the head of the default branch of {primary}/{name}'
+        )
+    return primary, floor.get(name)
 
 
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
@@ -349,15 +367,15 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     p.add_argument('--assignee', default='', help='login to assign the open issue to')
     args = p.parse_args(argv)
     try:
-        primary = primary_for(args.repo.partition('/')[0], CONFIG)
-        if primary is None:
+        compared = primary_for(args.repo, CONFIG)
+        if compared is None:
             print(
                 workflow_commands.command(
                     'notice', f'{args.repo} is the primary copy, so it is behind nothing'
                 )
             )
             return 0
-        result = count(args.repo_dir, args.repo, primary)
+        result = count(args.repo_dir, args.repo, *compared)
     except (CheckError, ghrest.ApiError) as err:
         print(workflow_commands.command('error', str(err)), file=sys.stderr)
         return 1
