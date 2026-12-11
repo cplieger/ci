@@ -284,12 +284,13 @@ jobs:
 
       # Regenerates wiregen output in the runner's tree and fails when the
       # committed files differ; a repository with no wiregen generator no-ops.
-      # `*.gen.*` is wiregen's output naming and scopes both the presence test and
-      # the diff, so a generator emitting another name goes unmeasured. Discovery
-      # is per module: each generator runs from its nearest go.mod's directory.
-      # Discovery prunes testdata, fixtures, node_modules and vendor; the presence
-      # list also prunes static and dist (a corpus can hold Buf's buf.gen.yaml);
-      # the diff covers every `*.gen.*`. scripts/test-wiregen-drift.sh runs this body.
+      # wiregen's output naming, `*.gen.*` plus `wiregen-manifest.json` at any
+      # depth, scopes both the presence test and the diff, so a generator emitting
+      # another name goes unmeasured. Discovery is per module: each generator runs
+      # from its nearest go.mod's directory. Discovery prunes testdata, fixtures,
+      # node_modules and vendor; the presence list also prunes static and dist (a
+      # corpus can hold Buf's buf.gen.yaml); the diff covers the whole set.
+      # scripts/test-wiregen-drift.sh runs this body.
       - name: Wiregen drift
         id: wiregen-drift
         continue-on-error: true
@@ -320,7 +321,8 @@ jobs:
               | while IFS= read -r d; do
                   grep -qE '^package main([[:space:]]|$)' "$d"/*.go 2>/dev/null && echo "$d" || true
                 done) || true
-            genfiles=$(git ls-files '*.gen.*' \
+            genset=('*.gen.*' ':(glob)**/wiregen-manifest.json')
+            genfiles=$(git ls-files -- "${genset[@]}" \
               | grep -Ev '(^|/)(node_modules|vendor|testdata|fixtures|static|dist)/' || true)
             if [ -z "$gens" ]; then
               # Tracked generated output with no generator to regenerate it is
@@ -332,7 +334,7 @@ jobs:
               # No generated files and no generator is the honest empty set and
               # still skips.
               if [ -n "$genfiles" ]; then
-                echo "::error::wiregen: the repo tracks generated files but no generator command was discovered, so nothing regenerated them and this drift check measured nothing. Either a package main directory stopped importing github.com/cplieger/go/wiregen (or github.com/cplieger/wiregen) directly (check for the import moving behind a helper package or a build tag), or these files are no longer generated and should be deleted or renamed off the *.gen.* pattern."
+                echo "::error::wiregen: the repo tracks generated files but no generator command was discovered, so nothing regenerated them and this drift check measured nothing. Either a package main directory stopped importing github.com/cplieger/go/wiregen (or github.com/cplieger/wiregen) directly (check for the import moving behind a helper package or a build tag), or these files are no longer generated and should be deleted (a *.gen.* file can instead be renamed off that pattern)."
                 printf '%s\n' "$genfiles" | sed 's/^/  tracked generated file: /'
                 exit 1
               fi
@@ -363,14 +365,17 @@ jobs:
             # (catches modified + added files via the staged index). Scoped to
             # the generated-file pathspec, not the whole tree: an unscoped
             # `git add -A` would report any unrelated uncommitted edit as stale
-            # generator output, naming files no generator ever wrote. A pathspec
-            # matching nothing makes `git add` fail, hence the guard.
-            if [ -n "$(git ls-files -- '*.gen.*')$(git ls-files -o --exclude-standard -- '*.gen.*')" ]; then
-              git add -A -- '*.gen.*' || exit 1
-            fi
-            if ! git diff --cached --quiet -- '*.gen.*'; then
+            # generator output, naming files no generator ever wrote. Any pathspec
+            # matching nothing makes `git add` fail, and a wiregen that predates
+            # the manifest writes none, hence the guard on each pathspec.
+            for p in "${genset[@]}"; do
+              if [ -n "$(git ls-files -- "$p")$(git ls-files -o --exclude-standard -- "$p")" ]; then
+                git add -A -- "$p" || exit 1
+              fi
+            done
+            if ! git diff --cached --quiet -- "${genset[@]}"; then
               echo "::error::wiregen output is stale; re-run the generator(s) above and commit the result"
-              git --no-pager diff --cached --stat -- '*.gen.*'
+              git --no-pager diff --cached --stat -- "${genset[@]}"
               exit 1
             fi
             echo "wiregen: generated files up to date ($(printf '%s\n' "$genfiles" | grep -c . || true) tracked)"
