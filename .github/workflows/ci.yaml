@@ -1886,6 +1886,20 @@ jobs:
             fi
           ) || { echo "Probe wiregen drift" >> /tmp/_ci_failures; exit 1; }
 
+      # self-release.yaml cuts ci's own tags, so a failure there releases nothing and no
+      # consumer sees it; the probe extracts its tools step and gate match.
+      - name: Probe self-release tools list
+        id: probe-self-release-tools-list
+        continue-on-error: true
+        run: |
+          (
+            if [ -f scripts/test-self-release-tools.sh ]; then
+              bash scripts/test-self-release-tools.sh
+            else
+              echo "no self-release tools probe in this repo - skipping"
+            fi
+          ) || { echo "Probe self-release tools list" >> /tmp/_ci_failures; exit 1; }
+
       # actions/dashboard-check runs only in repos that ship a dashboard, which
       # this one does not, so its rules, its CUE vet and its PromQL query
       # check are exercised here.
@@ -1939,6 +1953,7 @@ jobs:
             check-expected-owners ${{ steps.check-expected-owners.outcome }}
             probe-license-collector ${{ steps.probe-license-collector.outcome }}
             probe-wiregen-drift ${{ steps.probe-wiregen-drift.outcome }}
+            probe-self-release-tools-list ${{ steps.probe-self-release-tools-list.outcome }}
             probe-dashboard-check ${{ steps.probe-dashboard-check.outcome }}
         run: |
           set -euo pipefail
