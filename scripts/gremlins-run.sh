@@ -4,7 +4,7 @@
 # required pair picks the role: PLAN_DIR with PLAN_DEADLINE sizes the module for the
 # shard plan, OUT with an optional RUN_DEADLINE mutates it (unleash_mutants, the
 # phase marker and write_manifest own what lands in OUT's directory, which the
-# container gives this run alone). A shard's GREMLINS_MODE and
+# container gives this run alone). The run plan's GREMLINS_MODE and
 # GREMLINS_WORKERS, set together, replace the probe and the mode choice.
 set -euo pipefail
 
@@ -194,8 +194,8 @@ integration_wanted() {
 
 # select_mode SUITE_SECS MUTANTS WORKERS prints the mode and logs it with its
 # inputs to stderr; an unset or empty JOB_TIMEOUT_MINUTES is an unmeasured cap.
-# A GREMLINS_MODE from the shard plan wins: every shard of a module must run
-# the mode its whole-module plan chose, or the merged attempt mixes two.
+# A GREMLINS_MODE from the run plan wins: every shard and attempt of a module
+# must run the mode its whole-module plan chose, or their verdicts mix two modes.
 select_mode() {
   case "${GREMLINS_MODE:-}" in
     '') ;;
@@ -422,8 +422,8 @@ choose_workers() {
   suite_secs=
   mutants=
   if [ -n "${GREMLINS_WORKERS:-}" ]; then
-    # The plan sized this shard at the count its own probe left; a probe
-    # here that failed would run the shard at 1 worker, ~4x its projection.
+    # The plan sized this module at the count its own probe left; a probe
+    # here that failed would run it at 1 worker, ~4x its projection.
     workers="${GREMLINS_WORKERS}"
     gha_say 'workers=%s (set by the shard plan, so no concurrency probe)' "${workers}"
     return 0
@@ -953,6 +953,17 @@ test_witness() {
   exec 9>&2
 }
 
+# capacity_error names a run plan's mode this attempt ran out of its cap in, with
+# what it measured by then: the attempt keeps the week's mode rather than switch
+# to one that fits, so the plan's sizing is what has to change.
+capacity_error() {
+  [ -n "${GREMLINS_MODE:-}" ] || return 0
+  local finished
+  finished=$(grep -cE $'\t *(KILLED|LIVED|TIMED OUT|NOT VIABLE) +[^ ]+ at ' "${OUT}.times" 2>/dev/null) || finished=0
+  gha_annotate error 'a capacity problem: %s mode, which the run plan set for every attempt, does not fit inside the %s-minute cap, where %s mutants finished in %ss at %s workers' \
+    "${GREMLINS_MODE}" "${JOB_TIMEOUT_MINUTES:-unmeasured}" "${finished}" "${SECONDS}" "${workers}"
+}
+
 # unleash_mutants runs each pass of `passes` in turn, writing one result document
 # per pass beside OUT and recording them all in OUT.times, whose #start and #end
 # rows bound each pass: scripts/gremlins-shard.py costs charges a pass from its
@@ -974,6 +985,7 @@ unleash_mutants() {
   for n in "${!passes[@]}"; do
     if ! limit_to_deadline; then
       gha_annotate error 'the run deadline passed before the mutation pass, so the passes left are on record as pending'
+      capacity_error
       return 124
     fi
     if [ "${n}" -eq 0 ]; then
@@ -1002,6 +1014,7 @@ unleash_mutants() {
       deadline_rc "${rc}" || prc=$?
       if [ "${prc}" -eq 124 ]; then
         gha_annotate error 'the run deadline stopped mutation pass %s, with the mutants it finished on record' "$((n + 1))"
+        capacity_error
       elif [ "${prc}" -eq "${INFRA_RC}" ]; then
         gha_annotate error 'nothing recorded how mutation pass %s ended, so this module is unmeasured rather than stopped' "$((n + 1))"
       fi
