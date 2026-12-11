@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/prometheus/common v0.74.0
-	github.com/prometheus/prometheus v0.316.0
+	github.com/prometheus/prometheus v0.317.0
 )
 
 require (
