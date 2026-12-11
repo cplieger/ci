@@ -11,6 +11,10 @@ import re
 import unittest
 from pathlib import Path
 
+import owner_fixture
+
+owner_fixture.set_context()
+
 ROOT = Path(__file__).resolve().parents[1]
 
 _spec = importlib.util.spec_from_file_location(

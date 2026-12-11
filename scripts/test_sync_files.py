@@ -20,7 +20,10 @@ import threading
 import unittest
 import unittest.mock
 
+import owner_fixture
 import yaml
+
+owner_fixture.set_context()
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent

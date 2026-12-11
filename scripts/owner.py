@@ -1,0 +1,126 @@
+"""The owner whose repositories this ci serves, read from the Actions context.
+
+Each ci serves only its own owner's repositories: a script reads the owner from
+GITHUB_REPOSITORY_OWNER (or the owner part of GITHUB_REPOSITORY) and never falls
+back to a fixed one. A listing of that owner's repositories reads the endpoint
+from the owner's account type, and callers take each repository's `full_name`
+from it. scripts/owner.sh is the shell twin.
+
+Stdlib only.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+# The fixed list an owner check accepts. Never a pattern or a prefix: one over any
+# owner would accept anyone's fork of ci.
+KNOWN_OWNERS = ('cplieger', 'escarcelle')
+ACCOUNT_TYPES = ('User', 'Organization')
+
+
+class OwnerError(Exception):
+    pass
+
+
+def check_owner(owner: str, source: str) -> str:
+    """`owner` when it is one of KNOWN_OWNERS; OwnerError naming `source` otherwise."""
+    if not owner:
+        raise OwnerError(
+            f'{source} is empty, so the owner whose repositories this serves is unknown'
+        )
+    if owner not in KNOWN_OWNERS:
+        raise OwnerError(
+            f'{source} names {owner!r}, which is not one of the known owners '
+            f'{", ".join(KNOWN_OWNERS)}'
+        )
+    return owner
+
+
+def context_owner(env=os.environ) -> str:
+    """The running ci's owner: GITHUB_REPOSITORY_OWNER, else the owner part of
+    GITHUB_REPOSITORY. OwnerError when neither is set or the owner is not known."""
+    if env.get('GITHUB_REPOSITORY_OWNER'):
+        return check_owner(env['GITHUB_REPOSITORY_OWNER'], 'GITHUB_REPOSITORY_OWNER')
+    repository = env.get('GITHUB_REPOSITORY', '')
+    if not repository:
+        raise OwnerError(
+            'GITHUB_REPOSITORY_OWNER is not set (nor GITHUB_REPOSITORY), so the owner '
+            'whose repositories this serves is unknown'
+        )
+    return check_owner(repository.split('/', 1)[0], 'GITHUB_REPOSITORY')
+
+
+def context_repository(env=os.environ) -> str:
+    """GITHUB_REPOSITORY, `<owner>/<name>` with a known owner; OwnerError otherwise."""
+    repository = env.get('GITHUB_REPOSITORY', '')
+    owner, _, name = repository.partition('/')
+    if not repository:
+        raise OwnerError('GITHUB_REPOSITORY is not set, so the running repository is unknown')
+    if not name or '/' in name:
+        raise OwnerError(f'GITHUB_REPOSITORY is {repository!r}, not <owner>/<name>')
+    check_owner(owner, 'GITHUB_REPOSITORY')
+    return repository
+
+
+def module_owner() -> str:
+    """context_owner for a script's module-level OWNER: the script exits naming the
+    variable rather than serve an unknown owner."""
+    try:
+        return context_owner()
+    except OwnerError as err:
+        sys.exit(f'{Path(sys.argv[0]).name}: {err}')
+
+
+def account_type(api, owner: str) -> str:
+    """'User' or 'Organization', as `users/<owner>` answers; OwnerError on anything
+    else. `api` has `.get(path)`."""
+    body = api.get(f'users/{check_owner(owner, "owner")}')
+    kind = body.get('type') if isinstance(body, dict) else None
+    if kind not in ACCOUNT_TYPES:
+        raise OwnerError(f'users/{owner} answers type {kind!r}, neither User nor Organization')
+    return kind
+
+
+def repos_path(kind: str, owner: str) -> str:
+    """The listing of `owner`'s repositories for its account type. A user's own
+    listing needs `affiliation=owner`: `users/<owner>/repos` holds public ones only."""
+    if kind == 'User':
+        return 'user/repos?affiliation=owner'
+    if kind == 'Organization':
+        return f'orgs/{owner}/repos'
+    raise OwnerError(f'account type {kind!r} is neither User nor Organization')
+
+
+def packages_path(kind: str, owner: str) -> str:
+    """The package API root of `owner` for its account type:
+    https://docs.github.com/en/rest/packages/packages"""
+    if kind == 'User':
+        return f'users/{owner}/packages'
+    if kind == 'Organization':
+        return f'orgs/{owner}/packages'
+    raise OwnerError(f'account type {kind!r} is neither User nor Organization')
+
+
+def owned_repos(api, owner: str) -> list[dict]:
+    """Every repository row `owner` owns, in listing order, each with a `full_name`
+    under `owner`. A row naming no owner login or full name fails the listing
+    (OwnerError), since a repository that cannot be attributed is never served.
+    `api` has `.get(path)` and `.pages(path)`."""
+    rows = api.pages(repos_path(account_type(api, owner), owner))
+    out = []
+    for row in rows:
+        account = row.get('owner') if isinstance(row, dict) else None
+        login = account.get('login') if isinstance(account, dict) else None
+        full = row.get('full_name') if isinstance(row, dict) else None
+        if not isinstance(login, str) or not isinstance(full, str):
+            raise OwnerError(f'a repository row names no owner login or full name: {row!r:.200}')
+        if login != owner:
+            continue
+        full_owner, _, name = full.partition('/')
+        if full_owner != owner or not name or '/' in name:
+            raise OwnerError(f'{full!r} is listed with owner {login!r}')
+        out.append(row)
+    return out

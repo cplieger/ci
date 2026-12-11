@@ -14,8 +14,12 @@ import tempfile
 import unittest
 import unittest.mock
 
-import dispatch_scans as ds
 import ghrest
+import owner_fixture
+
+owner_fixture.set_context()
+
+import dispatch_scans as ds  # noqa: E402
 
 NOW = 1_800_000_000
 

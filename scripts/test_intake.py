@@ -14,8 +14,11 @@ from typing import ClassVar
 
 import intake
 import inventory
+import owner_fixture
 import workflow_replay
 import yaml
+
+owner_fixture.set_context()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

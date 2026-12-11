@@ -19,9 +19,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
-import audit
 import ghrest
+import owner_fixture
 import yaml
+
+owner_fixture.set_context()
+
+import audit  # noqa: E402
 
 HOST = 'deploy.example'
 MAIN_BRANCH = {'name': 'main'}

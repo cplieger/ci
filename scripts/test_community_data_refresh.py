@@ -12,10 +12,14 @@ import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-import community_data_refresh as cdr
 import ghrest
+import owner_fixture
 import workflow_replay
 import yaml
+
+owner_fixture.set_context()
+
+import community_data_refresh as cdr  # noqa: E402
 
 BASE = 'b' * 40
 TIP = 'd' * 40

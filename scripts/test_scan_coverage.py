@@ -22,6 +22,10 @@ from typing import ClassVar
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 TESTDATA = SCRIPTS / 'testdata' / 'scan-coverage'
 sys.path.insert(0, str(SCRIPTS))
+import owner_fixture  # noqa: E402
+
+owner_fixture.set_context()
+
 import promote  # noqa: E402
 import scan_coverage as sc  # noqa: E402
 

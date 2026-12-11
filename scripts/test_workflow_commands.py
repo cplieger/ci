@@ -22,9 +22,12 @@ from contextlib import redirect_stderr, redirect_stdout
 
 import intake
 import mutation_cost
+import owner_fixture
 import runner_images
 import workflow_commands as wc
 import yaml
+
+owner_fixture.set_context()
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ACTIONS = SCRIPTS.parent / 'actions'

@@ -1,0 +1,319 @@
+"""owner.py and owner.sh: the running ci's owner from context, the fixed list of
+known owners, and the listing of that owner's repositories by account type."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import owner
+import owner_fixture
+
+SCRIPTS = Path(__file__).resolve().parent
+UNKNOWN_OWNERS = ['evil', 'cpliegerx', 'escarcelle-org', 'Cplieger', 'cplieger/ci']
+
+
+class ContextOwner(unittest.TestCase):
+    def test_the_owner_variable_names_the_owner(self):
+        env = {'GITHUB_REPOSITORY_OWNER': 'escarcelle', 'GITHUB_REPOSITORY': 'cplieger/ci'}
+        self.assertEqual(owner.context_owner(env), 'escarcelle')
+
+    def test_without_the_owner_variable_the_repository_names_it(self):
+        for env in (
+            {'GITHUB_REPOSITORY': 'escarcelle/ci'},
+            {'GITHUB_REPOSITORY_OWNER': '', 'GITHUB_REPOSITORY': 'escarcelle/ci'},
+        ):
+            with self.subTest(env):
+                self.assertEqual(owner.context_owner(env), 'escarcelle')
+
+    def test_neither_variable_is_an_error_naming_the_owner_variable(self):
+        for env in ({}, {'GITHUB_REPOSITORY_OWNER': '', 'GITHUB_REPOSITORY': ''}):
+            with self.subTest(env), self.assertRaises(owner.OwnerError) as caught:
+                owner.context_owner(env)
+            self.assertIn('GITHUB_REPOSITORY_OWNER is not set', str(caught.exception))
+
+    def test_an_unknown_owner_is_refused_from_either_variable(self):
+        cases = [
+            ({'GITHUB_REPOSITORY_OWNER': n}, 'GITHUB_REPOSITORY_OWNER') for n in UNKNOWN_OWNERS
+        ]
+        cases += [
+            ({'GITHUB_REPOSITORY': f'{n}/ci'}, 'GITHUB_REPOSITORY') for n in UNKNOWN_OWNERS[:4]
+        ]
+        for env, var in cases:
+            with self.subTest(env), self.assertRaises(owner.OwnerError) as caught:
+                owner.context_owner(env)
+            self.assertIn(f'{var} names', str(caught.exception))
+            self.assertIn('not one of the known owners cplieger, escarcelle', str(caught.exception))
+
+    def test_check_owner_names_its_source(self):
+        self.assertEqual(owner.check_owner('cplieger', '--owner'), 'cplieger')
+        with self.assertRaises(owner.OwnerError) as caught:
+            owner.check_owner('evil', '--owner')
+        self.assertEqual(
+            str(caught.exception),
+            "--owner names 'evil', which is not one of the known owners cplieger, escarcelle",
+        )
+        with self.assertRaises(owner.OwnerError) as caught:
+            owner.check_owner('', 'a carve-out row')
+        self.assertIn('a carve-out row is empty', str(caught.exception))
+
+    def test_context_repository_is_owner_slash_name_with_a_known_owner(self):
+        self.assertEqual(
+            owner.context_repository({'GITHUB_REPOSITORY': 'escarcelle/ci'}), 'escarcelle/ci'
+        )
+        for repository, words in (
+            ('', 'GITHUB_REPOSITORY is not set'),
+            ('cplieger', 'not <owner>/<name>'),
+            ('cplieger/', 'not <owner>/<name>'),
+            ('cplieger/a/b', 'not <owner>/<name>'),
+            ('evil/ci', "names 'evil'"),
+        ):
+            with self.subTest(repository), self.assertRaises(owner.OwnerError) as caught:
+                owner.context_repository({'GITHUB_REPOSITORY': repository})
+            self.assertIn(words, str(caught.exception))
+
+    def test_module_owner_exits_naming_the_variable(self):
+        with (
+            unittest.mock.patch.dict(os.environ, clear=True),
+            unittest.mock.patch.object(sys, 'argv', ['some-script.py']),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            owner.module_owner()
+        self.assertIn(
+            'some-script.py: GITHUB_REPOSITORY_OWNER is not set', str(caught.exception.code)
+        )
+        with unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY_OWNER': 'escarcelle'}):
+            self.assertEqual(owner.module_owner(), 'escarcelle')
+
+
+class Listing(unittest.TestCase):
+    def test_account_type_reads_the_users_endpoint(self):
+        api = owner_fixture.FakeApi()
+        self.assertEqual(owner.account_type(api, 'cplieger'), 'User')
+        self.assertEqual(owner.account_type(api, 'escarcelle'), 'Organization')
+        self.assertEqual(api.paths, ['users/cplieger', 'users/escarcelle'])
+
+    def test_an_unknown_account_type_is_an_error(self):
+        for answer in ({'type': 'Bot'}, {}, None, [], {'type': None}):
+
+            class Api:
+                def get(self, path, answer=answer):
+                    return answer
+
+            with self.subTest(answer), self.assertRaises(owner.OwnerError) as caught:
+                owner.account_type(Api(), 'cplieger')
+            self.assertIn('neither User nor Organization', str(caught.exception))
+
+    def test_an_unknown_owner_is_refused_before_any_read(self):
+        api = owner_fixture.FakeApi()
+        with self.assertRaises(owner.OwnerError):
+            owner.account_type(api, 'evil')
+        with self.assertRaises(owner.OwnerError):
+            owner.owned_repos(api, 'evil')
+        self.assertEqual(api.paths, [])
+
+    def test_the_paths_follow_the_account_type(self):
+        self.assertEqual(owner.repos_path('User', 'cplieger'), 'user/repos?affiliation=owner')
+        self.assertEqual(owner.repos_path('Organization', 'escarcelle'), 'orgs/escarcelle/repos')
+        self.assertEqual(owner.packages_path('User', 'cplieger'), 'users/cplieger/packages')
+        self.assertEqual(
+            owner.packages_path('Organization', 'escarcelle'), 'orgs/escarcelle/packages'
+        )
+        for fn in (owner.repos_path, owner.packages_path):
+            with self.subTest(fn.__name__), self.assertRaises(owner.OwnerError):
+                fn('Bot', 'cplieger')
+
+    def test_two_owners_each_listing_holds_only_its_own_owners_repository(self):
+        for name, path in owner_fixture.LISTING_PATHS.items():
+            with self.subTest(name):
+                api = owner_fixture.FakeApi()
+                rows = owner.owned_repos(api, name)
+                self.assertEqual([r['full_name'] for r in rows], [owner_fixture.OWN_REPO[name]])
+                self.assertEqual(api.paths, [f'users/{name}', path])
+
+    def test_a_row_that_cannot_be_attributed_fails_the_listing(self):
+        good = owner_fixture.repo_row('cplieger', 'mine')
+        for bad in (
+            {**good, 'owner': None},
+            {**good, 'owner': {}},
+            {**good, 'owner': 'cplieger'},
+            {k: v for k, v in good.items() if k != 'full_name'},
+            {**good, 'full_name': 7},
+            {**good, 'full_name': 'escarcelle/mine'},
+            {**good, 'full_name': 'cplieger'},
+            {**good, 'full_name': 'cplieger/'},
+            {**good, 'full_name': 'cplieger/a/b'},
+            'cplieger/mine',
+        ):
+            with self.subTest(bad):
+                api = owner_fixture.FakeApi(listing=[good, bad])
+                with self.assertRaises(owner.OwnerError):
+                    owner.owned_repos(api, 'cplieger')
+
+
+GH_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$GH_LOG"
+[ "$1" = api ] || exit 2
+case "$2" in
+  users/*)
+    [ "$3 $4" = '--jq .type' ] || exit 2
+    [ -n "${GH_FAIL:-}" ] && { echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }
+    jq -r --arg o "${2#users/}" '.[$o]' "$TYPES" ;;
+  --paginate)
+    [ "$4" = --jq ] || exit 2
+    jq -r "$5" "$LISTING" ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+class Shell(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='owner-sh-'))
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)], check=True))
+        (self.tmp / 'bin').mkdir()
+        (self.tmp / 'bin' / 'gh').write_text(GH_STUB)
+        (self.tmp / 'bin' / 'gh').chmod(0o755)
+        (self.tmp / 'types.json').write_text(json.dumps(owner_fixture.ACCOUNT_TYPES))
+        self.listing(owner_fixture.TWO_OWNER_LISTING)
+
+    def listing(self, rows):
+        (self.tmp / 'listing.json').write_text(json.dumps(rows))
+
+    def sh(self, body: str, **env) -> subprocess.CompletedProcess:
+        script = f'. {SCRIPTS}/gha-log.sh\n. {SCRIPTS}/owner.sh\n{body}'
+        full = {
+            'PATH': f'{self.tmp / "bin"}:{os.environ["PATH"]}',
+            'GH_LOG': str(self.tmp / 'gh.log'),
+            'TYPES': str(self.tmp / 'types.json'),
+            'LISTING': str(self.tmp / 'listing.json'),
+            **env,
+        }
+        return subprocess.run(
+            ['bash', '-euo', 'pipefail', '-c', script],
+            env=full,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def gh_calls(self) -> list[str]:
+        log = self.tmp / 'gh.log'
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_the_shell_list_is_owner_py_s(self):
+        res = self.sh('printf "%s\\n" "${KNOWN_OWNERS[@]}"')
+        self.assertEqual(tuple(res.stdout.split()), owner.KNOWN_OWNERS)
+
+    def test_owner_known_accepts_only_the_list_and_names_its_source(self):
+        for name in owner.KNOWN_OWNERS:
+            self.assertEqual(self.sh(f'owner_known {name} src').returncode, 0)
+        for name in UNKNOWN_OWNERS:
+            with self.subTest(name):
+                res = self.sh(f"owner_known '{name}' github.repository_owner")
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(
+                    res.stderr,
+                    f'::error::github.repository_owner names {name}, which is not one of the '
+                    'known owners cplieger, escarcelle\n',
+                )
+        res = self.sh("owner_known '' github.repository_owner")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('::error::github.repository_owner is empty', res.stderr)
+
+    def test_ci_owner_reads_the_context(self):
+        for env, want in (
+            (
+                {'GITHUB_REPOSITORY_OWNER': 'escarcelle', 'GITHUB_REPOSITORY': 'cplieger/ci'},
+                'escarcelle',
+            ),
+            ({'GITHUB_REPOSITORY': 'escarcelle/ci'}, 'escarcelle'),
+            ({'GITHUB_REPOSITORY_OWNER': '', 'GITHUB_REPOSITORY': 'cplieger/ci'}, 'cplieger'),
+        ):
+            with self.subTest(env):
+                res = self.sh('o=$(ci_owner); echo "got $o"', **env)
+                self.assertEqual((res.returncode, res.stdout), (0, f'got {want}\n'))
+
+    def test_ci_owner_fails_naming_the_variable(self):
+        for env, words in (
+            ({}, 'is empty'),
+            ({'GITHUB_REPOSITORY_OWNER': '', 'GITHUB_REPOSITORY': ''}, 'is empty'),
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, 'names evil'),
+            ({'GITHUB_REPOSITORY': 'evil/ci'}, 'names evil'),
+        ):
+            with self.subTest(env):
+                res = self.sh('o=$(ci_owner); echo "got $o"', **env)
+                self.assertEqual((res.returncode, res.stdout), (1, ''))
+                self.assertIn(
+                    f'::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) {words}', res.stderr
+                )
+
+    def test_owner_repos_path_follows_the_account_type(self):
+        for name, want in (
+            ('cplieger', 'user/repos?per_page=100&affiliation=owner'),
+            ('escarcelle', 'orgs/escarcelle/repos?per_page=100'),
+        ):
+            with self.subTest(name):
+                res = self.sh(f'owner_repos_path {name}')
+                self.assertEqual((res.returncode, res.stdout), (0, want + '\n'))
+        self.assertEqual(
+            self.gh_calls(), ['api users/cplieger --jq .type', 'api users/escarcelle --jq .type']
+        )
+
+    def test_owner_repos_path_fails_on_an_unknown_type_or_a_failed_read(self):
+        (self.tmp / 'types.json').write_text(json.dumps({'cplieger': 'Bot'}))
+        res = self.sh('p=$(owner_repos_path cplieger); echo "got $p"')
+        self.assertEqual((res.returncode, res.stdout), (1, ''))
+        self.assertIn(
+            '::error::users/cplieger answers type Bot, neither User nor Organization', res.stderr
+        )
+        res = self.sh('p=$(owner_repos_path cplieger); echo "got $p"', GH_FAIL='1')
+        self.assertEqual((res.returncode, res.stdout), (1, ''))
+        self.assertIn('HTTP 502', res.stderr)
+
+    def test_two_owners_owner_repos_lists_only_its_own_owners_repository(self):
+        for name, path in (
+            ('cplieger', 'user/repos?per_page=100&affiliation=owner'),
+            ('escarcelle', 'orgs/escarcelle/repos?per_page=100'),
+        ):
+            with self.subTest(name):
+                (self.tmp / 'gh.log').unlink(missing_ok=True)
+                res = self.sh(f'owner_repos {name} | jq -r .full_name')
+                self.assertEqual(
+                    (res.returncode, res.stdout), (0, owner_fixture.OWN_REPO[name] + '\n')
+                )
+                self.assertEqual(self.gh_calls()[1].split()[:3], ['api', '--paginate', path])
+
+    def test_owner_repos_refuses_an_unknown_owner_without_a_read(self):
+        res = self.sh('owner_repos evil')
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('::error::owner names evil', res.stderr)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_owner_repos_stops_when_the_type_read_fails(self):
+        res = self.sh('owner_repos cplieger', GH_FAIL='1')
+        self.assertEqual((res.returncode, res.stdout), (1, ''))
+        self.assertEqual(self.gh_calls(), ['api users/cplieger --jq .type'])
+
+    def test_a_row_that_cannot_be_attributed_fails_owner_repos(self):
+        good = owner_fixture.repo_row('cplieger', 'mine')
+        for bad in (
+            {**good, 'owner': None},
+            {k: v for k, v in good.items() if k != 'full_name'},
+            {**good, 'full_name': 'escarcelle/mine'},
+            {**good, 'full_name': 'cplieger/'},
+        ):
+            with self.subTest(bad):
+                self.listing([good, bad])
+                res = self.sh('owner_repos cplieger >/dev/null')
+                self.assertNotEqual(res.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

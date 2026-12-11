@@ -17,9 +17,12 @@ import tempfile
 import unittest
 import unittest.mock
 
+import owner_fixture
 import release_channels
 import yaml
 from inventory import glob_pattern
+
+owner_fixture.set_context()
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent

@@ -10,8 +10,12 @@ import unittest
 import unittest.mock
 from datetime import UTC, datetime, timedelta
 
-import ghcr_retention as gr
-import promote
+import owner_fixture
+
+owner_fixture.set_context()
+
+import ghcr_retention as gr  # noqa: E402
+import promote  # noqa: E402
 
 NOW = datetime(2026, 9, 20, 5, 30, tzinfo=UTC)
 SHA = 'sha-' + 'f' * 40

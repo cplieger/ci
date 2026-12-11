@@ -27,7 +27,11 @@ DOCKER_RELEASE = ROOT / '.github' / 'workflows' / 'docker-release.yaml'
 TESTDATA = SCRIPTS / 'testdata' / 'release-maintenance'
 sys.path.insert(0, str(SCRIPTS))
 
+import owner_fixture  # noqa: E402
 import release_channels as rc  # noqa: E402
+
+owner_fixture.set_context()
+
 import release_maintenance as rm  # noqa: E402
 import tracker_issue  # noqa: E402
 import workflow_replay  # noqa: E402

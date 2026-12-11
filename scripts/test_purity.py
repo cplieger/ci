@@ -11,8 +11,12 @@ import tempfile
 import unittest
 
 import inventory
-import promote
+import owner_fixture
 import purity
+
+owner_fixture.set_context()
+
+import promote  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 GO_MOD = 'module github.com/cplieger/demo{sub}\n\ngo 1.27\n\n'

@@ -18,9 +18,13 @@ from pathlib import Path
 from typing import ClassVar
 
 import ghrest
-import promote
+import owner_fixture
 import workflow_replay
 import yaml
+
+owner_fixture.set_context()
+
+import promote  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
