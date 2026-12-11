@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -178,7 +180,24 @@ class ApplyRulesets(unittest.TestCase):
             fx[f'repos/cplieger/{repo}/contents/{TREND_CALLER}?ref={default}'] = trend
         self.fixture.write_text(json.dumps(fx))
 
-    def run_script(self, *args):
+    def devonly_script(self) -> pathlib.Path:
+        """A copy of the script's tree whose DEV_ONLY_REPOS is {'devonly-app'}."""
+        root = self.tmp / 'ci'
+        (root / 'scripts').mkdir(parents=True)
+        for name in ('apply-rulesets.sh', 'ghrest.py'):
+            shutil.copy(SCRIPTS / name, root / 'scripts' / name)
+        text, n = re.subn(
+            r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',
+            "DEV_ONLY_REPOS = frozenset({'devonly-app'})",
+            (SCRIPTS / 'release_channels.py').read_text(),
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(n, 1)
+        (root / 'scripts' / 'release_channels.py').write_text(text)
+        shutil.copytree(RULESETS, root / 'configs' / 'rulesets')
+        return root / 'scripts' / 'apply-rulesets.sh'
+
+    def run_script(self, *args, script=SCRIPT):
         self.log.write_text('')
         env = dict(
             os.environ,
@@ -187,7 +206,7 @@ class ApplyRulesets(unittest.TestCase):
             STUB_LOG=str(self.log),
             GITHUB_API_URL='https://api.github.com',
         )
-        proc = subprocess.run(['bash', str(SCRIPT), *args], env=env, capture_output=True, text=True)
+        proc = subprocess.run(['bash', str(script), *args], env=env, capture_output=True, text=True)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return proc, calls
 
@@ -443,6 +462,35 @@ class ApplyRulesets(unittest.TestCase):
             self.writes(calls), [('POST', 'repos/cplieger/tool-catalog/rulesets', 'perf-trend')]
         )
         self.assertFalse([c for c in calls if 'ci.yaml' in c[-1]])
+
+    def test_a_dev_only_repo_gets_the_dev_ruleset_alone_and_its_main_is_never_read(self):
+        script = self.devonly_script()
+        api = 'repos/cplieger/devonly-app/rulesets'
+        for rulesets, trend, want in (
+            ((), None, [('POST', api, 'dev')]),
+            (
+                [{'id': 11, 'name': 'dev'}, {'id': 12, 'name': 'main'}],
+                None,
+                [('PUT', f'{api}/11', 'dev')],
+            ),
+            ((), 'name: T\n', [('POST', api, 'dev'), ('POST', api, 'perf-trend')]),
+        ):
+            with self.subTest(rulesets=rulesets, trend=trend):
+                self.fx(
+                    repo='devonly-app', dev_ci=consumer_ci(PIN_OLD), rulesets=rulesets, trend=trend
+                )
+                proc, calls = self.run_script('devonly-app', script=script)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.writes(calls), want)
+                self.assertFalse([c for c in calls if 'ci.yaml' in c[-1]])
+                self.assertIn(
+                    'main ruleset skipped: cplieger/devonly-app is dev-only and has no main',
+                    proc.stdout,
+                )
+        self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK))
+        proc, calls = self.run_script('httpx', script=script)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([name for _, _, name in self.writes(calls)], ['dev', 'main'])
 
     def test_an_unreadable_trend_caller_applies_nothing(self):
         self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK), trend={'status': 500})

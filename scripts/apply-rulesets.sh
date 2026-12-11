@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create or update one repo's rulesets from configs/rulesets/, matched by name: dev
-# and main on a two-branch repo, perf-trend on a repo whose default branch runs the
-# synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>.
+# and main on a two-branch repo (dev alone if dev-only), perf-trend on a repo whose
+# default branch runs the synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>.
 # Refuses a repo that is neither (exit 2). Applies main only when a job of ci.yaml on
 # both branches calls a meta-workflow pin whose validate needs the pr-policy intake job, else
 # exit 1: without the intake, main's ruleset would admit any head.
@@ -32,9 +32,9 @@ raw() { # <path> <ref> -> the file's bytes at <ref>
 }
 
 meta="$(gh api "repos/${OWNER}/${repo}")"
-two_branch=true
-python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; sys.exit(0 if rc.is_two_branch(json.loads(sys.stdin.read())) else 1)' \
-  "$ROOT/scripts" <<<"$meta" || two_branch=false
+model="$(python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; r = json.loads(sys.stdin.read()); print(str(rc.is_two_branch(r)).lower(), str(rc.has_main_channel(r)).lower())' \
+  "$ROOT/scripts" <<<"$meta")"
+read -r two_branch main_channel <<<"$model"
 trend_caller=.github/workflows/perf-trend.yaml
 trend=true
 if ! err="$(raw "${OWNER}/${repo}/contents/${trend_caller}" "$(jq -r .default_branch <<<"$meta")" 2>&1 >/dev/null)"; then
@@ -125,13 +125,17 @@ main_blocker() {
 blocker=''
 files=()
 if [ "$two_branch" = true ]; then
-  blocker="$(main_blocker)"
   files+=("$ROOT/configs/rulesets/dev.json")
-  if [ -z "$blocker" ]; then
-    files+=("$ROOT/configs/rulesets/main.json")
-    echo "main ruleset allowed: dev and main pin a cplieger/ci meta workflow whose validate needs pr-policy"
+  if [ "$main_channel" = false ]; then
+    echo "main ruleset skipped: ${OWNER}/${repo} is dev-only and has no main"
   else
-    echo "main ruleset refused: ${blocker}" >&2
+    blocker="$(main_blocker)"
+    if [ -z "$blocker" ]; then
+      files+=("$ROOT/configs/rulesets/main.json")
+      echo "main ruleset allowed: dev and main pin a cplieger/ci meta workflow whose validate needs pr-policy"
+    else
+      echo "main ruleset refused: ${blocker}" >&2
+    fi
   fi
 fi
 if [ "$trend" = true ]; then

@@ -676,7 +676,7 @@ def release_in_flight(name, now):
     return False
 
 
-def collect_version_tags(name, s, now=None):
+def collect_version_tags(name, s, now=None, *, main_channel):
     now = now or datetime.now(UTC)
     live = release_in_flight(name, now)
     if live is API_ERROR:
@@ -746,7 +746,10 @@ def collect_version_tags(name, s, now=None):
     def lane_releases(lane):
         """Whether `lane` still has a module on main, the branch stable runs
         release from. Only a live lane gets its receipt repaired (release-state.sh
-        lane_keys), so a retired lane's last tag would stay a finding forever."""
+        lane_keys), so a retired lane's last tag would stay a finding forever.
+        A dev-only repo runs no stable release, so none of its lanes does."""
+        if not main_channel:
+            return False
         if not lane:
             return True
         unread = f'{lane}/go.mod on main unreadable (API), so its receipt is not graded'
@@ -875,6 +878,7 @@ def collect(meta):
     branch = repo.get('default_branch') or 'main'
     s['default_branch'] = branch
     s['two_channel'] = release_channels.is_two_branch(repo)
+    s['main_channel'] = release_channels.has_main_channel(repo)
     # Only a classic `repo`-scope token gets the merge-model fields; a fine-grained
     # one, admin or not, gets none, so their presence is the guard.
     s['admin_visible'] = 'allow_merge_commit' in repo
@@ -964,7 +968,7 @@ def collect(meta):
 
     # A two-channel repo's main is governed by its ruleset alone.
     s['main_protection'] = None
-    if s['two_channel']:
+    if s['main_channel']:
         mprot = gh_json(f'repos/{OWNER}/{name}/branches/main/protection')
         if mprot is API_ERROR:
             s['errors'].append('main branch protection unreadable (API)')
@@ -990,7 +994,7 @@ def collect(meta):
     s['hand_made_stable_tags'] = []
     s['dev_tags_without_receipt'] = []
     if s['two_channel']:
-        collect_version_tags(name, s)
+        collect_version_tags(name, s, main_channel=s['main_channel'])
 
     # Phantom required contexts: protection matches a context against check-run
     # names ('ci / validate', or a plain job's bare name, never the UI's
@@ -1452,6 +1456,8 @@ def compliance(s):
         return hard, warn, []
 
     two_channel = bool(s.get('two_channel'))
+    main_channel = two_channel and bool(s.get('main_channel'))
+    channel_rulesets = CHANNEL_RULESETS if main_channel else ('dev',)
     for k, exp in GOV_HARD.items():
         if s.get(k) != exp:
             hard.append(f'{k}={s.get(k)} (want {exp})')
@@ -1517,7 +1523,7 @@ def compliance(s):
                 'classic branch protection on main (two-channel repos use the main ruleset)'
             )
         # rulesets_full is None when a ruleset read failed (already an [error]).
-        for rname in CHANNEL_RULESETS if s.get('rulesets_full') is not None else ():
+        for rname in channel_rulesets if s.get('rulesets_full') is not None else ():
             actual = s['rulesets_full'].get(rname)
             if actual is None:
                 hard.append(
@@ -1562,8 +1568,13 @@ def compliance(s):
                 'receipt on its commit, because its Release or registry readback did not finish. '
                 'The next stable release run repairs it first, or rerun this one'
             )
-        if s.get('renovate_json') is not None:
+        if s.get('renovate_json') is not None and main_channel:
             hard += renovate_config_findings(s['renovate_json'], s['default_branch'])
+        elif s.get('renovate_json'):
+            hard.append(
+                f'{two_branch_renovate()[0]} on {s["default_branch"]} of a dev-only repo '
+                '(delete it, so the repo inherits default.json)'
+            )
     elif s['has_protection'] is False:
         hard.append('no branch protection on default branch')
     elif s['has_protection']:
@@ -1644,9 +1655,10 @@ def compliance(s):
             hard.append(f"ruleset '{rname}' differs from configs/rulesets/{rname}.json: {reason}")
 
     # Rulesets: drift on a single-main repo, and on a two-channel repo any but
-    # the two compared above. A bypass actor warns unless the committed body
-    # lists it; an Integration bypass is HARD everywhere (a stale app the API
-    # cannot remove from a user-owned repo).
+    # the channel rulesets (a dev-only repo keeps main expected, though only
+    # dev's body is compared). A bypass actor warns unless the committed body
+    # lists it, on a dev-only repo's main too; an Integration bypass is HARD
+    # everywhere (a stale app the API cannot remove from a user-owned repo).
     expected_names = set(CHANNEL_RULESETS) if two_channel else set()
     # An unread workflow listing leaves the trend unknown, so its ruleset is not graded.
     if s.get('perf_trend') is not False:
@@ -1654,7 +1666,10 @@ def compliance(s):
     for rs in s.get('custom_rulesets') or []:
         if rs['name'] in expected_names:
             continue
-        standard = 'the dev and main rulesets' if two_channel else 'classic branch protection'
+        if not two_channel:
+            standard = 'classic branch protection'
+        else:
+            standard = 'the dev and main rulesets' if main_channel else 'the dev ruleset'
         warn.append(
             f"unexpected custom ruleset '{rs['name']}' ({rs['enforcement']}) "
             f'(standard is {standard})'
@@ -1711,8 +1726,9 @@ def compliance(s):
         if s['has_security_scan'] is False:
             warn.append('security.yml missing')
     # None: no root Dockerfile, or the read failed (already an [error]). Only a
-    # two-channel repo publishes an image: release.yaml refuses the rest.
-    if two_channel and s.get('dockerhub_secrets') is False:
+    # two-channel repo publishes an image (release.yaml refuses the rest), and
+    # only a stable release mirrors it to Docker Hub, so a dev-only repo needs none.
+    if main_channel and s.get('dockerhub_secrets') is False:
         hard.append(
             'DOCKERHUB_USERNAME/DOCKERHUB_TOKEN secrets missing '
             '(dual-publish image repo — the next release fails at '
