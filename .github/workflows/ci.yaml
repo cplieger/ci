@@ -1074,7 +1074,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           # This job installs one global tool and no project packages.
           package-manager-cache: false
 
@@ -1237,7 +1237,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@60b391ddc4548cd46546c00a6906f31509463f52 # v3
+        uses: cplieger/ci/actions/comment-audit@c038e0ed49482341ab69dfdc91b8c33a9924c820 # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1252,7 +1252,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@60b391ddc4548cd46546c00a6906f31509463f52 # v3
+        uses: cplieger/ci/actions/notice-audit@c038e0ed49482341ab69dfdc91b8c33a9924c820 # v3
 
       # The dashboard check comes from this workflow's own commit, so it needs
       # no pin of its own.

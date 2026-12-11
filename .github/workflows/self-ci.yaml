@@ -181,6 +181,42 @@ jobs:
           set -euo pipefail
           ALERT_RULES_TOOLS="$RUNNER_TEMP/alert-rules" python3 -m unittest -v scripts.test_alert_rules
 
+  # publish-surface's JSR dry run with the jsr CLI its action pins, which
+  # nothing else runs here: this repository publishes no TypeScript package.
+  jsr-dry-run:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The probe reads the pin from action.yml; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.4
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Probe the JSR dry run
+        run: python3 scripts/test-publish-surface-jsr.py
+
   # The meta workflow's renovate job steps, with the Renovate and Node.js versions
   # that job pins: each broken config scripts/test_renovate_config.py writes must
   # fail, and this repository's synced Renovate config must pass.
@@ -212,7 +248,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           package-manager-cache: false
 
       - name: Probe the Renovate config check

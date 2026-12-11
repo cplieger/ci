@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -84,6 +85,7 @@ class DevImportSwaps(unittest.TestCase):
                 self.assertEqual(publish_surface.dev_import_swaps(config, self.fail), {})
 
 
+@unittest.mock.patch.dict(os.environ, {'JSR_VERSION': '9.9.9'})
 class JsrShippedRestoresJsrJson(unittest.TestCase):
     def test_the_dry_run_sees_the_swap_and_the_file_is_restored(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,22 +96,27 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
             seen = {}
 
             def fake_run(cmd, cwd, **_):
+                seen['cmd'] = cmd
                 seen['jsr'] = json.loads((cwd / 'jsr.json').read_text())
                 out = f'file://{cwd.resolve()}/src/index.ts (1KB)'
                 return subprocess.CompletedProcess(cmd, 0, out, '')
 
             with (
                 unittest.mock.patch.object(publish_surface, 'run', fake_run),
-                unittest.mock.patch.object(publish_surface, 'jsr_stable_versions', lambda _: ['6.5.0']),
+                unittest.mock.patch.object(
+                    publish_surface, 'jsr_stable_versions', lambda _: ['6.5.0']
+                ),
                 contextlib.redirect_stdout(io.StringIO()) as log,
             ):
                 shipped = publish_surface.jsr_shipped(pkg)
+            self.assertEqual(seen['cmd'][:3], ['npx', '--yes', 'jsr@9.9.9'])
             self.assertEqual(seen['jsr'], {'imports': {'e': 'jsr:@cplieger/e@^6.5.0'}})
             self.assertEqual(jsr.read_text(), original)
             self.assertEqual(shipped, {pathlib.Path('src/index.ts')})
             self.assertIn('^6.6.0-dev.1 -> jsr:@cplieger/e@^6.5.0', log.getvalue())
 
 
+@unittest.mock.patch.dict(os.environ, {'JSR_VERSION': '9.9.9'})
 class JsrShippedFailsOnARefusedDryRun(unittest.TestCase):
     """jsr's own refusal fails the check, even after it listed its files."""
 
@@ -151,3 +158,56 @@ class JsrShippedFailsOnARefusedDryRun(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class JsrShippedNeedsAPinnedCli(unittest.TestCase):
+    def test_an_unset_version_is_refused_before_the_cli_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = pathlib.Path(tmp)
+            (pkg / 'jsr.json').write_text('{}')
+            env = {k: v for k, v in os.environ.items() if k != 'JSR_VERSION'}
+            with (
+                unittest.mock.patch.dict(os.environ, env, clear=True),
+                unittest.mock.patch.object(publish_surface, 'run', self.fail),
+                self.assertRaisesRegex(publish_surface.SurfaceError, 'JSR_VERSION is unset'),
+            ):
+                publish_surface.jsr_shipped(pkg)
+
+
+@unittest.mock.patch.dict(os.environ, {'JSR_VERSION': '9.9.9'})
+class PrivatePackageGetsTheReleaseDryRun(unittest.TestCase):
+    """release.yaml dry-runs a private jsr.json package on stable, so the check does too."""
+
+    def check(self, code: int, *, jsr: bool = True) -> tuple[int, list]:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = pathlib.Path(tmp)
+            (pkg / 'package.json').write_text('{"name": "@o/priv", "private": true}')
+            if jsr:
+                (pkg / 'jsr.json').write_text('{}')
+            calls = []
+
+            def fake_run(cmd, cwd, **_):
+                calls.append(cmd)
+                out = f'file://{cwd.resolve()}/src/index.ts (1KB)'
+                return subprocess.CompletedProcess(cmd, code, out, 'error[missing-license]')
+
+            with (
+                unittest.mock.patch.object(publish_surface, 'run', fake_run),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+                unittest.mock.patch('sys.argv', ['publish-surface.py', '--package-dir', str(pkg)]),
+            ):
+                rc = publish_surface.main()
+            return rc, calls
+
+    def test_a_refused_dry_run_fails(self):
+        self.assertEqual(self.check(1)[0], 1)
+
+    def test_an_accepted_dry_run_passes(self):
+        rc, calls = self.check(0)
+        self.assertEqual(
+            (rc, [c[:4] for c in calls]), (0, [['npx', '--yes', 'jsr@9.9.9', 'publish']])
+        )
+
+    def test_without_jsr_json_nothing_runs(self):
+        self.assertEqual(self.check(0, jsr=False), (0, []))

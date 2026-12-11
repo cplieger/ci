@@ -18,6 +18,7 @@ RELEASE_YAML="$ROOT/.github/workflows/release.yaml"
 TEMPLATE="$ROOT/.github/workflow-templates/release.yml"
 RS="$ROOT/scripts/release-state.sh"
 COMPUTE="$ROOT/actions/git-cliff-version/compute.sh"
+SURFACE_ACTION="$ROOT/actions/publish-surface/action.yml"
 WORK="$(mktemp -d /tmp/release-detect-probe.XXXXXX)"
 # go leaves its module cache read-only.
 trap 'kill "${RPX:-}" 2>/dev/null || true; chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -73,10 +74,10 @@ fi
 "$CLIFF" --version >/dev/null || fail "git-cliff binary unusable"
 
 # ── Extract the subjects ─────────────────────────────────────────────────────
-python3 - "$RELEASE_YAML" "$TEMPLATE" "$WORK" <<'PY'
+python3 - "$RELEASE_YAML" "$TEMPLATE" "$WORK" "$SURFACE_ACTION" <<'PY'
 import json, os, re, sys, yaml
 
-new, tmpl, out = sys.argv[1:]
+new, tmpl, out, surface = sys.argv[1:]
 jobs = yaml.safe_load(open(new))["jobs"]
 
 def step(js, job, name):
@@ -463,9 +464,10 @@ facts["docker-with"] = jobs["docker"]["with"]
 dr = yaml.safe_load(open(new.replace("release.yaml", "docker-release.yaml")))
 facts["dr-receipt-if"] = " ".join(str(dr["jobs"]["receipt"]["if"]).split())
 facts["dr-defer"] = dr.get("on", dr.get(True))["workflow_call"]["inputs"]["defer-receipt"]
-src = open(new).read()
+src, surf = open(new).read(), open(surface).read()
 facts["jsr-pins"] = sorted(set(re.findall(r"JSR_VERSION[=:] *([0-9.]+)", src)))
-facts["jsr-pin-sites"] = len(re.findall(r"# renovate: datasource=npm depName=jsr\n *JSR_VERSION[=:] *[0-9.]+", src))
+facts["surface-jsr-pins"] = sorted(set(re.findall(r"JSR_VERSION[=:] *([0-9.]+)", surf)))
+facts["jsr-pin-sites"] = len(re.findall(r"# renovate: datasource=npm depName=jsr\n *JSR_VERSION[=:] *[0-9.]+", src + surf))
 
 t = yaml.safe_load(open(tmpl))
 trig = t.get("on", t.get(True))
@@ -4760,7 +4762,8 @@ chk "W16 with OIDC for npm and JSR" "$(fact '."perms:repair-publish" | tojson')"
 chk "W16 the subpackage job publishes through the shared script" \
   "$(fact '."subpkg-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/subpkg-new.sh")" \
   "Checkout,Setup Node.js,Check out the ci source,Hand off with the root tag,Publish subpackage to npm + JSR|1"
-chk "W16 every jsr CLI pin is one Renovate-tracked version" "$(fact '."jsr-pins" | length')|$(fact '."jsr-pin-sites"')" "1|4"
+chk "W16 every jsr CLI pin, the publish-surface check's too, is one Renovate-tracked version" \
+  "$(fact '."jsr-pins" | length')|$(fact '."surface-jsr-pins" == ."jsr-pins"')|$(fact '."jsr-pin-sites"')" "1|true|5"
 chk "W17 docker-release leaves the receipt to release.yaml when subpackages share the version" \
   "$(fact '."docker-with"."defer-receipt"')|$(fact '."dr-defer".default')" "\${{ needs.detect.outputs.subpackages_to_publish != '[]' }}|false"
 chk_has "W17 and its receipt job honours it" "$(fact '."dr-receipt-if"')" "&& !inputs.defer-receipt"

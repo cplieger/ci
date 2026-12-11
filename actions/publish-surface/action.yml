@@ -29,6 +29,11 @@ runs:
     - name: Verify publish surface
       shell: bash
       working-directory: ${{ inputs.package-dir }}
+      env:
+        # release.yaml's JSR_VERSION, so the dry run refuses what the stable publish
+        # would; scripts/test-release-detect.sh W16 holds every copy to one version.
+        # renovate: datasource=npm depName=jsr
+        JSR_VERSION: 0.16.1
       # GITHUB_ACTION_PATH is set by the runner to this action's directory.
       # --github emits ::error:: annotations so each finding lands on the run.
       run: python3 "${GITHUB_ACTION_PATH}/publish-surface.py" --github

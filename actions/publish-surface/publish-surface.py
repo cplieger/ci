@@ -40,7 +40,7 @@ edge is declared and both attribution files ship; 1 otherwise, with each offendi
 package.json publishing nothing (no `name`, or `private: true`) is skipped
 with a notice, since ts-ci also runs against app-frontend build manifests.
 
-Usage:
+Usage (JSR_VERSION names the jsr CLI; action.yml pins it):
     publish-surface.py                     # check ./
     publish-surface.py --package-dir web   # subpackage layout (engine)
     publish-surface.py --skip-jsr          # npm only
@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -72,10 +73,6 @@ ATTRIBUTION_FILES = ('LICENSE', 'NOTICE')
 
 # A node_modules path segment -> owning package name, `@scope/name` aware.
 NODE_MODULES_PKG = re.compile(r'.*/node_modules/(?P<name>@[^/]+/[^/]+|[^/@][^/]*)/')
-
-# Pinned to match the release workflow's JSR_VERSION, so the checked surface is the published surface.
-# renovate: datasource=npm depName=jsr
-JSR_VERSION = '0.14.3'
 
 # A first-party jsr.json import of a dev build: `jsr:@cplieger/<name>@<op><X.Y.Z-dev.N>`.
 FIRST_PARTY_DEV_IMPORT = re.compile(
@@ -406,12 +403,15 @@ def dev_import_swaps(
 def jsr_shipped(pkg_dir: Path) -> set[Path]:
     """The exact file set `jsr publish` would upload, from the jsr CLI.
 
-    `--dry-run` needs no credentials and no network beyond fetching the pinned
-    CLI. `--allow-dirty` is required because CI checks out a working tree the
-    CLI considers dirty; it does not relax any file selection. A dev-build
-    import is swapped for the dry run only (dev_import_swaps), and jsr.json's
-    bytes are restored afterwards.
+    `--dry-run` needs no credentials and no network beyond fetching the CLI at
+    $JSR_VERSION, which must be set. `--allow-dirty` is required because CI
+    checks out a working tree the CLI considers dirty; it does not relax any
+    file selection. A dev-build import is swapped for the dry run only
+    (dev_import_swaps), and jsr.json's bytes are restored afterwards.
     """
+    version = os.environ.get('JSR_VERSION', '')
+    if not version:
+        raise SurfaceError('JSR_VERSION is unset, so there is no jsr CLI version to run')
     jsr_path = pkg_dir / 'jsr.json'
     original = jsr_path.read_bytes()
     config = read_json(jsr_path)
@@ -422,7 +422,7 @@ def jsr_shipped(pkg_dir: Path) -> set[Path]:
         jsr_path.write_text(json.dumps(config, indent=2) + '\n')
     try:
         proc = run(
-            ['npx', '--yes', f'jsr@{JSR_VERSION}', 'publish', '--dry-run', '--allow-dirty'],
+            ['npx', '--yes', f'jsr@{version}', 'publish', '--dry-run', '--allow-dirty'],
             cwd=pkg_dir,
             check=False,
         )
@@ -564,6 +564,9 @@ def main() -> int:
         ships, reason = publishable(pkg)
         if not ships:
             wc.say(t'skipped: {reason}')
+            # A private jsr.json package still gets the dry run its stable release runs.
+            if (pkg_dir / 'jsr.json').is_file() and not args.skip_jsr and pkg.get('name'):
+                print(f'jsr dry run:  {len(jsr_shipped(pkg_dir))} file(s), not published')
             return 0
 
         entries, assets = entry_points(pkg, pkg_dir)
