@@ -28,7 +28,7 @@ runs:
       shell: bash
       env:
         # renovate: datasource=github-releases depName=prometheus/prometheus
-        PROMTOOL_VERSION: v3.16.0
+        PROMTOOL_VERSION: v3.17.0
         # renovate: datasource=github-releases depName=grafana/loki
         LOKITOOL_VERSION: v3.7.11
       run: |
