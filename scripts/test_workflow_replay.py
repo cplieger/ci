@@ -65,6 +65,12 @@ class Expressions(unittest.TestCase):
         with self.assertRaisesRegex(wr.ReplayError, 'no argument 1'):
             ev("format('{0}-{1}', 'a')")
 
+    def test_join_takes_a_separator_and_defaults_to_a_comma(self):
+        self.assertEqual(ev("join(a.v, ' ')", a={'v': ['-seed', 1.0, 'x y']}), '-seed 1 x y')
+        self.assertEqual(ev('join(a.v)', a={'v': ['a', 'b']}), 'a,b')
+        self.assertEqual(ev("join(a.v, ' ')", a={'v': []}), '')
+        self.assertEqual(ev("join(a.v, ' ')", a={'v': 'one'}), 'one')
+
     def test_render_whole_and_embedded(self):
         scope = wr.Scope({'a': {'v': True, 'w': 'x'}}, {}, [])
         self.assertEqual(scope.render('${{ a.v }}'), 'true')

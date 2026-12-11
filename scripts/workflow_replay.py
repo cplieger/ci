@@ -250,6 +250,9 @@ FUNCTIONS = {
     'fromJSON': from_json,
     'format': format_,
     'toJSON': lambda v: json.dumps(v, indent=2),
+    'join': lambda v, sep=',': (
+        to_str(sep).join(to_str(x) for x in v) if isinstance(v, list) else to_str(v)
+    ),
     'contains': lambda h, n: (
         any(equal(x, n) for x in h)
         if isinstance(h, list)
