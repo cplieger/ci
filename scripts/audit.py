@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-repo governance audit for the cplieger account.
+"""Cross-repo governance audit of the running ci's owner (owner.py).
 
 Grades every non-archived, non-fork repo against the governance standard as HARD
 failures and soft WARNINGS; compliance() owns the checks. ACCEPTED deviations are
@@ -31,13 +31,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import ghrest
+import owner
 import release_channels
 import tracker_issue
 import workflow_commands
 
-OWNER = 'cplieger'
-PRESET = 'github>cplieger/.github'
-REUSABLE = 'cplieger/ci/.github/workflows'
+OWNER = owner.module_owner()
+CI = f'{OWNER}/ci'
+PRESET = f'github>{OWNER}/.github'
+REUSABLE = f'{CI}/.github/workflows'
 INFRA = {'.github', 'ci'}  # they define the standard; CI-wiring check is N/A for them
 # The deploy orchestrator's host is private, so it comes from AUDIT_WEBHOOK_HOST;
 # unset, the webhook check is skipped so a local run does not fail every repo.
@@ -126,6 +128,36 @@ def two_branch_renovate():
     [(source, dest)] = classify.pairs(classify.TWO_BRANCH_RENOVATE)
     with open(REPO_ROOT / source) as fh:
         return dest, json.load(fh)
+
+
+DOCKERHUB_SECRETS = frozenset({'DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN'})
+
+
+def collect_dockerhub_secrets(name, s):
+    """s['dockerhub_secrets'] of an image repo: whether its own secrets and the
+    organization secrets shared with it hold both DOCKERHUB_SECRETS, None when a
+    failed read leaves that open. Image repos dual-publish, so a missing one
+    fails the next release's Docker Hub login. A GHCR-only exemption needs a
+    skip here and a REGISTRIES arm in release.yaml."""
+    s['dockerhub_secrets'] = None
+    if not s.get('has_dockerfile'):
+        return
+    base = f'repos/{OWNER}/{name}/actions'
+    reads = {
+        'actions secrets': gh_pages(f'{base}/secrets', key='secrets'),
+        # A user's repository has no organization, which GitHub answers with a 422:
+        # https://docs.github.com/en/rest/actions/secrets#list-repository-organization-secrets
+        'organization secrets': gh_pages(
+            f'{base}/organization-secrets', key='secrets', unprocessable_ok=True
+        ),
+    }
+    unread = [label for label, rows in reads.items() if rows is API_ERROR]
+    s['errors'].extend(f'{label} unreadable (API)' for label in unread)
+    found = {x.get('name') for rows in reads.values() if isinstance(rows, list) for x in rows}
+    if found >= DOCKERHUB_SECRETS:
+        s['dockerhub_secrets'] = True
+    elif not unread:
+        s['dockerhub_secrets'] = False
 
 
 def collect_renovate_config(name, branch, s):
@@ -312,11 +344,13 @@ def page_list(url, resp, key=None):
     return ghrest.page_batch(url, body, key)
 
 
-def gh_pages(path, key=None, per_page=100, cap=10, *, missing_ok=False):
+def gh_pages(path, key=None, per_page=100, cap=10, *, missing_ok=False, unprocessable_ok=False):
     """gh_json's answer for a paged listing read to the end its `Link` header
     advertises: the items; None only for a 404 on its FIRST page when the caller
-    passed `missing_ok`, the one answer GitHub gives for "not there"; API_ERROR
-    for everything else that stops the walk: a 403 or 422, a transient failure,
+    passed `missing_ok`, the one answer GitHub gives for "not there", or for a
+    422 on it when the caller passed `unprocessable_ok`, for a listing the
+    account cannot have; API_ERROR for everything else that stops the walk: a
+    403, a 422 the caller did not allow, a transient failure,
     a page that is not the listing's documented shape, an unusable continuation,
     a listing that did not end within `cap` pages, or any failure of a page
     after the first. A permission refusal graded as an empty set clears the
@@ -328,8 +362,8 @@ def gh_pages(path, key=None, per_page=100, cap=10, *, missing_ok=False):
             first = False
     except ghrest.NotFoundError:
         return None if first and missing_ok else API_ERROR
-    except ghrest.ApiError:
-        return API_ERROR
+    except ghrest.ApiError as err:
+        return None if first and unprocessable_ok and err.status == 422 else API_ERROR
     return out
 
 
@@ -421,7 +455,7 @@ def decoded_file(raw, strict=False):
         return None if strict else ''
 
 
-AUDIT_UA = 'Mozilla/5.0 (compatible; cplieger-governance-audit)'
+AUDIT_UA = 'Mozilla/5.0 (compatible; ci-governance-audit)'
 
 
 # Synced files with no per-repo content, keyed on a root Dockerfile as in
@@ -1095,17 +1129,7 @@ def collect(meta):
     else:
         s['has_dependabot_yml'] = bool(dep_txt)
 
-    # Image repos dual-publish, and a user account has no org secrets, so each
-    # needs its own; a missing one fails the next release's Docker Hub login. A
-    # GHCR-only exemption needs a skip here and a REGISTRIES arm in release.yaml.
-    s['dockerhub_secrets'] = None
-    if s.get('has_dockerfile'):
-        sec = gh_pages(f'repos/{OWNER}/{name}/actions/secrets', key='secrets')
-        if isinstance(sec, list):
-            names_ = {x.get('name') for x in sec}
-            s['dockerhub_secrets'] = {'DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN'} <= names_
-        else:
-            s['errors'].append('actions secrets unreadable (API)')
+    collect_dockerhub_secrets(name, s)
 
     # Synced copies that must be byte-identical to their canonical: an edit to
     # one is lost on the next sync, so it is reported here first.
@@ -1500,7 +1524,7 @@ def compliance(s):
 
     for dest in s.get('synced_drift') or []:
         warn.append(
-            f'{dest} differs from its canonical in cplieger/ci '
+            f'{dest} differs from its canonical in {CI} '
             '(synced file, edit the canonical — the next sync overwrites this copy)'
         )
     warn += s.get('stale_majors') or []
@@ -1722,7 +1746,7 @@ def compliance(s):
     # ci_wired None is an unread file (already an [error]). A private repo may gate
     # on a repo-local `validate` job instead of the reusable caller.
     if not s['infra'] and not s['private'] and s['ci_wired'] is False:
-        hard.append('CI not wired to cplieger/ci')
+        hard.append(f'CI not wired to {CI}')
     if s['renovate_preset'] is False:
         hard.append(
             'org-inherited-config.json does not extend the preset '
@@ -1931,7 +1955,7 @@ def run_url():
 
 
 ISSUE_INTRO = (
-    'Findings of the governance audit in cplieger/ci. This issue is updated on '
+    f'Findings of the governance audit in {CI}. This issue is updated on '
     'each scheduled run and closed when the repository audits clean.'
 )
 
@@ -2073,7 +2097,7 @@ DISCOVERED = (
 
 
 def main():
-    ap = argparse.ArgumentParser(description='cplieger governance audit')
+    ap = argparse.ArgumentParser(description=f'governance audit of the {OWNER} repositories')
     ap.add_argument('--visibility', choices=['all', 'public', 'private'], default='all')
     ap.add_argument(
         '--repo',
@@ -2107,8 +2131,8 @@ def main():
         ap.error('--dry-run applies to --file-issues only')
 
     try:
-        all_metas = REST.pages('user/repos?affiliation=owner')
-    except ghrest.ApiError as err:
+        all_metas = owner.owned_repos(REST, OWNER)
+    except (ghrest.ApiError, owner.OwnerError) as err:
         workflow_commands.say(t'repo listing failed: {err}', file=sys.stderr)
         sys.exit(2)
     # Forks keep upstream's governance, so they are listed and skipped.
@@ -2126,7 +2150,8 @@ def main():
         unknown = sorted(want - known)
         if unknown:
             workflow_commands.say(
-                t'error: unknown (or archived/fork/filtered) repo(s): {", ".join(unknown)}',
+                t'error: {OWNER} has no such repo (or it is archived, a fork or filtered '
+                t'out): {", ".join(unknown)}',
                 file=sys.stderr,
             )
             sys.exit(2)

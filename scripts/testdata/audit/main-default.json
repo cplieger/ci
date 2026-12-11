@@ -723,6 +723,7 @@
           "repos/cplieger/knell/contents/Dockerfile",
           "repos/cplieger/knell/contents/.github/dependabot.yml",
           "repos/cplieger/knell/actions/secrets?per_page=100&page=1",
+          "repos/cplieger/knell/actions/organization-secrets?per_page=100&page=1",
           "repos/cplieger/ci/contents/configs/repin-sha.sh",
           "repos/cplieger/knell/contents/scripts/repin-sha.sh",
           "repos/cplieger/ci/contents/configs/collect-licenses.sh",
@@ -748,7 +749,10 @@
         null,
         [],
         true
-      ]
+      ],
+      "statuses": {
+        "repos/cplieger/knell/actions/organization-secrets?per_page=100&page=1": 422
+      }
     },
     {
       "answers": {
