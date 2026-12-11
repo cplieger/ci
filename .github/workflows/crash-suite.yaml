@@ -1,7 +1,7 @@
 # Runs a Go module's block-device crash suite, `go run ./internal/crashload suite
-# -work <dir>`, as root on a GitHub-hosted runner, whose kernel ships the
-# dm-log-writes module. The caller decides when it runs. docs/workflows.md
-# "The crash suite" documents the call.
+# -work <dir>` plus each leg's arguments, as root on a GitHub-hosted runner,
+# whose kernel ships the dm-log-writes module. The caller decides when it runs.
+# docs/workflows.md "The crash suite" documents the call.
 name: Crash suite
 
 on:
@@ -17,8 +17,14 @@ on:
           directory; empty uses a directory under the runner's temp directory.
         type: string
         default: ''
+      legs:
+        description: >-
+          A JSON array of argument arrays, one parallel job each, which runs
+          the suite with its array's strings after `-work <dir>`.
+        type: string
+        default: '[[]]'
       timeout-minutes:
-        description: The job's time limit in minutes.
+        description: Each job's time limit in minutes.
         type: number
         default: 60
 
@@ -27,6 +33,13 @@ permissions:
 
 jobs:
   suite:
+    # The default leg keeps the job name `suite`, which a caller's ruleset may
+    # require as a check.
+    name: ${{ matrix.leg[0] && format('suite {0}', join(matrix.leg, ' ')) || 'suite' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(inputs.legs) }}
     # No `runner` input: a self-hosted pool's kernel need not carry the
     # dm-log-writes module, loop devices or device-mapper, and this job needs
     # root, which it takes through the hosted image's passwordless sudo.
@@ -44,6 +57,28 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The suite gets each argument as one word, handed on one per line, so a
+      # newline is refused; a NUL cannot reach an argv at all.
+      - name: Read the leg's arguments
+        env:
+          LEG: ${{ toJSON(matrix.leg) }}
+          LEG_INDEX: ${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          problem=$(jq -r --arg at "legs[$LEG_INDEX]" '
+            if type != "array" then "\($at) is a \(type), not an array"
+            else [to_entries[] | "\($at)[\(.key)]" as $arg | .value
+              | if type != "string" then "\($arg) is a \(type), not a string"
+                elif . == "" then "\($arg) is empty"
+                elif explode | any(. == 10 or . == 0) then "\($arg) holds a newline or NUL"
+                else empty end][0] // empty
+            end' <<<"$LEG")
+          if [ -n "$problem" ]; then
+            printf '::error::%s\n' "$problem"
+            exit 1
+          fi
+          jq -r '.[]' <<<"$LEG" >"$RUNNER_TEMP/crash-suite-args"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -66,9 +101,15 @@ jobs:
       - name: Run the crash suite
         env:
           WORK_DIR: ${{ inputs.work-dir }}
+          LEG_INDEX: ${{ strategy.job-index }}
+          LEG_COUNT: ${{ strategy.job-total }}
           GOWORK: "off"
         run: |
           set -euo pipefail
+          mapfile -t args <"$RUNNER_TEMP/crash-suite-args"
           work=${WORK_DIR:-$RUNNER_TEMP/crash-suite}
+          if [ -n "$WORK_DIR" ] && [ "$LEG_COUNT" -gt 1 ]; then
+            work=$WORK_DIR-$LEG_INDEX
+          fi
           sudo env PATH="$PATH" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" GOWORK="$GOWORK" \
-            go run ./internal/crashload suite -work "$work"
+            go run ./internal/crashload suite -work "$work" "${args[@]}"

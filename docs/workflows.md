@@ -409,7 +409,7 @@ The check before a nested Go module's tag writes a hold's code as the `[<code>]`
 
 ## The crash suite
 
-`crash-suite.yaml` runs a Go module's block-device crash suite, `go run ./internal/crashload suite -work <dir>`, as root on `ubuntu-26.04`. The suite builds and removes its own loop devices, its `dm-linear`, `dm-error` and `dm-log-writes` targets and an ext4 filesystem, and that runner's kernel carries loop devices, all three targets and ext4. The caller decides when it runs, such as weekly and on the pull requests that change the code the suite covers. A call grants `contents: read` and passes no secret:
+`crash-suite.yaml` runs a Go module's block-device crash suite, `go run ./internal/crashload suite -work <dir>` followed by any arguments the caller gives, as root on `ubuntu-26.04`. The suite builds and removes its own loop devices, its `dm-linear`, `dm-error` and `dm-log-writes` targets and an ext4 filesystem, and that runner's kernel carries loop devices, all three targets and ext4. The caller decides when it runs, such as weekly and on the pull requests that change the code the suite covers. A call grants `contents: read` and passes no secret:
 
 ```yaml
 jobs:
@@ -421,15 +421,30 @@ jobs:
       working-directory: v2
 ```
 
-It takes three inputs:
+It takes four inputs:
 
 | Input | Default | What it sets |
 | --- | --- | --- |
 | `working-directory` | `.` | The module's directory, relative to the repository root. Go is set up from its `go.mod`, and the suite runs there with `GOWORK=off`. |
-| `work-dir` | empty | The suite's working directory, absolute or relative to the module's directory. Empty uses `$RUNNER_TEMP/crash-suite`. |
-| `timeout-minutes` | `60` | The job's time limit in minutes. |
+| `work-dir` | empty | The suite's working directory, absolute or relative to the module's directory. Empty uses `$RUNNER_TEMP/crash-suite`. With more than one leg, each leg appends `-<index>` to a set `work-dir`, counting from 0. |
+| `legs` | `[[]]` | A JSON array of argument arrays. Each array is one leg, a job of its own that runs in parallel with the others and passes its strings to the suite after `-work <dir>`, one argument each. The default is one leg with no extra argument. |
+| `timeout-minutes` | `60` | Each leg's time limit in minutes. |
 
-The one job, `suite`, checks out the caller's repository at the commit that started the run, leaving no token in `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs the suite with `sudo`. The suite's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
+A suite too long for one job splits into legs, so the run takes as long as its longest leg. This call runs two seeds and the controls in three jobs:
+
+```yaml
+jobs:
+  crash-suite:
+    permissions:
+      contents: read
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@<40-hex-sha> # v3
+    with:
+      legs: '[["-seed","1"],["-seed","2"],["-controls-only"]]'
+```
+
+A leg's job is named `suite` followed by its arguments, such as `suite -seed 1`, and the default leg's job is named `suite`. One leg failing does not cancel the others. Before any `sudo`, a leg fails naming its index, such as `legs[1][0] is empty`, when it is not an array or holds an argument that is not a string, is empty, or contains a newline or NUL.
+
+Each leg's job, `suite`, checks out the caller's repository at the commit that started the run, leaving no token in `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs the suite with `sudo`. The suite's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
 
 ## The security workflows
 
