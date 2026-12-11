@@ -1,6 +1,7 @@
 # Release bodies that carry text no commit contains. backfill-release-notes.py
 # skips each listed repo@tag in plan and apply (--include-carved overrides),
-# because regenerating one deletes the hand-written text.
+# because regenerating one deletes the hand-written text. A row matches its
+# repository by name under either known owner, so it still holds after a move.
 ---
 carve_outs:
   - repo: cplieger/web-terminal-engine

@@ -34,12 +34,14 @@ Scope guarantees:
     - A release listed in --carve-outs (default: backfill-carve-outs.yaml
       beside this script) carries hand-written text no commit contains, so it
       is skipped in plan and apply with a notice; --include-carved overrides.
+      A row matches by repository name under either known owner, so a moved
+      repository keeps its carve-outs; a clone of any other owner is refused.
 
 Run from (or point --repo-dir at) a local clone whose `origin` remote is the
 GitHub repo; `gh` must be authed, and every GitHub call is REST.
 Requires Python 3.15+ and PyYAML. Run AFTER the new cliff.toml has synced into the repo,
-or pass --config pointing at cplieger/ci's configs/cliff-stable.toml (or
-cliff-alpha.toml for pre-1.0 repos).
+or pass --config pointing at the ci repository's configs/cliff-stable.toml
+(or cliff-alpha.toml for pre-1.0 repos).
 
 Usage:
     backfill-release-notes.py                        # dry-run, all releases
@@ -74,6 +76,7 @@ if sys.version_info < (3, 15):  # noqa: UP036 - the guard IS the feature
 
 # Imported after the guard, so an older interpreter fails with its message.
 import ghrest
+import owner
 from inventory import Repo
 
 SEMVER_TAG = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
@@ -129,8 +132,8 @@ def rest(call, *args):
 
 
 def repo_identity(repo_dir: Path) -> str:
-    """`owner/name` of the `origin` remote, as GitHub names it (a renamed repository
-    answers with its current name)."""
+    """`owner/name` of the `origin` remote, as GitHub names it (a renamed or moved
+    repository answers with its current name)."""
     url = run(['git', 'config', '--get', 'remote.origin.url'], repo_dir, check=False).stdout
     m = GITHUB_REMOTE.fullmatch(url.strip())
     if not m:
@@ -408,7 +411,14 @@ def restore(repo_dir: Path, backup_dir: Path) -> int:
 
 
 def load_carve_outs(path: Path, repo: str) -> dict[str, str]:
-    """This repo's carved-out tags and their reasons; exits 2 naming a malformed file."""
+    """The carved-out tags and reasons of rows naming `repo`'s name under a known owner;
+    exits 2 naming the cause when `repo`'s owner is not known or the file is malformed."""
+    repo_owner, _, name = repo.partition('/')
+    try:
+        owner.check_owner(repo_owner, f'origin ({repo})')
+    except owner.OwnerError as err:
+        print(f'error: {err}', file=sys.stderr)
+        sys.exit(2)
     try:
         doc = yaml.safe_load(path.read_text())
     except (OSError, yaml.YAMLError) as exc:
@@ -430,7 +440,15 @@ def load_carve_outs(path: Path, repo: str) -> dict[str, str]:
                 file=sys.stderr,
             )
             sys.exit(2)
-        if named == repo:
+        row_owner, _, row_name = named.partition('/')
+        if row_owner not in owner.KNOWN_OWNERS or not row_name or '/' in row_name:
+            print(
+                f'error: carve-out list {path}: entry {index} names {named!r}, not '
+                f'<owner>/<name> with an owner of {", ".join(owner.KNOWN_OWNERS)}',
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if row_name == name:
             carved[tag] = reason
     return carved
 
