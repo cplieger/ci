@@ -444,7 +444,7 @@ def arm(pr, merge_checked):
         return
     # A base target's PR is armed or merged only after merge_checked's fresh read of its
     # base and head; merge_checked owns why.
-    if not merge_checked(repo.split('/')[-1], number, base=base, head=branch_for(base)):
+    if not merge_checked(repo, number, base=base, head=branch_for(base)):
         workflow_commands.say(t'  WARN: failed to merge {repo}#{number}')
 
 
@@ -475,7 +475,7 @@ def stale_reason(repo, row, state, check):
         return 'could not be read', True
     if not row.get('auto_merge'):
         return ('a draft, which no run can arm' if row.get('draft') else 'not armed'), True
-    answer = state(repo.split('/')[-1], (row.get('head') or {}).get('sha') or '')
+    answer = state(repo, (row.get('head') or {}).get('sha') or '')
     reasons = {
         None: (f'armed, and its `{check}` could not be read', True),
         'absent': (f'armed, and no `{check}` run exists at its head', True),

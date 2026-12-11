@@ -870,7 +870,7 @@ class PlainWriters(unittest.TestCase):
         rm = load(SCRIPTS / 'release_maintenance.py')
         api = unittest.mock.Mock()
         with unittest.mock.patch.object(rm, 'merge_checked', return_value=INJECT):
-            return self.call(lambda: rm.report_merge_checked(api, 'r', 5, base='dev'))
+            return self.call(lambda: rm.report_merge_checked(api, 'cplieger/r', 5, base='dev'))
 
     def sync_files(self) -> str:
         sf = load(SCRIPTS / 'sync-files.py')

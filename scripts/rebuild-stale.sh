@@ -131,7 +131,7 @@ open_pr() { # <repo> <base> <reason> [since]
   # One refused fails the run, so the tracker issue names it; the next run finds it
   # open and asks again instead of leaving it by hand.
   request_merge() { # <pr url>
-    python3 "$TOOLS/release_maintenance.py" merge-checked "$repo" "${1##*/}" \
+    python3 "$TOOLS/release_maintenance.py" merge-checked "cplieger/${repo}" "${1##*/}" \
       --base "$base" --head-prefix "rebuild/${base}-" && return 0
     gha_annotate error 'cplieger/%s: could not enable auto-merge on %s' "${repo}" "$1"
     return 1

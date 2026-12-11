@@ -303,6 +303,8 @@ class Harness:
             'INTERVAL_DAYS': '7',
             'GITHUB_STEP_SUMMARY': str(self.summary),
             'GITHUB_OUTPUT': str(self.output),
+            'GITHUB_REPOSITORY_OWNER': 'cplieger',
+            'GITHUB_REPOSITORY': 'cplieger/ci',
             **(env or {}),
         }
         return subprocess.run(argv, env=full, cwd=cwd, capture_output=True, text=True, check=False)

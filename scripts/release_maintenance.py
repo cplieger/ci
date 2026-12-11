@@ -32,13 +32,15 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import ghrest
+import owner
 import release_channels as rc
 import scan_coverage
 import tracker_issue
 import trackerlib
 import workflow_commands
 
-OWNER = 'cplieger'
+# Every `repo` below is a full name `<OWNER>/<name>` from OWNER's listing.
+OWNER = owner.module_owner()
 VALIDATE_CHECK = 'ci / validate'
 ACTIONS_APP_ID = 15368
 SCAN_ARTIFACT = 'security-main'
@@ -48,7 +50,7 @@ SCAN_MAX_AGE = dt.timedelta(hours=36)
 SHIP_WINDOW = dt.timedelta(hours=3)
 REBUILD_RETRY_WINDOW = dt.timedelta(hours=24)
 # Must match the `main` group rule's `schedule: ["* 0-5 * * 6"]` and timezone in
-# cplieger/.github two-branch.json: a group PR opened outside it was expedited.
+# the owner's .github two-branch.json: a group PR opened outside it was expedited.
 SCHEDULE_TZ = ZoneInfo('Europe/Paris')
 SCHEDULE_WEEKDAY, SCHEDULE_HOURS = 5, range(6)
 DEADLINE_WEEKDAY, DEADLINE_HOUR = 5, 12
@@ -188,11 +190,11 @@ class Api:
     def put(self, path: str, body: dict) -> None:
         self._call(self.rest.send, 'PUT', path, body)
 
-    def delete_branch(self, repo: str, ref: str) -> None:
-        """Deletes `ref` of OWNER/`repo`; a branch already gone (deleted on merge) is
-        no error, which GitHub answers with 422."""
+    def delete_branch(self, full: str, ref: str) -> None:
+        """Deletes `ref` of `full`; a branch already gone (deleted on merge) is no
+        error, which GitHub answers with 422."""
         try:
-            self.rest.request('DELETE', f'repos/{OWNER}/{repo}/git/refs/heads/{ref}')
+            self.rest.request('DELETE', f'repos/{full}/git/refs/heads/{ref}')
         except ghrest.ApiError as err:
             if err.status != 422:
                 raise GhError(str(err)) from None
@@ -265,17 +267,30 @@ def saturday_deadline(after: dt.datetime) -> dt.datetime:
 # ── Discovery ─────────────────────────────────────────────────────────────────
 
 
+def owned(full: str) -> bool:
+    """Whether `full` is `<OWNER>/<name>`, the only repositories this run acts on."""
+    head, _, name = full.partition('/')
+    return head == OWNER and bool(REPO_NAME.fullmatch(name))
+
+
 def discover(api: Api, only: set[str]) -> list[str]:
-    repos = api.pages('user/repos?affiliation=owner')
-    names = sorted(r['name'] for r in repos if rc.is_two_branch(r))
-    return [n for n in names if not only or n in only]
+    """The full names of OWNER's repositories whose default branch is dev, sorted,
+    limited to the names in `only` when given; owner.OwnerError for a listing that
+    cannot be attributed, and GhError naming a name in `only` OWNER does not have."""
+    repos = owner.owned_repos(api, OWNER)
+    unknown = sorted(only - {r['name'] for r in repos})
+    if unknown:
+        raise GhError(f'not repositories of {OWNER}: {", ".join(unknown)}')
+    return sorted(
+        r['full_name'] for r in repos if rc.is_two_branch(r) and (not only or r['name'] in only)
+    )
 
 
 # ── Pull requests ─────────────────────────────────────────────────────────────
 
 
-def own_head(pr: dict, repo: str) -> bool:
-    return ((pr.get('head') or {}).get('repo') or {}).get('full_name') == f'{OWNER}/{repo}'
+def own_head(pr: dict, full: str) -> bool:
+    return ((pr.get('head') or {}).get('repo') or {}).get('full_name') == full
 
 
 def labels_of(pr: dict) -> set[str]:
@@ -288,7 +303,7 @@ def validate_runs(api: Api, repo: str, sha: str) -> list[dict]:
     listing is read to its end, since a run on a later page decides green as much as one
     on the first."""
     runs = api.pages(
-        f'repos/{OWNER}/{repo}/commits/{sha}/check-runs'
+        f'repos/{repo}/commits/{sha}/check-runs'
         f'?check_name={quote(VALIDATE_CHECK, safe="")}&filter=latest',
         key='check_runs',
     )
@@ -329,7 +344,7 @@ def plan_security(api: Api, repo: str, open_prs: list[dict]) -> tuple[list[dict]
 
 def main_kind(pr: dict, repo: str) -> str | None:
     """`group`, `security`, `rebuild` or `expedited` for a machine pull request into
-    `main`. `expedited` is any other Renovate update: cplieger/.github two-branch.json
+    `main`. `expedited` is any other Renovate update: the owner's .github two-branch.json
     opens some outside the weekly group, such as `ghcr.io/actions/actions-runner`."""
     if pr['base']['ref'] != 'main' or not own_head(pr, repo):
         return None
@@ -350,7 +365,7 @@ class Shipping:
     def __init__(self, api: Api, repo: str):
         self.api, self.repo = api, repo
         runs = api.runs(
-            f'repos/{OWNER}/{repo}/actions/workflows/release.yaml/runs?branch=main&status=success',
+            f'repos/{repo}/actions/workflows/release.yaml/runs?branch=main&status=success',
             stop=lambda _run: True,
         )
         self.latest = runs[0] if runs else None
@@ -376,7 +391,7 @@ class Shipping:
         if not self.latest or ts(pr['merged_at']) > self.since:
             return False
         compare = self.api.get(
-            f'repos/{OWNER}/{self.repo}/compare/{pr["merge_commit_sha"]}...{self.latest["head_sha"]}'
+            f'repos/{self.repo}/compare/{pr["merge_commit_sha"]}...{self.latest["head_sha"]}'
         )
         return compare['status'] in ('ahead', 'identical')
 
@@ -387,7 +402,7 @@ def merged_main_prs(api: Api, repo: str, since: dt.datetime | None) -> list[dict
     unshipped, so the whole listing is read; GhError when it exceeds PAGE_CAP."""
     cutoff = since - dt.timedelta(days=1) if since else None
     closed = api.pages(
-        f'repos/{OWNER}/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc',
+        f'repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc',
         stop=(lambda pr: ts(pr['updated_at']) < cutoff) if cutoff else None,
     )
     merged = [pr for pr in closed if pr.get('merged_at') and main_kind(pr, repo)]
@@ -457,9 +472,7 @@ def read_scan(api: Api, repo: str) -> tuple[dict, dict] | None:
     newest first and read up to the page holding that record, so a later page
     is never requested; "no scan" is a fact about the whole listing, read to
     its end."""
-    for art in api.items(
-        f'repos/{OWNER}/{repo}/actions/artifacts?name={SCAN_ARTIFACT}', 'artifacts'
-    ):
+    for art in api.items(f'repos/{repo}/actions/artifacts?name={SCAN_ARTIFACT}', 'artifacts'):
         if not isinstance(art, dict):
             raise GhError(f'{repo}: an artifact listing row is not an object {art!r:.200}')
         origin = art.get('workflow_run') or {}
@@ -467,14 +480,14 @@ def read_scan(api: Api, repo: str) -> tuple[dict, dict] | None:
             continue
         if type(origin.get('id')) is not int or type(art.get('id')) is not int:
             raise GhError(f'{repo}: an artifact of main names no run or artifact id {art!r:.200}')
-        run = api.get(f'repos/{OWNER}/{repo}/actions/runs/{origin["id"]}')
+        run = api.get(f'repos/{repo}/actions/runs/{origin["id"]}')
         if (
             run.get('path') != SCAN_WORKFLOW
             or run.get('event') not in SCAN_EVENTS
-            or (run.get('head_repository') or {}).get('full_name') != f'{OWNER}/{repo}'
+            or (run.get('head_repository') or {}).get('full_name') != repo
         ):
             continue
-        blob = api.raw(f'repos/{OWNER}/{repo}/actions/artifacts/{art["id"]}/zip')
+        blob = api.raw(f'repos/{repo}/actions/artifacts/{art["id"]}/zip')
         try:
             with zipfile.ZipFile(io.BytesIO(blob)) as zf:
                 doc = json.loads(zf.read('security-main.json'))
@@ -483,7 +496,7 @@ def read_scan(api: Api, repo: str) -> tuple[dict, dict] | None:
         if (
             not isinstance(doc, dict)
             or doc.get('schema') != 1
-            or doc.get('repo') != f'{OWNER}/{repo}'
+            or doc.get('repo') != repo
             or doc.get('commit') != run.get('head_sha')
             or not isinstance(doc.get('findings'), list)
         ):
@@ -546,8 +559,8 @@ def read_dashboard(api: Api, repo: str) -> dict | None:
     since ticking either could be the one Renovate no longer reads, and when a row
     is not an issue of `repo` by its `repository_url`, since the tick edits
     `repo`'s issue of that number."""
-    issues = api.pages(f'repos/{OWNER}/{repo}/issues?state=open&labels=renovate')
-    home = f'{ghrest.api_base()}repos/{OWNER}/{repo}'.casefold()
+    issues = api.pages(f'repos/{repo}/issues?state=open&labels=renovate')
+    home = f'{ghrest.api_base()}repos/{repo}'.casefold()
     for issue in issues:
         url = issue.get('repository_url') if isinstance(issue, dict) else None
         if (
@@ -556,8 +569,8 @@ def read_dashboard(api: Api, repo: str) -> dict | None:
             or type(issue.get('number')) is not int
         ):
             raise GhError(
-                f'the renovate issue listing of {OWNER}/{repo} holds a row that is not an issue'
-                f' of {OWNER}/{repo}: {issue!r:.200}'
+                f'the renovate issue listing of {repo} holds a row that is not an issue'
+                f' of {repo}: {issue!r:.200}'
             )
     boards = [
         issue
@@ -941,7 +954,7 @@ class Router:
 
     def dockerfile(self) -> str:
         if self._dockerfile is None:
-            file = self.api.get_or_none(f'repos/{OWNER}/{self.repo}/contents/Dockerfile?ref=main')
+            file = self.api.get_or_none(f'repos/{self.repo}/contents/Dockerfile?ref=main')
             self._dockerfile = (
                 base64.b64decode(''.join(file['content'].split()), validate=True).decode()
                 if file
@@ -1055,7 +1068,7 @@ def scan_blockers(doc_run: tuple[dict, dict] | None, now: dt.datetime, repo: str
         return [
             (
                 'No scan of `main` was found. Run '
-                f'`gh workflow run security.yml -R {OWNER}/{repo} --ref main`.'
+                f'`gh workflow run security.yml -R {repo} --ref main`.'
             )
         ]
     doc, run = doc_run
@@ -1087,7 +1100,7 @@ def plan_repo(api: Api, repo: str, now: dt.datetime) -> dict:
         'notes': [],
     }
     try:
-        open_prs = api.pages(f'repos/{OWNER}/{repo}/pulls?state=open')
+        open_prs = api.pages(f'repos/{repo}/pulls?state=open')
         row['merge'], notes = plan_security(api, repo, open_prs)
         row['notes'] += notes
     except (GhError, *SHAPE_ERRORS) as exc:
@@ -1129,7 +1142,11 @@ def plan_repo(api: Api, repo: str, now: dt.datetime) -> dict:
 def cmd_plan(args, api: Api) -> int:
     now = ts(args.now) if args.now else dt.datetime.now(dt.UTC)
     only = set(args.only.replace(',', ' ').split())
-    repos = discover(api, only)
+    try:
+        repos = discover(api, only)
+    except (GhError, owner.OwnerError) as exc:
+        print(workflow_commands.command('error', f'the repository listing: {exc}'))
+        return 1
     doc = {'now': iso(now), 'repos': [plan_repo(api, r, now) for r in repos]}
     Path(args.out).write_text(json.dumps(doc, indent=2) + '\n')
     print(f'planned {len(repos)} repositories whose default branch is dev')
@@ -1187,6 +1204,8 @@ def merge_checked(
     passes every check above at the head first read."""
     if base not in ('dev', 'main'):
         raise ValueError(f'base must be dev or main, got {base!r}')
+    if not owned(repo):
+        raise ValueError(f'{repo!r} is not a repository of {OWNER}')
 
     def off_course(pr: dict, sha: str) -> str:
         ref = pr['head'].get('ref') or ''
@@ -1196,7 +1215,7 @@ def merge_checked(
             or (head and ref != head)
             or not ref.startswith(head_prefix)
         ):
-            return f'not merged: the pull request is not {head or head_prefix or "a head"} of {OWNER}/{repo} into {base}'
+            return f'not merged: the pull request is not {head or head_prefix or "a head"} of {repo} into {base}'
         if sha and pr['head']['sha'] != sha:
             return f'not merged: its head moved from {sha[:12]} to {pr["head"]["sha"][:12]}'
         if labels and (not labels_of(pr) & labels or 'security-major' in labels_of(pr)):
@@ -1213,26 +1232,26 @@ def merge_checked(
             return f'{why}, though another writer merged it'
         return 'merged'
 
-    pr = api.get(f'repos/{OWNER}/{repo}/pulls/{number}')
+    pr = api.get(f'repos/{repo}/pulls/{number}')
     at, ref = pr['head']['sha'], pr['head'].get('ref') or ''
     if why := left_open(pr, sha):
         return why
     refused = ''
     if arm:
-        args = ['pr', 'merge', str(number), '-R', f'{OWNER}/{repo}', '--squash', '--delete-branch']
+        args = ['pr', 'merge', str(number), '-R', repo, '--squash', '--delete-branch']
         try:
             run([*args, '--auto', '--match-head-commit', at])
             return 'armed'
         except RateLimitedError as exc:
             # `gh pr merge` is several requests, and the refused one can follow the merge.
-            if (again := api.get(f'repos/{OWNER}/{repo}/pulls/{number}')).get('merged_at'):
+            if (again := api.get(f'repos/{repo}/pulls/{number}')).get('merged_at'):
                 return already_merged(again)
             return f'not merged: auto-merge was refused by a rate limit ({exc})'
         except GhError as exc:
             refused = f'auto-merge refused ({exc}) and '
     if not validate_green(api, repo, at):
         return f'not merged: {refused}`{VALIDATE_CHECK}` is not green at {at[:12]}'
-    merge = f'repos/{OWNER}/{repo}/pulls/{number}/merge'
+    merge = f'repos/{repo}/pulls/{number}/merge'
     try:
         api.put(merge, {'merge_method': 'squash', 'sha': at})
     except GhError as exc:
@@ -1241,7 +1260,7 @@ def merge_checked(
         # (https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request).
         if exc.status not in (405, 409):
             raise
-        pr = api.get(f'repos/{OWNER}/{repo}/pulls/{number}')
+        pr = api.get(f'repos/{repo}/pulls/{number}')
         if pr.get('merged_at'):
             return already_merged(pr)
         if why := left_open(pr, at):
@@ -1253,7 +1272,7 @@ def merge_checked(
         print(
             workflow_commands.command(
                 'warning',
-                f'{OWNER}/{repo}#{number} merged, but its head branch was not deleted: {exc}',
+                f'{repo}#{number} merged, but its head branch was not deleted: {exc}',
             )
         )
     return 'merged'
@@ -1270,7 +1289,7 @@ def report_merge_checked(
         )
     except (GhError, *SHAPE_ERRORS) as exc:
         result = f'failed: {exc}'
-    workflow_commands.say(t'cplieger/{repo}#{number}: {result}')
+    workflow_commands.say(t'{repo}#{number}: {result}')
     return result in ('armed', 'merged')
 
 
@@ -1283,7 +1302,7 @@ def cmd_merge_checked(args, api: Api) -> int:
 
 def open_rebuild(repo: str, reason: str, run_script) -> str:
     script = Path(__file__).resolve().parent / 'rebuild-stale.sh'
-    proc = run_script(['bash', str(script), 'open-pr', repo, 'main', reason])
+    proc = run_script(['bash', str(script), 'open-pr', repo.partition('/')[2], 'main', reason])
     if proc.returncode != 0:
         return f'failed: {" ".join((proc.stderr or proc.stdout or "").split())[-300:]}'
     return 'opened'
@@ -1365,14 +1384,14 @@ def issue_title(body: str) -> str:
 
 
 def tick(api: Api, repo: str, want: dict) -> str:
-    issue = api.get(f'repos/{OWNER}/{repo}/issues/{want["issue"]}')
+    issue = api.get(f'repos/{repo}/issues/{want["issue"]}')
     body = issue.get('body') or ''
     lines = body.split('\n')
     hits = [i for i, line in enumerate(lines) if line.rstrip('\r') == want['line']]
     if len(hits) != 1:
         return 'skipped: the dashboard changed since the plan read it'
     lines[hits[0]] = lines[hits[0]].replace(' - [ ] ', ' - [x] ', 1)
-    api.patch(f'repos/{OWNER}/{repo}/issues/{want["issue"]}', {'body': '\n'.join(lines)})
+    api.patch(f'repos/{repo}/issues/{want["issue"]}', {'body': '\n'.join(lines)})
     return f'ticked {want["kind"]}'
 
 
@@ -1384,17 +1403,18 @@ def sync_issue(repo: str, row: dict, run_url: str, tracker, work: Path) -> str:
     """Open, update or close the repository's issue; returns what was done. A row with
     errors, from a read or from a planned action this run did not complete, never
     closes it."""
-    common = ['--repo', f'{OWNER}/{repo}', '--label', ISSUE_LABEL, '--any-title']
+    common = ['--repo', repo, '--label', ISSUE_LABEL, '--any-title']
+    name = repo.partition('/')[2]
     unread = set(row['unread'])
     if not any(items for key, items in row['blockers'].items() if key not in unread):
         if row['errors']:
             return 'left as is: a read or a planned action failed'
-        comment = work / f'{repo}.comment.md'
+        comment = work / f'{name}.comment.md'
         comment.write_text(f'Every blocker is clear as of {run_url}\n')
         rc_ = tracker([*common, '--mode', 'close-when-clean', '--comment-file', str(comment)])
         return 'closed if open' if rc_ == 0 else 'failed: close'
-    current = work / f'{repo}.current.md'
-    current_title = work / f'{repo}.title.txt'
+    current = work / f'{name}.current.md'
+    current_title = work / f'{name}.title.txt'
     fetch = ['--mode', 'fetch', '--body-file', str(current), '--title-file', str(current_title)]
     if tracker([*common, *fetch]) != 0:
         return 'failed: fetch'
@@ -1402,7 +1422,7 @@ def sync_issue(repo: str, row: dict, run_url: str, tracker, work: Path) -> str:
     body = issue_body(row['blockers'], existing, unread)
     title = issue_title(body)
     unchanged = body == existing and title == current_title.read_text()
-    new = work / f'{repo}.body.md'
+    new = work / f'{name}.body.md'
     new.write_text(body)
     # Called even when unchanged: upsert is what closes a duplicate issue.
     if tracker([*common, '--title', title, '--mode', 'upsert', '--body-file', str(new)]) != 0:
@@ -1505,7 +1525,11 @@ def main(argv: list[str] | None = None) -> int:
             'request into --base, or merge it once `ci / validate` is green, or exit 1'
         ),
     )
-    c.add_argument('repo', type=lambda s: s if REPO_NAME.fullmatch(s) else parser.error(s))
+    c.add_argument(
+        'repo',
+        type=lambda s: s if owned(s) else parser.error(f'{s!r} is not a repository of {OWNER}'),
+        help=f'the full name, {OWNER}/<name>',
+    )
     c.add_argument('number', type=int)
     c.add_argument('--base', required=True, choices=('dev', 'main'))
     want = c.add_mutually_exclusive_group(required=True)
