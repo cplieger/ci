@@ -166,8 +166,8 @@ case "$2" in
     [ -n "${GH_FAIL:-}" ] && { echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }
     jq -r --arg o "${2#users/}" '.[$o]' "$TYPES" ;;
   --paginate)
-    [ "$4" = --jq ] || exit 2
-    jq -r "$5" "$LISTING" ;;
+    [ "$#" = 3 ] || exit 2
+    cat "$LISTING" ;;
   *) exit 2 ;;
 esac
 """
@@ -289,6 +289,22 @@ class Shell(unittest.TestCase):
                     (res.returncode, res.stdout), (0, owner_fixture.OWN_REPO[name] + '\n')
                 )
                 self.assertEqual(self.gh_calls()[1].split()[:3], ['api', '--paginate', path])
+
+    def test_a_redefined_owner_read_makes_both_reads(self):
+        res = self.sh(
+            'owner_read() { printf "read %s\\n" "$*" >>"$GH_LOG"; gh api "$@"; }\n'
+            'owner_repos escarcelle | jq -r .full_name'
+        )
+        self.assertEqual((res.returncode, res.stdout), (0, 'escarcelle/theirs\n'))
+        self.assertEqual(
+            self.gh_calls(),
+            [
+                'read users/escarcelle --jq .type',
+                'api users/escarcelle --jq .type',
+                'read --paginate orgs/escarcelle/repos?per_page=100',
+                'api --paginate orgs/escarcelle/repos?per_page=100',
+            ],
+        )
 
     def test_owner_repos_refuses_an_unknown_owner_without_a_read(self):
         res = self.sh('owner_repos evil')

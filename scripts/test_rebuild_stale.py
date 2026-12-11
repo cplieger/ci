@@ -22,6 +22,7 @@ SCRIPT = SCRIPTS / 'rebuild-stale.sh'
 WORKFLOW = ROOT / '.github' / 'workflows' / 'rebuild-stale.yaml'
 
 sys.path.insert(0, str(SCRIPTS))
+import owner_fixture  # noqa: E402
 import release_channels  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location('workflow_replay', SCRIPTS / 'workflow_replay.py')
@@ -66,13 +67,16 @@ if args[0] == 'api':
         entry = entry[min(seen, len(entry) - 1)]
     where, _, query = path.partition('?')
     q = dict(urllib.parse.parse_qsl(query))
-    if (method, where) == ('GET', 'repos/cplieger/tb/pulls'):
+    parts = where.split('/')
+    full = '/'.join(parts[1:3])
+    pulls = len(parts) == 4 and parts[0] == 'repos' and parts[3] == 'pulls'
+    if method == 'GET' and pulls:
         # `prs_later` is what the listing reads once this run has written anything.
         with open(os.environ['STUB_LOG']) as log:
             wrote = any(json.loads(line)[2:4] in (['-X', 'POST'], ['-X', 'PATCH']) for line in log)
-        prs = fx.get('prs_later' if wrote and 'prs_later' in fx else 'prs', {}).get('cplieger/tb', [])
+        prs = fx.get('prs_later' if wrote and 'prs_later' in fx else 'prs', {}).get(full, [])
         entry = {'body': [p for p in prs if p['base']['ref'] == q.get('base', p['base']['ref'])]}
-    elif (method, where) == ('POST', 'repos/cplieger/tb/pulls'):
+    elif method == 'POST' and pulls:
         base = next(a.split('=', 1)[1] for a in args if a.startswith('base='))
         url = fx.get('created_urls', {}).get(base, fx.get('created_url', 'https://github.com/cplieger/x/pull/9'))
         refused = fx.get('pull_create_fails')
@@ -80,7 +84,7 @@ if args[0] == 'api':
     elif method == 'PUT' and where.endswith('/merge'):
         failed = fx.get('merge_fails', {}).get('direct')
         entry = {'exit': 1, 'stderr': 'gh: Pull Request is not mergeable (HTTP 405)'} if failed else {'body': {}}
-    elif method == 'DELETE' and where.startswith('repos/cplieger/tb/git/refs/heads/'):
+    elif method == 'DELETE' and where.startswith(f'repos/{full}/git/refs/heads/'):
         entry = {'body': ''}
     if entry is None or entry.get('exit'):
         stderr = (entry or {}).get('stderr', 'gh: Not Found (HTTP 404)')
@@ -180,26 +184,22 @@ APK_REFRESH = (
 SCRATCH = 'FROM scratch\nCOPY app /app\n'
 
 
-def repo(name, default='main', **kw):
-    return {
-        'name': name,
-        'default_branch': default,
-        'visibility': kw.get('visibility', 'public'),
-        'archived': kw.get('archived', False),
-        'fork': kw.get('fork', False),
-    }
+def repo(name, default='main', owner='cplieger', **kw):
+    return owner_fixture.repo_row(owner, name, default_branch=default, **kw)
+
+
+TB = 'cplieger/tb'
+LISTING = 'GET user/repos?per_page=100&affiliation=owner'
 
 
 INDEX = 'application/vnd.oci.image.index.v1+json'
 
 
-def ghcr(curl, name, tag, created=None, *, index=True):
+def ghcr(curl, name, tag, created=None, *, index=True, owner='cplieger'):
     """GHCR answers for <name>:<tag>; `created` None leaves the tag absent (404)."""
-    base = f'https://ghcr.io/v2/cplieger/{name}'
+    base = f'https://ghcr.io/v2/{owner}/{name}'
     prefix = 'sha256:'
-    curl[f'https://ghcr.io/token?scope=repository:cplieger/{name}:pull'] = {
-        'body': {'token': 't0k'}
-    }
+    curl[f'https://ghcr.io/token?scope=repository:{owner}/{name}:pull'] = {'body': {'token': 't0k'}}
     if created is None:
         curl[f'{base}/manifests/{tag}'] = {'status': 404}
         return
@@ -225,13 +225,13 @@ def ghcr(curl, name, tag, created=None, *, index=True):
 REBUILD = 'fix(deps): rebuild against refreshed base packages'
 
 
-def commits(fx, base, entries):
+def commits(fx, base, entries, full=TB):
     """The commit listing rebuild_requested reads on <base>, and each listed commit's files.
 
     `entries` are (sha, subject, committed epoch, file count), newest first.
     """
     since = iso(NOW - 7 * DAY)
-    fx['api'][f'GET repos/cplieger/tb/commits?sha={base}&since={since}&per_page=100'] = {
+    fx['api'][f'GET repos/{full}/commits?sha={base}&since={since}&per_page=100'] = {
         'body': [
             {
                 'sha': sha,
@@ -241,7 +241,7 @@ def commits(fx, base, entries):
         ]
     }
     for sha, _, _, files in entries:
-        fx['api'][f'GET repos/cplieger/tb/commits/{sha}'] = {
+        fx['api'][f'GET repos/{full}/commits/{sha}'] = {
             'body': {'files': [{'filename': f'f{i}'} for i in range(files)]}
         }
 
@@ -249,7 +249,8 @@ def commits(fx, base, entries):
 def two_branch_fixture(**over) -> dict:
     """One dev-default repo `tb` with a refreshing apk Dockerfile on both bases."""
     api = {
-        'GET user/repos?per_page=100&affiliation=owner': {'body': [repo('tb', 'dev')]},
+        'GET users/cplieger': {'body': {'login': 'cplieger', 'type': 'User'}},
+        LISTING: {'body': [repo('tb', 'dev')]},
         'GET repos/cplieger/tb/contents/Dockerfile?ref=main': {
             'body': {'content': b64(APK_REFRESH)}
         },
@@ -318,8 +319,8 @@ class Harness:
         return json.loads(line.removeprefix('matrix='))
 
     def rows(self) -> list[dict]:
-        """Each channel the matrix names, as one row carrying its repo."""
-        return [{'repo': leg['repo'], **row} for leg in self.matrix() for row in leg['bases']]
+        """Each channel the matrix names, as one row carrying its repository's full name."""
+        return [{'repo': leg['full_name'], **row} for leg in self.matrix() for row in leg['bases']]
 
 
 class TwoBranchFanout(unittest.TestCase):
@@ -335,7 +336,7 @@ class TwoBranchFanout(unittest.TestCase):
             h.rows(),
             [
                 {
-                    'repo': 'tb',
+                    'repo': TB,
                     'base': 'main',
                     'channel': 'latest',
                     'last': iso(NOW - 10 * DAY),
@@ -347,16 +348,17 @@ class TwoBranchFanout(unittest.TestCase):
         summary = h.summary.read_text()
         self.assertIn('| Repo | Image built (UTC) | Age (days) |', summary)
         self.assertIn(
-            f'| tb (main, :latest) | {iso(NOW - 10 * DAY)} | 10 | 7 | **rebuild** |', summary
+            f'| cplieger/tb (main, :latest) | {iso(NOW - 10 * DAY)} | 10 | 7 | **rebuild** |',
+            summary,
         )
-        self.assertIn(f'| tb (dev, :dev) | {iso(NOW - DAY)} | 1 | 7 | fresh |', summary)
+        self.assertIn(f'| cplieger/tb (dev, :dev) | {iso(NOW - DAY)} | 1 | 7 | fresh |', summary)
         self.assertIn('Rebuilding 1 image(s).', summary)
         self.assertIn('Stale images: 1', res.stdout)
 
     def test_only_a_two_branch_repo_is_read(self):
         self.assertIn('tool-catalog', release_channels.SINGLE_MAIN_REPOS)
         fx = two_branch_fixture()
-        fx['api']['GET user/repos?per_page=100&affiliation=owner']['body'] += [
+        fx['api'][LISTING]['body'] += [
             repo('main-app'),
             repo('private-app', 'dev', visibility='private'),
             repo('tool-catalog', 'dev'),
@@ -372,14 +374,14 @@ class TwoBranchFanout(unittest.TestCase):
         }
         self.assertEqual(read, {'tb'})
         self.assertTrue(all('cplieger/tb' in c[1] for c in h.calls() if c[0] == 'curl'))
-        self.assertEqual({r['repo'] for r in h.rows()}, {'tb'})
+        self.assertEqual({r['repo'] for r in h.rows()}, {TB})
 
     def test_both_channels_stale_give_one_leg_whose_bases_run_main_first(self):
         fx = two_branch_fixture()
         ghcr(fx['curl'], 'tb', 'dev', iso(NOW - 8 * DAY))
         h, _ = self.fanout(fx)
         (leg,) = h.matrix()
-        self.assertEqual((leg['repo'], leg['readable']), ('tb', True))
+        self.assertEqual((leg['repo'], leg['full_name'], leg['readable']), ('tb', TB, True))
         self.assertEqual(
             [(r['base'], r['channel']) for r in leg['bases']], [('main', 'latest'), ('dev', 'dev')]
         )
@@ -387,9 +389,7 @@ class TwoBranchFanout(unittest.TestCase):
 
     def test_each_repository_is_one_leg_in_discovery_order(self):
         fx = two_branch_fixture()
-        fx['api']['GET user/repos?per_page=100&affiliation=owner']['body'].insert(
-            0, repo('ta', 'dev')
-        )
+        fx['api'][LISTING]['body'].insert(0, repo('ta', 'dev'))
         fx['api']['GET repos/cplieger/ta/contents/Dockerfile?ref=main'] = {
             'body': {'content': b64(APK_REFRESH)}
         }
@@ -552,7 +552,9 @@ class TwoBranchFanout(unittest.TestCase):
                     [c for c in h.calls() if c[0] == 'curl' and '/manifests/latest' in c[1]]
                 )
                 summary = h.summary.read_text()
-                self.assertIn('| tb (main, :latest) | unreadable: the Dockerfile on main', summary)
+                self.assertIn(
+                    '| cplieger/tb (main, :latest) | unreadable: the Dockerfile on main', summary
+                )
                 self.assertIn(
                     "1 image(s) could not be read; each fails its repository's dispatch job.",
                     summary,
@@ -614,7 +616,7 @@ class TwoBranchFanout(unittest.TestCase):
         self.assertFalse([c for c in h.calls() if c[0] == 'sleep'])
 
     def test_a_listing_retried_after_a_partial_page_is_read_once(self):
-        key = 'GET user/repos?per_page=100&affiliation=owner'
+        key = LISTING
         fx = two_branch_fixture()
         partial = json.dumps(repo('tb', 'dev')) + '\n'
         fx['api'][key] = [
@@ -689,7 +691,7 @@ class TwoBranchFanout(unittest.TestCase):
                     res.stdout,
                 )
                 self.assertIn(
-                    '| tb (main, :latest) | not refreshed by a rebuild | n/a | 7 | '
+                    '| cplieger/tb (main, :latest) | not refreshed by a rebuild | n/a | 7 | '
                     '**no PKG_REFRESH** |',
                     h.summary.read_text(),
                 )
@@ -734,7 +736,7 @@ class TwoBranchFanout(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(h.rows(), [])
         self.assertIn(
-            f'| tb (main, :latest) | {iso(NOW - 10 * DAY)} | 10 | 7 | '
+            f'| cplieger/tb (main, :latest) | {iso(NOW - 10 * DAY)} | 10 | 7 | '
             f'fresh (rebuild requested {iso(NOW - 2 * DAY)}) |',
             h.summary.read_text(),
         )
@@ -792,7 +794,9 @@ class TwoBranchFanout(unittest.TestCase):
             ('unreadable', 'n/a', 'the image creation time yesterday-ish does not parse'),
         )
         summary = h.summary.read_text()
-        self.assertIn('| tb (main, :latest) | unreadable: the image creation time', summary)
+        self.assertIn(
+            '| cplieger/tb (main, :latest) | unreadable: the image creation time', summary
+        )
         self.assertIn('Rebuilding 0 image(s).', summary)
 
 
@@ -834,9 +838,13 @@ class RunnerImageFanout(unittest.TestCase):
         self.assertEqual(h.rows(), [])
         summary = h.summary.read_text()
         self.assertIn(
-            f'| tb (dev, tb-runner:base-dev) | {iso(NOW - DAY)} | 1 | 7 | fresh |', summary
+            f'| cplieger/tb (dev, cplieger/tb-runner:base-dev) | {iso(NOW - DAY)} | 1 | 7 | fresh |',
+            summary,
         )
-        self.assertIn(f'| tb (main, tb-runner:build) | {iso(NOW - DAY)} | 1 | 7 | fresh |', summary)
+        self.assertIn(
+            f'| cplieger/tb (main, cplieger/tb-runner:build) | {iso(NOW - DAY)} | 1 | 7 | fresh |',
+            summary,
+        )
         read = [c[2] for c in h.calls() if c[:2] == ['gh', 'api']]
         self.assertNotIn('repos/cplieger/tb/contents/images/Not-An-Image/Dockerfile?ref=dev', read)
 
@@ -846,13 +854,13 @@ class RunnerImageFanout(unittest.TestCase):
             h.rows(),
             [
                 {
-                    'repo': 'tb',
+                    'repo': TB,
                     'base': 'dev',
                     'channel': 'dev',
                     'last': iso(NOW - 9 * DAY),
                     'age_days': '9',
                     'since': iso(NOW - 7 * DAY),
-                    'image': 'tb-runner:build-dev',
+                    'image': 'cplieger/tb-runner:build-dev',
                 }
             ],
         )
@@ -863,12 +871,12 @@ class RunnerImageFanout(unittest.TestCase):
             h.rows(),
             [
                 {
-                    'repo': 'tb',
+                    'repo': TB,
                     'base': 'main',
                     'channel': 'latest',
                     'last': 'not published',
                     'age_days': 'n/a',
-                    'image': 'tb-runner:base',
+                    'image': 'cplieger/tb-runner:base',
                 }
             ],
         )
@@ -878,9 +886,9 @@ class RunnerImageFanout(unittest.TestCase):
             runner_fixture(APK_REFRESH, ages={('dev', 'base'): 8, ('dev', 'build'): 9}),
         )
         dev = [r for r in h.rows() if r['base'] == 'dev']
-        self.assertEqual([r['image'] for r in dev], ['tb-runner:base-dev'])
+        self.assertEqual([r['image'] for r in dev], ['cplieger/tb-runner:base-dev'])
         self.assertIn(
-            f'| tb (dev, tb-runner:build-dev) | {iso(NOW - 9 * DAY)} | 9 | 7 | **rebuild** |',
+            f'| cplieger/tb (dev, cplieger/tb-runner:build-dev) | {iso(NOW - 9 * DAY)} | 9 | 7 | **rebuild** |',
             h.summary.read_text(),
         )
 
@@ -907,19 +915,19 @@ class ImageCreated(unittest.TestCase):
     def test_exit_codes(self):
         h = Harness(self)
         fx = two_branch_fixture()
-        res = h.run(['bash', str(SCRIPT), 'image-created', 'tb', 'latest'], fx)
+        res = h.run(['bash', str(SCRIPT), 'image-created', TB, 'latest'], fx)
         self.assertEqual((res.returncode, res.stdout), (0, f'{iso(NOW - 10 * DAY)}\n'))
         ghcr(fx['curl'], 'tb', 'dev', None)
-        res = h.run(['bash', str(SCRIPT), 'image-created', 'tb', 'dev'], fx)
+        res = h.run(['bash', str(SCRIPT), 'image-created', TB, 'dev'], fx)
         self.assertEqual((res.returncode, res.stdout), (3, ''))
         fx['curl']['https://ghcr.io/v2/cplieger/tb/manifests/dev'] = {'status': 401}
-        res = h.run(['bash', str(SCRIPT), 'image-created', 'tb', 'dev'], fx)
+        res = h.run(['bash', str(SCRIPT), 'image-created', TB, 'dev'], fx)
         self.assertEqual(res.returncode, 1)
         self.assertIn('answered HTTP 401', res.stderr)
 
     def test_a_single_manifest_resolves_its_config_directly(self):
         h = Harness(self)
-        res = h.run(['bash', str(SCRIPT), 'image-created', 'tb', 'dev'], two_branch_fixture())
+        res = h.run(['bash', str(SCRIPT), 'image-created', TB, 'dev'], two_branch_fixture())
         self.assertEqual(res.stdout, f'{iso(NOW - DAY)}\n')
         reads = [c[1] for c in h.calls() if c[0] == 'curl']
         self.assertEqual(
@@ -935,18 +943,22 @@ class ImageCreated(unittest.TestCase):
         for argv in (
             [],
             ['bogus'],
-            ['image-created', 'tb'],
-            ['open-pr', 'tb', 'main'],
-            ['dispatch', 'tb'],
+            ['image-created', TB],
+            ['open-pr', TB, 'main'],
+            ['dispatch', TB],
         ):
             with self.subTest(argv):
                 self.assertEqual(h.run(['bash', str(SCRIPT), *argv], {}).returncode, 2)
 
 
-CHECKS = (
-    'GET repos/cplieger/tb/commits/headsha/check-runs'
-    '?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1'
-)
+def checks_key(full):
+    return (
+        f'GET repos/{full}/commits/headsha/check-runs'
+        '?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1'
+    )
+
+
+CHECKS = checks_key(TB)
 
 
 def pull(base, ref, *, now_base=None, repo='cplieger/tb'):
@@ -984,20 +996,20 @@ def ref_creates(calls):
     return [c for c in calls if c[1:5] == ['api', '-X', 'POST', 'repos/cplieger/tb/git/refs']]
 
 
-def pr_fixture(base='main', **over) -> dict:
+def pr_fixture(base='main', full=TB, **over) -> dict:
     api = {
-        'GET repos/cplieger/tb/git/ref/heads/main': {'body': {'object': {'sha': 'mainhead'}}},
-        'GET repos/cplieger/tb/git/ref/heads/dev': {'body': {'object': {'sha': 'devhead'}}},
-        'GET repos/cplieger/tb/git/commits/mainhead': {'body': {'tree': {'sha': 'maintree'}}},
-        'GET repos/cplieger/tb/git/commits/devhead': {'body': {'tree': {'sha': 'devtree'}}},
-        'POST repos/cplieger/tb/git/commits': {'body': {'sha': 'emptycommit'}},
-        'POST repos/cplieger/tb/git/refs': {'body': {}},
-        'PATCH repos/cplieger/tb/git/refs/heads/rebuild/main-20261004': {'body': {}},
-        'GET repos/cplieger/tb/pulls/9': pull(base, f'rebuild/{base}-20261004'),
-        'GET repos/cplieger/tb/pulls/5': pull(base, f'rebuild/{base}-20261001'),
-        CHECKS: check_runs([(15368, 'completed', 'success')]),
+        f'GET repos/{full}/git/ref/heads/main': {'body': {'object': {'sha': 'mainhead'}}},
+        f'GET repos/{full}/git/ref/heads/dev': {'body': {'object': {'sha': 'devhead'}}},
+        f'GET repos/{full}/git/commits/mainhead': {'body': {'tree': {'sha': 'maintree'}}},
+        f'GET repos/{full}/git/commits/devhead': {'body': {'tree': {'sha': 'devtree'}}},
+        f'POST repos/{full}/git/commits': {'body': {'sha': 'emptycommit'}},
+        f'POST repos/{full}/git/refs': {'body': {}},
+        f'PATCH repos/{full}/git/refs/heads/rebuild/main-20261004': {'body': {}},
+        f'GET repos/{full}/pulls/9': pull(base, f'rebuild/{base}-20261004', repo=full),
+        f'GET repos/{full}/pulls/5': pull(base, f'rebuild/{base}-20261001', repo=full),
+        checks_key(full): check_runs([(15368, 'completed', 'success')]),
     }
-    fx = {'now': NOW, 'api': api, 'prs': {'cplieger/tb': []}}
+    fx = {'now': NOW, 'api': api, 'prs': {full: []}}
     fx.update(over)
     return fx
 
@@ -1012,17 +1024,17 @@ def pr(head, base, *, fork=False, n=1):
     }
 
 
-def pull_creates(calls):
+def pull_creates(calls, full=TB):
     """The -f fields of each pull request create, in order; each must answer its URL."""
-    creates = [c for c in calls if c[1:5] == ['api', '-X', 'POST', 'repos/cplieger/tb/pulls']]
+    creates = [c for c in calls if c[1:5] == ['api', '-X', 'POST', f'repos/{full}/pulls']]
     for call in creates:
         assert call[-2:] == ['--jq', '.html_url'], call
     return [dict(c[i + 1].split('=', 1) for i, a in enumerate(c) if a == '-f') for c in creates]
 
 
-def created(calls):
+def created(calls, full=TB):
     """The -f fields of the one pull request create."""
-    (fields,) = pull_creates(calls)
+    (fields,) = pull_creates(calls, full)
     return fields
 
 
@@ -1038,7 +1050,7 @@ def merge_calls(calls):
 class OpenPr(unittest.TestCase):
     def open(self, fx, base='main', reason='Because.'):
         h = Harness(self)
-        res = h.run(['bash', str(SCRIPT), 'open-pr', 'tb', base, reason], fx)
+        res = h.run(['bash', str(SCRIPT), 'open-pr', TB, base, reason], fx)
         return h, res
 
     def test_a_new_pr_carries_one_empty_commit_on_the_bases_head(self):
@@ -1446,14 +1458,14 @@ class OpenPr(unittest.TestCase):
 class StalePr(unittest.TestCase):
     def body(self, *args):
         h = Harness(self)
-        res = h.run(['bash', str(SCRIPT), 'stale-pr', 'tb', *args], pr_fixture(args[0]))
+        res = h.run(['bash', str(SCRIPT), 'stale-pr', TB, *args], pr_fixture(args[0]))
         self.assertEqual(res.returncode, 0, res.stderr)
         return created(h.calls())['body'].split(' Merging this empty commit')[0]
 
     def stale(self, fx, since=None):
         h = Harness(self)
         since = iso(NOW - 7 * DAY) if since is None else since
-        argv = ['bash', str(SCRIPT), 'stale-pr', 'tb', 'main', 'latest', '10', 'L', since]
+        argv = ['bash', str(SCRIPT), 'stale-pr', TB, 'main', 'latest', '10', 'L', since]
         return h, h.run(argv, fx)
 
     def test_reasons(self):
@@ -1465,8 +1477,8 @@ class StalePr(unittest.TestCase):
             self.body('dev', 'dev', 'n/a', 'not published', ''), 'No `:dev` image is published.'
         )
         self.assertEqual(
-            self.body('dev', 'dev', '9', 'B', '', 'tb-runner:build-dev'),
-            'The `tb-runner:build-dev` image is 9 days old (built B).',
+            self.body('dev', 'dev', '9', 'B', '', 'cplieger/tb-runner:build-dev'),
+            'The `cplieger/tb-runner:build-dev` image is 9 days old (built B).',
         )
 
     def test_a_request_merged_after_fanout_opens_no_second_pr(self):
@@ -1531,7 +1543,7 @@ def both_bases_fixture(**over) -> dict:
 class Dispatch(unittest.TestCase):
     def dispatch(self, fx, bases):
         h = Harness(self)
-        res = h.run(['bash', str(SCRIPT), 'dispatch', 'tb', json.dumps(bases)], fx)
+        res = h.run(['bash', str(SCRIPT), 'dispatch', TB, json.dumps(bases)], fx)
         return h, res
 
     def opened(self, h):
@@ -1549,8 +1561,8 @@ class Dispatch(unittest.TestCase):
         self.assertLess(main_done, dev_first, "main's pull request is armed before dev is read")
         self.assertEqual([c[3] for c in merge_calls(calls)], ['9', '10'])
         summary = h.summary.read_text()
-        self.assertIn('| tb | main | :latest | done |', summary)
-        self.assertIn('| tb | dev | :dev | done |', summary)
+        self.assertIn('| cplieger/tb | main | :latest | done |', summary)
+        self.assertIn('| cplieger/tb | dev | :dev | done |', summary)
         dev = pull_creates(calls)[1]
         self.assertTrue(dev['body'].startswith('No `:dev` image is published.'))
 
@@ -1568,8 +1580,8 @@ class Dispatch(unittest.TestCase):
             res.stdout,
         )
         summary = h.summary.read_text()
-        self.assertIn('| tb | main | :latest | failed |', summary)
-        self.assertIn('| tb | dev | :dev | done |', summary)
+        self.assertIn('| cplieger/tb | main | :latest | failed |', summary)
+        self.assertIn('| cplieger/tb | dev | :dev | done |', summary)
 
     def test_an_unreadable_base_fails_the_leg_naming_the_image_and_rebuilds_the_other(self):
         h, res = self.dispatch(both_bases_fixture(), [BAD_ROW, DEV_ROW])
@@ -1580,16 +1592,18 @@ class Dispatch(unittest.TestCase):
             res.stdout,
         )
         self.assertEqual(self.opened(h), ['dev'])
-        self.assertIn('| tb | main | :latest | unreadable |', h.summary.read_text())
+        self.assertIn('| cplieger/tb | main | :latest | unreadable |', h.summary.read_text())
 
     def test_a_runner_image_row_names_its_image(self):
-        bad = {**BAD_ROW, 'image': 'tb-runner:base'}
-        runner = {**DEV_ROW, 'image': 'tb-runner:build-dev'}
+        bad = {**BAD_ROW, 'image': 'cplieger/tb-runner:base'}
+        runner = {**DEV_ROW, 'image': 'cplieger/tb-runner:build-dev'}
         h, res = self.dispatch(both_bases_fixture(), [bad, runner])
         self.assertEqual(res.returncode, 1)
         self.assertIn('::error::ghcr.io/cplieger/tb-runner:base (main) did not read', res.stdout)
         dev = pull_creates(h.calls())[0]
-        self.assertTrue(dev['body'].startswith('No `tb-runner:build-dev` image is published.'))
+        self.assertTrue(
+            dev['body'].startswith('No `cplieger/tb-runner:build-dev` image is published.')
+        )
 
     def test_only_unreadable_bases_call_nothing(self):
         h, res = self.dispatch({}, [BAD_ROW])
@@ -1607,9 +1621,161 @@ class Dispatch(unittest.TestCase):
         for bases in ('not json', '{}', '[{"channel": "dev"}]'):
             with self.subTest(bases=bases):
                 h = Harness(self)
-                res = h.run(['bash', str(SCRIPT), 'dispatch', 'tb', bases], {})
+                res = h.run(['bash', str(SCRIPT), 'dispatch', TB, bases], {})
                 self.assertEqual(res.returncode, 2)
                 self.assertEqual(h.calls(), [])
+
+
+ORG_LISTING = 'GET orgs/escarcelle/repos?per_page=100'
+AS_ORG = {'GITHUB_REPOSITORY_OWNER': 'escarcelle', 'GITHUB_REPOSITORY': 'escarcelle/ci'}
+
+
+def two_owner_fixture() -> dict:
+    """Both listings answer one dev-default repository under each known owner, each
+    with a stale `:latest`, so a run that skips the owner filter reads and rebuilds both."""
+    rows = [repo(r['name'], 'dev', r['owner']['login']) for r in owner_fixture.TWO_OWNER_LISTING]
+    api = {
+        f'GET users/{o}': {'body': {'login': o, 'type': kind}}
+        for o, kind in owner_fixture.ACCOUNT_TYPES.items()
+    }
+    api[LISTING] = api[ORG_LISTING] = {'body': rows}
+    fx = {'now': NOW, 'api': api, 'curl': {}}
+    for row in rows:
+        full, (o, name) = row['full_name'], row['full_name'].split('/')
+        for base in ('main', 'dev'):
+            api[f'GET repos/{full}/contents/Dockerfile?ref={base}'] = {
+                'body': {'content': b64(APK_REFRESH)}
+            }
+            commits(fx, base, [], full)
+        ghcr(fx['curl'], name, 'latest', iso(NOW - 10 * DAY), owner=o)
+        ghcr(fx['curl'], name, 'dev', iso(NOW - DAY), owner=o)
+    return fx
+
+
+class Owner(unittest.TestCase):
+    """Each run serves only the running ci's owner, read from the context."""
+
+    def test_two_owners_each_fanout_reaches_only_its_own_repository(self):
+        for o, path in (
+            ('cplieger', 'user/repos?per_page=100&affiliation=owner'),
+            ('escarcelle', 'orgs/escarcelle/repos?per_page=100'),
+        ):
+            with self.subTest(o):
+                own = owner_fixture.OWN_REPO[o]
+                h = Harness(self)
+                env = {'GITHUB_REPOSITORY_OWNER': o, 'GITHUB_REPOSITORY': f'{o}/ci'}
+                res = h.run(['bash', str(SCRIPT), 'fanout'], two_owner_fixture(), env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                gh = [c[2:] for c in h.calls() if c[:2] == ['gh', 'api']]
+                self.assertEqual(gh[:2], [[f'users/{o}', '--jq', '.type'], ['--paginate', path]])
+                self.assertTrue(gh[2:])
+                read = [next(a for a in c if not a.startswith('-')) for c in gh[2:]]
+                self.assertEqual([a for a in read if not a.startswith(f'repos/{own}/')], [])
+                curls = [c[1] for c in h.calls() if c[0] == 'curl']
+                self.assertTrue(curls)
+                self.assertEqual([u for u in curls if own not in u], [])
+                self.assertEqual(
+                    [(leg['repo'], leg['full_name']) for leg in h.matrix()],
+                    [(own.split('/')[1], own)],
+                )
+                self.assertIn(f'| {own} (main, :latest) |', h.summary.read_text())
+
+    def test_a_third_owner_or_none_is_refused_before_any_call(self):
+        for env, words in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil', 'GITHUB_REPOSITORY': 'evil/ci'}, 'names evil'),
+            ({'GITHUB_REPOSITORY_OWNER': '', 'GITHUB_REPOSITORY': ''}, 'is empty'),
+        ):
+            for argv in (
+                ['fanout'],
+                ['image-created', 'evil/tb', 'latest'],
+                ['open-pr', 'evil/tb', 'main', 'Because.'],
+                ['stale-pr', 'evil/tb', 'main', 'latest', '9', 'L', ''],
+                ['dispatch', 'evil/tb', json.dumps([MAIN_ROW])],
+            ):
+                with self.subTest(env=env, argv=argv[0]):
+                    h = Harness(self)
+                    res = h.run(['bash', str(SCRIPT), *argv], two_owner_fixture(), env)
+                    self.assertEqual((res.returncode, res.stdout), (2, ''))
+                    self.assertIn(
+                        f'::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) {words}',
+                        res.stderr,
+                    )
+                    self.assertEqual(h.calls(), [])
+
+    def test_a_repository_outside_the_owner_is_refused_before_any_call(self):
+        for target in (
+            'tb',
+            'escarcelle/tb',
+            'evil/tb',
+            'cplieger/',
+            'cplieger/a/b',
+            'cplieger/t b',
+        ):
+            for argv in (
+                ['image-created', target, 'latest'],
+                ['open-pr', target, 'main', 'Because.'],
+                ['stale-pr', target, 'main', 'latest', '9', 'L', ''],
+                ['dispatch', target, json.dumps([MAIN_ROW])],
+            ):
+                with self.subTest(target=target, argv=argv[0]):
+                    h = Harness(self)
+                    res = h.run(['bash', str(SCRIPT), *argv], pr_fixture())
+                    self.assertEqual((res.returncode, res.stdout), (2, ''))
+                    self.assertEqual(
+                        res.stderr,
+                        f'::error::{target} is not <owner>/<name> under cplieger, the owner '
+                        'this ci serves\n',
+                    )
+                    self.assertEqual(h.calls(), [])
+
+    def test_a_listing_row_that_cannot_be_attributed_fails_the_fanout_before_any_repository(self):
+        good = repo('tb', 'dev')
+        for bad in (
+            {**good, 'owner': None},
+            {k: v for k, v in good.items() if k != 'full_name'},
+            {**good, 'full_name': 'escarcelle/tb'},
+        ):
+            with self.subTest(bad):
+                fx = two_branch_fixture()
+                fx['api'][LISTING] = {'body': [bad]}
+                h = Harness(self)
+                res = h.run(['bash', str(SCRIPT), 'fanout'], fx)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertFalse(
+                    [c for c in h.calls() if c[0] == 'curl' or any('repos/' in a for a in c[2:])]
+                )
+                self.assertEqual(h.output.read_text(), '')
+
+    def test_an_organization_owner_reads_its_own_image(self):
+        fx = {'now': NOW, 'api': {}, 'curl': {}}
+        ghcr(fx['curl'], 'tb', 'latest', iso(NOW - DAY), owner='escarcelle')
+        h = Harness(self)
+        res = h.run(['bash', str(SCRIPT), 'image-created', 'escarcelle/tb', 'latest'], fx, AS_ORG)
+        self.assertEqual((res.returncode, res.stdout), (0, f'{iso(NOW - DAY)}\n'), res.stderr)
+        self.assertEqual(
+            [c[1] for c in h.calls()][:2],
+            [
+                'https://ghcr.io/token?scope=repository:escarcelle/tb:pull',
+                'https://ghcr.io/v2/escarcelle/tb/manifests/latest',
+            ],
+        )
+
+    def test_an_organization_owner_opens_and_arms_its_own_rebuild_pull_request(self):
+        h = Harness(self)
+        res = h.run(
+            ['bash', str(SCRIPT), 'open-pr', 'escarcelle/tb', 'main', 'Because.'],
+            pr_fixture(full='escarcelle/tb'),
+            AS_ORG,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        calls = h.calls()
+        paths = [a for c in calls if c[:2] == ['gh', 'api'] for a in c[2:] if 'repos/' in a]
+        self.assertTrue(paths)
+        self.assertEqual([a for a in paths if not a.startswith('repos/escarcelle/tb/')], [])
+        self.assertEqual(created(calls, 'escarcelle/tb')['head'], 'rebuild/main-20261004')
+        self.assertEqual(
+            [c[3:6] for c in calls if c[1:3] == ['pr', 'merge']], [['9', '-R', 'escarcelle/tb']]
+        )
 
 
 def workflow() -> dict:
@@ -1624,8 +1790,8 @@ def scope(matrix: dict) -> workflow_replay.Scope:
     return workflow_replay.Scope({'matrix': matrix, 'secrets': {}, 'steps': {}}, {}, [])
 
 
-READABLE_LEG = {'repo': 'tb', 'readable': True, 'bases': [MAIN_ROW, DEV_ROW]}
-UNREADABLE_LEG = {'repo': 'tb', 'readable': False, 'bases': [BAD_ROW]}
+READABLE_LEG = {'repo': 'tb', 'full_name': TB, 'readable': True, 'bases': [MAIN_ROW, DEV_ROW]}
+UNREADABLE_LEG = {'repo': 'tb', 'full_name': TB, 'readable': False, 'bases': [BAD_ROW]}
 
 
 class Workflow(unittest.TestCase):
@@ -1639,7 +1805,7 @@ class Workflow(unittest.TestCase):
                     'Checkout',
                     'Mint the App token',
                     'Setup Python',
-                    'Rebuild the stale images of cplieger/${{ matrix.repo }}',
+                    'Rebuild the stale images of ${{ matrix.full_name }}',
                 ],
             ),
             'unreadable': (
@@ -1647,7 +1813,7 @@ class Workflow(unittest.TestCase):
                 [
                     'Checkout',
                     'Setup Python',
-                    'Rebuild the stale images of cplieger/${{ matrix.repo }}',
+                    'Rebuild the stale images of ${{ matrix.full_name }}',
                 ],
             ),
         }
@@ -1705,7 +1871,7 @@ class Workflow(unittest.TestCase):
             {
                 'client-id': '${{ secrets.SYNC_APP_ID }}',
                 'private-key': '${{ secrets.SYNC_APP_PRIVATE_KEY }}',
-                'owner': 'cplieger',
+                'owner': '${{ github.repository_owner }}',
                 'repositories': '${{ matrix.repo }}',
                 'permission-checks': 'read',
                 'permission-contents': 'write',
@@ -1727,7 +1893,7 @@ class Workflow(unittest.TestCase):
     def test_the_rebuild_step_runs_the_script_with_the_legs_bases(self):
         st = step(workflow()['jobs']['dispatch'], 'Rebuild the stale images')
         h = Harness(self)
-        env = {'REPO': 'tb', 'BASES': json.dumps([MAIN_ROW, DEV_ROW])}
+        env = {'FULL_NAME': TB, 'BASES': json.dumps([MAIN_ROW, DEV_ROW])}
         res = h.run(['bash', '-c', st['run']], both_bases_fixture(), env, cwd=ROOT)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         bodies = pull_creates(h.calls())

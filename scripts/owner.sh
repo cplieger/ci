@@ -33,13 +33,17 @@ ci_owner() {
   printf '%s\n' "$owner"
 }
 
+# owner_read ARGS: the `gh api` read every function here makes. A script whose
+# reads retry redefines it after sourcing; a --paginate read prints each page's array.
+owner_read() { gh api "$@"; }
+
 # owner_repos_path OWNER: the REST listing of OWNER's repositories for its account
 # type, read from users/OWNER. A user's own listing needs affiliation=owner:
 # users/OWNER/repos holds public ones only.
 owner_repos_path() {
   local kind
   owner_known "$1" owner || return 1
-  kind=$(gh api "users/$1" --jq .type) || return 1
+  kind=$(owner_read "users/$1" --jq .type) || return 1
   case "$kind" in
     User) printf '%s\n' 'user/repos?per_page=100&affiliation=owner' ;;
     Organization) printf 'orgs/%s/repos?per_page=100\n' "$1" ;;
@@ -53,14 +57,15 @@ owner_repos_path() {
 # owner_repos OWNER: one compact repository object per line, each owned by OWNER;
 # a row naming no owner login or full name fails the listing.
 owner_repos() {
-  local path
+  local path pages
   owner_known "$1" owner || return 1
   path=$(owner_repos_path "$1") || return 1
+  pages=$(owner_read --paginate "$path") || return 1
   # $1 is one of KNOWN_OWNERS here, so it is safe inside the jq program.
-  gh api --paginate "$path" --jq ".[] |
+  jq -r ".[] |
     if (.owner.login | type) != \"string\" or (.full_name | type) != \"string\" then
       error(\"a repository row names no owner login or full name\")
     elif .owner.login != \"$1\" then empty
     elif (.full_name | test(\"^$1/[^/]+$\")) then @json
-    else error(\"\\(.full_name) is listed with owner $1\") end"
+    else error(\"\\(.full_name) is listed with owner $1\") end" <<<"$pages"
 }

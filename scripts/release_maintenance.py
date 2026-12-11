@@ -1302,7 +1302,7 @@ def cmd_merge_checked(args, api: Api) -> int:
 
 def open_rebuild(repo: str, reason: str, run_script) -> str:
     script = Path(__file__).resolve().parent / 'rebuild-stale.sh'
-    proc = run_script(['bash', str(script), 'open-pr', repo.partition('/')[2], 'main', reason])
+    proc = run_script(['bash', str(script), 'open-pr', repo, 'main', reason])
     if proc.returncode != 0:
         return f'failed: {" ".join((proc.stderr or proc.stdout or "").split())[-300:]}'
     return 'opened'

@@ -558,7 +558,7 @@ class SecurityMerges(unittest.TestCase):
             self.assertEqual(json.loads(Path(args.out).read_text())[R]['rebuild'], 'opened')
         self.assertEqual(
             seen,
-            [['bash', str(SCRIPTS / 'rebuild-stale.sh'), 'open-pr', 'subflux', 'main', 'Because.']],
+            [['bash', str(SCRIPTS / 'rebuild-stale.sh'), 'open-pr', R, 'main', 'Because.']],
         )
 
 
