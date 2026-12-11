@@ -19,16 +19,18 @@ from typing import NamedTuple
 from urllib.parse import quote
 
 import ghrest
+import owner
 import workflow_commands
 
-OWNER = 'cplieger'
+# A function's `repo` is a full name `<OWNER>/<name>`, which listed() checks.
+OWNER = owner.module_owner()
 BRANCH = 'community-data-refresh'
 WORKFLOW = 'community-data-refresh.yaml'
 # The proposal's artifact name, which the workflow's download step names too.
 ARTIFACT = 'community-data-refresh'
-# Each row's paths are every file its refresh may propose; a proposal naming
-# any other path is refused, so a repository's run reaches only its listed
-# generated files through this job's write token.
+# Keyed by repository name. Each row's paths are every file its refresh may
+# propose; a proposal naming any other path is refused, so a repository's run
+# reaches only its listed generated files through this job's write token.
 REPOS = {
     'access': {
         'branch': 'dev',
@@ -281,7 +283,7 @@ def issues_in(body, where: str, repo: str) -> list[dict]:
     and an edit replaces its labels with the ones read, so a listing it cannot
     plan from is refused here."""
     found = objects_in(body, where, 'issues')
-    home = f'{ghrest.api_base()}repos/{OWNER}/{repo}'.casefold()
+    home = f'{ghrest.api_base()}repos/{repo}'.casefold()
     for issue in found:
         labels = issue.get('labels')
         if (
@@ -293,7 +295,7 @@ def issues_in(body, where: str, repo: str) -> list[dict]:
         if (text_or_none(issue, ('repository_url',)) or '').casefold() != home:
             raise RefusedError(
                 f'{where} answered issue {issue["number"]} of'
-                f' {issue.get("repository_url")!r}, not of {OWNER}/{repo}'
+                f' {issue.get("repository_url")!r}, not of {repo}'
             )
     return found
 
@@ -338,10 +340,8 @@ def read_issues(gh: ghrest.Client, repo: str) -> tuple[list[dict], str | None]:
     open listing does not end inside the budget, since a partial open set would
     plan a duplicate or miss a close; an incomplete closed history is reported
     rather than refused, because only a create needs it (issue_plan)."""
-    path = (
-        f'repos/{OWNER}/{repo}/issues?labels={ISSUE_LABEL}&state={{}}&sort=updated&direction=desc'
-    )
-    where = f'{ISSUE_LABEL} listing of {OWNER}/{repo}'
+    path = f'repos/{repo}/issues?labels={ISSUE_LABEL}&state={{}}&sort=updated&direction=desc'
+    where = f'{ISSUE_LABEL} listing of {repo}'
     opened = issue_pages(gh, path.format('open'), repo, ISSUES_REQUESTS)
     if not opened.ended:
         raise RefusedError(
@@ -519,7 +519,7 @@ def check_renders(gh: ghrest.Client, repo: str, notices: list[Notice], actions: 
         # gfm in the repository's context is the issue page's rendering, where a
         # reference or @name becomes a link:
         # https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/autolinked-references-and-urls
-        sent = {'text': body, 'mode': 'gfm', 'context': f'{OWNER}/{repo}'}
+        sent = {'text': body, 'mode': 'gfm', 'context': repo}
         try:
             resp = gh.request('POST', 'markdown', sent)
         except ghrest.ApiError as err:
@@ -541,7 +541,7 @@ def check_renders(gh: ghrest.Client, repo: str, notices: list[Notice], actions: 
 def apply_issues(gh: ghrest.Client, repo: str, actions: list[dict]) -> list[str]:
     """Write `actions`, an issue plan, to `repo`, creating each label it names
     that `repo` lacks first; one line per action, '<verb> <issue url>'."""
-    api = f'repos/{OWNER}/{repo}'
+    api = f'repos/{repo}'
     for name in dict.fromkeys(n for a in actions for n in a.get('labels', ())):
         if not present(gh, f'{api}/labels/{quote(name, safe="")}', ('name',), 'label name'):
             gh.send('POST', f'{api}/labels', {'name': name, 'color': LABEL_COLOR})
@@ -575,28 +575,50 @@ def write_outputs(values: dict[str, str]) -> None:
 
 
 def listed(repo: str) -> dict:
-    if repo not in REPOS:
+    """The REPOS row of `repo`, the full name `<OWNER>/<name>` of a refreshed
+    repository; any other name is refused, another owner's included."""
+    head, _, name = repo.partition('/')
+    if head != OWNER:
+        raise RefusedError(f'{repo!r} is not a repository of {OWNER}')
+    if name not in REPOS:
         raise RefusedError(f'repo {repo!r} is not refreshed')
-    return REPOS[repo]
+    return REPOS[name]
 
 
-def plan(only: str) -> list[dict[str, str]]:
-    """The matrix rows for a run limited to the space- or comma-separated
-    repositories `only` ('' for every one)."""
+def plan(api, only: str) -> list[dict[str, str]]:
+    """The matrix rows, each a REPOS name as `repo` and its `full_name` from
+    OWNER's listing, for a run limited to the space- or comma-separated names
+    `only` ('' for every one). Only a live, non-fork repository of OWNER is
+    refreshed: one `only` names is refused otherwise, and with no `only` a row
+    OWNER does not hold so is left out with a notice."""
     names = only.replace(',', ' ').split()
     unknown = [n for n in names if n not in REPOS]
     if unknown:
         raise RefusedError(
             f'{", ".join(unknown)} not refreshed. The repositories are {", ".join(REPOS)}'
         )
-    rows = [{'repo': n} for n in dict.fromkeys(names or REPOS)]
-    if not rows:
+    wanted = list(dict.fromkeys(names or REPOS))
+    if not wanted:
         raise RefusedError('REPOS lists no repository')
+    held = {
+        r['full_name'].partition('/')[2]: r['full_name']
+        for r in owner.owned_repos(api, OWNER)
+        if not r.get('archived') and not r.get('fork')
+    }
+    missing = [n for n in wanted if n not in held]
+    if missing:
+        text = f'{OWNER} has no live, non-fork repository {", ".join(missing)}'
+        if names:
+            raise RefusedError(text)
+        print(workflow_commands.command('notice', f'{text}, so this run does not refresh it'))
+    rows = [{'repo': n, 'full_name': held[n]} for n in wanted if n in held]
+    if not rows:
+        raise RefusedError(f'{OWNER} holds none of the repositories REPOS lists')
     return rows
 
 
 def cmd_plan(a) -> int:
-    write_outputs({'matrix': json.dumps(plan(a.only), separators=(',', ':'))})
+    write_outputs({'matrix': json.dumps(plan(ghrest.DEFAULT, a.only), separators=(',', ':'))})
     return 0
 
 
@@ -615,7 +637,7 @@ def locate(gh: ghrest.Client, repo: str) -> Run:
     without one is refused as inconclusive (ghrest.SearchCeilingError)."""
     branch = listed(repo)['branch']
     path = (
-        f'repos/{OWNER}/{repo}/actions/workflows/{WORKFLOW}/runs'
+        f'repos/{repo}/actions/workflows/{WORKFLOW}/runs'
         f'?branch={branch}&status=completed&exclude_pull_requests=true'
     )
 
@@ -626,7 +648,7 @@ def locate(gh: ghrest.Client, repo: str) -> Run:
         return (
             event in EVENTS
             and r.get('head_branch') == branch
-            and text_or_none(r, ('head_repository', 'full_name')) == f'{OWNER}/{repo}'
+            and text_or_none(r, ('head_repository', 'full_name')) == repo
         )
 
     runs = gh.runs(path, stop=eligible)
@@ -649,7 +671,7 @@ def check_proposal_held(gh: ghrest.Client, repo: str, run: Run) -> None:
     """Refuses unless `run` holds an unexpired ARTIFACT, which the repository's
     own workflow keeps only for its retention-days. The listing is read up to
     the page holding a live one, so a page past it is never requested."""
-    path = f'repos/{OWNER}/{repo}/actions/runs/{run.id}/artifacts?name={ARTIFACT}'
+    path = f'repos/{repo}/actions/runs/{run.id}/artifacts?name={ARTIFACT}'
     named = False
     for url, resp in gh.page_responses(path):
         where = f'GET {url}'
@@ -789,12 +811,12 @@ def text_at(gh: ghrest.Client, url: str, keys: tuple[str, ...], noun: str) -> st
 
 
 def commit_tree(gh: ghrest.Client, repo: str, commit: str) -> str:
-    return text_at(gh, f'repos/{OWNER}/{repo}/git/commits/{commit}', ('tree', 'sha'), 'commit tree')
+    return text_at(gh, f'repos/{repo}/git/commits/{commit}', ('tree', 'sha'), 'commit tree')
 
 
 def tree_of(gh: ghrest.Client, repo: str, base: str, p: Proposal) -> str:
     """The SHA of the tree that is commit `base`'s with `p.changes` applied."""
-    api = f'repos/{OWNER}/{repo}/git'
+    api = f'repos/{repo}/git'
     base_tree = commit_tree(gh, repo, base)
     entries = []
     for path in p.changes:
@@ -810,7 +832,7 @@ def object_at(gh: ghrest.Client, repo: str, ref: str, path: str) -> str | None:
     """The git object id of `path` at `ref`, None when `ref` has no such path."""
     # The object media type answers one object, with no content past 1 MB, for a
     # file, a folder or a link: https://docs.github.com/en/rest/repos/contents
-    url = f'repos/{OWNER}/{repo}/contents/{path}?ref={ref}'
+    url = f'repos/{repo}/contents/{path}?ref={ref}'
     try:
         found = gh.get(url, ('Accept: application/vnd.github.object+json',))
     except ghrest.NotFoundError:
@@ -928,7 +950,7 @@ def propose(gh: ghrest.Client, repo: str, bot: str, base: str, p: Proposal) -> O
     since `base`, which the proposal would overwrite. A push to BRANCH since
     this run read it refuses too, and the branch keeps that push."""
     base_branch = listed(repo)['branch']
-    api = f'repos/{OWNER}/{repo}'
+    api = f'repos/{repo}'
     pr = read_pr(gh, api, base_branch)
     if pr:
         listing = f'{api}/pulls/{pr.number}/commits'
@@ -1047,6 +1069,7 @@ def cmd_issues(a) -> int:
 
 
 def parse_args(argv: list[str] | None = None):
+    repo_help = f'the full name, {OWNER}/<name>'
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1055,21 +1078,21 @@ def parse_args(argv: list[str] | None = None):
     s.add_argument('--only', default='', help='space/comma-separated repositories (default: all)')
     s.set_defaults(func=cmd_plan)
     s = sub.add_parser('locate', help="output the newest refresh run's id and commit")
-    s.add_argument('--repo', required=True)
+    s.add_argument('--repo', required=True, help=repo_help)
     s.set_defaults(func=cmd_locate)
     s = sub.add_parser('check', help='validate a proposal, plan its issues and output what moves')
-    s.add_argument('--repo', required=True)
+    s.add_argument('--repo', required=True, help=repo_help)
     s.add_argument('--proposal', required=True)
     s.add_argument('--plan', required=True, help='the file the issue plan is written to')
     s.set_defaults(func=cmd_check)
     s = sub.add_parser('propose', help='open or update the pull request')
-    s.add_argument('--repo', required=True)
+    s.add_argument('--repo', required=True, help=repo_help)
     s.add_argument('--base', required=True, help='the commit the refresh run ran on')
     s.add_argument('--proposal', required=True)
     s.add_argument('--bot', required=True, help="the App's bot login, <slug>[bot]")
     s.set_defaults(func=cmd_propose)
     s = sub.add_parser('issues', help="apply check's issue plan")
-    s.add_argument('--repo', required=True)
+    s.add_argument('--repo', required=True, help=repo_help)
     s.add_argument('--plan', required=True)
     s.set_defaults(func=cmd_issues)
     return ap.parse_args(argv)
@@ -1079,7 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
     a = parse_args(argv)
     try:
         return a.func(a)
-    except (RefusedError, ghrest.ApiError) as err:
+    except (RefusedError, ghrest.ApiError, owner.OwnerError) as err:
         print(workflow_commands.command('error', err), file=sys.stderr)
         return 1
 

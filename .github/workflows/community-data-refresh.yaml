@@ -1,5 +1,5 @@
-# Opens or updates one pull request per repository in REPOS
-# (scripts/community_data_refresh.py) from the proposal its own
+# Opens or updates one pull request per repository in REPOS that this ci's
+# owner holds (scripts/community_data_refresh.py) from the proposal its own
 # community-data-refresh.yaml uploaded, and keeps its community-data issues in
 # step with the proposal's notices. That workflow runs the refresh on the base
 # branch with no secret; this one runs none of the repository's code and reads
@@ -42,9 +42,11 @@ jobs:
         with:
           python-version: "3.15"
 
+      # The owner's listing: the workflow token cannot read user/repos.
       - name: Plan the repositories
         id: plan
         env:
+          GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
           ONLY: ${{ inputs.only }}
         run: |
           set -euo pipefail
@@ -84,7 +86,7 @@ jobs:
         with:
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-          owner: cplieger
+          owner: ${{ github.repository_owner }}
           repositories: ${{ matrix.repo }}
           permission-actions: read
           permission-issues: read
@@ -93,7 +95,7 @@ jobs:
         id: run
         env:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
-          REPO: ${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
         run: |
           set -euo pipefail
           python3 scripts/community_data_refresh.py locate --repo "$REPO"
@@ -104,14 +106,14 @@ jobs:
           name: community-data-refresh
           path: ${{ runner.temp }}/proposal
           github-token: ${{ steps.read-token.outputs.token }}
-          repository: cplieger/${{ matrix.repo }}
+          repository: ${{ matrix.full_name }}
           run-id: ${{ steps.run.outputs.run-id }}
 
       - name: Check the proposal
         id: check
         env:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
-          REPO: ${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
           PROPOSAL: ${{ runner.temp }}/proposal
           PLAN: ${{ runner.temp }}/issues.json
         run: |
@@ -127,7 +129,7 @@ jobs:
         with:
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-          owner: cplieger
+          owner: ${{ github.repository_owner }}
           repositories: ${{ matrix.repo }}
           permission-contents: write
           permission-issues: write
@@ -137,18 +139,18 @@ jobs:
         if: ${{ !cancelled() && steps.app-token.outcome == 'success' && steps.check.outputs.notices_changed == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          REPO: ${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
           PLAN: ${{ runner.temp }}/issues.json
         run: |
           set -euo pipefail
           python3 scripts/community_data_refresh.py issues --repo "$REPO" --plan "$PLAN"
 
-      - name: Propose cplieger/${{ matrix.repo }}'s refresh
+      - name: Propose ${{ matrix.full_name }}'s refresh
         if: ${{ !cancelled() && steps.app-token.outcome == 'success' && steps.check.outputs.changed == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          REPO: ${{ matrix.repo }}
+          REPO: ${{ matrix.full_name }}
           BASE: ${{ steps.run.outputs.base }}
           PROPOSAL: ${{ runner.temp }}/proposal
         run: |

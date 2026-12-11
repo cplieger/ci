@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -24,30 +25,104 @@ import community_data_refresh as cdr  # noqa: E402
 BASE = 'b' * 40
 TIP = 'd' * 40
 WORKFLOW = Path(__file__).resolve().parent.parent / '.github/workflows/community-data-refresh.yaml'
+SCRIPT = Path(__file__).resolve().parent / 'community_data_refresh.py'
 BOT = 'tribble-trouble[bot]'
 API = 'repos/cplieger/langtag'
 ROW = cdr.REPOS['langtag']
 PATHS = ROW['paths']
 
 
+def owner_api(owner='cplieger', names=tuple(cdr.REPOS), **fields):
+    """A FakeApi whose listing holds `names` under `owner` and every REPOS name
+    under the other known owner, so a plan that skips the owner filter shows."""
+    other = 'escarcelle' if owner == 'cplieger' else 'cplieger'
+    rows = [owner_fixture.repo_row(owner, n, **fields) for n in names]
+    rows += [owner_fixture.repo_row(other, n) for n in cdr.REPOS]
+    return owner_fixture.FakeApi(listing=rows)
+
+
+def rows_of(owner, names):
+    return [{'repo': n, 'full_name': f'{owner}/{n}'} for n in names]
+
+
 class Plan(unittest.TestCase):
-    def test_an_empty_only_covers_every_repository(self):
-        self.assertEqual(cdr.plan(''), [{'repo': n} for n in cdr.REPOS])
+    def plan(self, only, api=None):
+        """plan's rows and its stdout over `api` (owner_api by default)."""
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rows = cdr.plan(api or owner_api(), only)
+        return rows, out.getvalue()
+
+    def test_an_empty_only_covers_every_repository_the_owner_holds(self):
+        api = owner_api()
+        self.assertEqual(self.plan('', api), (rows_of('cplieger', cdr.REPOS), ''))
+        self.assertEqual(api.paths, ['users/cplieger', 'user/repos?affiliation=owner'])
 
     def test_only_selects_named_repositories_once(self):
-        self.assertEqual(cdr.plan('langtag, langtag'), [{'repo': 'langtag'}])
+        self.assertEqual(self.plan('langtag, langtag'), (rows_of('cplieger', ['langtag']), ''))
 
-    def test_an_unlisted_repository_is_refused(self):
+    def test_an_unlisted_repository_is_refused_before_any_call(self):
+        api = owner_api()
         with self.assertRaisesRegex(
             cdr.RefusedError,
             'nope not refreshed. The repositories are access, go, langtag, subflux',
         ):
-            cdr.plan('nope')
+            cdr.plan(api, 'nope')
+        self.assertEqual(api.paths, [])
+
+    def test_two_owners_each_plan_only_their_own_repository(self):
+        listing = [
+            owner_fixture.repo_row('cplieger', 'langtag'),
+            owner_fixture.repo_row('escarcelle', 'subflux'),
+        ]
+        for name, own in (('cplieger', 'langtag'), ('escarcelle', 'subflux')):
+            with self.subTest(name), unittest.mock.patch.object(cdr, 'OWNER', name):
+                api = owner_fixture.FakeApi(listing=listing)
+                rows, out = self.plan('', api)
+                self.assertEqual(rows, rows_of(name, [own]))
+                left = ', '.join(n for n in cdr.REPOS if n != own)
+                self.assertEqual(
+                    out,
+                    f'::notice::{name} has no live, non-fork repository {left},'
+                    ' so this run does not refresh it\n',
+                )
+                self.assertEqual(api.paths, [f'users/{name}', owner_fixture.LISTING_PATHS[name]])
+
+    def test_a_named_repository_the_owner_does_not_hold_is_refused_naming_the_owner(self):
+        api = owner_api(names=('langtag',))
+        with self.assertRaisesRegex(
+            cdr.RefusedError, r'\Acplieger has no live, non-fork repository subflux\Z'
+        ):
+            cdr.plan(api, 'langtag subflux')
+
+    def test_an_archived_or_forked_repository_is_not_refreshed(self):
+        for field in ('archived', 'fork'):
+            with self.subTest(field):
+                api = owner_api(names=('langtag',))
+                api.listing += [owner_fixture.repo_row('cplieger', 'go', **{field: True})]
+                rows, out = self.plan('', api)
+                self.assertEqual(rows, rows_of('cplieger', ['langtag']))
+                self.assertIn('repository access, go, subflux,', out)
+                with self.assertRaisesRegex(cdr.RefusedError, 'non-fork repository go'):
+                    self.plan('go', api)
+
+    def test_an_owner_holding_none_of_them_fails_rather_than_covering_nothing(self):
+        with self.assertRaisesRegex(
+            cdr.RefusedError, 'cplieger holds none of the repositories REPOS lists'
+        ):
+            self.plan('', owner_api(names=()))
+
+    def test_a_listing_that_cannot_be_attributed_fails_the_plan(self):
+        api = owner_api()
+        api.listing.append({'name': 'langtag', 'full_name': 'cplieger/langtag'})
+        with self.assertRaisesRegex(cdr.owner.OwnerError, 'names no owner login'):
+            self.plan('', api)
 
     def test_every_row_is_well_formed(self):
         name = re.compile(r'[a-z0-9][a-z0-9-]*')
         for repo, row in cdr.REPOS.items():
             with self.subTest(repo):
+                self.assertRegex(repo, name.pattern)
                 self.assertLessEqual(set(row), {'branch', 'paths', 'upstreams', 'labels'})
                 self.assertIsInstance(row['branch'], str)
                 self.assertIsInstance(row['paths'], tuple)
@@ -62,28 +137,37 @@ class Plan(unittest.TestCase):
                 self.assertEqual(len(set(labels)), len(labels))
 
     def test_an_empty_list_fails_rather_than_covering_nothing(self):
+        api = owner_api()
         with (
             unittest.mock.patch.dict(cdr.REPOS, clear=True),
             self.assertRaisesRegex(cdr.RefusedError, 'lists no repository'),
         ):
-            cdr.plan('')
+            cdr.plan(api, '')
+        self.assertEqual(api.paths, [])
 
     def test_the_command_writes_the_matrix_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'out'
             with (
                 unittest.mock.patch.dict(os.environ, {'GITHUB_OUTPUT': str(out)}),
+                unittest.mock.patch.object(ghrest, 'DEFAULT', owner_api()),
                 redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(cdr.main(['plan', '--only', 'langtag']), 0)
             key, _, value = out.read_text().strip().partition('=')
-            self.assertEqual((key, json.loads(value)), ('matrix', cdr.plan('langtag')))
+            self.assertEqual((key, json.loads(value)), ('matrix', rows_of('cplieger', ['langtag'])))
 
     def test_a_refusal_exits_1_with_an_error_annotation(self):
-        err = io.StringIO()
-        with redirect_stderr(err):
-            self.assertEqual(cdr.main(['plan', '--only', 'nope']), 1)
-        self.assertTrue(err.getvalue().startswith('::error::nope not refreshed'))
+        unattributable = owner_fixture.FakeApi(listing=[{'full_name': 'cplieger/langtag'}])
+        for only, api, want in (
+            ('nope', owner_api(), '::error::nope not refreshed'),
+            ('', unattributable, '::error::a repository row names no owner login'),
+        ):
+            with self.subTest(want):
+                err = io.StringIO()
+                with unittest.mock.patch.object(ghrest, 'DEFAULT', api), redirect_stderr(err):
+                    self.assertEqual(cdr.main(['plan', '--only', only]), 1)
+                self.assertTrue(err.getvalue().startswith(want), err.getvalue())
 
 
 def write_proposal(
@@ -216,7 +300,13 @@ class Check(unittest.TestCase):
                     unittest.mock.patch.object(cdr, 'read_issues', side_effect=AssertionError),
                     redirect_stdout(io.StringIO()),
                 ):
-                    argv = ['check', '--repo', 'langtag', '--proposal', str(Path(tmp) / 'p')]
+                    argv = [
+                        'check',
+                        '--repo',
+                        'cplieger/langtag',
+                        '--proposal',
+                        str(Path(tmp) / 'p'),
+                    ]
                     self.assertEqual(cdr.main([*argv, '--plan', str(plan)]), 0)
                 self.assertEqual(out.read_text(), f'{want}\nnotices_changed=false\n')
                 self.assertEqual(json.loads(plan.read_text()), [])
@@ -224,7 +314,7 @@ class Check(unittest.TestCase):
     def test_the_command_refuses_an_unlisted_repository(self):
         write_proposal(self.root, [])
         with redirect_stderr(io.StringIO()):
-            argv = ['check', '--repo', 'nope', '--proposal', str(self.root)]
+            argv = ['check', '--repo', 'cplieger/nope', '--proposal', str(self.root)]
             self.assertEqual(cdr.main([*argv, '--plan', str(self.root / 'plan.json')]), 1)
 
 
@@ -327,7 +417,7 @@ class Propose(unittest.TestCase):
     def run_propose(self, routes, links=None):
         fake = FakeGitHub(routes, links)
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
-        return cdr.propose(gh, 'langtag', BOT, BASE, self.proposal), fake.writes
+        return cdr.propose(gh, 'cplieger/langtag', BOT, BASE, self.proposal), fake.writes
 
     def with_pr(self, pr, commits, head_tree='oldtree', listed=None):
         """Routes for an open pull request whose commit listing is `commits`.
@@ -359,7 +449,7 @@ class Propose(unittest.TestCase):
             redirect_stderr(err),
             redirect_stdout(io.StringIO()),
         ):
-            argv = ['propose', '--repo', 'langtag', '--base', BASE]
+            argv = ['propose', '--repo', 'cplieger/langtag', '--base', BASE]
             argv += ['--proposal', str(self.proposal.root), '--bot', BOT]
             self.assertEqual(cdr.main(argv), 1)
         self.assertIn('::error::', err.getvalue())
@@ -532,7 +622,7 @@ class Propose(unittest.TestCase):
                 with self.assertRaisesRegex(
                     cdr.RefusedError, f'{BASE} is not in the history of dev \\({status}\\)'
                 ):
-                    cdr.propose(gh, 'langtag', BOT, BASE, self.proposal)
+                    cdr.propose(gh, 'cplieger/langtag', BOT, BASE, self.proposal)
                 self.assertEqual(fake.writes, [])
 
     def test_a_missing_base_branch_writes_nothing(self):
@@ -541,7 +631,7 @@ class Propose(unittest.TestCase):
         fake = FakeGitHub(routes)
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         with self.assertRaisesRegex(cdr.RefusedError, 'langtag has no dev branch to propose to'):
-            cdr.propose(gh, 'langtag', BOT, BASE, self.proposal)
+            cdr.propose(gh, 'cplieger/langtag', BOT, BASE, self.proposal)
         self.assertEqual(fake.writes, [])
 
     def test_a_base_branch_tip_that_is_no_commit_id_writes_nothing_and_names_it(self):
@@ -606,10 +696,10 @@ class Propose(unittest.TestCase):
             re.escape(
                 'dev changed scripttable.go (scripttable.go blob to by hand), names/table.go'
                 f' (names/table.go blob to absent) since {BASE}, the commit the refresh ran on,'
-                " which the proposal would overwrite. Run langtag's community-data-refresh.yaml"
+                " which the proposal would overwrite. Run cplieger/langtag's community-data-refresh.yaml"
             ),
         ):
-            cdr.propose(gh, 'langtag', BOT, BASE, self.proposal)
+            cdr.propose(gh, 'cplieger/langtag', BOT, BASE, self.proposal)
         self.assertEqual(fake.writes, [])
 
     def test_a_pull_request_left_alone_warns_on_the_run(self):
@@ -622,7 +712,7 @@ class Propose(unittest.TestCase):
                 unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}),
                 redirect_stdout(out),
             ):
-                argv = ['propose', '--repo', 'langtag', '--base', BASE]
+                argv = ['propose', '--repo', 'cplieger/langtag', '--base', BASE]
                 argv += ['--proposal', str(self.proposal.root), '--bot', BOT]
                 self.assertEqual(cdr.main(argv), 0)
             self.assertEqual(out.getvalue(), f'::warning::{left.text}\n')
@@ -809,20 +899,20 @@ class Propose(unittest.TestCase):
                 unittest.mock.patch.object(cdr, 'propose', side_effect=AssertionError),
                 redirect_stdout(out),
             ):
-                argv = ['propose', '--repo', 'langtag', '--base', BASE, '--proposal', tmp]
+                argv = ['propose', '--repo', 'cplieger/langtag', '--base', BASE, '--proposal', tmp]
                 self.assertEqual(cdr.main([*argv, '--bot', BOT]), 0)
             self.assertEqual(out.getvalue(), 'no change\n')
 
     def test_the_command_refuses_an_unlisted_repository(self):
         err = io.StringIO()
-        argv = ['propose', '--repo', 'nope', '--base', BASE]
+        argv = ['propose', '--repo', 'cplieger/nope', '--base', BASE]
         argv += ['--proposal', str(self.proposal.root), '--bot', BOT]
         with (
             unittest.mock.patch.object(cdr, 'propose', side_effect=AssertionError),
             redirect_stderr(err),
         ):
             self.assertEqual(cdr.main(argv), 1)
-        self.assertIn("repo 'nope' is not refreshed", err.getvalue())
+        self.assertIn("repo 'cplieger/nope' is not refreshed", err.getvalue())
 
 
 GIT_ENV = {
@@ -984,7 +1074,7 @@ class ProposeOnGit(unittest.TestCase):
 
     def propose(self):
         gh = ghrest.Client(run=self.gh, sleep=lambda _: None)
-        return cdr.propose(gh, 'langtag', BOT, self.base, self.proposal)
+        return cdr.propose(gh, 'cplieger/langtag', BOT, self.base, self.proposal)
 
     def refused(self, want: str):
         with self.assertRaisesRegex(cdr.RefusedError, want):
@@ -1082,6 +1172,13 @@ def an_artifact(**kw):
     return {'id': 9, 'name': 'community-data-refresh', 'expired': False, **kw}
 
 
+def as_owner(owner, text):
+    """`text`, a path or route key under cplieger, under `owner` instead."""
+    return text.replace('repos/cplieger/', f'repos/{owner}/').replace(
+        'head=cplieger:', f'head={owner}:'
+    )
+
+
 class Locate(unittest.TestCase):
     def locate(self, runs, artifacts=None, later=None, art_later=None):
         """locate over `runs`, each run holding a live proposal unless
@@ -1105,7 +1202,9 @@ class Locate(unittest.TestCase):
                     routes['GET', second] = {'artifacts': art_later[r['id']]}
                 links[first] = f'https://api.github.com/{second}'
         fake = FakeGitHub(routes, links)
-        return cdr.locate(ghrest.Client(run=fake, sleep=lambda _: None), 'langtag'), fake.writes
+        return cdr.locate(
+            ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/langtag'
+        ), fake.writes
 
     def test_a_matching_run_on_a_later_page_is_found(self):
         """Page one holding only other branches' runs is not "no run": the
@@ -1141,7 +1240,7 @@ class Locate(unittest.TestCase):
                 fake = FakeGitHub({('GET', artifacts_of(7)): body})
                 gh = ghrest.Client(run=fake, sleep=lambda _: None)
                 with self.assertRaisesRegex(ghrest.ApiError, 'the page is not'):
-                    cdr.check_proposal_held(gh, 'langtag', cdr.Run(7, BASE, 'u'))
+                    cdr.check_proposal_held(gh, 'cplieger/langtag', cdr.Run(7, BASE, 'u'))
 
     def test_the_newest_run_of_the_base_branch_is_read(self):
         runs = [
@@ -1164,10 +1263,10 @@ class Locate(unittest.TestCase):
 
     def test_a_run_whose_proposal_is_gone_is_refused_rather_than_an_older_one_read(self):
         url = re.escape(a_run(7)['html_url'])
-        first = re.escape("Run langtag's community-data-refresh.yaml first, then this workflow")
-        expired = (
-            f"community-data-refresh artifact of langtag's newest refresh run {url} has expired"
+        first = re.escape(
+            "Run cplieger/langtag's community-data-refresh.yaml first, then this workflow"
         )
+        expired = f"community-data-refresh artifact of cplieger/langtag's newest refresh run {url} has expired"
         for name, listed, want in (
             ('no artifact', [], f'{url} uploaded no community-data-refresh artifact'),
             (
@@ -1223,7 +1322,7 @@ class Locate(unittest.TestCase):
             redirect_stderr(err),
             redirect_stdout(io.StringIO()),
         ):
-            self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+            self.assertEqual(cdr.main(['locate', '--repo', 'cplieger/langtag']), 1)
         self.assertIn('::error::', err.getvalue())
         self.assertIn('evil.example', err.getvalue())
 
@@ -1262,7 +1361,7 @@ class Locate(unittest.TestCase):
                 redirect_stderr(err),
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+                self.assertEqual(cdr.main(['locate', '--repo', 'cplieger/langtag']), 1)
             self.assertIn('::error::', err.getvalue())
             self.assertIn(want, err.getvalue())
 
@@ -1292,7 +1391,7 @@ class Locate(unittest.TestCase):
                 redirect_stderr(err),
                 redirect_stdout(out),
             ):
-                self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+                self.assertEqual(cdr.main(['locate', '--repo', 'cplieger/langtag']), 1)
                 self.assertIn('::error::', err.getvalue())
                 self.assertIn(want, err.getvalue())
                 self.assertNotIn('run-id=', out.getvalue())
@@ -1303,7 +1402,7 @@ class Locate(unittest.TestCase):
         fake = FakeGitHub({('GET', RUNS): runs_page(['x'])})
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         with self.assertRaisesRegex(ghrest.ApiError, 'not a workflow-run listing'):
-            cdr.locate(gh, 'langtag')
+            cdr.locate(gh, 'cplieger/langtag')
 
     def saturated(self, last):
         """Ten full pages of runs of other events, totalling 1000, the last
@@ -1335,7 +1434,7 @@ class Locate(unittest.TestCase):
             redirect_stderr(err),
             redirect_stdout(out),
         ):
-            self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 1)
+            self.assertEqual(cdr.main(['locate', '--repo', 'cplieger/langtag']), 1)
         self.assertIn('::error::', err.getvalue())
         self.assertIn('1000-result search ceiling', err.getvalue())
         self.assertNotIn('has no completed', err.getvalue())
@@ -1345,7 +1444,7 @@ class Locate(unittest.TestCase):
     def test_a_refresh_run_inside_a_saturated_search_is_read(self):
         """The ceiling refuses only a search that ended without its answer."""
         fake = self.saturated(a_run(999))
-        run = cdr.locate(ghrest.Client(run=fake, sleep=lambda _: None), 'langtag')
+        run = cdr.locate(ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/langtag')
         self.assertEqual(run.id, 999)
 
     def test_a_run_naming_no_url_is_refused(self):
@@ -1372,7 +1471,7 @@ class Locate(unittest.TestCase):
                 unittest.mock.patch.dict(os.environ, {'GITHUB_OUTPUT': str(out)}),
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(cdr.main(['locate', '--repo', 'langtag']), 0)
+                self.assertEqual(cdr.main(['locate', '--repo', 'cplieger/langtag']), 0)
             self.assertEqual(out.read_text(), f'run-id=41\nbase={BASE}\n')
 
 
@@ -1596,7 +1695,7 @@ class Rendered(unittest.TestCase):
         fake = RenderingGitHub(fail=fail)
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         notices = notices_of(entries)
-        cdr.check_renders(gh, 'subflux', notices, list(actions))
+        cdr.check_renders(gh, 'cplieger/subflux', notices, list(actions))
         return notices, fake
 
     def refused(self, entries, want, actions=()):
@@ -1726,7 +1825,7 @@ class Rendered(unittest.TestCase):
                 self.assertIn(f'- `` {title} ``\n' if '`' in title else f'- ` {title} `\n', bulk)
                 fake = RenderingGitHub()
                 gh = ghrest.Client(run=fake, sleep=lambda _: None)
-                cdr.check_renders(gh, 'subflux', notices, actions)
+                cdr.check_renders(gh, 'cplieger/subflux', notices, actions)
                 self.assertEqual(fake.rendered, [*(n.body for n in notices), bulk])
 
     def test_a_failed_render_refuses(self):
@@ -1952,7 +2051,7 @@ def issue_page(start, count=100, state='open', repo_url=SUBFLUX_URL):
 class ReadIssues(unittest.TestCase):
     def read(self, routes, links=None):
         fake = FakeGitHub(routes, links)
-        return cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'subflux')
+        return cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/subflux')
 
     def numbers(self, routes, links=None):
         return [i['number'] for i in self.read(routes, links)[0]]
@@ -1989,9 +2088,9 @@ class ReadIssues(unittest.TestCase):
         )
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         with self.assertRaisesRegex(ghrest.LinkError, 'changes the listing filters'):
-            cdr.issue_pages(gh, OPEN.removesuffix('&per_page=100'), 'subflux', 2)
+            cdr.issue_pages(gh, OPEN.removesuffix('&per_page=100'), 'cplieger/subflux', 2)
         with self.assertRaisesRegex(ghrest.LinkError, 'changes the listing filters'):
-            cdr.read_issues(gh, 'subflux')
+            cdr.read_issues(gh, 'cplieger/subflux')
         self.assertNotIn(later, fake.asked)
         self.assertFalse([p for p in fake.asked if 'state=closed' in p])
 
@@ -2055,7 +2154,9 @@ class ReadIssues(unittest.TestCase):
         }
         links = {f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2'}
         fake = FakeGitHub(routes, links)
-        issues, gap = cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'subflux')
+        issues, gap = cdr.read_issues(
+            ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/subflux'
+        )
         self.assertEqual([i['number'] for i in issues], list(range(1, 11)))
         self.assertEqual(
             gap,
@@ -2117,7 +2218,9 @@ class ReadIssues(unittest.TestCase):
         routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
         fake = FakeGitHub(routes, prefix=ghes)
         with unittest.mock.patch.dict(os.environ, {'GITHUB_API_URL': ghes.rstrip('/')}):
-            issues, _ = cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'subflux')
+            issues, _ = cdr.read_issues(
+                ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/subflux'
+            )
         self.assertEqual([i['number'] for i in issues], [17])
 
     def test_pull_requests_count_toward_the_read_and_are_dropped(self):
@@ -2195,7 +2298,7 @@ class ApplyIssues(unittest.TestCase):
                 self.fake.routes[route] = body
                 self.fake.writes.clear()
                 with self.assertRaisesRegex(cdr.RefusedError, 'answered no label name'):
-                    cdr.apply_issues(self.gh, 'subflux', [wants('create', self.a)])
+                    cdr.apply_issues(self.gh, 'cplieger/subflux', [wants('create', self.a)])
                 self.assertEqual(self.fake.writes, [])
 
     def test_each_kind_is_written_and_missing_labels_are_created_first(self):
@@ -2205,7 +2308,7 @@ class ApplyIssues(unittest.TestCase):
             wants('reopen', self.a, 4),
             {'kind': 'close', 'number': 5},
         ]
-        said = cdr.apply_issues(self.gh, 'subflux', actions)
+        said = cdr.apply_issues(self.gh, 'cplieger/subflux', actions)
 
         def text(n):
             return {'title': n.title, 'body': n.body, 'labels': [cdr.ISSUE_LABEL, *n.labels]}
@@ -2243,7 +2346,7 @@ class ApplyIssues(unittest.TestCase):
                     cdr.RefusedError, f'POST {SAPI}/issues answered no issue url'
                 ),
             ):
-                cdr.apply_issues(self.gh, 'subflux', [wants('create', self.a)])
+                cdr.apply_issues(self.gh, 'cplieger/subflux', [wants('create', self.a)])
 
 
 class CheckNotices(unittest.TestCase):
@@ -2260,7 +2363,7 @@ class CheckNotices(unittest.TestCase):
             redirect_stdout(self.out),
             redirect_stderr(self.err),
         ):
-            argv = ['check', '--repo', 'subflux', '--proposal', str(root / 'p')]
+            argv = ['check', '--repo', 'cplieger/subflux', '--proposal', str(root / 'p')]
             rc = cdr.main([*argv, '--plan', str(plan)])
         written = json.loads(plan.read_text()) if plan.exists() else None
         return rc, out.read_text() if out.exists() else '', written, read
@@ -2296,7 +2399,7 @@ class CheckNotices(unittest.TestCase):
                 self.assertEqual(out, f'changed=false\nnotices_changed={want}\n')
                 self.assertEqual(written, plan)
                 read.assert_called_once()
-                self.assertEqual(read.call_args.args[1:], ('subflux',))
+                self.assertEqual(read.call_args.args[1:], ('cplieger/subflux',))
 
     def test_a_failed_render_writes_no_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2345,7 +2448,7 @@ class CheckNotices(unittest.TestCase):
                 redirect_stdout(io.StringIO()),
                 redirect_stderr(err),
             ):
-                argv = ['check', '--repo', 'subflux', '--proposal', str(root / 'p')]
+                argv = ['check', '--repo', 'cplieger/subflux', '--proposal', str(root / 'p')]
                 self.assertEqual(cdr.main([*argv, '--plan', str(plan)]), 1)
             self.assertFalse(plan.exists())
         self.assertIn('::error::', err.getvalue())
@@ -2369,8 +2472,12 @@ class IssuesCommand(unittest.TestCase):
                 unittest.mock.patch.object(cdr, 'apply_issues', return_value=['closed u']) as ap,
                 redirect_stdout(out),
             ):
-                self.assertEqual(cdr.main(['issues', '--repo', 'subflux', '--plan', str(plan)]), 0)
-        self.assertEqual(ap.call_args.args[1:], ('subflux', [{'kind': 'close', 'number': 5}]))
+                self.assertEqual(
+                    cdr.main(['issues', '--repo', 'cplieger/subflux', '--plan', str(plan)]), 0
+                )
+        self.assertEqual(
+            ap.call_args.args[1:], ('cplieger/subflux', [{'kind': 'close', 'number': 5}])
+        )
         self.assertEqual(out.getvalue(), '- closed u\n')
 
     def test_an_unreadable_plan_is_refused(self):
@@ -2384,7 +2491,7 @@ class IssuesCommand(unittest.TestCase):
                     unittest.mock.patch.object(cdr, 'apply_issues', side_effect=AssertionError),
                     redirect_stderr(err),
                 ):
-                    argv = ['issues', '--repo', 'subflux', '--plan', str(plan)]
+                    argv = ['issues', '--repo', 'cplieger/subflux', '--plan', str(plan)]
                     self.assertEqual(cdr.main(argv), 1)
                 self.assertIn('the issue plan', err.getvalue())
 
@@ -2430,7 +2537,7 @@ FAKE_TOKEN = {
         'steps': [
             {
                 'shell': 'bash',
-                'run': 'echo "mint repositories=${{ inputs.repositories }}'
+                'run': 'echo "mint owner=${{ inputs.owner }} repositories=${{ inputs.repositories }}'
                 + ''.join(f' {p}=${{{{ inputs.permission-{p} }}}}' for p in PERMISSIONS)
                 + '" >> "$FAKE_GH_LOG"\n',
             }
@@ -2464,8 +2571,9 @@ class WorkflowRun(unittest.TestCase):
     route table, and the token and download actions are local stand-ins that
     record what they were asked for."""
 
-    def replay(self, repo, routes, proposal):
-        """(exit code, replay result, gh calls, token mints) of one run."""
+    def replay(self, repo, routes, proposal, owner='cplieger'):
+        """(exit code, replay result, gh calls, token mints) of one run as
+        `owner`'s ci, on its matrix row for `repo`."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             cwd, bin_ = tmp / 'cwd', tmp / 'bin'
@@ -2489,7 +2597,8 @@ class WorkflowRun(unittest.TestCase):
             (tmp / 'routes.json').write_text(json.dumps(routes))
             (tmp / 'runner').mkdir()
             context = {
-                'matrix': {'repo': repo},
+                'github': {'repository_owner': owner, 'repository': f'{owner}/ci'},
+                'matrix': {'repo': repo, 'full_name': f'{owner}/{repo}'},
                 'secrets': {'SYNC_APP_ID': 'id', 'SYNC_APP_PRIVATE_KEY': 'key'},
                 'needs': {'plan': {'result': 'success', 'outputs': {}}},
                 'runner': {'temp': str(tmp / 'runner')},
@@ -2503,7 +2612,7 @@ class WorkflowRun(unittest.TestCase):
                 'FAKE_GH_ROUTES': str(tmp / 'routes.json'),
                 'FAKE_PROPOSAL': str(tmp / 'proposal'),
                 'FAKE_GH_RENDERS': str(RENDERS_FILE),
-                'FAKE_GH_CONTEXT': f'cplieger/{repo}',
+                'FAKE_GH_CONTEXT': f'{owner}/{repo}',
             }
             argv = ['--workflow', str(tmp / 'wf.yaml'), '--job', 'propose']
             argv += ['--context', str(tmp / 'ctx.json'), '--cwd', str(cwd)]
@@ -2544,8 +2653,8 @@ class WorkflowRun(unittest.TestCase):
     def writes(calls):
         return [c for c in calls if c[0] != 'GET' and c[1] != 'markdown']
 
-    def mint(self, permissions, repo='subflux'):
-        return {'repositories': repo, **permissions}
+    def mint(self, permissions, repo='subflux', owner='cplieger'):
+        return {'owner': owner, 'repositories': repo, **permissions}
 
     def test_notices_only_mints_issue_token(self):
         gone = an_issue(3, notices_of([a_notice('gone')])[0])
@@ -2569,7 +2678,7 @@ class WorkflowRun(unittest.TestCase):
             ],
         )
         self.assertFalse([c for c in calls if '/pulls' in c[1] or '/git/' in c[1]])
-        self.assertIn("Propose cplieger/${{ matrix.repo }}'s refresh (if false)", result['ran'])
+        self.assertIn("Propose ${{ matrix.full_name }}'s refresh (if false)", result['ran'])
 
     def test_no_change_mints_no_token(self):
         (a,) = notices_of([a_notice('a')])
@@ -2692,34 +2801,115 @@ class WorkflowRun(unittest.TestCase):
         self.assertFalse([c for c in calls if '/issues' in c[1] or '/labels' in c[1]])
         self.assertIn("Write the notices' issues (if false)", result['ran'])
 
+    def test_an_organization_owner_reads_and_writes_only_its_own_repository(self):
+        own = 'escarcelle/langtag'
+        routes = {as_owner('escarcelle', f'{m} {p}'): v for (m, p), v in base_routes().items()}
+        routes[as_owner('escarcelle', f'GET {RUNS}')] = runs_page(
+            [
+                a_run(42, head_repository={'full_name': 'cplieger/langtag'}),
+                a_run(41, head_repository={'full_name': own}),
+            ]
+        )
+        for run_id in (41, 42):
+            routes[as_owner('escarcelle', f'GET {artifacts_of(run_id)}')] = {
+                'total_count': 1,
+                'artifacts': [an_artifact()],
+            }
+
+        def proposal(root):
+            write_proposal(root, ['scripttable.go'], {'scripttable.go': b'new\n'})
+
+        rc, result, calls, mints = self.replay('langtag', routes, proposal, owner='escarcelle')
+        self.assertEqual(rc, 0, result.get('failed'))
+        self.assertEqual(
+            mints,
+            [
+                self.mint(READ_MINT, 'langtag', 'escarcelle'),
+                self.mint(APP_MINT, 'langtag', 'escarcelle'),
+            ],
+        )
+        self.assertEqual(
+            [c[1] for c in calls if not c[1].startswith(f'repos/{own}') and c[1] != 'graphql'], []
+        )
+        self.assertNotIn(as_owner('escarcelle', artifacts_of(42)), [c[1] for c in calls])
+        self.assertEqual(self.writes(calls)[-1][:2], ('POST', f'repos/{own}/pulls'))
+
+
+# The first page ghrest reads of each owner's listing.
+LISTING_PAGES = {
+    o: f'{path}{"&" if "?" in path else "?"}per_page=100&page=1'
+    for o, path in owner_fixture.LISTING_PATHS.items()
+}
+
 
 class Workflow(unittest.TestCase):
-    def test_plan_outputs_the_matrix(self):
+    def replay_plan(self, owner, only=''):
+        """(exit code, replay result, gh calls) of the plan job run as `owner`'s
+        ci over a listing holding langtag under cplieger and subflux under
+        escarcelle."""
+        listing = [
+            owner_fixture.repo_row('cplieger', 'langtag'),
+            owner_fixture.repo_row('escarcelle', 'subflux'),
+        ]
+        routes = {
+            f'GET users/{o}': {'login': o, 'type': t}
+            for o, t in owner_fixture.ACCOUNT_TYPES.items()
+        }
+        for page in LISTING_PAGES.values():
+            routes[f'GET {page}'] = listing
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / 'cwd').mkdir()
             (tmp / 'cwd' / 'scripts').symlink_to(Path(__file__).resolve().parent)
-            (tmp / 'ctx.json').write_text(json.dumps({'inputs': {'only': 'langtag'}}))
-            argv = [
-                '--workflow',
-                str(WORKFLOW),
-                '--job',
-                'plan',
-                '--context',
-                str(tmp / 'ctx.json'),
-            ]
+            (tmp / 'bin').mkdir()
+            (tmp / 'bin' / 'gh').write_text(FAKE_GH)
+            (tmp / 'bin' / 'gh').chmod(0o755)
+            (tmp / 'routes.json').write_text(json.dumps(routes))
+            (tmp / 'log').touch()
+            context = {
+                'github': {'repository_owner': owner, 'repository': f'{owner}/ci'},
+                'inputs': {'only': only},
+                'secrets': {'CI_SCHEDULE': 'tok'},
+            }
+            (tmp / 'ctx.json').write_text(json.dumps(context))
+            argv = ['--workflow', str(WORKFLOW), '--job', 'plan']
+            argv += ['--context', str(tmp / 'ctx.json')]
             argv += ['--cwd', str(tmp / 'cwd'), '--out', str(tmp / 'out.json')]
-            with redirect_stderr(io.StringIO()):
+            env = {
+                'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
+                'FAKE_GH_LOG': str(tmp / 'log'),
+                'FAKE_GH_ROUTES': str(tmp / 'routes.json'),
+            }
+            with unittest.mock.patch.dict(os.environ, env), redirect_stderr(io.StringIO()):
                 rc = workflow_replay.main(argv)
             result = json.loads((tmp / 'out.json').read_text())
+            calls = [json.loads(line)[1] for line in (tmp / 'log').read_text().splitlines()]
+        return rc, result, calls
+
+    def test_two_owners_each_plan_only_their_own_repository(self):
+        for owner, own in (('cplieger', 'langtag'), ('escarcelle', 'subflux')):
+            with self.subTest(owner):
+                rc, result, calls = self.replay_plan(owner)
+                self.assertEqual(rc, 0, result.get('failed'))
+                self.assertEqual(json.loads(result['outputs']['matrix']), rows_of(owner, [own]))
+                self.assertEqual(calls, [f'users/{owner}', LISTING_PAGES[owner]])
+
+    def test_only_limits_the_matrix(self):
+        rc, result, _ = self.replay_plan('cplieger', 'langtag')
         self.assertEqual(rc, 0, result.get('failed'))
-        self.assertEqual(json.loads(result['outputs']['matrix']), cdr.plan('langtag'))
+        self.assertEqual(json.loads(result['outputs']['matrix']), rows_of('cplieger', ['langtag']))
+
+    def test_a_third_owner_is_refused_before_any_call(self):
+        rc, result, calls = self.replay_plan('evil')
+        self.assertEqual(rc, 1)
+        self.assertIn("'evil'", result['failed'])
+        self.assertEqual(calls, [])
 
 
 APP_KEY = {
     'client-id': '${{ secrets.SYNC_APP_ID }}',
     'private-key': '${{ secrets.SYNC_APP_PRIVATE_KEY }}',
-    'owner': 'cplieger',
+    'owner': '${{ github.repository_owner }}',
     'repositories': '${{ matrix.repo }}',
 }
 CHECKOUT = {
@@ -2743,7 +2933,7 @@ JOBS = {
             {
                 'name': 'Plan the repositories',
                 'id': 'plan',
-                'env': {'ONLY': '${{ inputs.only }}'},
+                'env': {'GH_TOKEN': '${{ secrets.CI_SCHEDULE }}', 'ONLY': '${{ inputs.only }}'},
                 'run': 'set -euo pipefail\n'
                 'python3 scripts/community_data_refresh.py plan --only "$ONLY"\n',
             },
@@ -2777,7 +2967,7 @@ JOBS = {
                 'id': 'run',
                 'env': {
                     'GH_TOKEN': '${{ steps.read-token.outputs.token }}',
-                    'REPO': '${{ matrix.repo }}',
+                    'REPO': '${{ matrix.full_name }}',
                 },
                 'run': 'set -euo pipefail\n'
                 'python3 scripts/community_data_refresh.py locate --repo "$REPO"\n',
@@ -2789,7 +2979,7 @@ JOBS = {
                     'name': 'community-data-refresh',
                     'path': '${{ runner.temp }}/proposal',
                     'github-token': '${{ steps.read-token.outputs.token }}',
-                    'repository': 'cplieger/${{ matrix.repo }}',
+                    'repository': '${{ matrix.full_name }}',
                     'run-id': '${{ steps.run.outputs.run-id }}',
                 },
             },
@@ -2798,7 +2988,7 @@ JOBS = {
                 'id': 'check',
                 'env': {
                     'GH_TOKEN': '${{ steps.read-token.outputs.token }}',
-                    'REPO': '${{ matrix.repo }}',
+                    'REPO': '${{ matrix.full_name }}',
                     'PROPOSAL': '${{ runner.temp }}/proposal',
                     'PLAN': '${{ runner.temp }}/issues.json',
                 },
@@ -2825,20 +3015,20 @@ JOBS = {
                 " && steps.check.outputs.notices_changed == 'true' }}",
                 'env': {
                     'GH_TOKEN': '${{ steps.app-token.outputs.token }}',
-                    'REPO': '${{ matrix.repo }}',
+                    'REPO': '${{ matrix.full_name }}',
                     'PLAN': '${{ runner.temp }}/issues.json',
                 },
                 'run': 'set -euo pipefail\n'
                 'python3 scripts/community_data_refresh.py issues --repo "$REPO" --plan "$PLAN"\n',
             },
             {
-                'name': "Propose cplieger/${{ matrix.repo }}'s refresh",
+                'name': "Propose ${{ matrix.full_name }}'s refresh",
                 'if': "${{ !cancelled() && steps.app-token.outcome == 'success'"
                 " && steps.check.outputs.changed == 'true' }}",
                 'env': {
                     'GH_TOKEN': '${{ steps.app-token.outputs.token }}',
                     'APP_SLUG': '${{ steps.app-token.outputs.app-slug }}',
-                    'REPO': '${{ matrix.repo }}',
+                    'REPO': '${{ matrix.full_name }}',
                     'BASE': '${{ steps.run.outputs.base }}',
                     'PROPOSAL': '${{ runner.temp }}/proposal',
                 },
@@ -2861,6 +3051,80 @@ JOBS = {
         },
     },
 }
+
+
+class Owner(unittest.TestCase):
+    """Each command acts only on a repository of the running ci's owner."""
+
+    def test_every_command_refuses_a_repository_outside_the_owner_before_any_call(self):
+        tail = {
+            'locate': [],
+            'check': ['--proposal', 'p', '--plan', 'plan.json'],
+            'propose': ['--base', BASE, '--proposal', 'p', '--bot', BOT],
+            'issues': ['--plan', 'plan.json'],
+        }
+        for name, other in (('cplieger', 'escarcelle'), ('escarcelle', 'cplieger')):
+            for repo in ('langtag', f'{other}/langtag', 'evil/langtag', f'{name}/langtag/x', ''):
+                for command, rest in tail.items():
+                    with self.subTest(owner=name, repo=repo, command=command):
+                        fake, err = FakeGitHub({}), io.StringIO()
+                        gh = ghrest.Client(run=fake, sleep=lambda _: None)
+                        with (
+                            unittest.mock.patch.object(cdr, 'OWNER', name),
+                            unittest.mock.patch.object(ghrest, 'DEFAULT', gh),
+                            redirect_stderr(err),
+                            redirect_stdout(io.StringIO()),
+                        ):
+                            self.assertEqual(cdr.main([command, '--repo', repo, *rest]), 1)
+                        self.assertTrue(err.getvalue().startswith('::error::'))
+                        self.assertIn(repr(repo), err.getvalue())
+                        self.assertEqual(fake.asked, [])
+
+    def test_a_run_of_the_other_owner_s_repository_is_never_this_owner_s(self):
+        own = 'escarcelle/langtag'
+        runs = [
+            a_run(42, head_repository={'full_name': 'cplieger/langtag'}),
+            a_run(41, head_repository={'full_name': own}),
+        ]
+        routes = {('GET', as_owner('escarcelle', RUNS)): runs_page(runs)}
+        for run_id in (41, 42):
+            routes['GET', as_owner('escarcelle', artifacts_of(run_id))] = {
+                'artifacts': [an_artifact()]
+            }
+        fake = FakeGitHub(routes)
+        with unittest.mock.patch.object(cdr, 'OWNER', 'escarcelle'):
+            run = cdr.locate(ghrest.Client(run=fake, sleep=lambda _: None), own)
+        self.assertEqual(run.id, 41)
+        self.assertTrue(all(path.startswith(f'repos/{own}/') for path in fake.asked), fake.asked)
+
+    def test_an_issue_the_listing_answers_for_the_other_owner_is_refused(self):
+        own = 'escarcelle/subflux'
+        theirs = {'repository_url': SUBFLUX_URL, 'number': 3, 'state': 'open', 'labels': []}
+        mine = {**theirs, 'repository_url': f'https://api.github.com/repos/{own}'}
+        self.assertEqual(cdr.issues_in([mine], 'GET x', own), [mine])
+        with self.assertRaisesRegex(
+            cdr.RefusedError, rf"issue 3 of '{re.escape(SUBFLUX_URL)}', not of {own}\Z"
+        ):
+            cdr.issues_in([theirs], 'GET x', own)
+
+    def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        for env, named in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as tmp:
+                done = subprocess.run(
+                    [sys.executable, str(SCRIPT), 'plan'],
+                    env={**base, **env, 'GH_TOKEN': '', 'PATH': tmp},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(named, done.stderr)
+                self.assertEqual(done.stdout, '')
 
 
 # YAML 1.1 resolves on as true, which PyYAML follows: https://yaml.org/type/bool.html
