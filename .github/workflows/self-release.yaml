@@ -72,6 +72,7 @@ jobs:
       # consumer pins, so those scripts are Channel 2: each `$CI_TOOLS/<file>`
       # a workflow runs, each `../../scripts/<file>` an action runs, and every
       # scripts/ file one of them names (shell), imports or loads by path.
+      # scripts/test-self-release-tools.sh runs this body and the gate's match.
       - name: List the scripts consumers run
         id: tools
         run: |
@@ -103,6 +104,12 @@ jobs:
           )
           while IFS= read -r f; do
             [ -n "$f" ] || continue
+            # A Go command a workflow builds with `go build -C` is a module directory, and every
+            # file in it ships, so the directory is listed as `<name>/`.
+            if [ -f "scripts/$f/go.mod" ]; then
+              case "$seen" in *" $f/ "*) ;; *) seen="$seen$f/ " ;; esac
+              continue
+            fi
             if [ ! -f "scripts/$f" ]; then
               gha_annotate error 'a workflow or action runs scripts/%s, which does not exist' "$f"
               exit 1
@@ -240,8 +247,9 @@ jobs:
                   fi
                   echo "  skip: $f changed only its cplieger/ci self-pin digest" ;;
                 scripts/*)
+                  rel="${f#scripts/}"
                   case " $TOOL_SCRIPTS " in
-                    *" ${f#scripts/} "*)
+                    *" $rel "* | *" ${rel%%/*}/ "*)
                       if has_real_change "$f"; then
                         PROPAGATABLE=true; MATCHED="$f"; break
                       fi
