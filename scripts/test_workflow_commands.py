@@ -393,7 +393,7 @@ class ActionWriters(unittest.TestCase):
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
         subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
         with (
-            unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {HOSTILE}),
+            unittest.mock.patch.object(ca, 'excluded', return_value=True),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': HOSTILE}),
         ):
             argv = ['--check', 'ratio', '--github', str(self.tmp)]
@@ -897,7 +897,7 @@ class PlainWriters(unittest.TestCase):
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
         subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
         with (
-            unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {INJECT}),
+            unittest.mock.patch.object(ca, 'excluded', return_value=True),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': INJECT}),
         ):
             ca.main(['--check', 'ratio', str(self.tmp)])
