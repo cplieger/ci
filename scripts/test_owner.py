@@ -400,6 +400,116 @@ class Shell(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
 
 
+ROOT = SCRIPTS.parent
+# Each script that reads the running ci's owner or repository from the context, with
+# its arguments and the variable its refusal names.
+CONTEXT_READERS = {
+    'actions/render-hub-overview/render-hub-overview.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/apply-rulesets.sh': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/audit.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/classify-repos.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/community_data_refresh.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/dispatch_scans.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/ghcr_retention.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/gremlins-prepare.sh': (['mine'], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/inventory-corpus.sh': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/links-body.py': (['--report', 'r.md', '--run-url', 'u'], 'GITHUB_REPOSITORY'),
+    'scripts/promote.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/rebuild-stale.sh': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/release_maintenance.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/sync-files.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/sync-hub-overviews.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+}
+CONTEXT_READ = (
+    r'owner\.(module_owner|context_owner|context_repository|argument_or_context)\(|\$\(ci_owner\)'
+)
+COMPOSED_OWNER_PATH = r'affiliation=owner|cplieger/\$\{?|cplieger/\{'
+
+
+def git_grep(pattern: str, *paths: str) -> list[str]:
+    """`path:line:text` hits of the tracked files; a failed grep fails the test."""
+    done = subprocess.run(
+        ['git', '-C', str(ROOT), 'grep', '-nE', pattern, '--', *paths],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode not in (0, 1):
+        raise AssertionError(f'git grep failed: {done.stderr}')
+    return done.stdout.splitlines()
+
+
+def is_test_file(path: str) -> bool:
+    return (
+        path.startswith(('scripts/test', 'scripts/testdata/')) or path == 'scripts/owner_fixture.py'
+    )
+
+
+class Scope(unittest.TestCase):
+    def test_no_composed_owner_path(self):
+        """Outside the tests, the only owner path is owner.py's and owner.sh's user arm."""
+        arms = set()
+        for hit in git_grep(COMPOSED_OWNER_PATH, '.github', 'scripts', 'actions'):
+            path, _, text = hit.split(':', 2)
+            if is_test_file(path):
+                continue
+            with self.subTest(hit):
+                self.assertIn(path, ('scripts/owner.py', 'scripts/owner.sh'))
+                self.assertIn('affiliation=owner', text)
+                self.assertNotIn('cplieger/', text)
+            arms.add(path)
+        self.assertEqual(arms, {'scripts/owner.py', 'scripts/owner.sh'})
+
+    def test_every_context_reader_is_listed(self):
+        found = set()
+        for hit in git_grep(CONTEXT_READ, 'scripts', 'actions'):
+            path = hit.split(':', 1)[0]
+            if not is_test_file(path) and path not in ('scripts/owner.py', 'scripts/owner.sh'):
+                found.add(path)
+        self.assertEqual(found, set(CONTEXT_READERS))
+
+    def test_every_script_needs_the_owner(self):
+        """Run outside Actions with neither variable set, each script exits non-zero
+        naming the variable, with no gh call and no clone: there is no fallback owner."""
+        base = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith('GITHUB_') and k not in ('GH_TOKEN', 'GH_HOST')
+        }
+        for path, (args, variable) in CONTEXT_READERS.items():
+            run = ['bash'] if path.endswith('.sh') else ['python3']
+            tmp = Path(tempfile.mkdtemp(prefix='owner-ctx-'))
+            self.addCleanup(subprocess.run, ['rm', '-rf', str(tmp)], check=True)
+            (tmp / 'scripts').symlink_to(SCRIPTS)
+            (tmp / 'r.md').write_text('')
+            (tmp / 'bin').mkdir()
+            (tmp / 'bin' / 'gh').write_text('#!/bin/sh\necho "gh $*" >>"$GH_LOG"\nexit 1\n')
+            (tmp / 'bin' / 'gh').chmod(0o755)
+            env = {
+                **base,
+                'PATH': f'{tmp / "bin"}:{base["PATH"]}',
+                'GH_LOG': str(tmp / 'gh.log'),
+                'GITHUB_OUTPUT': str(tmp / 'output'),
+            }
+            with self.subTest(path):
+                done = subprocess.run(
+                    [*run, str(ROOT / path), *args],
+                    cwd=tmp,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(f'{variable} ', done.stderr)
+                self.assertIn('is unknown', done.stderr)
+                self.assertNotIn('cplieger', done.stderr + done.stdout)
+                self.assertFalse((tmp / 'gh.log').exists(), 'a gh call before the refusal')
+                self.assertFalse((tmp / 'source').exists())
+
+
 class AccountHolder(unittest.TestCase):
     def test_every_workflow_assignee_is_the_account_holder(self):
         """An ASSIGNEE from the context names an organization after a move, which
