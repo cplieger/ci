@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       repos: ${{ steps.fanout.outputs.repos }}
+      matrix: ${{ steps.fanout.outputs.matrix }}
     steps:
       - name: Checkout ci (for gha-log.sh)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,18 +91,24 @@ jobs:
                  | select(test("^([^/]+/){0,3}stryker\\.config\\.[^/]+$"))] | length | tostring
               end' 2>/dev/null); then
               gha_annotate warning '%s: its source tree could not be read, so it runs and its call looks for configs' "${r}"
-              found+=("$r")
+              found+=("$full")
             elif [ "$hit" = truncated ]; then
               gha_annotate warning '%s: its source tree is truncated, so it runs and its call looks for configs' "${r}"
-              found+=("$r")
+              found+=("$full")
             elif [ "$hit" -gt 0 ]; then
               gha_say 'include: %s' "${r}"
-              found+=("$r")
+              found+=("$full")
             fi
           done
-          # select() drops the one empty line printf gives an empty list.
-          repos_json=$(printf '%s\n' "${found[@]}" | jq -R 'select(length > 0)' | jq -s -c .)
-          echo "repos=${repos_json}" >> "$GITHUB_OUTPUT"
+          # select() drops the one empty line printf gives an empty list. Each call
+          # takes the listed full name; the summary keys each call by its name.
+          matrix=$(printf '%s\n' "${found[@]}" | jq -R 'select(length > 0)' \
+            | jq -s -c 'map({repo: (split("/") | .[1]), full_name: .})')
+          repos_json=$(jq -c 'map(.repo)' <<<"$matrix")
+          {
+            echo "repos=${repos_json}"
+            echo "matrix=${matrix}"
+          } >> "$GITHUB_OUTPUT"
           echo "Total repos: $(jq 'length' <<<"$repos_json")"
           if [ "${#found[@]}" -eq 0 ]; then
             echo "::error::no repo with a stryker config was found to run, so this run tests nothing"
@@ -118,13 +125,13 @@ jobs:
       # budget for the other schedulers and ad-hoc PR work.
       max-parallel: 2
       matrix:
-        repo: ${{ fromJSON(needs.fanout.outputs.repos) }}
+        include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/mutation-stryker-repo.yaml
     with:
-      repository: ${{ matrix.repo }}
+      repository: ${{ matrix.full_name }}
       # Only the scheduled run honours a dir's opt-out; a dispatch tests it.
       honour-opt-out: ${{ github.event_name == 'schedule' }}
     secrets:

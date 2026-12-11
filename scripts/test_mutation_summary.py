@@ -90,7 +90,10 @@ class Calls(unittest.TestCase):
         for rel, text in (files or {}).items():
             (cwd / 'contents' / rel).parent.mkdir(parents=True, exist_ok=True)
             (cwd / 'contents' / rel).write_text(text)
-        context = {'inputs': {'repository': 'a', 'dir': '', 'honour-opt-out': True, **inputs}}
+        context = {
+            'github': {'repository': 'cplieger/ci', 'repository_owner': 'cplieger'},
+            'inputs': {'repository': 'cplieger/a', 'dir': '', 'honour-opt-out': True, **inputs},
+        }
         with unittest.mock.patch.dict(os.environ, {'PATH': f'{cwd / "bin"}:{os.environ["PATH"]}'}):
             rc, out = self.replay('stryker', 'discover', context, cwd)
         self.assertEqual(rc, 0, out.get('failed'))
@@ -237,7 +240,7 @@ class Calls(unittest.TestCase):
         """The result job's (status, record): None, None when the job is skipped; status 1 when it fails."""
         cwd = self.dir()
         target = 'dir' if tool == 'stryker' else 'module'
-        context = {'needs': needs, 'inputs': {'repository': 'a', target: '', **inputs}}
+        context = {'needs': needs, 'inputs': {'repository': 'cplieger/a', target: '', **inputs}}
         self.merged(tool, needs, cwd, judged, lost, sha)
         rc, out = self.replay(
             tool, 'result', context, cwd,
@@ -459,7 +462,7 @@ class Calls(unittest.TestCase):
                     meta if isinstance(meta, str) else json.dumps(meta)
                 )
                 (cwd / 'reports' / 'mutation.json').write_text(report)
-                context = {'needs': needs, 'inputs': {'repository': 'a', 'dir': ''}}
+                context = {'needs': needs, 'inputs': {'repository': 'cplieger/a', 'dir': ''}}
                 rc, _ = self.replay('stryker', 'result', context, cwd,
                                     stop_before="Upload this call's result",
                                     skip="Download this call's merged results")  # fmt: skip

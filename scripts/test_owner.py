@@ -20,6 +20,10 @@ import yaml
 
 SCRIPTS = Path(__file__).resolve().parent
 UNKNOWN_OWNERS = ['evil', 'cpliegerx', 'escarcelle-org', 'Cplieger', 'cplieger/ci']
+# Repository names a URL or API path may and may not be built from: a path
+# segment, a separator or nothing would leave the owner.
+VALID_NAMES = ['ci', '.github', 'a.b_c-d', 'x' * 100]
+BAD_NAMES = ['../x', 'a/b', '..', '.', '', 'a b', 'x' * 101, '../../github/docs']
 
 
 class ContextOwner(unittest.TestCase):
@@ -110,6 +114,26 @@ class ContextOwner(unittest.TestCase):
                 owner.check_repository(repository, '--ci')
             self.assertIn(words, str(caught.exception))
 
+    def test_check_name_takes_one_repository_name_and_refuses_a_path(self):
+        for name in VALID_NAMES:
+            with self.subTest(name):
+                self.assertEqual(owner.check_name(name, '--repo'), name)
+        for name in BAD_NAMES:
+            with self.subTest(name), self.assertRaises(owner.OwnerError) as caught:
+                owner.check_name(name, '--repo')
+            self.assertIn(f'--repo is {name!r}, not one repository name', str(caught.exception))
+
+    def test_check_repository_refuses_a_path_name_and_another_owner(self):
+        for name in BAD_NAMES:
+            with self.subTest(name), self.assertRaises(owner.OwnerError):
+                owner.check_repository(f'cplieger/{name}', '--repository')
+        self.assertEqual(
+            owner.check_repository('escarcelle/ci', '--repository', 'escarcelle'), 'escarcelle/ci'
+        )
+        with self.assertRaises(owner.OwnerError) as caught:
+            owner.check_repository('cplieger/ci', '--repository', 'escarcelle')
+        self.assertIn("'cplieger/ci', not a repository of escarcelle", str(caught.exception))
+
     def test_module_owner_exits_naming_the_variable(self):
         with (
             unittest.mock.patch.dict(os.environ, clear=True),
@@ -184,6 +208,8 @@ class Listing(unittest.TestCase):
             {**good, 'full_name': 'cplieger'},
             {**good, 'full_name': 'cplieger/'},
             {**good, 'full_name': 'cplieger/a/b'},
+            {**good, 'full_name': 'cplieger/..'},
+            {**good, 'full_name': 'cplieger/.'},
             'cplieger/mine',
         ):
             with self.subTest(bad):
@@ -310,6 +336,10 @@ class Shell(unittest.TestCase):
             'cplieger/',
             'cplieger/a/b',
             'cplieger/a b',
+            'cplieger/.',
+            'cplieger/..',
+            'cplieger/../x',
+            'cplieger/../../github/docs',
         ):
             with self.subTest(repo):
                 res = self.sh(f"owner_repo cplieger '{repo}'")
@@ -322,6 +352,24 @@ class Shell(unittest.TestCase):
         res = self.sh('owner_repo evil evil/mine')
         self.assertEqual(res.returncode, 1)
         self.assertIn('::error::owner names evil', res.stderr)
+
+    def test_repo_name_takes_one_repository_name_and_refuses_a_path(self):
+        for name in VALID_NAMES:
+            with self.subTest(name):
+                self.assertEqual(self.sh(f"repo_name '{name}' REPO").returncode, 0)
+        for name in BAD_NAMES:
+            with self.subTest(name):
+                res = self.sh(f"repo_name '{name}' REPO")
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(
+                    res.stderr,
+                    f'::error::REPO is {name or "empty"}, not one repository name (letters, '
+                    'digits, ".", "_" and "-", never "." or "..")\n',
+                )
+
+    def test_the_shell_name_rule_is_owner_py_s(self):
+        self.assertIn('[A-Za-z0-9._-]{1,100}', owner.REPOSITORY_NAME.pattern)
+        self.assertIn('^[A-Za-z0-9._-]{1,100}$', (SCRIPTS / 'owner.sh').read_text())
 
     def test_owner_repos_path_follows_the_account_type(self):
         for name, want in (
@@ -393,6 +441,8 @@ class Shell(unittest.TestCase):
             {k: v for k, v in good.items() if k != 'full_name'},
             {**good, 'full_name': 'escarcelle/mine'},
             {**good, 'full_name': 'cplieger/'},
+            {**good, 'full_name': 'cplieger/..'},
+            {**good, 'full_name': 'cplieger/.'},
         ):
             with self.subTest(bad):
                 self.listing([good, bad])
@@ -411,7 +461,7 @@ CONTEXT_READERS = {
     'scripts/community_data_refresh.py': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/dispatch_scans.py': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/ghcr_retention.py': ([], 'GITHUB_REPOSITORY_OWNER'),
-    'scripts/gremlins-prepare.sh': (['mine'], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/gremlins-prepare.sh': (['cplieger/mine'], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/inventory-corpus.sh': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/links-body.py': (['--report', 'r.md', '--run-url', 'u'], 'GITHUB_REPOSITORY'),
     'scripts/promote.py': ([], 'GITHUB_REPOSITORY_OWNER'),

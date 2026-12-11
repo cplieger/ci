@@ -12,6 +12,7 @@ Stdlib only.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,9 @@ ACCOUNT_TYPES = ('User', 'Organization')
 # cannot be an assignee. The workflows' ASSIGNEE lines repeat it, as YAML cannot
 # import it; test_owner.py holds them equal.
 ACCOUNT_HOLDER = 'cplieger'
+# GitHub's repository-name rule. '.' and '..' match it but are path segments, so a
+# URL or API path built from one leaves the owner; check_name refuses both.
+REPOSITORY_NAME = re.compile(r'[A-Za-z0-9._-]{1,100}')
 
 
 class OwnerError(Exception):
@@ -63,13 +67,28 @@ def argument_or_context(value: str | None, source: str, env=os.environ) -> str:
     return context_owner(env) if value is None else check_owner(value, source)
 
 
-def check_repository(repository: str, source: str) -> str:
-    """`repository` when it is `<owner>/<name>` with a known owner; OwnerError naming
-    `source` otherwise."""
-    owner, _, name = repository.partition('/')
+def check_name(name: str, source: str) -> str:
+    """`name` when it is one repository name under REPOSITORY_NAME, never '.' or '..';
+    OwnerError naming `source` otherwise. Every name a URL or API path is built from
+    passes here first."""
+    if not isinstance(name, str) or not REPOSITORY_NAME.fullmatch(name) or name in ('.', '..'):
+        raise OwnerError(
+            f'{source} is {name!r}, not one repository name '
+            '(letters, digits, ".", "_" and "-", never "." or "..")'
+        )
+    return name
+
+
+def check_repository(repository: str, source: str, owner: str | None = None) -> str:
+    """`repository` when it is `<owner>/<name>` with a known owner (`owner` itself when
+    given) and a check_name name; OwnerError naming `source` otherwise."""
+    repo_owner, _, name = repository.partition('/')
     if not name or '/' in name:
         raise OwnerError(f'{source} is {repository!r}, not <owner>/<name>')
-    check_owner(owner, source)
+    check_owner(repo_owner, source)
+    if owner is not None and repo_owner != owner:
+        raise OwnerError(f'{source} is {repository!r}, not a repository of {owner}')
+    check_name(name, source)
     return repository
 
 
@@ -137,6 +156,7 @@ def owned_rows(rows, owner: str) -> list[dict]:
         full_owner, _, name = full.partition('/')
         if full_owner != owner or not name or '/' in name:
             raise OwnerError(f'{full!r} is listed with owner {login!r}')
+        check_name(name, 'a listed full_name')
         out.append(row)
     return out
 

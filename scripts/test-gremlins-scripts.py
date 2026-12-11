@@ -1183,9 +1183,10 @@ def prepare(
     *args: str,
     extra_env: dict[str, str] | None = None,
     owner: str = 'cplieger',
+    full: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     """Run gremlins-prepare.sh as OWNER's ci from a ci-checkout-shaped tmp, cloning
-    tmp/src/<repo>.git.
+    tmp/src/<repo>.git; FULL replaces the OWNER/REPO argument.
 
     git's url.insteadOf sends the script's own https://github.com/<OWNER>/ URL
     to the local bare repo, and the other known owner's to a missing one, so the
@@ -1214,7 +1215,7 @@ def prepare(
         **(extra_env or {}),
     }
     proc = subprocess.run(
-        ['bash', str(PREPARE), repo, *args],
+        ['bash', str(PREPARE), f'{owner}/{repo}' if full is None else full, *args],
         cwd=tmp,
         env=env,
         capture_output=True,
@@ -1283,12 +1284,47 @@ def test_prepare_clones_the_repository_of_the_running_ci_s_owner(tmp: Path) -> N
     subprocess.run(
         ['git', 'clone', '-q', '--no-checkout', str(work), str(tmp / 'source')], check=True
     )
-    proc, outputs = prepare(tmp, 'r', owner='evil', extra_env={'SOURCE_READY': '1'})
+    proc, outputs = prepare(tmp, 'r', extra_env={'SOURCE_READY': '1'})
     check(
-        "prepare owner: the caller's own checkout needs no owner, since nothing is cloned",
+        "prepare owner: the caller's own checkout is measured with nothing cloned",
         ok=proc.returncode == 0 and outputs.get('modules') == '.',
         detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
     )
+    proc, outputs = prepare(tmp, 'r', owner='evil', extra_env={'SOURCE_READY': '1'})
+    check(
+        "prepare owner: a third owner's call is refused even from the caller's own checkout",
+        ok=proc.returncode == 2
+        and '::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) names evil' in proc.stderr
+        and outputs == {},
+        detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+    )
+    shutil.rmtree(tmp / 'source', ignore_errors=True)
+    for full in (
+        'cplieger/../../github/docs',
+        'cplieger/../x',
+        'cplieger/a/b',
+        'cplieger/..',
+        'cplieger/.',
+        'cplieger/',
+        '',
+        'escarcelle/r',
+        'r',
+    ):
+        proc, outputs = prepare(tmp, 'r', full=full)
+        words = (
+            '1: full'
+            if full == ''
+            else f'::error::{full} is not <owner>/<name> under cplieger, the owner this ci serves'
+        )
+        check(
+            f'prepare owner: {full!r} is not one repository of the running owner, so it is '
+            'refused with no clone',
+            ok=proc.returncode != 0
+            and words in proc.stderr
+            and not (tmp / 'source').exists()
+            and outputs == {},
+            detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+        )
 
 
 def test_prepare_seeds_the_root_only_when_it_has_a_go_mod(tmp: Path) -> None:
@@ -1353,13 +1389,18 @@ def test_prepare_seeds_the_root_only_when_it_has_a_go_mod(tmp: Path) -> None:
         and 'has no Go module to measure' not in spaced.stdout,
         detail=f'rc={spaced.returncode} {outputs!r} {spaced.stdout[-300:]}',
     )
-    shutil.rmtree(tmp / 'source', ignore_errors=True)
-    hostile, _ = prepare(tmp, 'go##[error]x')
+    (tmp / 'hostile').mkdir()
+    hostile, _ = prepare(tmp / 'hostile', 'go##[error]x')
     log = hostile.stdout + hostile.stderr
     check(
-        "prepare seeding: a failed clone replays git's own diagnostics through gha_say, so the "
-        'repo argument git echoes back in its fatal URL issues no workflow command',
-        ok=hostile.returncode != 0 and '##[' not in log and '#%23[' in hostile.stderr,
+        'prepare seeding: a repo argument that is no repository name is refused before any '
+        'clone, inside one annotation line, so it reaches the log as no command of its own',
+        ok=hostile.returncode == 2
+        and hostile.stdout == ''
+        and hostile.stderr
+        == '::error::cplieger/go##[error]x is not <owner>/<name> under cplieger, the owner '
+        'this ci serves\n'
+        and not (tmp / 'hostile' / 'source').exists(),
         detail=f'rc={hostile.returncode} {log[-400:]!r}',
     )
 
@@ -17766,7 +17807,7 @@ def test_prepare_bounds_its_whole_process_group_and_reads_the_tree_once(tmp: Pat
         ok=proc.returncode == 0
         and outputs.get('modules') == '. a b'
         and len(group) == 1
-        and re.match(r'-k 60 \d+ bash \S*gremlins-prepare\.sh walked$', group[0]),
+        and re.match(r'-k 60 \d+ bash \S*gremlins-prepare\.sh cplieger/walked$', group[0]),
         detail=f'rc={proc.returncode} {outputs.get("modules")!r} {group}',
     )
     check(

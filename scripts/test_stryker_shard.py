@@ -1870,7 +1870,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(
             repo['with'],
             {
-                'repository': '${{ matrix.repo }}',
+                'repository': '${{ matrix.full_name }}',
                 'honour-opt-out': "${{ github.event_name == 'schedule' }}",
             },
         )
@@ -1956,9 +1956,11 @@ class Wiring(unittest.TestCase):
         opt_out: bool = True,
         files: dict | None = None,
         owner: str = 'cplieger',
+        full: str | None = None,
     ) -> tuple[int, dict, str]:
-        """Replay the discover job's steps, as OWNER's ci, on a stub clone holding TREE's
-        paths and FILES' contents; each clone's arguments go to `self.clones`."""
+        """Replay the discover job's steps, as OWNER's ci called for FULL (OWNER/a by
+        default), on a stub clone holding TREE's paths and FILES' contents; each clone's
+        arguments go to `self.clones`."""
         tmp = self.tmp_dir()
         (tmp / 'scripts').symlink_to(SCRIPTS)
         (tmp / 'bin').mkdir()
@@ -1978,7 +1980,9 @@ class Wiring(unittest.TestCase):
         env = {
             **os.environ,
             'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
-            'OWNER': owner,
+            'GITHUB_REPOSITORY_OWNER': owner,
+            'GITHUB_REPOSITORY': f'{owner}/ci',
+            'FULL': f'{owner}/a' if full is None else full,
             'REPO': 'a',
             'DIR': dir_,
             'OPT_OUT': 'true' if opt_out else 'false',
@@ -2015,7 +2019,51 @@ class Wiring(unittest.TestCase):
                     self.clones, [f'clone --depth 1 https://github.com/{owner}/a.git scan']
                 )
 
-    def test_every_clone_and_publish_names_the_repository_under_the_caller_s_owner(self):
+    def test_a_repository_outside_the_caller_s_owner_is_refused_before_any_clone(self):
+        for full in (
+            'cplieger/../../github/docs',
+            'cplieger/../x',
+            'cplieger/a/b',
+            'cplieger/..',
+            'cplieger/.',
+            '',
+            'a',
+            'escarcelle/a',
+            'evil/a',
+        ):
+            with self.subTest(full):
+                rc, outputs, log = self.discover(['stryker.config.json'], full=full)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(
+                    f'::error::{full or "empty"} is not <owner>/<name> under cplieger, the owner '
+                    'this ci serves',
+                    log,
+                )
+                self.assertEqual((self.clones, outputs), ([], {}))
+        rc, _, log = self.discover(['stryker.config.json'], owner='evil', full='evil/a')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) names evil', log)
+        self.assertEqual(self.clones, [])
+
+    def test_every_clone_and_publish_names_the_repository_the_discover_job_checked(self):
+        self.assertEqual(
+            self.step('discover', 'Key this repository and dir')['env']['FULL'],
+            '${{ inputs.repository }}',
+        )
+        self.assertEqual(
+            self.step('discover', 'Find the stryker configs')['env']['FULL'],
+            '${{ steps.key.outputs.full }}',
+        )
+        for job, name in (
+            ('plan', 'Clone target repo at pinned SHA'),
+            ('run', 'Clone target repo at pinned SHA'),
+            ('badge', "Publish this entry's mutation-ts badge"),
+            ('aggregate', "Aggregate + update this repo's tracker issue"),
+        ):
+            with self.subTest(job):
+                self.assertEqual(
+                    self.step(job, name)['env']['FULL'], '${{ needs.discover.outputs.full }}'
+                )
         for job, name in (
             ('discover', 'Find the stryker configs'),
             ('plan', 'Clone target repo at pinned SHA'),
@@ -2023,10 +2071,10 @@ class Wiring(unittest.TestCase):
             ('badge', "Publish this entry's mutation-ts badge"),
             ('aggregate', "Aggregate + update this repo's tracker issue"),
         ):
-            with self.subTest(job):
+            with self.subTest(job=job):
                 step = self.step(job, name)
-                self.assertEqual(step['env']['OWNER'], '${{ github.repository_owner }}')
-                self.assertRegex(step['run'], r'"(https://github\.com/)?\$\{OWNER\}/\$\{REPO\}')
+                self.assertNotIn('OWNER', step['env'])
+                self.assertRegex(step['run'], r'"(https://github\.com/)?\$\{FULL\}')
                 self.assertNotIn('cplieger', step['run'])
 
     def test_discover_gives_each_layout_its_own_key_and_runs_a_dir_once(self):

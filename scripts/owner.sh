@@ -33,11 +33,26 @@ ci_owner() {
   printf '%s\n' "$owner"
 }
 
-# owner_repo OWNER FULL: 0 when FULL is OWNER/<name>, else an error naming both and 1.
+# repo_name NAME SOURCE: 0 when NAME is one repository name under owner.py's
+# REPOSITORY_NAME, never . or .., else an error naming SOURCE and 1. Every name a
+# URL or API path is built from passes here first.
+repo_name() {
+  if [[ $1 =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$1" != . ] && [ "$1" != .. ]; then
+    return 0
+  fi
+  gha_annotate error '%s is %s, not one repository name (letters, digits, ".", "_" and "-", never "." or "..")' \
+    "$2" "${1:-empty}" >&2
+  return 1
+}
+
+# owner_repo OWNER FULL: 0 when FULL is OWNER/<name> with a repo_name name, else an
+# error naming both and 1.
 owner_repo() {
   owner_known "$1" owner || return 1
-  [[ $2 =~ ^$1/[A-Za-z0-9._-]+$ ]] && return 0
-  gha_annotate error '%s is not <owner>/<name> under %s, the owner this ci serves' "$2" "$1" >&2
+  if [ "${2%%/*}" = "$1" ] && [ "${2#*/}" != "$2" ] && repo_name "${2#*/}" "the name in $2" 2>/dev/null; then
+    return 0
+  fi
+  gha_annotate error '%s is not <owner>/<name> under %s, the owner this ci serves' "${2:-empty}" "$1" >&2
   return 1
 }
 
@@ -74,6 +89,7 @@ owner_repos() {
     if (.owner.login | type) != \"string\" or (.full_name | type) != \"string\" then
       error(\"a repository row names no owner login or full name\")
     elif .owner.login != \"$1\" then empty
-    elif (.full_name | test(\"^$1/[^/]+$\")) then @json
+    elif (.full_name | test(\"^$1/[A-Za-z0-9._-]{1,100}$\"))
+      and (.full_name | split(\"/\")[1] | . != \".\" and . != \"..\") then @json
     else error(\"\\(.full_name) is listed with owner $1\") end" <<<"$pages"
 }

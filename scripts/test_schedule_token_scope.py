@@ -375,10 +375,36 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
     def test_the_stryker_fanout_emits_public_repositories(self):
         outputs = self.fanout('weekly-stryker.yaml')
         self.assertEqual(json.loads(outputs['repos']), PUBLIC)
+        self.assertEqual(
+            json.loads(outputs['matrix']),
+            [{'repo': r, 'full_name': f'cplieger/{r}'} for r in PUBLIC],
+        )
 
     def test_the_gremlins_fanout_emits_public_repositories(self):
         outputs = self.fanout('weekly-gremlins.yaml')
         self.assertEqual(json.loads(outputs['repos']), PUBLIC)
+        self.assertEqual(
+            json.loads(outputs['matrix']),
+            [{'repo': r, 'full_name': f'cplieger/{r}'} for r in PUBLIC],
+        )
+
+    def test_each_mutation_call_takes_the_listed_full_name(self):
+        for workflow, called in (
+            ('weekly-stryker.yaml', 'mutation-stryker-repo.yaml'),
+            ('weekly-gremlins.yaml', 'mutation-gremlins-repo.yaml'),
+        ):
+            with self.subTest(workflow):
+                jobs = load(workflow)['jobs']
+                self.assertEqual(
+                    jobs['fanout']['outputs']['matrix'], '${{ steps.fanout.outputs.matrix }}'
+                )
+                repo = jobs['repo']
+                self.assertEqual(repo['uses'], f'./.github/workflows/{called}')
+                self.assertEqual(
+                    repo['strategy']['matrix'],
+                    {'include': '${{ fromJSON(needs.fanout.outputs.matrix) }}'},
+                )
+                self.assertEqual(repo['with']['repository'], '${{ matrix.full_name }}')
 
     def test_the_gremlins_fanout_refuses_a_listing_row_with_no_name(self):
         # An empty row would call mutation-gremlins-repo.yaml with no
@@ -739,7 +765,10 @@ class StrykerBadge(unittest.TestCase):
             (tmp / 'cwd' / 'artifact').mkdir()
             (tmp / 'cwd' / 'artifact' / 'meta.json').write_text(json.dumps(meta))
         args = ['--skip', "Download this entry's report"]
-        needs = {'shard': {'result': 'success', 'outputs': {'merge': json.dumps([BADGE_ENTRY])}}}
+        needs = {
+            'discover': {'result': 'success', 'outputs': {'repo': 'a', 'full': f'{owner}/a'}},
+            'shard': {'result': 'success', 'outputs': {'merge': json.dumps([BADGE_ENTRY])}},
+        }
         return replay_job(
             tmp,
             'mutation-stryker-repo.yaml',
@@ -782,7 +811,7 @@ class StrykerBadge(unittest.TestCase):
                 self.assertEqual(rc, 0, result.get('failed'))
                 self.assertEqual(log, [self.badge('a', score, color)])
 
-    def test_the_repo_comes_from_the_matrix_never_from_the_artifact(self):
+    def test_the_repo_comes_from_the_discover_job_never_from_the_artifact(self):
         rc, result, log = self.replay({'repo': 'victim', 'dir': '.', 'score': '91.0'})
         self.assertEqual(rc, 0, result.get('failed'))
         self.assertEqual(log, [self.badge('a', '91.0', 'brightgreen')])
@@ -989,7 +1018,7 @@ GLOB_CHARACTERS = re.compile(r'[*?\[\]{}()!+@,]')
 # measures: gremlins also takes a call for the calling repository, whose name its
 # setup job reads off the run, so every later job takes the one resolution.
 REPO_NAME = {
-    'mutation-stryker-repo.yaml': '${{ inputs.repository }}',
+    'mutation-stryker-repo.yaml': '${{ needs.discover.outputs.repo }}',
     'mutation-gremlins-repo.yaml': '${{ needs.setup.outputs.repo }}',
 }
 
@@ -1248,8 +1277,10 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
                 'outputs': {
                     'merge': '[{"key": "a~"}]',
                     'artifacts': 'x',
-                    # The repository the call measures, named once by its setup job.
+                    # The repository the call measures, named and checked once
+                    # by its setup or discover job.
                     'repo': 'a',
+                    'full': f'{ci.partition("/")[0]}/a',
                     # The plan job's own module set and refusal list, which both
                     # publishers read before they score the whole repository.
                     'modules': '.',
@@ -1892,6 +1923,9 @@ class Owner(FanoutReplay, unittest.TestCase):
                         self.assertEqual(self.clones, [f'https://github.com/{own}.git'])
                         self.assertEqual(self.gh[2:], [])
                         self.assertEqual(json.loads(outputs['repos']), [name])
+                        self.assertEqual(
+                            json.loads(outputs['matrix']), [{'repo': name, 'full_name': own}]
+                        )
                     else:
                         self.assertEqual(
                             self.gh[2:],
@@ -1901,6 +1935,9 @@ class Owner(FanoutReplay, unittest.TestCase):
                             ],
                         )
                         self.assertEqual(json.loads(outputs['repos']), [name])
+                        self.assertEqual(
+                            json.loads(outputs['matrix']), [{'repo': name, 'full_name': own}]
+                        )
 
     def test_two_owners_each_bench_fanout_reaches_only_its_own_repository(self):
         # langtag and auth are both enrolled, so each owner has one to measure.
