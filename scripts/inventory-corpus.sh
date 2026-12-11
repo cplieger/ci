@@ -4,13 +4,15 @@
 # base when main ran and does not manage it), when a file the engine reads does not
 # parse or order, or when Renovate extracts nothing where the engine reads records.
 #   inventory-corpus.sh [--base BRANCH]... [--work DIR] [owner/repo ...]
-# No repo: every non-archived non-fork repo of the token's owner that
-# release_channels.py calls two-branch. RENOVATE_CMD (default: a local `renovate`) runs as `<cmd> <cfg> <args>`,
-# Renovate with <cfg> as RENOVATE_ADDITIONAL_CONFIG_FILE, report at --report-path.
+# No repo: each two-branch repo (release_channels.py) of the ci's owner (owner.sh),
+# who must own any named one. RENOVATE_CMD (default: local `renovate`) runs as
+# `<cmd> <cfg> <args>`: <cfg> is RENOVATE_ADDITIONAL_CONFIG_FILE, report at --report-path.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/owner.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/owner.sh"
 
 here=$(cd "$(dirname "$0")" && pwd)
 bases=()
@@ -37,6 +39,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#bases[@]} -gt 0 ] || bases=(main)
+owner=$(ci_owner) || exit 2
+for repo in "${repos[@]}"; do
+  owner_repo "$owner" "$repo" || exit 2
+done
 # main first: the other bases read its expected sets.
 ordered=()
 for base in "${bases[@]}"; do
@@ -101,8 +107,8 @@ PY
 
 if [ ${#repos[@]} -eq 0 ]; then
   # A failed listing must stop the run, which a process substitution would hide.
-  listing=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' \
-    --jq '.[] | select(.archived | not) | select(.fork | not) | {name, full_name, default_branch, visibility, fork, archived} | @json')
+  rows=$(owner_repos "$owner")
+  listing=$(jq -c 'select(.archived | not) | select(.fork | not) | {name, full_name, default_branch, visibility, fork, archived}' <<<"$rows")
   names=$(jq -r '"\(.name) \(.full_name)"' <<<"$listing")
   declare -A full_name=()
   while read -r name full; do

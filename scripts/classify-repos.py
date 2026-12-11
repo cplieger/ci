@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-discover and profile every cplieger repo, printing the sync manifest.
+"""Auto-discover and profile every repo of the running ci's owner, printing the sync manifest.
 
 The manifest (.github/sync.yml) goes to stdout, per-repo diagnostics to stderr.
 A two-branch repo (release_channels.is_two_branch) is classified from its `dev`
@@ -24,10 +24,11 @@ from typing import NamedTuple
 
 import fanout
 import ghrest
+import owner
 import release_channels
 import workflow_commands
 
-OWNER = 'cplieger'
+OWNER = owner.module_owner()
 TIMEOUT = 10  # seconds per API call
 # Reads only, so nothing is spaced; a rate-limit refusal holds every worker.
 PACER = ghrest.Pacer()
@@ -305,7 +306,7 @@ def cliff_tier(repo):
 
 
 def discover_repos():
-    """Every non-archived, non-fork cplieger repo as a REST-shaped repository
+    """Every non-archived, non-fork repo of OWNER as a REST-shaped repository
     object (name, default_branch, visibility, fork, archived), byte-order sorted
     by name.
 
@@ -315,10 +316,11 @@ def discover_repos():
     try:
         # sync.yaml's App installation token cannot read user/repos; the App is
         # installed on every repository of the account.
-        repos = REST.pages('installation/repositories', key='repositories')
+        rows = REST.pages('installation/repositories', key='repositories')
+        repos = owner.owned_rows(rows, OWNER)
     except ghrest.RequestTimeoutError:
         sys.exit(124)  # what `timeout N gh ...` exits with under set -e
-    except ghrest.ApiError as err:
+    except (ghrest.ApiError, owner.OwnerError) as err:
         sys.exit(f'classify-repos: repo listing failed: {err}')
     return sorted(
         (

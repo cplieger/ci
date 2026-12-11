@@ -104,12 +104,11 @@ def packages_path(kind: str, owner: str) -> str:
     raise OwnerError(f'account type {kind!r} is neither User nor Organization')
 
 
-def owned_repos(api, owner: str) -> list[dict]:
-    """Every repository row `owner` owns, in listing order, each with a `full_name`
-    under `owner`. A row naming no owner login or full name fails the listing
-    (OwnerError), since a repository that cannot be attributed is never served.
-    `api` has `.get(path)` and `.pages(path)`."""
-    rows = api.pages(repos_path(account_type(api, owner), owner))
+def owned_rows(rows, owner: str) -> list[dict]:
+    """The rows of a repository listing that `owner` owns, in order, each with a
+    `full_name` under `owner`. A row naming no owner login or full name fails the
+    listing (OwnerError), since a repository that cannot be attributed is never served."""
+    check_owner(owner, 'owner')
     out = []
     for row in rows:
         account = row.get('owner') if isinstance(row, dict) else None
@@ -124,3 +123,9 @@ def owned_repos(api, owner: str) -> list[dict]:
             raise OwnerError(f'{full!r} is listed with owner {login!r}')
         out.append(row)
     return out
+
+
+def owned_repos(api, owner: str) -> list[dict]:
+    """owned_rows of `owner`'s listing for its account type. `api` has `.get(path)`
+    and `.pages(path)`."""
+    return owned_rows(api.pages(repos_path(account_type(api, owner), owner)), owner)

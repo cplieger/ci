@@ -156,6 +156,16 @@ class Listing(unittest.TestCase):
                 with self.assertRaises(owner.OwnerError):
                     owner.owned_repos(api, 'cplieger')
 
+    def test_owned_rows_filters_any_listing_and_refuses_an_unknown_owner(self):
+        rows = owner_fixture.TWO_OWNER_LISTING
+        for name, full in owner_fixture.OWN_REPO.items():
+            with self.subTest(name):
+                got = owner.owned_rows(rows, name)
+                self.assertEqual([r['full_name'] for r in got], [full])
+        for name in UNKNOWN_OWNERS:
+            with self.subTest(name), self.assertRaises(owner.OwnerError):
+                owner.owned_rows([owner_fixture.repo_row('evil', 'x')], name)
+
 
 GH_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$GH_LOG"
@@ -253,6 +263,30 @@ class Shell(unittest.TestCase):
                 self.assertIn(
                     f'::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) {words}', res.stderr
                 )
+
+    def test_owner_repo_accepts_only_a_repository_of_its_owner(self):
+        for name, full in owner_fixture.OWN_REPO.items():
+            with self.subTest(name):
+                self.assertEqual(self.sh(f'owner_repo {name} {full}').returncode, 0)
+        for repo in (
+            'mine',
+            'escarcelle/mine',
+            'evil/mine',
+            'cplieger/',
+            'cplieger/a/b',
+            'cplieger/a b',
+        ):
+            with self.subTest(repo):
+                res = self.sh(f"owner_repo cplieger '{repo}'")
+                self.assertEqual(res.returncode, 1)
+                self.assertEqual(
+                    res.stderr,
+                    f'::error::{repo} is not <owner>/<name> under cplieger, the owner this ci '
+                    'serves\n',
+                )
+        res = self.sh('owner_repo evil evil/mine')
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('::error::owner names evil', res.stderr)
 
     def test_owner_repos_path_follows_the_account_type(self):
         for name, want in (

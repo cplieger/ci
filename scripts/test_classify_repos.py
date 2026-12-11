@@ -68,7 +68,7 @@ m = re.fullmatch(r'(https://api\.github\.com/installation/repositories\?per_page
 if m:
     rows, nxt = window(f'repos/{m[2]}', fx['repos'], int(m[2]), m[3], m[1])
     answer(200, {'total_count': len(fx['repos']), 'repositories': rows}, nxt)
-m = re.fullmatch(r'repos/cplieger/([^/]+)/git/trees/([^?]+)\?recursive=[01]', path)
+m = re.fullmatch(r'repos/[a-z]+/([^/]+)/git/trees/([^?]+)\?recursive=[01]', path)
 if m:
     if f'{m[1]}@{m[2]}' in fx.get('slow', []):
         time.sleep(0.5)
@@ -76,7 +76,7 @@ if m:
     if paths is None:
         answer(404, {'message': 'Not Found'})
     answer(200, {'tree': [{'path': p} for p in paths]})
-m = re.fullmatch(r'(https://api\.github\.com/repos/cplieger/([^/]+)/tags\?per_page=100)&(page=1|after=[0-9a-f]{20})', path)
+m = re.fullmatch(r'(https://api\.github\.com/repos/[a-z]+/([^/]+)/tags\?per_page=100)&(page=1|after=[0-9a-f]{20})', path)
 if m:
     if m[2] in fx.get('tags_fail', []):
         answer(403, {'message': 'Resource not accessible'})
@@ -95,15 +95,16 @@ def stub_cursor(listing, offset):
     return hashlib.sha256(f'{listing}:{offset}'.encode()).hexdigest()[:20]
 
 
-def repo(name, branch='main', *, archived=False, fork=False, visibility='public'):
-    return {
-        'name': name,
-        'archived': archived,
-        'fork': fork,
-        'language': None,
-        'default_branch': branch,
-        'visibility': visibility,
-    }
+def repo(name, branch='main', *, archived=False, fork=False, visibility='public', owner='cplieger'):
+    return owner_fixture.repo_row(
+        owner,
+        name,
+        archived=archived,
+        fork=fork,
+        language=None,
+        default_branch=branch,
+        visibility=visibility,
+    )
 
 
 # Eight repos reaching every single-branch group, plus the ones discovery drops.
@@ -197,15 +198,21 @@ class StubGh:
         self.tmp.cleanup()
 
 
-def run_classify(script, fixture):
-    """(returncode, stdout, stderr, gh argv list) of `script` over `fixture`."""
+def run_classify(script, fixture, context=None):
+    """(returncode, stdout, stderr, gh argv list) of `script` over `fixture`, run
+    with the Actions context `context` (this module's when None)."""
     gh = StubGh(fixture)
+    env = gh.env()
+    if context is not None:
+        for name in ('GITHUB_REPOSITORY_OWNER', 'GITHUB_REPOSITORY'):
+            env.pop(name, None)
+        env.update(context)
     try:
         proc = subprocess.run(
             [sys.executable, str(script)],
             capture_output=True,
             text=True,
-            env=gh.env(),
+            env=env,
             cwd=pathlib.Path(script).parent,
             check=False,
         )
@@ -622,6 +629,57 @@ class Discovery(unittest.TestCase):
             classify.discover_repos()
         self.assertEqual(caught.exception.code, 124)
         self.assertEqual(slept, [2, 4, 8])
+
+
+OWNER_FIXTURE = {
+    'repos': [repo('mine'), repo('theirs', owner='escarcelle')],
+    'trees': {'mine@HEAD': ['go.mod'], 'theirs@HEAD': ['go.mod']},
+    'tags': {},
+}
+
+
+class Owner(unittest.TestCase):
+    """The manifest serves only the running ci's owner, whose repositories it reads."""
+
+    def test_two_owners_each_manifest_holds_only_its_own_repository(self):
+        for name, full in owner_fixture.OWN_REPO.items():
+            with self.subTest(name):
+                rc, out, err, calls = run_classify(
+                    SCRIPTS / 'classify-repos.py',
+                    OWNER_FIXTURE,
+                    {'GITHUB_REPOSITORY_OWNER': name, 'GITHUB_REPOSITORY': f'{name}/ci'},
+                )
+                self.assertEqual(rc, 0, err)
+                targets = {r for g in yaml.safe_load(out)['group'] for r in g['repos'].split()}
+                self.assertEqual(targets, {full})
+                self.assertEqual(
+                    [c[-1] for c in calls if '/git/trees/' in c[-1]],
+                    [f'repos/{full}/git/trees/HEAD?recursive=1'],
+                )
+
+    def test_a_third_owner_or_none_is_refused_before_any_call(self):
+        for context, words in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "names 'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(context):
+                rc, out, err, calls = run_classify(
+                    SCRIPTS / 'classify-repos.py', OWNER_FIXTURE, context
+                )
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(out, '')
+                self.assertIn('classify-repos.py: GITHUB_REPOSITORY_OWNER', err)
+                self.assertIn(words, err)
+                self.assertEqual(calls, [])
+
+    def test_a_listing_row_that_cannot_be_attributed_aborts_the_listing(self):
+        fx = copy.deepcopy(OWNER_FIXTURE)
+        del fx['repos'][1]['owner']
+        rc, out, err, calls = run_classify(SCRIPTS / 'classify-repos.py', fx)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, '')
+        self.assertIn('classify-repos: repo listing failed: a repository row names no owner', err)
+        self.assertEqual(len(calls), 1)
 
 
 class TwoBranch(unittest.TestCase):

@@ -33,6 +33,14 @@ ci_owner() {
   printf '%s\n' "$owner"
 }
 
+# owner_repo OWNER FULL: 0 when FULL is OWNER/<name>, else an error naming both and 1.
+owner_repo() {
+  owner_known "$1" owner || return 1
+  [[ $2 =~ ^$1/[A-Za-z0-9._-]+$ ]] && return 0
+  gha_annotate error '%s is not <owner>/<name> under %s, the owner this ci serves' "$2" "$1" >&2
+  return 1
+}
+
 # owner_read ARGS: the `gh api` read every function here makes. A script whose
 # reads retry redefines it after sourcing; a --paginate read prints each page's array.
 owner_read() { gh api "$@"; }

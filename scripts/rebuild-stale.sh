@@ -66,11 +66,7 @@ owner_read() { gh_read "$@"; }
 
 # Every repository argument passes here first, so no command reaches another
 # owner's repository or image.
-own_repo() { # <full name> -> exit 2 unless it is <OWNER>/<name>
-  [[ $1 =~ ^${OWNER}/[A-Za-z0-9._-]+$ ]] && return 0
-  gha_annotate error '%s is not <owner>/<name> under %s, the owner this ci serves' "$1" "$OWNER" >&2
-  exit 2
-}
+own_repo() { owner_repo "$OWNER" "$1" || exit 2; }
 
 image_created() { # <repo> <tag>
   local repo=$1 tag=$2 token status digest created
