@@ -2488,9 +2488,8 @@ jobs:
           GOWORK: 'off'
         run: |
           set -euo pipefail
-          # gorelease refuses a tree `git status --porcelain` calls dirty, and
-          # the ci source stays put: the post step of the cliff action's
-          # setup-python reloads that action from it (actions/runner#1300).
+          # Keeps the ci source out of the clean tree gorelease-check.sh needs;
+          # it stays put for the cliff action's post step (actions/runner#1300).
           exclude=$(git rev-parse --git-path info/exclude)
           mkdir -p "${exclude%/*}"
           echo /.cplieger-ci/ >>"$exclude"
