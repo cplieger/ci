@@ -606,19 +606,32 @@ def written_after_the_check(jobs: dict, name: str, output: str) -> bool:
     return bool(check and writers and writers[0] > check[0])
 
 
+# Function names are case-insensitive (actions/runner ExpressionParser ExtensionFunctions).
+STATUS_FUNCTION = re.compile(r'\b(success|always|cancelled|failure)\s*\(\s*\)', re.IGNORECASE)
+
+
 def checked(jobs: dict, name: str) -> bool:
     """Whether job `name` runs only once CHECK_STEP passed, in it or in a job it needs.
 
-    An `if` with a status function also runs after a failed need, so such a job counts
-    only when its `if`, a conjunction, requires `needs.<job>.outputs.<output> != ''`
-    of an output that job writes after its check."""
+    Any status function in an `if` drops the implicit success() (GitHub "Status check
+    functions"). Beyond a plain `success() && ...` conjunction such a job can run after
+    a failed need, so it counts only when its `if`, a conjunction, requires
+    `needs.<job>.outputs.<output> != ''` of an output that job writes after its check."""
     job = jobs[name]
     if any(s.get('name') == CHECK_STEP for s in job.get('steps') or []):
         return True
     needs = job.get('needs') or []
     needs = [needs] if isinstance(needs, str) else needs
     condition = str(job.get('if', ''))
-    if any(f in condition for f in ('always()', 'cancelled()', 'failure()')):
+    expression = re.fullmatch(r'\s*\$\{\{(.*)\}\}\s*', condition, re.DOTALL)
+    conjuncts = (expression[1] if expression else condition).split('&&')
+    status = [m[1].lower() for m in STATUS_FUNCTION.finditer(condition)]
+    implicit = (
+        status == ['success']
+        and '||' not in condition
+        and any(STATUS_FUNCTION.fullmatch(c.strip()) for c in conjuncts)
+    )
+    if status and not implicit:
         return '||' not in condition and any(
             need in needs and written_after_the_check(jobs, need, output)
             for need, output in re.findall(r"needs\.([\w-]+)\.outputs\.([\w-]+) != ''", condition)
@@ -676,6 +689,13 @@ class RepositoryInput(unittest.TestCase):
             ("${{ always() && needs.plan.outputs.sha != '' }}", True),
             ("${{ failure() || needs.plan.outputs.set != '' }}", False),
             ('${{ cancelled() }}', False),
+            ("${{ success() || inputs.mode == 'gate' }}", False),
+            ('${{ !success() }}', False),
+            ("${{ success() && needs.plan.outputs.set != '' }}", True),
+            ("${{ success() && inputs.mode == 'gate' }}", True),
+            ('${{ Success() && !Always() }}', False),
+            ("${{ ALWAYS ( ) && inputs.mode == 'gate' }}", False),
+            ("success() && inputs.mode == 'gate'", True),
         ):
             with self.subTest(condition):
                 changed = {**jobs, 'compare': {**jobs['compare'], 'if': condition}}
