@@ -24,13 +24,14 @@ from pathlib import Path
 import fanout
 import ghrest
 import owner
+import release_channels
 import workflow_commands
 import yaml
 
 OWNER = owner.module_owner()
 # The repository the sync copies from, named in each commit and pull request.
 CI = f'{OWNER}/ci'
-BRANCH = 'repo-sync/ci/default'
+BRANCH = f'{release_channels.SYNC_HEAD_PREFIX}ci/default'
 BASES = frozenset({'dev'})
 COMMIT_SUBJECT = f'chore(sync): synced file(s) with {CI}'
 PR_TITLE = COMMIT_SUBJECT
@@ -66,7 +67,7 @@ def run(args, cwd=None, check=True):
 
 def branch_for(base):
     """The sync head for a base."""
-    return BRANCH if base is None else f'repo-sync/ci/{base}'
+    return BRANCH if base is None else f'{release_channels.SYNC_HEAD_PREFIX}ci/{base}'
 
 
 def target_label(repo, base):

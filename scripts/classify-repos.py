@@ -9,8 +9,9 @@ delta, so it inherits default.json.
 
 Importable: `sync_owned_patterns()` is every path the sync can write, as globs,
 `canonical_sources(repo)` maps each of `repo`'s paths to its source here, and
-`classify_tree(tree, releasing=, dev_only=)` with `synced_dests(profile)` give a
-local tree's profile and the paths the sync writes into it, reading no API.
+`classify_tree(tree, releasing=, dev_only=)` with `synced_dests(profile)` or
+`synced_sources(profile)` give a local tree's profile and the paths the sync
+writes into it, reading no API.
 
 Failure model: the repo listing aborts on an error, a timeout or the page cap;
 an unreadable tree drops that repo from every group; a failed
@@ -473,22 +474,30 @@ def synced_dests(profile):
     """Every path the sync writes into a repo of `profile` (classify_tree), sorted:
     the dests of each group assign() puts it in, the TypeScript configs placed by
     its ts_dirs, and on a releasing base that is not dev-only the two-branch
-    Renovate delta. An
-    unreadable tree gets nothing, as main() leaves it out of every group, and so
-    does the ci repo, the sync's source, which the caller excludes by name. Both
-    cliff tiers write cliff.toml, so a profile with no cliff_tier reads as stable."""
+    Renovate delta. An unreadable tree gets nothing, as main() leaves it out of
+    every group, and so does the ci repo, the sync's source, which the caller
+    excludes by name."""
+    return sorted(synced_sources(profile))
+
+
+def synced_sources(profile):
+    """{dest: [source here]} over synced_dests(profile). A profile with no
+    cliff_tier lists both cliff sources for cliff.toml, stable first."""
     if not profile['readable']:
-        return []
-    profile = {'cliff_tier': 'stable', **profile}
-    groups = assign(['repo'], {'repo': profile}, profile['releasing'])
+        return {}
+    groups = assign(['repo'], {'repo': {'cliff_tier': 'stable', **profile}}, profile['releasing'])
+    if 'cliff_tier' not in profile:
+        groups['cliff_alpha'] = groups['cliff_stable']
     if profile['releasing'] and not profile['dev_only']:
         groups['two_branch_renovate'] = ['repo']
-    dests = set()
+    sources = {}
     for key, group in GROUPS:
         if groups[key]:
             chosen = ts_config_group(profile['ts_dirs']) if key == 'ts_config' else group
-            dests.update(dest for _source, dest in pairs(chosen))
-    return sorted(dests)
+            for source, dest in pairs(chosen):
+                if source not in sources.setdefault(dest, []):
+                    sources[dest].append(source)
+    return sources
 
 
 def log_profile(repo, profile, base=None):
