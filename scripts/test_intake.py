@@ -488,9 +488,8 @@ class Sync(IntakeCase):
 
     def test_the_retired_check_fails_closed_without_a_published_set(self):
         head = self.fx.change({'.editorconfig': 'x\n'})
-        for source in ('', 'SYNC = 1\n', 'def sync_owned_patterns():\n    return []\n'):
-            if source:
-                (self.scratch / 'classify-repos.py').write_text(source)
+        for source in ('SYNC = 1\n', 'def sync_owned_patterns():\n    return []\n'):
+            (self.scratch / 'classify-repos.py').write_text(source)
             with (
                 self.subTest(source=source),
                 unittest.mock.patch.object(intake, 'SCRIPTS', self.scratch),
@@ -499,6 +498,8 @@ class Sync(IntakeCase):
                 self.assertEqual(code, 2)
                 self.assertIn('sync-owned set', out)
 
+
+SHELL_LIB = (ROOT / 'configs' / 'shell' / 'lib.sh').read_text()
 
 TWO_BRANCH_REPOSITORY = {
     'name': 'demo',
@@ -617,12 +618,36 @@ class Synced(unittest.TestCase):
         head = self.fx.change({'tests/shell/lib.sh': 'x\n', 'scripts/repin-sha.sh': 'x\n'})
         self.assert_allowed(self.run_synced('feat/x', head))
 
-    def test_a_file_arriving_or_leaving_with_its_opt_in_is_allowed(self):
-        added = self.fx.change({'tests/shell/run.sh': 'x\n', 'tests/shell/lib.sh': 'x\n'})
-        self.assert_allowed(self.run_synced('feat/shell-tests', added))
-        self.fx.base = added
-        removed = self.fx.change({'tests/shell/run.sh': None, 'tests/shell/lib.sh': None})
-        self.assert_allowed(self.run_synced('chore/drop-shell-tests', removed))
+    def test_a_file_arriving_edited_with_its_opt_in_is_refused(self):
+        head = self.fx.change({'tests/shell/run.sh': 'x\n', 'tests/shell/lib.sh': 'x\n'})
+        code, out = self.run_synced('feat/shell-tests', head)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(
+            out,
+            '::error::tests/shell/lib.sh: synced from cplieger/ci configs/shell/lib.sh, '
+            'so the next sync overwrites this change; make it there',
+        )
+
+    def test_a_file_arriving_as_its_source_with_its_opt_in_is_allowed(self):
+        head = self.fx.change({'tests/shell/run.sh': 'x\n', 'tests/shell/lib.sh': SHELL_LIB})
+        self.assert_allowed(self.run_synced('feat/shell-tests', head))
+
+    def test_a_file_leaving_with_its_opt_in_is_allowed(self):
+        self.fx.base = self.fx.change(
+            {'tests/shell/run.sh': 'x\n', 'tests/shell/lib.sh': SHELL_LIB}
+        )
+        for name, changed in (
+            ('removed', {'tests/shell/run.sh': None, 'tests/shell/lib.sh': None}),
+            ('kept, edited', {'tests/shell/run.sh': None, 'tests/shell/lib.sh': 'x\n'}),
+        ):
+            with self.subTest(name):
+                git(self.fx.dir, 'checkout', '-q', '--detach', self.fx.base)
+                head = self.fx.change(changed)
+                self.assert_allowed(self.run_synced('chore/drop-shell-tests', head))
+
+    def test_a_file_name_that_is_not_utf8_is_read(self):
+        head = self.fx.change({os.fsdecode(b'notes-\xff.txt'): 'x\n'})
+        self.assert_allowed(self.run_synced('feat/x', head))
 
     def test_a_synced_file_its_opt_in_keeps_is_refused_when_deleted_or_moved(self):
         head = self.fx.change({'.golangci.yaml': None, 'lint/.golangci.yaml': 'version: "2"\n'})
@@ -836,14 +861,16 @@ def context(
     repository=REPO,
 ) -> dict:
     """The expression contexts of a run: GitHub's event payload carries
-    `private` and `fork` on every repository object."""
-    payload = {'default_branch': default_branch, 'private': private, 'fork': fork}
+    `name`, `private` and `fork` on every repository object."""
+    owner, name = repository.split('/')
+    payload = {'name': name, 'default_branch': default_branch, 'private': private, 'fork': fork}
     return {
         'github': {
             'event_name': event,
             'event': {'repository': payload},
             'base_ref': base_ref,
             'repository': repository,
+            'repository_owner': owner,
         }
     }
 
@@ -853,6 +880,8 @@ def evaluate(expression: str, ctx: dict) -> bool:
 
 
 HEAD_STEPS = ['checkout', 'Check out the ci source']
+SYNC_OWNERS = ('cplieger', 'escarcelle')
+SOURCES = tuple(f'{owner}/{name}' for owner in SYNC_OWNERS for name in ('ci', '.github'))
 
 
 class Workflow(unittest.TestCase):
@@ -864,9 +893,14 @@ class Workflow(unittest.TestCase):
     def step(self, name: str) -> dict:
         return next(s for s in self.job['steps'] if s.get('name') == name)
 
+    def with_job_env(self, ctx: dict) -> dict:
+        scope = workflow_replay.Scope(ctx, {}, [])
+        return {**ctx, 'env': {k: scope.render(v) for k, v in self.job['env'].items()}}
+
     def runs(self, ctx: dict[str, str]) -> list[str]:
         if not evaluate(self.job['if'], ctx):
             return []
+        ctx = self.with_job_env(ctx)
         return [
             s.get('name', 'checkout')
             for s in self.job['steps']
@@ -881,18 +915,33 @@ class Workflow(unittest.TestCase):
         for base in ('dev', 'main'):
             with self.subTest(base=base):
                 self.assertEqual(self.runs(context('pull_request', 'dev', base, fork=True)), [])
-        for source in ('cplieger/ci', 'cplieger/.github'):
-            with self.subTest(source=source):
-                ctx = context('pull_request', 'main', 'main', repository=source)
-                self.assertEqual(self.runs(ctx), [])
+        for owner in SYNC_OWNERS:
+            for name in ('ci', '.github'):
+                with self.subTest(source=f'{owner}/{name}'):
+                    ctx = context('pull_request', 'main', 'main', repository=f'{owner}/{name}')
+                    self.assertEqual(self.runs(ctx), [])
 
-    def test_every_other_pull_request_checks_the_synced_paths(self):
+    def test_a_repository_the_sync_never_writes_skips_the_synced_paths(self):
+        for repository in ('someone/demo', 'cplieger-fan/demo', *SOURCES):
+            with self.subTest(repository=repository):
+                main = context('pull_request', 'main', 'main', repository=repository)
+                self.assertEqual(self.runs(main), [])
+                two_branch = context('pull_request', 'dev', 'main', repository=repository)
+                self.assertEqual(
+                    self.runs(two_branch),
+                    [*HEAD_STEPS, 'Pull request title', 'Main intake', 'Check results'],
+                )
+
+    def test_every_pull_request_of_a_sync_owner_checks_the_synced_paths(self):
         only_synced = [*HEAD_STEPS, 'Synced paths', 'Check results']
-        self.assertEqual(self.runs(context('pull_request', 'main', 'main')), only_synced)
-        for base in ('dev', 'main'):
-            with self.subTest(base=base):
-                ctx = context('pull_request', 'dev', base, private=True)
+        for owner in SYNC_OWNERS:
+            repository = f'{owner}/demo'
+            with self.subTest(repository=repository):
+                ctx = context('pull_request', 'main', 'main', repository=repository)
                 self.assertEqual(self.runs(ctx), only_synced)
+                for base in ('dev', 'main'):
+                    ctx = context('pull_request', 'dev', base, private=True, repository=repository)
+                    self.assertEqual(self.runs(ctx), only_synced)
 
     def test_two_branch_pull_requests_also_check_the_title_and_main_intake(self):
         self.assertEqual(
@@ -927,16 +976,25 @@ class Workflow(unittest.TestCase):
         self.assertEqual(source['with']['path'], '.cplieger-ci')
 
     def check_results(
-        self, base_ref: str, marker: str = '', *, default_branch='dev', **outcomes: str
+        self,
+        base_ref: str,
+        marker: str = '',
+        *,
+        default_branch='dev',
+        repository=REPO,
+        **outcomes: str,
     ):
         step = self.step('Check results')
         self.assertEqual(step['if'], 'always()')
-        scope = workflow_replay.Scope(context('pull_request', default_branch, base_ref), {}, [])
+        ctx = self.with_job_env(
+            context('pull_request', default_branch, base_ref, repository=repository)
+        )
+        scope = workflow_replay.Scope(ctx, {}, [])
         with tempfile.TemporaryDirectory() as tmp:
             failures = Path(tmp, 'failures')
             if marker:
                 failures.write_text(marker + '\n')
-            env = {**os.environ}
+            env = {**os.environ, **ctx['env']}
             for name, expr in step['env'].items():
                 step_id = re.fullmatch(r'\$\{\{ steps\.(\w+)\.outcome \}\}', expr)
                 env[name] = outcomes[step_id[1]] if step_id else scope.render(expr)
@@ -987,6 +1045,18 @@ class Workflow(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 1, proc.stdout)
                 self.assertIn(named, proc.stderr)
+
+    def test_a_skipped_synced_check_passes_where_the_sync_never_writes(self):
+        for repository in ('someone/demo', *SOURCES):
+            with self.subTest(repository=repository):
+                proc = self.check_results(
+                    'main',
+                    repository=repository,
+                    title='success',
+                    intake='success',
+                    synced='skipped',
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_a_recorded_failure_still_fails_the_job(self):
         proc = self.check_results(

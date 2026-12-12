@@ -128,11 +128,7 @@ def breaking(path: str, before: list[inventory.Record], after: list[inventory.Re
 
 
 def changed_paths(repo: inventory.Repo, base: str, head: str) -> list[str]:
-    return [
-        p
-        for p in repo.git('diff', '--no-renames', '--name-only', '-z', base, head).split('\0')
-        if p
-    ]
+    return repo.names('diff', '--no-renames', '--name-only', '-z', base, head)
 
 
 def check_regenerated(
@@ -183,11 +179,8 @@ def check_renovate(repo: inventory.Repo, base: str, head: str) -> list[str]:
 
 
 def load_classify():
-    """classify-repos.py beside this script; None when it is not there."""
-    source = SCRIPTS / 'classify-repos.py'
-    if not source.is_file():
-        return None
-    spec = importlib.util.spec_from_file_location('classify_repos', source)
+    """classify-repos.py, which ships beside this script."""
+    spec = importlib.util.spec_from_file_location('classify_repos', SCRIPTS / 'classify-repos.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -241,8 +234,6 @@ def check_synced(args) -> list[str]:
     ):
         return []
     classify = load_classify()
-    if classify is None:
-        raise inventory.InventoryError('classify-repos.py is not beside intake.py')
     # The repository facts the sync classifies by (classify-repos.py profile_repo).
     repository = read_repository(args.event)
     releasing = release_channels.is_two_branch(repository)
@@ -256,13 +247,24 @@ def check_synced(args) -> list[str]:
         )
         for sha in (base, head)
     )
-    # Only a path synced on both sides: the sync brings no file before its opt-in
-    # lands and never writes one again once the opt-in is gone.
+
+    def overwritten(path: str) -> bool:
+        # Only a path the sync writes at the head is lost. Synced at the base too,
+        # any change is; arriving with its opt-in, all but a byte copy of a source,
+        # which the sync rewrites unchanged.
+        if path not in after:
+            return False
+        if path in before:
+            return True
+        text = repo.blob(head, path)
+        held = None if text is None else text.encode(errors='surrogateescape')
+        return all(held != (SCRIPTS.parent / source).read_bytes() for source in after[path])
+
     return [
         f'{path}: synced from cplieger/ci {" or ".join(after[path])}, so the next sync '
         f'overwrites this change; {RENOVATE_HOME if path == "renovate.json" else "make it there"}'
         for path in changed_paths(repo, base, head)
-        if path in before and path in after
+        if overwritten(path)
     ]
 
 
