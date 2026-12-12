@@ -180,13 +180,26 @@ jobs:
         continue-on-error: true
         run: ( golangci-lint run --allow-parallel-runners --timeout=5m ./... ) || { echo "golangci-lint" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
+      # Go's Windows exception handling can write below a goroutine stack under -race and
+      # crash the runtime (https://github.com/golang/go/issues/81238), so a run that dies
+      # with that fatal error runs once more; drop the rerun once the Go pin carries the fix.
       - name: Test (race)
         id: test-race
         continue-on-error: true
         env:
           CGO_ENABLED: '1'
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
-        run: ( go test -count=1 -race ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./... ) || { echo "test" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+        run: |
+          (
+            . "$CI_TOOLS/gha-log.sh"
+            log="$RUNNER_TEMP/test-race.log"
+            race() { go test -count=1 -race ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./... 2>&1 | tee "$log"; }
+            race && exit 0
+            grep -q 'fatal error: exception dispatched below goroutine stack bottom' "$log" || exit 1
+            gha_annotate warning 'the race tests hit Go runtime crash golang/go#81238; running them once more'
+            race
+          ) || { echo "test" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
       # vet type-checks test files, which a cross `go build` skips.
       - name: Cross-vet release targets

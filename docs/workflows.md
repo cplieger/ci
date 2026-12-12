@@ -81,7 +81,7 @@ The jobs that move install their tools into `$RUNNER_TEMP/bin` with no `sudo`, a
 | Workflow | What it runs |
 | --- | --- |
 | `go-ci.yaml` | `go vet`, golangci-lint, `go test -race`, `go vet`, golangci-lint and `go test` again under `-tags noui` when that tag changes the module's build, the same three under the tags a module's `.go-test-tags` names, govulncheck, `go mod verify`, a wiregen drift check, dependency review on public pull requests |
-| `go-os-ci.yaml` | on the `runner` input's Windows or macOS runner: `go vet`, golangci-lint, `go test -race`, and `go vet` for Linux and each operating system the `goos` input names, on amd64 and arm64; `ci.yaml` passes the operating systems a module's `.go-os` names as `goos` |
+| `go-os-ci.yaml` | on the `runner` input's Windows or macOS runner: `go vet`, golangci-lint, `go test -race`, run once more when it dies of the Windows runtime crash of [golang/go#81238](https://github.com/golang/go/issues/81238), and `go vet` for Linux and each operating system the `goos` input names, on amd64 and arm64; `ci.yaml` passes the operating systems a module's `.go-os` names as `goos` |
 | `ts-ci.yaml` | `npm ci`, ESLint, `tsc`, knip for import cycles and undeclared dependencies, vitest (after building the Go test server a package names in `sseFixture`), fast-check fuzz tests, Prettier, `package.json` and `jsr.json` version parity, a publish-surface check, dependency review |
 | `ts-ci.yaml` with `web-lint: true` | the above, plus Stylelint, html-validate and an import-map coverage check |
 | `shell-ci.yaml` | shellcheck, shfmt, hadolint on the `dockerfile` input and every `images/<name>/Dockerfile` unless the input is empty, and `tests/shell/run.sh` when the repository has one |
