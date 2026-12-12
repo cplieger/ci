@@ -233,6 +233,7 @@ class ApplyRulesets(unittest.TestCase):
             [
                 ('POST', 'repos/cplieger/httpx/rulesets', 'dev'),
                 ('POST', 'repos/cplieger/httpx/rulesets', 'main'),
+                ('POST', 'repos/cplieger/httpx/rulesets', 'legacy-tags'),
             ],
         )
         for call in calls:
@@ -252,6 +253,7 @@ class ApplyRulesets(unittest.TestCase):
             [
                 ('PUT', 'repos/cplieger/httpx/rulesets/11', 'dev'),
                 ('PUT', 'repos/cplieger/httpx/rulesets/12', 'main'),
+                ('POST', 'repos/cplieger/httpx/rulesets', 'legacy-tags'),
             ],
         )
 
@@ -271,6 +273,7 @@ class ApplyRulesets(unittest.TestCase):
             [
                 ('PUT', 'repos/cplieger/httpx/rulesets/11', 'dev'),
                 ('PUT', 'repos/cplieger/httpx/rulesets/12', 'main'),
+                ('POST', 'repos/cplieger/httpx/rulesets', 'legacy-tags'),
             ],
         )
         self.assertIn(
@@ -306,7 +309,11 @@ class ApplyRulesets(unittest.TestCase):
                 proc, calls = self.run_script('httpx')
                 self.assertEqual(proc.returncode, 1)
                 self.assertEqual(
-                    self.writes(calls), [('POST', 'repos/cplieger/httpx/rulesets', 'dev')]
+                    self.writes(calls),
+                    [
+                        ('POST', 'repos/cplieger/httpx/rulesets', 'dev'),
+                        ('POST', 'repos/cplieger/httpx/rulesets', 'legacy-tags'),
+                    ],
                 )
                 self.assertIn(
                     f'main ruleset refused: {base}: pinned cplieger/ci {PIN_OLD} has no pr-policy job that validate needs',
@@ -410,19 +417,33 @@ class ApplyRulesets(unittest.TestCase):
                 proc, calls = self.run_script('httpx')
                 self.assertEqual(proc.returncode, 1)
                 self.assertEqual(
-                    self.writes(calls), [('POST', 'repos/cplieger/httpx/rulesets', 'dev')]
+                    self.writes(calls),
+                    [
+                        ('POST', 'repos/cplieger/httpx/rulesets', 'dev'),
+                        ('POST', 'repos/cplieger/httpx/rulesets', 'legacy-tags'),
+                    ],
                 )
                 self.assertIn(f'main ruleset refused: {reason}', proc.stderr)
 
-    def test_a_repo_neither_two_branch_nor_running_the_trend_is_refused(self):
+    def test_an_archived_repo_or_a_fork_is_refused_before_any_other_read(self):
+        for meta in ({'fork': True}, {'archived': True}):
+            with self.subTest(meta=meta):
+                self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK), **meta)
+                proc, calls = self.run_script('httpx')
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual([c[-1] for c in calls], ['repos/cplieger/httpx'])
+                self.assertIn(
+                    'refusing cplieger/httpx: an archived repository or a fork takes no ruleset',
+                    proc.stderr,
+                )
+
+    def test_any_other_repo_gets_the_legacy_tags_ruleset_alone(self):
         for repo, default, meta in (
             ('tool-catalog', 'main', {}),
             ('httpx', 'main', {}),
             ('tool-catalog', 'dev', {}),
             ('ci', 'dev', {}),
             ('httpx', 'dev', {'visibility': 'private'}),
-            ('httpx', 'dev', {'fork': True}),
-            ('httpx', 'dev', {'archived': True}),
             ('httpx', 'dev', {'visibility': None}),
         ):
             with self.subTest(repo=repo, default=default, meta=meta):
@@ -434,26 +455,20 @@ class ApplyRulesets(unittest.TestCase):
                     **meta,
                 )
                 proc, calls = self.run_script(repo)
-                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(
-                    [c[-1] for c in calls],
-                    [
-                        f'repos/cplieger/{repo}',
-                        f'repos/cplieger/{repo}/contents/{TREND_CALLER}?ref={default}',
-                    ],
-                )
-                self.assertIn(
-                    f'refusing cplieger/{repo}: not a two-branch repository (want a public, '
-                    'non-fork, non-archived repo whose default branch is dev) and it runs no '
-                    f'performance trend ({TREND_CALLER})',
-                    proc.stderr,
+                    self.writes(calls),
+                    [('POST', f'repos/cplieger/{repo}/rulesets', 'legacy-tags')],
                 )
 
     def test_a_repo_running_the_trend_gets_the_perf_trend_ruleset(self):
         self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK), trend='name: T\n')
         proc, calls = self.run_script('httpx')
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual([name for _, _, name in self.writes(calls)], ['dev', 'main', 'perf-trend'])
+        self.assertEqual(
+            [name for _, _, name in self.writes(calls)],
+            ['dev', 'main', 'legacy-tags', 'perf-trend'],
+        )
         sent = [
             json.loads(pathlib.Path(c[c.index('--input') + 1]).read_text())
             for c in calls
@@ -464,7 +479,11 @@ class ApplyRulesets(unittest.TestCase):
         proc, calls = self.run_script('tool-catalog')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(
-            self.writes(calls), [('POST', 'repos/cplieger/tool-catalog/rulesets', 'perf-trend')]
+            self.writes(calls),
+            [
+                ('POST', 'repos/cplieger/tool-catalog/rulesets', 'legacy-tags'),
+                ('POST', 'repos/cplieger/tool-catalog/rulesets', 'perf-trend'),
+            ],
         )
         self.assertFalse([c for c in calls if 'ci.yaml' in c[-1]])
 
@@ -472,13 +491,17 @@ class ApplyRulesets(unittest.TestCase):
         script = self.devonly_script()
         api = 'repos/cplieger/devonly-app/rulesets'
         for rulesets, trend, want in (
-            ((), None, [('POST', api, 'dev')]),
+            ((), None, [('POST', api, 'dev'), ('POST', api, 'legacy-tags')]),
             (
                 [{'id': 11, 'name': 'dev'}, {'id': 12, 'name': 'main'}],
                 None,
-                [('PUT', f'{api}/11', 'dev')],
+                [('PUT', f'{api}/11', 'dev'), ('POST', api, 'legacy-tags')],
             ),
-            ((), 'name: T\n', [('POST', api, 'dev'), ('POST', api, 'perf-trend')]),
+            (
+                (),
+                'name: T\n',
+                [('POST', api, 'dev'), ('POST', api, 'legacy-tags'), ('POST', api, 'perf-trend')],
+            ),
         ):
             with self.subTest(rulesets=rulesets, trend=trend):
                 self.fx(
@@ -495,7 +518,9 @@ class ApplyRulesets(unittest.TestCase):
         self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK))
         proc, calls = self.run_script('httpx', script=script)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual([name for _, _, name in self.writes(calls)], ['dev', 'main'])
+        self.assertEqual(
+            [name for _, _, name in self.writes(calls)], ['dev', 'main', 'legacy-tags']
+        )
 
     def test_an_unreadable_trend_caller_applies_nothing(self):
         self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK), trend={'status': 500})
@@ -510,7 +535,7 @@ class ApplyRulesets(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.writes(calls), [])
         self.assertFalse(any(c[1].endswith('/rulesets') for c in calls))
-        for name in ('dev', 'main'):
+        for name in ('dev', 'main', 'legacy-tags'):
             body = json.dumps(
                 json.loads((RULESETS / f'{name}.json').read_text()), separators=(',', ':')
             )
@@ -553,6 +578,7 @@ class Owner(ApplyRulesets):
             [
                 ('POST', 'repos/escarcelle/httpx/rulesets', 'dev'),
                 ('POST', 'repos/escarcelle/httpx/rulesets', 'main'),
+                ('POST', 'repos/escarcelle/httpx/rulesets', 'legacy-tags'),
             ],
         )
         self.assertIn(
@@ -575,7 +601,11 @@ class Owner(ApplyRulesets):
                 proc, calls = self.run_script('httpx', context=owner)
                 self.assertEqual(proc.returncode, 1)
                 self.assertEqual(
-                    self.writes(calls), [('POST', f'repos/{owner}/httpx/rulesets', 'dev')]
+                    self.writes(calls),
+                    [
+                        ('POST', f'repos/{owner}/httpx/rulesets', 'dev'),
+                        ('POST', f'repos/{owner}/httpx/rulesets', 'legacy-tags'),
+                    ],
                 )
                 self.assertIn(
                     f"main ruleset refused: dev: want exactly one {owner}/ci ci.yaml pin, found ''",

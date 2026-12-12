@@ -129,7 +129,8 @@
         "accepted": [],
         "errors": [],
         "hard": [
-          "default_branch=main with a release.yaml caller (want dev, because release.yaml publishes only from a dev default)"
+          "default_branch=main with a release.yaml caller (want dev, because release.yaml publishes only from a dev default)",
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)"
         ],
         "reads": [
           "repos/cplieger/httpx",
@@ -289,6 +290,7 @@
         "errors": [],
         "hard": [
           "default_branch=main with a release.yaml caller (want dev, because release.yaml publishes only from a dev default)",
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)",
           "allow_merge_commit=True (want False)",
           "allow_rebase_merge=False (want True)"
         ],
@@ -515,7 +517,8 @@
         "errors": [],
         "hard": [
           "default_branch=main with a release.yaml caller (want dev, because release.yaml publishes only from a dev default)",
-          "ruleset 'main' has an Integration bypass actor (id 99) \u2014 likely a stale/decommissioned app; remove it"
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)",
+          "ruleset 'main' has an Integration bypass actor (id 99) — likely a stale/decommissioned app; remove it"
         ],
         "reads": [
           "repos/cplieger/httpx",
@@ -704,6 +707,7 @@
         "errors": [],
         "hard": [
           "default_branch=main with a release.yaml caller (want dev, because release.yaml publishes only from a dev default)",
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)",
           "README carries no '<!-- hub-overview BEGIN -->' / '<!-- hub-overview END -->' pair, so the release cannot build the Docker Hub overview page and the Hub listing stops being updated",
           "deploy-trigger webhook has no secret (the orchestrator rejects unsigned deliveries)",
           "deploy-trigger webhook events=['registry_package'] lack 'release' (it never fires, so deploys never trigger)",
@@ -734,8 +738,8 @@
           "repos/cplieger/knell/hooks?per_page=100&page=1"
         ],
         "warn": [
-          "scripts/repin-sha.sh differs from its canonical in cplieger/ci (synced file, edit the canonical \u2014 the next sync overwrites this copy)",
-          "go.mod module 'github.com/cplieger/knell/v5' carries a /vN suffix (want 'github.com/cplieger/knell'; apps use the plain module path at every major \u2014 drop the suffix and rewrite internal imports)",
+          "scripts/repin-sha.sh differs from its canonical in cplieger/ci (synced file, edit the canonical — the next sync overwrites this copy)",
+          "go.mod module 'github.com/cplieger/knell/v5' carries a /vN suffix (want 'github.com/cplieger/knell'; apps use the plain module path at every major — drop the suffix and rewrite internal imports)",
           "compose.yaml example missing. Every image repo ships a reference compose file",
           "deploy-trigger webhook content_type=form (want json; the orchestrator parses a JSON body)",
           "deploy-trigger webhook last delivery failed (HTTP 502)"
@@ -878,7 +882,9 @@
       "expected": {
         "accepted": [],
         "errors": [],
-        "hard": [],
+        "hard": [
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)"
+        ],
         "reads": [
           "repos/cplieger/tool-catalog",
           "repos/cplieger/tool-catalog/vulnerability-alerts",
@@ -1007,7 +1013,8 @@
         "accepted": [],
         "errors": [],
         "hard": [
-          "no branch protection on default branch"
+          "no branch protection on default branch",
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)"
         ],
         "reads": [
           "repos/cplieger/notes",
@@ -1164,7 +1171,8 @@
         "accepted": [],
         "errors": [],
         "hard": [
-          "allow_rebase_merge=False (want True)"
+          "allow_rebase_merge=False (want True)",
+          "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)"
         ],
         "reads": [
           "repos/cplieger/animap",
@@ -1184,7 +1192,7 @@
           "repos/cplieger/animap/hooks?per_page=100&page=1"
         ],
         "warn": [
-          "used-by counter shows 'github.com/cplieger/animap' (want 'github.com/cplieger/animap/v5'; no API \u2014 fix by hand: Settings -> Advanced Security -> Used by counter)"
+          "used-by counter shows 'github.com/cplieger/animap' (want 'github.com/cplieger/animap/v5'; no API — fix by hand: Settings -> Advanced Security -> Used by counter)"
         ]
       },
       "meta": {

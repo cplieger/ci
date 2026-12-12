@@ -50,6 +50,8 @@ MANAGED_RULESETS = {'code-scanning-merge-protection'}
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RULESETS_DIR = REPO_ROOT / 'configs' / 'rulesets'
 CHANNEL_RULESETS = ('dev', 'main')
+# A release tag renamed under legacy/ is never moved or deleted, on every repository.
+LEGACY_TAGS_RULESET = 'legacy-tags'
 # A repository running the synced perf-trend.yaml keeps its trend's history on this branch.
 PERF_TREND_RULESET = 'perf-trend'
 # A dev build creates no Release, so a two-channel repo's hook fires on the package push.
@@ -1668,6 +1670,21 @@ def compliance(s):
         if s.get('lock_branch'):
             hard.append('branch locked (read-only — nothing can merge; want unlocked)')
 
+    if s.get('rulesets_full') is not None:
+        actual = s['rulesets_full'].get(LEGACY_TAGS_RULESET)
+        if actual is None:
+            hard.append(
+                f"ruleset '{LEGACY_TAGS_RULESET}' missing "
+                f'(want the body in configs/rulesets/{LEGACY_TAGS_RULESET}.json)'
+            )
+        for reason in (
+            ruleset_matches(expected_ruleset(LEGACY_TAGS_RULESET), actual) if actual else ()
+        ):
+            hard.append(
+                f"ruleset '{LEGACY_TAGS_RULESET}' differs from "
+                f'configs/rulesets/{LEGACY_TAGS_RULESET}.json: {reason}'
+            )
+
     if s.get('perf_trend') and s.get('rulesets_full') is not None:
         rname = PERF_TREND_RULESET
         actual = s['rulesets_full'].get(rname)
@@ -1683,7 +1700,7 @@ def compliance(s):
     # dev's body is compared). A bypass actor warns unless the committed body
     # lists it, on a dev-only repo's main too; an Integration bypass is HARD
     # everywhere (a stale app the API cannot remove from a user-owned repo).
-    expected_names = set(CHANNEL_RULESETS) if two_channel else set()
+    expected_names = {*(CHANNEL_RULESETS if two_channel else ()), LEGACY_TAGS_RULESET}
     # An unread workflow listing leaves the trend unknown, so its ruleset is not graded.
     if s.get('perf_trend') is not False:
         expected_names.add(PERF_TREND_RULESET)
