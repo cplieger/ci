@@ -112,7 +112,6 @@ CONTINUATION = re.compile(r'\\[ \t]*\n')
 FROM_LINE = re.compile(r'\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', re.IGNORECASE)
 CHECKBOX = re.compile(r'^ - \[( |x)\] <!-- ([a-zA-Z]+)-branch=(\S+) -->(.*)$')
 PACKAGE_LIST = re.compile(r'\((`[^`]+`(?:, `[^`]+`)*)\)\s*$')
-REPO_NAME = re.compile(r'[A-Za-z0-9._-]+')
 COMMIT_SHA = re.compile(r'[0-9a-f]{40}')
 VERSION = re.compile(r'(\d+)(?:\.(\d+))?(?:\.(\d+))?')
 IN_FLIGHT_HEADINGS = frozenset({'Pending Status Checks', 'Other Branches', 'Open'})
@@ -269,9 +268,13 @@ def saturday_deadline(after: dt.datetime) -> dt.datetime:
 
 
 def owned(full: str) -> bool:
-    """Whether `full` is `<OWNER>/<name>`, the only repositories this run acts on."""
-    head, _, name = full.partition('/')
-    return head == OWNER and bool(REPO_NAME.fullmatch(name))
+    """Whether `full` is `<OWNER>/<name>` under owner.check_repository, the only
+    repositories this run acts on."""
+    try:
+        owner.check_repository(full, 'the repository', OWNER)
+    except owner.OwnerError:
+        return False
+    return True
 
 
 def discover(api: Api, only: set[str]) -> list[str]:

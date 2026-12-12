@@ -529,6 +529,15 @@ class ApplyRulesets(unittest.TestCase):
                 proc, calls = self.run_script(*args)
                 self.assertEqual(proc.returncode, 2)
                 self.assertEqual(calls, [])
+        for name in ('bad/name', '..', '.', 'x' * 101):
+            with self.subTest(name=name):
+                proc, calls = self.run_script(name)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(calls, [])
+                self.assertIn(
+                    f'::error::the <repo> argument is {name}, not one repository name',
+                    proc.stderr,
+                )
 
 
 class Owner(ApplyRulesets):

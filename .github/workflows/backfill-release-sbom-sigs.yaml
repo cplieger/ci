@@ -101,9 +101,7 @@ jobs:
             names="$(printf '%s' "${INPUT_REPOS}" | tr ',' ' ')"
           fi
           for repo in ${names}; do
-            case "${repo}" in
-              *[!A-Za-z0-9._-]* | . | ..) gha_annotate error "not a repository name: '%s'" "${repo}"; exit 1 ;;
-            esac
+            repo_name "${repo}" 'the repos input' || exit 1
           done
           listing="$(owner_repos "${OWNER}")"
           live="$(jq -r 'select(.archived == false and .fork == false) | .full_name' <<< "${listing}")"

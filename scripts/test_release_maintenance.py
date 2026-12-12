@@ -2684,6 +2684,9 @@ class MergeChecked(unittest.TestCase):
             ['merge-checked', 'escarcelle/subflux', '5', '--base', 'main', '--head', 'x'],
             ['merge-checked', f'{R}/x', '5', '--base', 'main', '--head', 'x'],
             ['merge-checked', 'cplieger/a b', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/..', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/.', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/' + 'x' * 101, '5', '--base', 'main', '--head', 'x'],
             ['merge-checked', R, '5', '--base', 'main'],
             ['merge-checked', R, '5', '--head', 'x'],
             ['merge-checked', R, '5', '--base', 'release', '--head', 'x'],
@@ -2700,7 +2703,7 @@ class MergeChecked(unittest.TestCase):
             mine, theirs = f'{login}/subflux', f'{other}/subflux'
             with self.subTest(login), unittest.mock.patch.object(rm, 'OWNER', login):
                 gh = FakeGh({f'GET repos/{mine}/pulls/5': Status(404)})
-                for full in (theirs, 'evil/subflux'):
+                for full in (theirs, 'evil/subflux', f'{login}/..', f'{login}/'):
                     with self.assertRaises(ValueError) as caught:
                         rm.merge_checked(rm.Api(gh), full, 5, run=gh, base='main', head='x')
                     self.assertEqual(

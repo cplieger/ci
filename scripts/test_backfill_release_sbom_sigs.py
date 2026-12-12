@@ -184,11 +184,24 @@ class ResolveStep(unittest.TestCase):
                 self.assertEqual(outputs, {})
 
     def test_a_name_github_would_not_allow_fails_before_the_mint(self):
-        for given in ('app,../x', 'other/app', 'a;b', '*', '$(id)', '.', 'app,..'):
+        for given, bad in (
+            ('app,../x', '../x'),
+            ('other/app', 'other/app'),
+            ('a;b', 'a;b'),
+            ('*', '*'),
+            ('$(id)', '$(id)'),
+            ('.', '.'),
+            ('app,..', '..'),
+            ('x' * 101, 'x' * 101),
+        ):
             with self.subTest(given=given):
                 proc, outputs, calls = resolve(given)
                 self.assertEqual(proc.returncode, 1)
-                self.assertIn('::error::not a repository name', proc.stdout)
+                self.assertEqual(
+                    proc.stderr,
+                    f'::error::the repos input is {bad}, not one repository name (letters, '
+                    'digits, ".", "_" and "-", never "." or "..")\n',
+                )
                 self.assertEqual(outputs, {})
                 self.assertEqual(calls, [], 'refused before the listing')
 

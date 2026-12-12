@@ -20,13 +20,7 @@ if [ "${1:-}" = --dry-run ]; then
   shift
 fi
 repo="${1:-}"
-case "$repo" in
-  '' | *[!A-Za-z0-9._-]*)
-    echo "usage: $0 [--dry-run] <repo>   (a repository name matching [A-Za-z0-9._-]+)" >&2
-    exit 2
-    ;;
-esac
-if [ "$#" -ne 1 ]; then
+if [ "$#" -ne 1 ] || ! repo_name "$repo" 'the <repo> argument'; then
   echo "usage: $0 [--dry-run] <repo>" >&2
   exit 2
 fi
