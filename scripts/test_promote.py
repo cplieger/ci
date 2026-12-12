@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import ghrest
+import owner
 import owner_fixture
 import workflow_replay
 import yaml
@@ -182,6 +183,29 @@ def fake_classify(patterns=('.editorconfig',), sources=None):
         canonical_sources=lambda repo: dict(sources or {}),
         ClassifyError=RuntimeError,
     )
+
+
+class CloneRepo(unittest.TestCase):
+    """clone_repo clones `<owner>/<name>` from that owner, whatever owner ci serves."""
+
+    def test_clones_from_the_named_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            fx.commit('feat: init', {'a': '1\n'})
+            fx.publish()
+            moved = fx.tmp / 'origin' / 'escarcelle' / 'demo.git'
+            moved.parent.mkdir()
+            fx.origin.rename(moved)
+            url = str(fx.tmp / 'origin' / '{owner}' / '{repo}.git')
+            with unittest.mock.patch.object(promote, 'CLONE_URL', url):
+                clone = promote.clone_repo('escarcelle/demo', fx.work / 'c', bare=True)
+            self.assertEqual(fx.g('rev-parse', 'main', cwd=clone), fx.g('rev-parse', 'HEAD'))
+
+    def test_refuses_a_name_without_a_known_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for repository in ('demo', 'someone/demo', 'cplieger/..', 'cplieger/a/b'):
+                with self.subTest(repository=repository), self.assertRaises(owner.OwnerError):
+                    promote.clone_repo(repository, Path(tmp) / 'c', bare=True)
 
 
 class Purity(unittest.TestCase):

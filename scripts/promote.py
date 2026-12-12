@@ -769,15 +769,17 @@ def build_reconciliation(clone: Path, main: str, target: str, digest: str) -> di
 # ── Clones ────────────────────────────────────────────────────────────────────
 
 
-def clone_repo(repo: str, dest: Path, *, bare: bool) -> Path:
-    """A fresh clone; bare where nothing may read a work tree."""
+def clone_repo(repository: str, dest: Path, *, bare: bool) -> Path:
+    """A fresh clone of `<owner>/<name>`, which must name a known owner; bare where nothing
+    may read a work tree. owner.OwnerError on another shape."""
+    repo_owner, name = owner.check_repository(repository, 'the repository to clone').split('/')
     shutil.rmtree(dest, ignore_errors=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    url = CLONE_URL.format(owner=OWNER, repo=repo)
+    url = CLONE_URL.format(owner=repo_owner, repo=name)
     args = ['git', 'clone', '--quiet', *(['--bare'] if bare else []), url, str(dest)]
     proc = subprocess.run(args, capture_output=True, text=True, check=False, env=token_free_env())
     if proc.returncode != 0:
-        raise GhError(f'clone of {repo} failed: {proc.stderr.strip()}')
+        raise GhError(f'clone of {repository} failed: {proc.stderr.strip()}')
     return dest
 
 
@@ -823,7 +825,9 @@ def cmd_snapshot(args) -> int:
         if refusal:
             print(workflow_commands.command('error', f'refused: {refusal}'), file=sys.stderr)
             return 1
-        clone = clone_repo(args.repo, Path(args.work_dir) / f'{args.repo}.git', bare=True)
+        clone = clone_repo(
+            f'{OWNER}/{args.repo}', Path(args.work_dir) / f'{args.repo}.git', bare=True
+        )
         main = branch_head(clone, 'main', bare=True)
         target = branch_head(clone, 'dev', bare=True)
         if args.target:
@@ -1095,7 +1099,7 @@ def render_lane_notes(clone: Path, repo: str, key: str, lane: dict, layout: Layo
 def cmd_preview(args) -> int:
     """release_plan at a local R, rendered per lane, then its `release-plan:` line."""
     try:
-        clone = clone_repo(args.repo, Path(args.work_dir) / args.repo, bare=False)
+        clone = clone_repo(f'{OWNER}/{args.repo}', Path(args.work_dir) / args.repo, bare=False)
         layout = layout_of(inventory.Repo(str(clone)), args.target)
         r, plan = plan_at_r(clone, args.main, args.target, layout)
         lines = [f'## Promotion preview: {args.repo}', '']
@@ -1242,7 +1246,7 @@ def cmd_check(args) -> int:
         )
         return 2
     try:
-        clone = clone_repo(args.repo, work / args.repo, bare=False)
+        clone = clone_repo(f'{OWNER}/{args.repo}', work / args.repo, bare=False)
         head = branch_head(clone, 'main', bare=False)
         if head != args.main:
             refusals, digest, at_r = (
@@ -1335,7 +1339,7 @@ def resolved_digest(repo: str, main: str, target: str, work: Path) -> str:
     """The dev image digest promote-digest.sh resolves for the target, empty for a repository
     that builds none. Derived here so `create` anchors the digest too: promote-digest.sh reads
     the tree and the registry and runs no configuration of the promoted repository."""
-    clone = clone_repo(repo, work / repo, bare=False)
+    clone = clone_repo(f'{OWNER}/{repo}', work / repo, bare=False)
     inv = inventory.Repo(str(clone))
     layout = layout_of(inv, target)
     if layout.type != 'docker':
