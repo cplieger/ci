@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Create or update one repo's rulesets from configs/rulesets/, matched by name: dev,
-# legacy-tags and main on a two-branch repo (no main if dev-only), perf-trend on a repo whose
-# default branch runs the synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>, a
-# repository of the ci's owner (owner.sh). Refuses a repo that is neither (exit 2). Applies main only when a job of ci.yaml on
+# Create or update one repo's rulesets from configs/rulesets/, matched by name: dev
+# and main on a two-branch repo (no main if dev-only), legacy-tags on every repo, perf-trend
+# on a repo whose default branch runs the synced performance trend. Usage:
+# scripts/apply-rulesets.sh [--dry-run] <repo>, a repository of the ci's owner (owner.sh).
+# Refuses an archived repo or a fork (exit 2). Applies main only when a job of ci.yaml on
 # both branches calls a meta-workflow pin whose validate needs the pr-policy intake job, else
 # exit 1: without the intake, main's ruleset would admit any head.
 set -euo pipefail
@@ -36,6 +37,10 @@ if [ "$full" != "${OWNER}/${repo}" ]; then
   echo "refusing ${OWNER}/${repo}: GitHub answers it as ${full}, not a repository of ${OWNER}" >&2
   exit 2
 fi
+if [ "$(jq -r '.archived or .fork' <<<"$meta")" = true ]; then
+  echo "refusing ${OWNER}/${repo}: an archived repository or a fork takes no ruleset" >&2
+  exit 2
+fi
 model="$(python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import release_channels as rc; r = json.loads(sys.stdin.read()); print(str(rc.is_two_branch(r)).lower(), str(rc.has_main_channel(r)).lower())' \
   "$ROOT/scripts" <<<"$meta")"
 read -r two_branch main_channel <<<"$model"
@@ -47,10 +52,6 @@ if ! err="$(raw "${OWNER}/${repo}/contents/${trend_caller}" "$(jq -r .default_br
     exit 1
   fi
   trend=false
-fi
-if [ "$two_branch" = false ] && [ "$trend" = false ]; then
-  echo "refusing ${OWNER}/${repo}: not a two-branch repository (want a public, non-fork, non-archived repo whose default branch is dev) and it runs no performance trend (${trend_caller})" >&2
-  exit 2
 fi
 
 # stdin: a workflow. Prints each distinct pin of the owner's meta workflow that a
@@ -141,9 +142,9 @@ if [ "$two_branch" = true ]; then
       echo "main ruleset refused: ${blocker}" >&2
     fi
   fi
-  # A release tag renamed under legacy/ keeps its old Release and download URLs.
-  files+=("$ROOT/configs/rulesets/legacy-tags.json")
 fi
+# A release tag renamed under legacy/ keeps its old Release and download URLs.
+files+=("$ROOT/configs/rulesets/legacy-tags.json")
 if [ "$trend" = true ]; then
   files+=("$ROOT/configs/rulesets/perf-trend.json")
 fi

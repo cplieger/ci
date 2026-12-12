@@ -50,7 +50,7 @@ MANAGED_RULESETS = {'code-scanning-merge-protection'}
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RULESETS_DIR = REPO_ROOT / 'configs' / 'rulesets'
 CHANNEL_RULESETS = ('dev', 'main')
-# A two-branch repository's release tags renamed under legacy/ are never moved or deleted.
+# A release tag renamed under legacy/ is never moved or deleted, on every repository.
 LEGACY_TAGS_RULESET = 'legacy-tags'
 # A repository running the synced perf-trend.yaml keeps its trend's history on this branch.
 PERF_TREND_RULESET = 'perf-trend'
@@ -1483,7 +1483,7 @@ def compliance(s):
 
     two_channel = bool(s.get('two_channel'))
     main_channel = two_channel and bool(s.get('main_channel'))
-    channel_rulesets = (*(CHANNEL_RULESETS if main_channel else ('dev',)), LEGACY_TAGS_RULESET)
+    channel_rulesets = CHANNEL_RULESETS if main_channel else ('dev',)
     for k, exp in GOV_HARD.items():
         if s.get(k) != exp:
             hard.append(f'{k}={s.get(k)} (want {exp})')
@@ -1670,6 +1670,21 @@ def compliance(s):
         if s.get('lock_branch'):
             hard.append('branch locked (read-only — nothing can merge; want unlocked)')
 
+    if s.get('rulesets_full') is not None:
+        actual = s['rulesets_full'].get(LEGACY_TAGS_RULESET)
+        if actual is None:
+            hard.append(
+                f"ruleset '{LEGACY_TAGS_RULESET}' missing "
+                f'(want the body in configs/rulesets/{LEGACY_TAGS_RULESET}.json)'
+            )
+        for reason in (
+            ruleset_matches(expected_ruleset(LEGACY_TAGS_RULESET), actual) if actual else ()
+        ):
+            hard.append(
+                f"ruleset '{LEGACY_TAGS_RULESET}' differs from "
+                f'configs/rulesets/{LEGACY_TAGS_RULESET}.json: {reason}'
+            )
+
     if s.get('perf_trend') and s.get('rulesets_full') is not None:
         rname = PERF_TREND_RULESET
         actual = s['rulesets_full'].get(rname)
@@ -1685,7 +1700,7 @@ def compliance(s):
     # dev's body is compared). A bypass actor warns unless the committed body
     # lists it, on a dev-only repo's main too; an Integration bypass is HARD
     # everywhere (a stale app the API cannot remove from a user-owned repo).
-    expected_names = {*CHANNEL_RULESETS, LEGACY_TAGS_RULESET} if two_channel else set()
+    expected_names = {*(CHANNEL_RULESETS if two_channel else ()), LEGACY_TAGS_RULESET}
     # An unread workflow listing leaves the trend unknown, so its ruleset is not graded.
     if s.get('perf_trend') is not False:
         expected_names.add(PERF_TREND_RULESET)

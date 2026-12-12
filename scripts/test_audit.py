@@ -105,9 +105,9 @@ def base_settings(name: str, default_branch: str) -> dict:
         'push_restrictions': False,
         'observed_checks': ['ci / validate'],
         'observed_complete': True,
-        'custom_rulesets': [],
+        'custom_rulesets': [{'name': 'legacy-tags', 'enforcement': 'active'}],
         'ruleset_bypass_actors': [],
-        'rulesets_full': {},
+        'rulesets_full': {'legacy-tags': live(LEGACY_TAGS_RULESET)},
         'stable_tags_without_release': [],
         'hand_made_stable_tags': [],
         'dev_tags_without_receipt': [],
@@ -2160,7 +2160,7 @@ class PerfTrendRuleset(unittest.TestCase):
 
 
 class LegacyTagsRuleset(unittest.TestCase):
-    """A two-branch repository's legacy/ tags can be created and never moved or deleted."""
+    """A repository's legacy/ tags can be created and never moved or deleted."""
 
     def test_the_committed_body_forbids_moving_and_deleting_legacy_tags_and_nothing_else(self):
         self.assertEqual(
@@ -2175,7 +2175,7 @@ class LegacyTagsRuleset(unittest.TestCase):
             },
         )
 
-    def test_a_missing_or_changed_ruleset_is_hard_on_every_two_branch_repo(self):
+    def test_a_missing_or_changed_ruleset_is_hard_on_a_two_branch_repo(self):
         for base in (two_channel, dev_only):
             with self.subTest(base=base.__name__):
                 s = base()
@@ -2193,18 +2193,15 @@ class LegacyTagsRuleset(unittest.TestCase):
                     any("ruleset 'legacy-tags' differs" in h and 'target' in h for h in hard), hard
                 )
 
-    def test_the_ruleset_is_unexpected_on_a_main_only_repo(self):
+    def test_a_main_only_repo_is_held_to_it_too(self):
+        hard, warn, _ = audit.compliance(main_only())
+        self.assertEqual((hard, warn), ([], []))
         s = main_only()
-        s['rulesets_full']['legacy-tags'] = live(LEGACY_TAGS_RULESET)
-        s['custom_rulesets'] = [
-            *s['custom_rulesets'],
-            {'name': 'legacy-tags', 'enforcement': 'active'},
-        ]
-        _, warn, _ = audit.compliance(s)
+        del s['rulesets_full']['legacy-tags']
+        hard, _, _ = audit.compliance(s)
         self.assertIn(
-            "unexpected custom ruleset 'legacy-tags' (active) "
-            '(standard is classic branch protection)',
-            warn,
+            "ruleset 'legacy-tags' missing (want the body in configs/rulesets/legacy-tags.json)",
+            hard,
         )
 
 
