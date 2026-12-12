@@ -298,9 +298,10 @@ class Tables(unittest.TestCase):
         for prefix in rc.MACHINE_HEAD_PREFIXES:
             self.assertTrue(prefix.endswith('/'), prefix)
 
-    def test_every_main_intake_head_is_a_machine_head(self):
-        for head in (*rc.MAIN_INTAKE_PREFIXES, rc.MAIN_SYNC_HEAD):
-            self.assertTrue(head.startswith(rc.MACHINE_HEAD_PREFIXES), head)
+    def test_every_main_intake_head_but_hotfix_is_a_machine_head(self):
+        heads = {**rc.MAIN_INTAKE_PREFIXES, rc.MAIN_SYNC_HEAD: 'sync'}
+        for head, kind in heads.items():
+            self.assertEqual(head.startswith(rc.MACHINE_HEAD_PREFIXES), kind != 'hotfix', head)
 
 
 class MainIntakeKind(unittest.TestCase):
@@ -310,6 +311,7 @@ class MainIntakeKind(unittest.TestCase):
             'renovate/main-github.com-x-y-vulnerability': 'renovate',
             'repo-sync/ci/main': 'sync',
             'rebuild/main-2026-10-04': 'rebuild',
+            'hotfix/login-redirect': 'hotfix',
         }
         for head, kind in cases.items():
             self.assertEqual(rc.main_intake_kind(head), kind, head)
@@ -325,6 +327,8 @@ class MainIntakeKind(unittest.TestCase):
             'repo-sync/ci/default',
             'rebuild/dev-2026-10-04',
             'feat/main-thing',
+            'hotfix/',
+            'fix/hotfix/login',
             'main',
             '',
         ):

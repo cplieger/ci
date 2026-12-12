@@ -762,6 +762,88 @@ class Rebuild(IntakeCase):
         )
 
 
+class Hotfix(IntakeCase):
+    """`main` holds the base files, and dev, which origin/dev names, is a step ahead."""
+
+    LOGO = b'\x89PNG\r\n\x1a\n\x00\xff'
+    FIXED = 'package main\n\nfunc fixed() {}\n'
+
+    def setUp(self):
+        super().setUp()
+        git(self.fx.dir, 'checkout', '-q', '-b', 'dev', self.fx.base)
+        (self.fx.dir / 'logo.png').write_bytes(self.LOGO)
+        self.fx.change(
+            {
+                'go.mod': GO_MOD.replace('v1.4.0', 'v1.4.2'),
+                'main.go': self.FIXED,
+                'docs/new.md': 'new page\n',
+            }
+        )
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', 'dev')
+        git(self.fx.dir, 'checkout', '-q', 'head')
+
+    def hotfix(self, files: dict[str, str | None], **extra) -> tuple[int, str]:
+        return self.fx.run('hotfix/login', self.fx.change(files), **extra)
+
+    def test_an_added_line_on_dev_is_allowed(self):
+        self.assert_allowed(self.hotfix({'main.go': self.FIXED, 'docs/new.md': 'new page\n'}))
+
+    def test_an_added_line_not_on_dev_is_refused_naming_the_first(self):
+        code, out = self.hotfix({'main.go': self.FIXED + 'func extra() {}\nfunc more() {}\n'})
+        self.assertEqual(code, 1, out)
+        self.assertIn("main.go: line 4 'func extra() {}' is not a line of dev's copy", out)
+        self.assertNotIn('more', out)
+
+    def test_a_removed_line_is_allowed_though_dev_lacks_it(self):
+        self.assert_allowed(
+            self.hotfix({'go.mod': GO_MOD.replace('\tgithub.com/acme/lib v1.4.0\n', '')})
+        )
+
+    def test_a_new_file_absent_from_dev_is_refused(self):
+        self.assert_refused(
+            self.hotfix({'docs/other.md': 'new page\n', 'docs/empty.md': ''}),
+            "docs/other.md: line 1 'new page' is not a line of dev, which has no such file",
+            'docs/empty.md: added, where dev has no such file',
+        )
+
+    def test_a_go_mod_with_one_line_moved_to_devs_version_is_allowed(self):
+        self.assert_allowed(self.hotfix({'go.mod': GO_MOD.replace('v1.4.0', 'v1.4.2')}))
+        self.assert_refused(
+            self.hotfix({'go.mod': GO_MOD.replace('v1.4.0', 'v1.4.1')}),
+            "go.mod: line 6 '\\tgithub.com/acme/lib v1.4.1' is not a line of dev's copy",
+        )
+
+    def test_a_line_differing_only_in_its_final_newline_matches(self):
+        self.assert_allowed(self.hotfix({'main.go': self.FIXED.removesuffix('\n')}))
+        self.assert_refused(
+            self.hotfix({'main.go': self.FIXED.replace('}\n', '}\r\n')}),
+            "main.go: line 3 'func fixed() {}\\r'",
+        )
+
+    def test_a_binary_file_meets_the_same_rule(self):
+        (self.fx.dir / 'logo.png').write_bytes(self.LOGO)
+        self.assert_allowed(self.hotfix({}))
+        (self.fx.dir / 'logo.png').write_bytes(self.LOGO[:-1] + b'\xfe')
+        self.assert_refused(self.hotfix({}), 'logo.png: line 3 ')
+
+    def test_a_file_turned_symlink_is_judged_by_its_target_alone(self):
+        (self.fx.dir / 'main.go').unlink()
+        (self.fx.dir / 'main.go').symlink_to('package main')
+        self.assert_allowed(self.hotfix({}))
+
+    def test_a_hotfix_head_from_a_fork_is_refused(self):
+        self.assert_refused(
+            self.hotfix({'main.go': self.FIXED}, head_repo='someone/demo'),
+            "comes from 'someone/demo'",
+        )
+
+    def test_no_origin_dev_is_an_input_error(self):
+        git(self.fx.dir, 'update-ref', '-d', 'refs/remotes/origin/dev')
+        code, out = self.hotfix({'main.go': self.FIXED})
+        self.assertEqual(code, 2, out)
+        self.assertIn('refs/remotes/origin/dev: not a commit', out)
+
+
 class ReleaseLines(unittest.TestCase):
     def test_lines_per_versioning(self):
         cases = [
