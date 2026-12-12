@@ -63,7 +63,7 @@ env:
   # The Go image that build runs in: the release above declares a newer Go than a
   # module under measurement may, so it cannot be built in the module's own image.
   # renovate: datasource=docker depName=golang
-  GREMLINS_BUILD_GO_VERSION: "1.27.4"
+  GREMLINS_BUILD_GO_VERSION: "1.27.5"
   # Per probe phase; a slower suite stays unverified rather than throttled.
   PROBE_TIMEOUT: "600"
 
