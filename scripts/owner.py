@@ -69,8 +69,7 @@ def argument_or_context(value: str | None, source: str, env=os.environ) -> str:
 
 def check_name(name: str, source: str) -> str:
     """`name` when it is one repository name under REPOSITORY_NAME, never '.' or '..';
-    OwnerError naming `source` otherwise. Every name a URL or API path is built from
-    passes here first."""
+    OwnerError naming `source` otherwise."""
     if not isinstance(name, str) or not REPOSITORY_NAME.fullmatch(name) or name in ('.', '..'):
         raise OwnerError(
             f'{source} is {name!r}, not one repository name '

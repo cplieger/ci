@@ -210,6 +210,7 @@ class Listing(unittest.TestCase):
             {**good, 'full_name': 'cplieger/a/b'},
             {**good, 'full_name': 'cplieger/..'},
             {**good, 'full_name': 'cplieger/.'},
+            {**good, 'full_name': 'cplieger/mine\n'},
             'cplieger/mine',
         ):
             with self.subTest(bad):
@@ -443,6 +444,7 @@ class Shell(unittest.TestCase):
             {**good, 'full_name': 'cplieger/'},
             {**good, 'full_name': 'cplieger/..'},
             {**good, 'full_name': 'cplieger/.'},
+            {**good, 'full_name': 'cplieger/mine\n'},
         ):
             with self.subTest(bad):
                 self.listing([good, bad])

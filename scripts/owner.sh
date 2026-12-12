@@ -34,8 +34,7 @@ ci_owner() {
 }
 
 # repo_name NAME SOURCE: 0 when NAME is one repository name under owner.py's
-# REPOSITORY_NAME, never . or .., else an error naming SOURCE and 1. Every name a
-# URL or API path is built from passes here first.
+# REPOSITORY_NAME, never . or .., else an error naming SOURCE and 1.
 repo_name() {
   if [[ $1 =~ ^[A-Za-z0-9._-]{1,100}$ ]] && [ "$1" != . ] && [ "$1" != .. ]; then
     return 0
@@ -89,7 +88,7 @@ owner_repos() {
     if (.owner.login | type) != \"string\" or (.full_name | type) != \"string\" then
       error(\"a repository row names no owner login or full name\")
     elif .owner.login != \"$1\" then empty
-    elif (.full_name | test(\"^$1/[A-Za-z0-9._-]{1,100}$\"))
+    elif (.full_name | test(\"^$1/[A-Za-z0-9._-]{1,100}\\\\z\"))
       and (.full_name | split(\"/\")[1] | . != \".\" and . != \"..\") then @json
     else error(\"\\(.full_name) is listed with owner $1\") end" <<<"$pages"
 }
