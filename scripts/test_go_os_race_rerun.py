@@ -1,0 +1,81 @@
+"""go-os-ci.yaml's race step runs the tests once more only after golang/go#81238's crash."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CRASH = 'fatal error: exception dispatched below goroutine stack bottom'
+
+
+def race_step() -> str:
+    workflow = yaml.safe_load((ROOT / '.github/workflows/go-os-ci.yaml').read_text())
+    return next(s for s in workflow['jobs']['validate']['steps'] if s.get('id') == 'test-race')[
+        'run'
+    ]
+
+
+class RaceRerun(unittest.TestCase):
+    def run_step(self, outputs: list[tuple[int, str]]):
+        """Run the step with a stub `go` that answers each call from `outputs` in turn:
+        (the calls it took, the step's exit code, the failure markers it wrote)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            stub = temp / 'bin'
+            stub.mkdir()
+            for i, (rc, text) in enumerate(outputs):
+                (temp / f'out{i}').write_text(text)
+                (temp / f'rc{i}').write_text(str(rc))
+            (stub / 'go').write_text(
+                '#!/bin/bash\n'
+                'n=$(cat "$STUB/calls" 2>/dev/null || echo 0)\n'
+                'echo $((n + 1)) > "$STUB/calls"\n'
+                'cat "$STUB/out$n"\n'
+                'exit "$(cat "$STUB/rc$n")"\n'
+            )
+            (stub / 'go').chmod(0o755)
+            env = {
+                **os.environ,
+                'PATH': f'{stub}:{os.environ["PATH"]}',
+                'STUB': tmp,
+                'RUNNER_TEMP': tmp,
+                'CI_TOOLS': str(ROOT / 'scripts'),
+                'GO_TEST_TIMEOUT': '',
+            }
+            done = subprocess.run(
+                ['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', race_step()],
+                env=env,
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            calls = int((temp / 'calls').read_text())
+            failures = temp / '_ci_failures'
+            markers = failures.read_text().split() if failures.exists() else []
+            return calls, done.returncode, markers, done.stdout
+
+    def test_a_pass_runs_once(self):
+        self.assertEqual(self.run_step([(0, 'ok\n')])[:3], (1, 0, []))
+
+    def test_a_test_failure_is_not_rerun(self):
+        self.assertEqual(self.run_step([(1, '--- FAIL: TestX\n'), (0, '')])[:3], (1, 1, ['test']))
+
+    def test_the_crash_reruns_once_and_a_pass_clears_it(self):
+        calls, rc, markers, out = self.run_step([(2, f'{CRASH}\n'), (0, 'ok\n')])
+        self.assertEqual((calls, rc, markers), (2, 0, []))
+        self.assertIn('golang/go#81238', out)
+
+    def test_the_crash_twice_fails(self):
+        steps = [(2, f'{CRASH}\n'), (2, f'{CRASH}\n'), (0, '')]
+        self.assertEqual(self.run_step(steps)[:3], (2, 1, ['test']))
+
+
+if __name__ == '__main__':
+    unittest.main()
