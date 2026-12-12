@@ -24,14 +24,6 @@ on:
           default; empty keeps that default of 10 minutes per test binary.
         type: string
         default: ''
-      workspace-dirs:
-        description: >-
-          The module directories, space separated and this module's first, to build
-          under one generated go.work, so this module builds against their checked-out
-          source. ci.yaml passes the in-repo modules a pull request changes that this
-          one requires; empty builds against the versions this module's go.mod names.
-        type: string
-        default: ''
       install-gitleaks:
         description: >-
           Whether to put the gitleaks CLI on PATH for the tests, at the one version
@@ -48,11 +40,10 @@ jobs:
   validate:
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 30
-    # A module builds against the versions its go.mod names, as its consumers do;
-    # ci.yaml's go-work job tests the modules' heads together, and workspace-dirs
-    # names the siblings a pull request changes, which it builds from this head.
+    # A module builds against the versions its go.mod names, as its consumers and
+    # its release build do; ci.yaml's go-work job tests the modules' heads together.
     env:
-      GOWORK: ${{ inputs.workspace-dirs != '' && 'auto' || 'off' }}
+      GOWORK: 'off'
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -84,22 +75,6 @@ jobs:
         with:
           go-version-file: ${{ inputs.go-version-file }}
           cache: true
-
-      # The workspace's go line is the highest module's, which can sit above the
-      # toolchain setup-go installed from this module's go.mod (setup-go exports
-      # GOTOOLCHAIN=local), so every later step follows the workspace's instead.
-      - name: Build the sibling workspace
-        if: ${{ inputs.workspace-dirs != '' }}
-        working-directory: '.'
-        env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
-          WORKSPACE_DIRS: ${{ inputs.workspace-dirs }}
-          GOTOOLCHAIN: auto
-        run: |
-          set -euo pipefail
-          read -ra dirs <<< "$WORKSPACE_DIRS"
-          bash "$CI_TOOLS/go-workspace.sh" "${dirs[@]}"
-          echo "GOTOOLCHAIN=auto" >> "$GITHUB_ENV"
 
       - name: Install golangci-lint
         env:
@@ -272,13 +247,8 @@ jobs:
         continue-on-error: true
         run: ( govulncheck ./... ) || { echo "govulncheck" >> /tmp/_ci_failures; exit 1; }
 
-      # go mod verify asks whether the modules this go.mod names, as downloaded,
-      # match their hashes. It loads this module's own requirement graph whatever
-      # the workspace says, so under a sibling workspace it fetches the sibling
-      # version the workspace supersedes, which no release carries.
       - name: Verify modules
         id: verify-modules
-        if: ${{ inputs.workspace-dirs == '' }}
         continue-on-error: true
         run: ( go mod verify ) || { echo "go mod verify" >> /tmp/_ci_failures; exit 1; }
 
@@ -346,18 +316,11 @@ jobs:
             # ahead of the toolchain setup-go pinned with GOTOOLCHAIN=local. The
             # explicit exits are needed because errexit is off left of the `||`
             # below, and a step that never ran or staged leaves its committed
-            # output looking up to date. Under a sibling-heads go.work a nested
-            # module is no workspace member, and Go then resolves its packages
-            # against the job's module and fails to find them, so the module
-            # joins the runner's untracked go.work first.
+            # output looking up to date.
             while IFS= read -r -u3 d; do
               m=$d
               while [ "$m" != . ] && [ ! -f "$m/go.mod" ]; do m=$(dirname "$m"); done
               pkg=.${d#"$m"}
-              work=$(GOTOOLCHAIN=auto go -C "$m" env GOWORK) || { gha_annotate error 'wiregen: go env failed in the module at %s' "$m"; exit 1; }
-              if [ -n "$work" ] && [ "$work" != off ]; then
-                GOTOOLCHAIN=auto go -C "$m" work use . || { gha_annotate error 'wiregen: the module at %s could not join the workspace' "$m"; exit 1; }
-              fi
               gha_say 'wiregen: go -C %s run %s' "$m" "$pkg"
               GOTOOLCHAIN=auto go -C "$m" run "$pkg" || { gha_annotate error 'wiregen: the generator %s failed in the module at %s' "$d" "$m"; exit 1; }
             done 3<<<"$gens"

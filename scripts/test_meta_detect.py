@@ -16,7 +16,6 @@ from pathlib import Path
 import workflow_replay as wr
 import yaml
 from test_deadset_steps import GO_CI, META, ROOT, Harness, git_repo, run_detect, workflow_step
-from test_runner_input import Evaluate
 
 GO_OS_CI = GO_CI.with_name('go-os-ci.yaml')
 GO_FILE = 'package m\n'
@@ -182,17 +181,26 @@ class GoOsDetect(Harness):
         self.assertFalse(job_runs('go-os', undeclared))
 
 
-def module_tree(alpha_api: str) -> dict[str, str]:
+def module_tree(alpha_out: str, golden: str = 'v1') -> dict[str, str]:
+    """alpha at its head writing alpha_out, and beta, pinning an untagged alpha, whose
+    committed golden file holds what it last built."""
     alpha = f'module {ALPHA}\n\ngo 1.22\n'
     beta = f'module example.com/r/beta\n\ngo 1.22\n{REQUIRES_ALPHA}'
-    call = 'package beta\n\nimport "example.com/r/alpha"\n\nfunc B() string { return alpha.Hi() }\n'
-    test = 'package beta\n\nimport "testing"\n\nfunc TestB(t *testing.T) {\n\tif B() != "hi" {\n\t\tt.Fatal(B())\n\t}\n}\n'
+    call = (
+        'package beta\n\nimport "example.com/r/alpha"\n\nfunc B() string { return alpha.Out() }\n'
+    )
+    test = (
+        'package beta\n\nimport (\n\t"os"\n\t"testing"\n)\n\n'
+        'func TestB(t *testing.T) {\n\twant, _ := os.ReadFile("testdata/golden.txt")\n'
+        '\tif B() != string(want) {\n\t\tt.Fatal(B())\n\t}\n}\n'
+    )
     return {
         'alpha/go.mod': alpha,
-        'alpha/a.go': f'package alpha\n\nfunc {alpha_api}() string {{ return "hi" }}\n',
+        'alpha/a.go': f'package alpha\n\nfunc Out() string {{ return "{alpha_out}" }}\n',
         'beta/go.mod': beta,
         'beta/b.go': call,
         'beta/b_test.go': test,
+        'beta/testdata/golden.txt': golden,
     }
 
 
@@ -323,31 +331,41 @@ PAIR = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', REQUIRE
 CHAIN = {**PAIR, **module('gamma', 'example.com/r/gamma', '\nrequire example.com/r/beta v1.9.9\n')}
 
 
-class SiblingHeadDetect(Harness):
-    """A module whose required sibling the pull request also changes builds that sibling
-    from the pull request's head; every other module keeps the versions its go.mod names."""
+class ModuleGraphDetect(Harness):
+    """Every Go leg builds on the module's own pins on every event, and go-work's report
+    names the siblings whose heads it builds each module with."""
 
-    def heads(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
-        repo = self.tmp / f'heads-{len(list(self.tmp.glob("heads-*")))}'
-        opened = pull_request(repo, files, changes)
-        return json.loads(pr_detect(self, repo, opened)['go_sibling_heads'])
+    def detect(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
+        repo = self.tmp / f'graph-{len(list(self.tmp.glob("graph-*")))}'
+        return pr_detect(self, repo, pull_request(repo, files, changes))
 
-    def test_a_changed_sibling_is_built_from_this_head_and_needs_no_workspace_itself(self):
-        heads = self.heads(PAIR, {'alpha/m.go': EDIT, 'beta/m.go': EDIT})
-        self.assertEqual(heads, {'beta': 'beta alpha'})
+    def test_a_go744_shaped_pull_request_runs_both_legs_and_the_report(self):
+        # A sibling's change and the dependent's regenerated golden file in one pull request.
+        out = self.detect(PAIR, {'alpha/m.go': EDIT, 'beta/testdata/golden.json': '{}\n'})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        self.assertEqual(out['run_go_work'], 'true')
+        self.assertEqual(json.loads(out['go_work_heads']), {'beta': ['alpha']})
 
-    def test_the_dependent_alone_builds_against_its_committed_pin(self):
-        self.assertEqual(self.heads(PAIR, {'beta/m.go': EDIT}), {})
+    def test_a_sibling_only_change_keeps_its_dependent_s_leg(self):
+        out = self.detect(PAIR, {'alpha/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        self.assertEqual(json.loads(out['go_work_heads']), {'beta': ['alpha']})
 
-    def test_a_sibling_reached_through_another_module_is_built_from_this_head(self):
-        heads = self.heads(CHAIN, {'alpha/m.go': EDIT, 'gamma/m.go': EDIT})
-        self.assertEqual(heads, {'beta': 'beta alpha', 'gamma': 'gamma alpha'})
+    def test_the_report_lists_a_sibling_reached_through_another_module(self):
+        out = self.detect(CHAIN, {'gamma/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['gamma'])
+        self.assertEqual(
+            json.loads(out['go_work_heads']), {'beta': ['alpha'], 'gamma': ['alpha', 'beta']}
+        )
 
-    def test_a_changed_module_no_module_requires_leaves_every_leg_on_its_pins(self):
-        files = {**PAIR, **module('gamma', 'example.com/r/gamma')}
-        self.assertEqual(self.heads(files, {'gamma/m.go': EDIT}), {})
+    def test_a_replaced_sibling_runs_no_report(self):
+        replace = f'{REQUIRES_ALPHA}\nreplace {ALPHA} => ../alpha\n'
+        files = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', replace)}
+        out = self.detect(files, {'alpha/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        self.assertEqual((out['run_go_work'], out['go_work_heads']), ('false', '{}'))
 
-    def test_a_push_of_the_same_change_leaves_every_leg_on_its_pins(self):
+    def test_a_push_reports_the_same_siblings(self):
         repo = self.tmp / 'push'
         before = pull_request(repo, PAIR, {'alpha/m.go': EDIT, 'beta/m.go': EDIT})
         body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
@@ -357,22 +375,23 @@ class SiblingHeadDetect(Harness):
         body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
         run = self.run_body(body, repo, {})
         self.assertEqual(run.rc, 0, run.out)
-        self.assertEqual(run.outputs['go_sibling_heads'], '{}')
+        self.assertEqual(json.loads(run.outputs['go_work_heads']), {'beta': ['alpha']})
         self.assertEqual(json.loads(run.outputs['go_nested_dirs']), ['alpha', 'beta'])
 
-    def test_each_leg_builds_the_map_s_workspace_for_its_own_module(self):
+    def test_no_go_leg_builds_under_a_workspace(self):
         jobs = workflow()['jobs']
         self.assertEqual(
-            jobs['detect']['outputs']['go_sibling_heads'],
-            '${{ steps.detect.outputs.go_sibling_heads }}',
+            jobs['detect']['outputs']['go_work_heads'], '${{ steps.detect.outputs.go_work_heads }}'
         )
-        key = "${{ fromJSON(needs.detect.outputs.go_sibling_heads)[%s] || '' }}"
-        self.assertEqual(jobs['go']['with']['workspace-dirs'], key % "'.'")
-        for name in ('go-nested', 'go-os'):
+        for name in ('go', 'go-nested', 'go-os', 'go-os-canary'):
             with self.subTest(job=name):
-                self.assertEqual(jobs[name]['with']['workspace-dirs'], key % 'matrix.dir')
-        # The canary builds other repositories at fixed commits, which no pull request changes.
-        self.assertNotIn('workspace-dirs', jobs['go-os-canary']['with'])
+                self.assertNotIn('workspace-dirs', jobs[name]['with'])
+        python = next(
+            s
+            for s in jobs['detect']['steps']
+            if s.get('name') == 'Setup Python for the module graph walk'
+        )
+        self.assertEqual(python['if'], "${{ steps.go.outputs.found == 'true' }}")
 
     def test_each_go_os_leg_passes_its_row_s_declared_oses(self):
         jobs = workflow()['jobs']
@@ -388,18 +407,26 @@ class GoWorkStep(Harness):
         self.assertTrue(shutil.which('go'), 'go is not on PATH')
         super().setUp()
 
-    def run_go_work(self, files: dict[str, str]) -> subprocess.CompletedProcess:
+    def run_go_work(
+        self,
+        files: dict[str, str],
+        heads: str = '{"beta":["alpha"]}',
+        dirs: str = '["alpha","beta"]',
+    ) -> tuple[subprocess.CompletedProcess, str]:
         repo = git_repo(self.tmp / f'work-{len(list(self.tmp.glob("work-*")))}', files)
         step = workflow_step(META, 'Build and test every module under one go.work', 'go-work')
+        summary = self.tmp / f'summary-{repo.name}'
         env = {k: v for k, v in os.environ.items() if k not in ('GOWORK', 'GOFLAGS')}
         env |= {
-            'DIRS': '["alpha","beta"]',
+            'DIRS': dirs,
+            'HEADS': heads,
             'GOTOOLCHAIN': 'local',
             'GOPROXY': 'off',
             'GIT_CONFIG_GLOBAL': '/dev/null',
             'CI_TOOLS': str(ROOT / 'scripts'),
+            'GITHUB_STEP_SUMMARY': str(summary),
         }
-        return subprocess.run(
+        proc = subprocess.run(
             ['bash', '-e', '-c', step['run']],
             cwd=repo,
             env=env,
@@ -407,43 +434,55 @@ class GoWorkStep(Harness):
             text=True,
             timeout=600,
         )
+        return proc, summary.read_text() if summary.exists() else ''
 
-    def test_a_require_of_an_untagged_version_builds_against_the_sibling_head(self):
-        proc = self.run_go_work(module_tree('Hi'))
+    def test_an_unrelated_module_change_leaves_the_report_green(self):
+        files = {**module_tree('v1'), **module('gamma', 'example.com/r/gamma', '')}
+        files['gamma/m.go'] = EDIT
+        proc, summary = self.run_go_work(files, dirs='["alpha","beta","gamma"]')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertNotIn('::error::', proc.stdout)
+        self.assertNotIn('::warning::', proc.stdout)
+        self.assertEqual(
+            summary,
+            "## go-work\n\nEvery module builds and passes its tests against its siblings' heads.\n",
+        )
 
-    def test_a_sibling_change_that_breaks_a_consumer_fails_naming_the_consumer(self):
-        proc = self.run_go_work(module_tree('Hello'))
-        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('::error::beta ', proc.stdout)
-        self.assertNotIn('::error::alpha ', proc.stdout)
+    def test_a_sibling_only_change_reports_the_dependent_without_failing(self):
+        proc, summary = self.run_go_work(module_tree('v2'))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        line = (
+            'beta does not build or pass its tests against the heads of alpha, '
+            'so its next pin bump of them needs this work'
+        )
+        self.assertIn(f'::warning::{line}\n', proc.stdout)
+        self.assertNotIn('::warning::alpha ', proc.stdout)
+        self.assertNotIn('::error::', proc.stdout)
+        self.assertEqual(summary, f'## go-work\n\n- {line}\n')
+
+    def test_a_failing_module_with_no_sibling_it_requires_names_the_workspace(self):
+        proc, _ = self.run_go_work(module_tree('v2'), heads='{}')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            '::warning::beta does not build or pass its tests under the go.work of every module\n',
+            proc.stdout,
+        )
+
+    def test_a_committed_go_work_does_not_stop_the_workspace_being_written(self):
+        files = {**module_tree('v1'), 'go.work': 'go 1.22\n\nuse ./alpha\n'}
+        proc, _ = self.run_go_work(files)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('go.work: alpha beta', proc.stdout)
+        self.assertNotIn('::warning::', proc.stdout)
 
 
 class GoWorkWiring(unittest.TestCase):
-    def test_each_module_job_builds_as_its_consumers_do(self):
-        expression = "${{ inputs.workspace-dirs != '' && 'auto' || 'off' }}"
+    def test_each_module_job_builds_on_its_own_pins_on_every_event(self):
         for path in (GO_CI, GO_OS_CI):
             with self.subTest(workflow=path.name):
-                self.assertEqual(
-                    yaml.safe_load(path.read_text())['jobs']['validate']['env'],
-                    {'GOWORK': expression},
-                )
-        self.assertEqual(Evaluate(expression, {'inputs.workspace-dirs': ''}).value(), 'off')
-        self.assertEqual(
-            Evaluate(expression, {'inputs.workspace-dirs': 'beta alpha'}).value(), 'auto'
-        )
-
-    def test_go_mod_verify_is_skipped_under_a_sibling_workspace(self):
-        # go mod verify loads the main module's own requirement graph whatever the
-        # workspace says, so it asks for the sibling version the workspace
-        # supersedes, which no release carries.
-        expression = "${{ inputs.workspace-dirs == '' }}"
-        self.assertEqual(workflow_step(GO_CI, 'Verify modules')['if'], expression)
-        self.assertEqual(Evaluate(expression, {'inputs.workspace-dirs': ''}).value(), 'true')
-        self.assertEqual(Evaluate(expression, {'inputs.workspace-dirs': 'beta alpha'}).value(), '')
-        os_steps = yaml.safe_load(GO_OS_CI.read_text())['jobs']['validate']['steps']
-        self.assertNotIn('Verify modules', [s.get('name') for s in os_steps])
+                flow = yaml.safe_load(path.read_text())
+                self.assertEqual(flow['jobs']['validate']['env'], {'GOWORK': 'off'})
+                self.assertNotIn('workspace-dirs', flow[True]['workflow_call']['inputs'])
+        self.assertNotIn('if', workflow_step(GO_CI, 'Verify modules'))
 
     def test_the_workspace_job_lets_the_toolchain_follow_go_work(self):
         job = workflow()['jobs']['go-work']
@@ -456,16 +495,16 @@ class GoWorkWiring(unittest.TestCase):
         step = workflow_step(META, 'Build and test every module under one go.work', 'go-work')
         self.assertEqual(step['env']['GOTOOLCHAIN'], 'auto')
         self.assertEqual(step['env']['DIRS'], '${{ needs.detect.outputs.go_work_dirs }}')
+        self.assertEqual(step['env']['HEADS'], '${{ needs.detect.outputs.go_work_heads }}')
         self.assertNotIn('GOWORK', json.dumps(job))
 
-    def test_validate_fails_on_a_failed_workspace_job(self):
+    def test_validate_does_not_wait_for_the_workspace_report(self):
         validate = workflow()['jobs']['validate']
-        self.assertIn('go-work', validate['needs'])
+        self.assertNotIn('go-work', validate['needs'])
         step = next(
             s for s in validate['steps'] if s.get('name') == 'Aggregate CI dispatch results'
         )
-        self.assertEqual(step['env']['GO_WORK'], '${{ needs.go-work.result }}')
-        self.assertIn('"go-work=$GO_WORK"', step['run'])
+        self.assertNotIn('go-work', json.dumps(step))
 
 
 GO_MODULES_ONLY = {

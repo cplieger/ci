@@ -1,7 +1,7 @@
-"""The workspace map scripts/go_sibling_heads.py computes, and what go-ci.yaml's leg does
-with it: a module whose required sibling the pull request also changes builds against that
-sibling's checked-out source, and the same module with no workspace builds against the
-version its go.mod names, where the sibling's new API does not exist."""
+"""The module reach scripts/go_sibling_heads.py computes, and what go-ci.yaml's leg builds
+on every event: a module against the versions its go.mod names, where a sibling's change
+the module has not pinned yet does not exist, unless its go.mod replaces the sibling by a
+path."""
 
 from __future__ import annotations
 
@@ -22,21 +22,23 @@ ALPHA = 'example.com/r/alpha'
 PUBLISHED = 'v1.0.0'
 ALPHA_GOMOD = f'module {ALPHA}\n\ngo 1.22\n'
 BETA_GOMOD = f'module example.com/r/beta\n\ngo 1.22\n\nrequire {ALPHA} {PUBLISHED}\n'
-# The published alpha carries Hi; only its checked-out source carries Hello.
-PUBLISHED_API = 'package alpha\n\nfunc Hi() string { return "hi" }\n'
-HEAD_API = f'{PUBLISHED_API}\nfunc Hello() string {{ return "hello" }}\n'
-BETA = f'package beta\n\nimport "{ALPHA}"\n\nfunc B() string {{ return alpha.Hello() }}\n'
+# The published alpha writes v1; its checked-out source writes v2, as a generator change does.
+PUBLISHED_API = 'package alpha\n\nfunc Out() string { return "v1" }\n'
+HEAD_API = 'package alpha\n\nfunc Out() string { return "v2" }\n'
+BETA = f'package beta\n\nimport "{ALPHA}"\n\nfunc B() string {{ return alpha.Out() }}\n'
+# beta's committed golden file, which it regenerates from alpha's output.
 BETA_TEST = (
-    'package beta\n\nimport "testing"\n\n'
-    'func TestB(t *testing.T) {\n\tif B() != "hello" {\n\t\tt.Fatal(B())\n\t}\n}\n'
+    'package beta\n\nimport (\n\t"os"\n\t"testing"\n)\n\n'
+    'func TestB(t *testing.T) {\n\twant, _ := os.ReadFile("testdata/golden.txt")\n'
+    '\tif B() != string(want) {\n\t\tt.Fatalf("golden %q, built %q", want, B())\n\t}\n}\n'
 )
 
 
-def heads(edges: str, mods: str, changed: str) -> dict[str, str]:
+def reach(edges: str, mods: str, targets: str) -> dict[str, list[str]]:
     proc = subprocess.run(
         [sys.executable, str(SCRIPT)],
         input=edges,
-        env={**os.environ, 'MOD_DIRS': mods, 'CHANGED_MODS': changed},
+        env={**os.environ, 'MOD_DIRS': mods, 'TARGET_MODS': targets},
         capture_output=True,
         text=True,
         check=True,
@@ -58,61 +60,56 @@ def publish(proxy: Path, path: str, version: str, files: dict[str, str]) -> None
             zf.writestr(f'{path}@{version}/{name}', text)
 
 
-class WorkspaceMap(unittest.TestCase):
-    def test_a_module_requiring_a_changed_sibling_builds_the_pair(self):
-        self.assertEqual(heads('beta\talpha', 'alpha\nbeta', 'alpha\nbeta'), {'beta': 'beta alpha'})
+class ReachMap(unittest.TestCase):
+    def test_a_module_requiring_a_target_maps_to_it(self):
+        self.assertEqual(reach('beta\talpha', 'alpha\nbeta', 'alpha'), {'beta': ['alpha']})
 
-    def test_a_module_whose_siblings_the_pull_request_leaves_alone_is_absent(self):
-        self.assertEqual(heads('beta\talpha', 'alpha\nbeta', 'beta'), {})
+    def test_a_module_reaching_no_target_is_absent(self):
+        self.assertEqual(reach('beta\talpha', 'alpha\nbeta', 'beta'), {})
 
-    def test_a_changed_sibling_reached_through_another_module_is_in_the_workspace(self):
+    def test_a_target_reached_through_another_module_is_listed(self):
         self.assertEqual(
-            heads('gamma\tbeta\nbeta\talpha', 'alpha\nbeta\ngamma', 'alpha'),
-            {'beta': 'beta alpha', 'gamma': 'gamma alpha'},
+            reach('gamma\tbeta\nbeta\talpha', 'alpha\nbeta\ngamma', 'alpha'),
+            {'beta': ['alpha'], 'gamma': ['alpha']},
         )
 
-    def test_a_cycle_terminates_and_leaves_each_module_out_of_its_own_workspace(self):
+    def test_every_module_as_a_target_lists_each_module_s_siblings(self):
+        # go-work's report: the siblings whose heads each module is built with.
         self.assertEqual(
-            heads('beta\talpha\nalpha\tbeta', 'alpha\nbeta', 'alpha\nbeta'),
-            {'alpha': 'alpha beta', 'beta': 'beta alpha'},
+            reach('gamma\tbeta\nbeta\talpha', 'alpha\nbeta\ngamma', 'alpha\nbeta\ngamma'),
+            {'beta': ['alpha'], 'gamma': ['alpha', 'beta']},
         )
 
-    def test_a_changed_module_no_module_requires_is_in_no_workspace(self):
-        self.assertEqual(heads('beta\talpha', 'alpha\nbeta\ngamma', 'gamma'), {})
-
-    def test_a_module_changed_alone_with_no_in_repo_require_gets_no_workspace(self):
-        self.assertEqual(heads('', 'alpha', 'alpha'), {})
-
-    def test_a_pull_request_that_changes_no_module_gives_the_empty_map(self):
-        self.assertEqual(heads('beta\talpha', 'alpha\nbeta', ''), {})
-
-    def test_a_workspace_names_the_module_first_then_its_changed_siblings_sorted(self):
+    def test_a_cycle_terminates_and_leaves_each_module_out_of_its_own_list(self):
         self.assertEqual(
-            heads('gamma\talpha\ngamma\tbeta', 'alpha\nbeta\ngamma', 'beta\nalpha'),
-            {'gamma': 'gamma alpha beta'},
+            reach('beta\talpha\nalpha\tbeta', 'alpha\nbeta', 'alpha\nbeta'),
+            {'alpha': ['beta'], 'beta': ['alpha']},
+        )
+
+    def test_a_target_no_module_requires_is_in_no_list(self):
+        self.assertEqual(reach('beta\talpha', 'alpha\nbeta\ngamma', 'gamma'), {})
+
+    def test_no_edges_or_no_targets_give_the_empty_map(self):
+        self.assertEqual(reach('', 'alpha', 'alpha'), {})
+        self.assertEqual(reach('beta\talpha', 'alpha\nbeta', ''), {})
+
+    def test_a_list_is_sorted(self):
+        self.assertEqual(
+            reach('gamma\talpha\ngamma\tbeta', 'alpha\nbeta\ngamma', 'beta\nalpha'),
+            {'gamma': ['alpha', 'beta']},
         )
 
 
 # CI must run these, so a runner without Go fails them instead of skipping.
 @unittest.skipUnless(shutil.which('go') or os.environ.get('CI'), 'go is not installed')
 class LegBuild(unittest.TestCase):
-    """go-ci.yaml's own step bodies over two modules whose dependent calls an API the
-    sibling's published version does not have."""
+    """go-ci.yaml's own step body, with its job's GOWORK=off, over a sibling whose head
+    changed its output and a dependent that still pins the published version."""
 
     def setUp(self):
         self.assertTrue(shutil.which('go'), 'go is not on PATH')
         self.tmp = Path(tempfile.mkdtemp(prefix='sibling-heads-'))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.repo = git_repo(
-            self.tmp / 'repo',
-            {
-                'alpha/go.mod': ALPHA_GOMOD,
-                'alpha/a.go': HEAD_API,
-                'beta/go.mod': BETA_GOMOD,
-                'beta/b.go': BETA,
-                'beta/b_test.go': BETA_TEST,
-            },
-        )
         publish(
             self.tmp / 'proxy', ALPHA, PUBLISHED, {'go.mod': ALPHA_GOMOD, 'a.go': PUBLISHED_API}
         )
@@ -123,66 +120,57 @@ class LegBuild(unittest.TestCase):
             'GOSUMDB': 'off',
             'GOTOOLCHAIN': 'local',
             'GIT_CONFIG_GLOBAL': '/dev/null',
+            'GOWORK': 'off',
         }
+
+    def beta_leg(self, golden: str, gomod_extra: str = '') -> subprocess.CompletedProcess:
+        repo = git_repo(
+            self.tmp / 'repo',
+            {
+                'alpha/go.mod': ALPHA_GOMOD,
+                'alpha/a.go': HEAD_API,
+                'beta/go.mod': BETA_GOMOD + gomod_extra,
+                'beta/b.go': BETA,
+                'beta/b_test.go': BETA_TEST,
+                'beta/testdata/golden.txt': golden,
+            },
+        )
         subprocess.run(
             ['go', 'mod', 'tidy'],
-            cwd=self.repo / 'beta',
-            env={**self.env, 'GOWORK': 'off'},
+            cwd=repo / 'beta',
+            env=self.env,
             check=True,
             capture_output=True,
             text=True,
         )
-
-    def step(self, name: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
-        body = workflow_step(GO_CI, name)['run'].replace(MARKER, str(self.tmp / 'ci_failures'))
+        body = workflow_step(GO_CI, 'Test (race)')['run'].replace(
+            MARKER, str(self.tmp / 'ci_failures')
+        )
         return subprocess.run(
             ['bash', '-e', '-c', body],
-            cwd=cwd,
-            env={**self.env, **env},
+            cwd=repo / 'beta',
+            env=self.env,
             capture_output=True,
             text=True,
             timeout=900,
         )
 
-    def test_the_committed_pin_does_not_carry_the_sibling_s_new_api(self):
-        proc = self.step('Test (race)', self.repo / 'beta', {'GOWORK': 'off'})
+    def test_a_dependent_regenerated_for_its_sibling_s_head_fails_on_its_pin(self):
+        # go#744's shape: the sibling's change and the dependent's regenerated golden
+        # file in one pull request, the dependent still pinning the published sibling.
+        proc = self.beta_leg('v2')
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('undefined: alpha.Hello', proc.stdout + proc.stderr)
+        self.assertIn('golden "v2", built "v1"', proc.stdout + proc.stderr)
 
-    def test_the_sibling_workspace_builds_the_same_module_against_that_api(self):
-        build = self.step(
-            'Build the sibling workspace',
-            self.repo,
-            {
-                'WORKSPACE_DIRS': 'beta alpha',
-                'CI_TOOLS': str(ROOT / 'scripts'),
-                'GOTOOLCHAIN': 'auto',
-                'GITHUB_ENV': str(self.tmp / 'github_env'),
-            },
-        )
-        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-        self.assertIn('GOTOOLCHAIN=auto', (self.tmp / 'github_env').read_text())
-        self.assertTrue((self.repo / 'go.work').exists())
-        proc = self.step(
-            'Test (race)', self.repo / 'beta', {'GOWORK': 'auto', 'GOTOOLCHAIN': 'auto'}
-        )
+    def test_a_sibling_only_change_leaves_the_dependent_s_leg_green(self):
+        proc = self.beta_leg('v1')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('example.com/r/beta', proc.stdout)
 
-    def test_a_committed_go_work_does_not_stop_the_workspace_being_written(self):
-        (self.repo / 'go.work').write_text('go 1.22\n\nuse ./alpha\n')
-        build = self.step(
-            'Build the sibling workspace',
-            self.repo,
-            {
-                'WORKSPACE_DIRS': 'beta alpha',
-                'CI_TOOLS': str(ROOT / 'scripts'),
-                'GOTOOLCHAIN': 'auto',
-                'GITHUB_ENV': str(self.tmp / 'github_env'),
-            },
-        )
-        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-        self.assertIn('./beta', (self.repo / 'go.work').read_text())
+    def test_a_path_replace_builds_the_sibling_s_head_on_its_pins(self):
+        proc = self.beta_leg('v2', f'\nreplace {ALPHA} => ../alpha\n')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('example.com/r/beta', proc.stdout)
 
 
 if __name__ == '__main__':
