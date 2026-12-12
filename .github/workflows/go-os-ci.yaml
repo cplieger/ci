@@ -197,7 +197,7 @@ jobs:
             race() { go test -count=1 -race ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./... 2>&1 | tee "$log"; }
             race && exit 0
             grep -q 'fatal error: exception dispatched below goroutine stack bottom' "$log" || exit 1
-            gha_annotate warning 'the race tests hit Go runtime crash golang/go#81238; running them once more'
+            gha_annotate warning 'the race tests hit Go runtime crash golang/go#81238, so they run once more'
             race
           ) || { echo "test" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
