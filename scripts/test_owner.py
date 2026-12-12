@@ -594,6 +594,38 @@ def checks_out_the_input(step: dict) -> bool:
     return 'inputs.repository' in str((step.get('with') or {}).get('repository', ''))
 
 
+def written_after_the_check(jobs: dict, name: str, output: str) -> bool:
+    """Whether job `name` has CHECK_STEP and its `output` comes from a later step."""
+    steps = jobs[name].get('steps') or []
+    check = [i for i, s in enumerate(steps) if s.get('name') == CHECK_STEP]
+    source = re.fullmatch(
+        r'\$\{\{ steps\.([\w-]+)\.outputs\.[\w-]+ \}\}',
+        str((jobs[name].get('outputs') or {}).get(output, '')),
+    )  # fmt: skip
+    writers = [i for i, s in enumerate(steps) if source and s.get('id') == source[1]]
+    return bool(check and writers and writers[0] > check[0])
+
+
+def checked(jobs: dict, name: str) -> bool:
+    """Whether job `name` runs only once CHECK_STEP passed, in it or in a job it needs.
+
+    An `if` with a status function also runs after a failed need, so such a job counts
+    only when its `if`, a conjunction, requires `needs.<job>.outputs.<output> != ''`
+    of an output that job writes after its check."""
+    job = jobs[name]
+    if any(s.get('name') == CHECK_STEP for s in job.get('steps') or []):
+        return True
+    needs = job.get('needs') or []
+    needs = [needs] if isinstance(needs, str) else needs
+    condition = str(job.get('if', ''))
+    if any(f in condition for f in ('always()', 'cancelled()', 'failure()')):
+        return '||' not in condition and any(
+            need in needs and written_after_the_check(jobs, need, output)
+            for need, output in re.findall(r"needs\.([\w-]+)\.outputs\.([\w-]+) != ''", condition)
+        )  # fmt: skip
+    return any(checked(jobs, n) for n in needs)
+
+
 class RepositoryInput(unittest.TestCase):
     """A workflow that checks out a caller-named repository checks the name first."""
 
@@ -601,15 +633,6 @@ class RepositoryInput(unittest.TestCase):
         found = []
         for path in sorted(WORKFLOWS.glob('*.y*ml')):
             jobs = (yaml.safe_load(path.read_text()) or {}).get('jobs') or {}
-
-            def checked(name: str, jobs: dict = jobs) -> bool:
-                steps = jobs[name].get('steps') or []
-                needs = jobs[name].get('needs') or []
-                needs = [needs] if isinstance(needs, str) else needs
-                return any(s.get('name') == CHECK_STEP for s in steps) or any(
-                    checked(n, jobs) for n in needs
-                )
-
             for name, job in jobs.items():
                 steps = job.get('steps') or []
                 for i, step in enumerate(steps):
@@ -628,7 +651,7 @@ class RepositoryInput(unittest.TestCase):
                                  and s.get('with', {}).get('path') != '.cplieger-ci'],
                             )  # fmt: skip
                         else:
-                            self.assertTrue(checked(name), 'no check in the job or its needs')
+                            self.assertTrue(checked(jobs, name), 'no check in the job or its needs')
         self.assertEqual(
             sorted(set(found)),
             [
@@ -640,6 +663,27 @@ class RepositoryInput(unittest.TestCase):
                 'perf-measure.yaml:measure',
             ],
         )
+
+    def test_a_job_that_runs_after_a_failed_check_is_not_checked(self):
+        jobs = yaml.safe_load((WORKFLOWS / 'perf-ci.yaml').read_text())['jobs']
+        self.assertIn("needs.plan.outputs.set != ''", jobs['compare']['if'])
+        self.assertTrue(checked(jobs, 'compare'))
+        for condition, want in (
+            ("${{ !cancelled() && needs.plan.outputs.set != '' }}", True),
+            ("${{ needs.plan.outputs.set != '' }}", True),
+            ("${{ !cancelled() && inputs.mode == 'gate' }}", False),
+            ("${{ always() && needs.measure.outputs.set != '' }}", False),
+            ("${{ always() && needs.plan.outputs.sha != '' }}", True),
+            ("${{ failure() || needs.plan.outputs.set != '' }}", False),
+            ('${{ cancelled() }}', False),
+        ):
+            with self.subTest(condition):
+                changed = {**jobs, 'compare': {**jobs['compare'], 'if': condition}}
+                self.assertEqual(checked(changed, 'compare'), want)
+        steps = jobs['plan']['steps']
+        early = {**jobs['plan'], 'steps': [{'id': 'plan'}, *steps]}
+        self.assertFalse(checked({**jobs, 'plan': early}, 'compare'))
+        self.assertFalse(checked({**jobs, 'plan': {**jobs['plan'], 'outputs': {}}}, 'compare'))
 
     def run_check(self, workflow: str, job: str, repository: str, owner_: str):
         step = next(
