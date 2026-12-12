@@ -25,7 +25,7 @@ TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPLETION_PREFIX='release/complete/'
 TAG_RECEIPT_PREFIX='release/tag/'
 # shellcheck disable=SC2016 # markdown backticks, not command substitution
-BUILT_FROM_MAIN='Built from `main` for dependency and system-package updates'
+BUILT_FROM_MAIN='Built from `main` between promotions'
 
 die() {
   gha_annotate error '%s' "$*" >&2

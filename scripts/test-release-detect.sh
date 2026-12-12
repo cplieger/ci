@@ -1089,7 +1089,7 @@ s_img=$(REPO_TYPE=docker pending_at "$O" stable)
 chk "P1 and leaves to the barrier, which reads the proofs after its wait, for an image root with a promotion pending" "$(outkey root_kind_note)|$(lane . kind_note "$s_img")" "|"
 chk "P2 a root-only R leaves the nested lane non-pending" "$(lane yamlenv commit "$s")|$(lane yamlenv in_range "$s")" "|false"
 chk "P2 and the lane's kind line is the main-built one" "$(lane yamlenv kind_note "$s")" \
-  'Built from `main` for dependency and system-package updates'
+  'Built from `main` between promotions'
 chk "P3 the lane matrix lists the root and the lane" "$(outkey lanes)" '[{"key":".","lane":""},{"key":"yamlenv","lane":"yamlenv"}]'
 s=$(REPO_TYPE=none pending_at "$O" stable)
 chk "P3 a root-less repo's state and lane matrix hold its lanes only" "$(jq -c 'keys' <<<"$s")|$(outkey lanes)|$(outkey root_in_range)" \
@@ -1249,12 +1249,12 @@ R2=$(promote "$D3")
 s=$(pending_at "$O" stable)
 chk "P7 a nested-only R leaves the root non-pending" "$(lane . commit "$s")|$(lane . in_range "$s")" "|false"
 chk "P7 and the root's kind line is the main-built one" "$(kind_at "$O" "$s")" \
-  'Built from `main` for dependency and system-package updates'
+  'Built from `main` between promotions'
 chk "P7 and names no root pending commit" "$(outkey root_commit)" ""
 s_img=$(REPO_TYPE=docker pending_at "$O" stable)
 chk "P7 an image root with no promotion pending takes pending's main-built line, which names no dev build" \
   "$(outkey root_kind_note)|$(lane . kind_note "$s_img")" \
-  'Built from `main` for dependency and system-package updates|Built from `main` for dependency and system-package updates'
+  'Built from `main` between promotions|Built from `main` between promotions'
 chk "P8 a nested-only R is the lane's pending promotion" "$(lane yamlenv commit "$s")|$(lane yamlenv in_range "$s")" "$R2|true"
 chk "P8 with the lane's dev build in its kind line" "$(lane yamlenv kind_note "$s")" 'Promoted from `yamlenv/v1.0.1-dev.1`'
 # in_list's own read of the lane list, selected by its argv rather than by a

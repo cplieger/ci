@@ -218,10 +218,10 @@ sbom "$WORK/new.spdx.json" sha256:bbbb busybox@1.37.0-r30 musl@1.2.5-r10 libssl3
 git -C "$T" commit -q --allow-empty -m "fix(deps): rebuild for base packages (#24)"
 RB=$(git -C "$T" rev-parse HEAD)
 rn "$T" --repo owner/app --release-commit "$RB" --site docker --version v2.0.1 \
-  --kind-note 'Built from `main` for dependency and system-package updates' \
+  --kind-note 'Built from `main` between promotions' \
   --sbom-prev "$WORK/prev.spdx.json" --sbom-new "$WORK/new.spdx.json"
 expect "N9 a rebuild-only image release renders its packages, never the subjects" <<'EOF'
-Built from `main` for dependency and system-package updates
+Built from `main` between promotions
 
 **Full changelog**: https://github.com/owner/app/compare/v2.0.0...v2.0.1
 
