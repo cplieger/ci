@@ -23,11 +23,12 @@ from pathlib import Path
 
 import fanout
 import ghrest
+import release_channels
 import workflow_commands
 import yaml
 
 OWNER = 'cplieger'
-BRANCH = 'repo-sync/ci/default'
+BRANCH = f'{release_channels.SYNC_HEAD_PREFIX}ci/default'
 BASES = frozenset({'dev'})
 COMMIT_SUBJECT = 'chore(sync): synced file(s) with cplieger/ci'
 PR_TITLE = COMMIT_SUBJECT
@@ -63,7 +64,7 @@ def run(args, cwd=None, check=True):
 
 def branch_for(base):
     """The sync head for a base."""
-    return BRANCH if base is None else f'repo-sync/ci/{base}'
+    return BRANCH if base is None else f'{release_channels.SYNC_HEAD_PREFIX}ci/{base}'
 
 
 def target_label(repo, base):
