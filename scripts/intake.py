@@ -269,13 +269,18 @@ def check_synced(args) -> list[str]:
         sources = {source_bytes(source) for source in after[path]}
         return len(sources) != 1 or held not in sources
 
+    def advice(path: str) -> str:
+        if path == 'renovate.json':
+            return RENOVATE_HOME
+        # A dest with several sources (cliff.toml) has no one file to edit in ci.
+        return 'leave it out; the sync writes it' if len(after[path]) > 1 else 'make it there'
+
     changed = set(changed_paths(repo, base, head))
     # An opt-in also enrols a file the head leaves unchanged, which the sync replaces.
     arriving = {path for path in after if path not in before} & set(repo.paths(head))
     return [
         f'{path}: synced from cplieger/ci {" or ".join(after[path])}, so the next sync '
-        f'overwrites {"this change" if path in changed else "it"}; '
-        f'{RENOVATE_HOME if path == "renovate.json" else "make it there"}'
+        f'overwrites {"this change" if path in changed else "it"}; {advice(path)}'
         for path in sorted(changed | arriving)
         if overwritten(path)
     ]

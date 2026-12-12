@@ -698,7 +698,7 @@ class Synced(unittest.TestCase):
                     out,
                     '::error::cliff.toml: synced from cplieger/ci configs/cliff-stable.toml or '
                     'configs/cliff-alpha.toml, so the next sync overwrites this change; '
-                    'make it there',
+                    'leave it out; the sync writes it',
                 )
 
     def test_a_source_missing_from_the_sync_source_is_an_input_error(self):

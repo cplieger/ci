@@ -68,7 +68,12 @@ class MetaWorkflow(unittest.TestCase):
         for result, rc in (('success', 0), ('skipped', 0), ('failure', 1), ('cancelled', 1)):
             with self.subTest(result=result):
                 env = dict.fromkeys(step['env'], 'success')
-                env |= {'PERF': result, 'CI_REPO': 'false'}
+                env |= {
+                    'PERF': result,
+                    'TWO_BRANCH': 'false',
+                    'SYNC_TARGET': 'false',
+                    'CI_REPO': 'false',
+                }
                 env |= {'PATH': os.environ['PATH'], 'GITHUB_STEP_SUMMARY': os.devnull}
                 env |= {'CI_TOOLS': str(ROOT / 'scripts')}
                 proc = subprocess.run(
