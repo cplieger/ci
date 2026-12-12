@@ -470,7 +470,13 @@ VALIDATE_ENV = dict.fromkeys(VALIDATE_JOBS, 'success')
 class Validate(Harness):
     def run_validate(self, **env: str) -> StepRun:
         body = workflow_step(META, 'Aggregate CI dispatch results', 'validate')['run']
-        merged = {**VALIDATE_ENV, 'TWO_BRANCH': 'false', 'CI_REPO': 'false', **env}
+        merged = {
+            **VALIDATE_ENV,
+            'TWO_BRANCH': 'false',
+            'SYNC_TARGET': 'false',
+            'CI_REPO': 'false',
+            **env,
+        }
         return self.run_body(body, self.tmp, merged)
 
     def test_validate_waits_for_both_jobs_and_maps_their_results(self):

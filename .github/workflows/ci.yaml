@@ -1240,7 +1240,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@2d16656984df8ee3ff8f83314a1ab98a1a082c7b # v3
+        uses: cplieger/ci/actions/comment-audit@f5c4b748b59aec6cca0791162bc1874feec1c5cc # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1255,7 +1255,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@2d16656984df8ee3ff8f83314a1ab98a1a082c7b # v3
+        uses: cplieger/ci/actions/notice-audit@f5c4b748b59aec6cca0791162bc1874feec1c5cc # v3
 
       # The dashboard check comes from this workflow's own commit, so it needs
       # no pin of its own.
@@ -2043,12 +2043,61 @@ jobs:
           fi
           echo "All validation steps passed"
 
+  # Where the sync writes: a cplieger or escarcelle repository, less ci and
+  # .github, its sources. A head other than the sync's own may not change a file
+  # the next sync overwrites.
+  synced-paths:
+    # detect's pr_base is the check's base.
+    needs: detect
+    if: >-
+      ${{ github.event_name == 'pull_request' && !github.event.repository.fork
+      && (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
+      && github.event.repository.name != 'ci' && github.event.repository.name != '.github' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # After the head checkout, which would clear it.
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The sync copies from the default branch, not from the commit this
+      # workflow is pinned at.
+      - name: Check out the sync source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: .cplieger-ci-sync
+          persist-credentials: false
+
+      - name: Synced paths
+        uses: ./.cplieger-ci/actions/intake
+        with:
+          check: synced
+          head-ref: ${{ github.head_ref }}
+          head-repo: ${{ github.event.pull_request.head.repo.full_name }}
+          base-sha: ${{ needs.detect.outputs.pr_base }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
+          sync-source: .cplieger-ci-sync
+
   # Aggregator — emits a single `ci / validate` check name that branch
   # protection rules can target (preserves the check name from the previous
   # per-type templates so existing branch-protection rules keep working
   # without per-repo updates).
   validate:
-    needs: [detect, repo, go, go-nested, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, renovate, pr-policy]
+    needs: [detect, repo, go, go-nested, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, renovate, pr-policy, synced-paths]
     if: always()
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 1
@@ -2085,7 +2134,12 @@ jobs:
           ALERTS: ${{ needs.alerts.result }}
           RENOVATE: ${{ needs.renovate.result }}
           PR_POLICY: ${{ needs.pr-policy.result }}
+          SYNCED_PATHS: ${{ needs.synced-paths.result }}
           TWO_BRANCH: ${{ github.event.repository.default_branch == 'dev' && !github.event.repository.private && !github.event.repository.fork }}
+          SYNC_TARGET: >-
+            ${{ !github.event.repository.fork
+            && (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
+            && github.event.repository.name != 'ci' && github.event.repository.name != '.github' }}
           CI_REPO: ${{ github.repository == 'cplieger/ci' }}
         run: |
           . "$CI_TOOLS/gha-log.sh"
@@ -2100,10 +2154,13 @@ jobs:
           ran=0
           skipped=0
           set -- "repo=$REPO" "go=$GO" "go-nested=$GO_NESTED" "go-os=$GO_OS" "ts=$TS" "web=$WEB" "ts-nested=$TS_NESTED" "shell=$SHELL" "deadset=$DEADSET" "perf=$PERF" "docker=$DOCKER" "docker-arm64=$DOCKER_ARM64" "markdown=$MARKDOWN" "python=$PYTHON" "scripts=$SCRIPTS" "alerts=$ALERTS" "renovate=$RENOVATE"
-          # pr-policy runs on two-branch repositories only, so only there is it
-          # counted and listed.
+          # pr-policy runs on two-branch repositories only, and synced-paths where
+          # the sync writes, so only there is each counted and listed.
           if [ "$TWO_BRANCH" = true ]; then
             set -- "$@" "pr-policy=$PR_POLICY"
+          fi
+          if [ "$SYNC_TARGET" = true ]; then
+            set -- "$@" "synced-paths=$SYNCED_PATHS"
           fi
           if [ "$CI_REPO" = true ]; then
             set -- "$@" "deadset-canary=$DEADSET_CANARY" "go-os-canary=$GO_OS_CANARY"
