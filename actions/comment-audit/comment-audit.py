@@ -83,6 +83,13 @@ GENERATED_HEADER = re.compile(
     re.IGNORECASE,
 )
 DO_NOT_EDIT = re.compile(r'\bdo not edit\b', re.IGNORECASE)
+# A comment line a generator writes before the tail it owns, to the comment's end; each
+# entry names the generator that writes it, so a stale marker is found by its source.
+GENERATED_TAIL_MARKERS = frozenset(
+    {
+        '// Per forge:',  # forgeapi internal/gen/gen.go, the spec table's per-forge support
+    }
+)
 EXAMPLE_NAME = re.compile(r'\.(?:example|sample)\.', re.IGNORECASE)
 # Destinations sync.yaml copies verbatim from cplieger/ci. A consumer does not
 # author these and must not edit its copy, so they are measured at their source
@@ -598,9 +605,13 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
     # The code of the last line holding any, which decides whether a slash opening the
     # next code divides or opens a JS regex literal.
     last_code = ''
+    # Inside a generator-owned comment tail: its lines are not authored, so neither comment
+    # nor code, but they are still read for pointers because they ship as public godoc.
+    in_tail = False
     for index, raw in enumerate(text.splitlines()):
         number = index + 1
         stripped = raw.strip()
+        in_tail = in_tail and stripped.startswith('//')
         if heredocs:
             if stripped:
                 code += 1
@@ -658,7 +669,10 @@ def scan(path: Path, text: str, kind: str) -> FileCount:
                 heredocs.extend(heredoc_delimiters(raw))
             continue
         if stripped.startswith('//'):
-            comments += 1
+            # The generator matches the raw, unindented line of a Go file and nothing else.
+            in_tail = in_tail or (go and raw in GENERATED_TAIL_MARKERS)
+            if not in_tail:
+                comments += 1
             notes.append(Note(number, stripped[2:]))
             continue
         if block_comments and stripped.startswith('/*'):
