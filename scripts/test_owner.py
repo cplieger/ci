@@ -588,55 +588,18 @@ class AccountHolder(unittest.TestCase):
 
 WORKFLOWS = SCRIPTS.parent / '.github' / 'workflows'
 CHECK_STEP = 'Check the repository input'
+CHECKING_JOBS = (
+    ('deadset-ci.yaml', 'analyze'),
+    ('go-os-ci.yaml', 'validate'),
+    ('perf-ci.yaml', 'build'),
+    ('perf-ci.yaml', 'compare'),
+    ('perf-ci.yaml', 'plan'),
+    ('perf-measure.yaml', 'measure'),
+)
 
 
 def checks_out_the_input(step: dict) -> bool:
     return 'inputs.repository' in str((step.get('with') or {}).get('repository', ''))
-
-
-def written_after_the_check(jobs: dict, name: str, output: str) -> bool:
-    """Whether job `name` has CHECK_STEP and its `output` comes from a later step."""
-    steps = jobs[name].get('steps') or []
-    check = [i for i, s in enumerate(steps) if s.get('name') == CHECK_STEP]
-    source = re.fullmatch(
-        r'\$\{\{ steps\.([\w-]+)\.outputs\.[\w-]+ \}\}',
-        str((jobs[name].get('outputs') or {}).get(output, '')),
-    )  # fmt: skip
-    writers = [i for i, s in enumerate(steps) if source and s.get('id') == source[1]]
-    return bool(check and writers and writers[0] > check[0])
-
-
-# Function names are case-insensitive (actions/runner ExpressionParser ExtensionFunctions).
-STATUS_FUNCTION = re.compile(r'\b(success|always|cancelled|failure)\s*\(\s*\)', re.IGNORECASE)
-
-
-def checked(jobs: dict, name: str) -> bool:
-    """Whether job `name` runs only once CHECK_STEP passed, in it or in a job it needs.
-
-    Any status function in an `if` drops the implicit success() (GitHub "Status check
-    functions"). Beyond a plain `success() && ...` conjunction such a job can run after
-    a failed need, so it counts only when its `if`, a conjunction, requires
-    `needs.<job>.outputs.<output> != ''` of an output that job writes after its check."""
-    job = jobs[name]
-    if any(s.get('name') == CHECK_STEP for s in job.get('steps') or []):
-        return True
-    needs = job.get('needs') or []
-    needs = [needs] if isinstance(needs, str) else needs
-    condition = str(job.get('if', ''))
-    expression = re.fullmatch(r'\s*\$\{\{(.*)\}\}\s*', condition, re.DOTALL)
-    conjuncts = (expression[1] if expression else condition).split('&&')
-    status = [m[1].lower() for m in STATUS_FUNCTION.finditer(condition)]
-    implicit = (
-        status == ['success']
-        and '||' not in condition
-        and any(STATUS_FUNCTION.fullmatch(c.strip()) for c in conjuncts)
-    )
-    if status and not implicit:
-        return '||' not in condition and any(
-            need in needs and written_after_the_check(jobs, need, output)
-            for need, output in re.findall(r"needs\.([\w-]+)\.outputs\.([\w-]+) != ''", condition)
-        )  # fmt: skip
-    return any(checked(jobs, n) for n in needs)
 
 
 class RepositoryInput(unittest.TestCase):
@@ -654,56 +617,16 @@ class RepositoryInput(unittest.TestCase):
                     found.append(f'{path.name}:{name}')
                     with self.subTest(path.name, job=name, step=step.get('name')):
                         own = [j for j, s in enumerate(steps) if s.get('name') == CHECK_STEP]
-                        if own:
-                            self.assertLess(own[0], i)
-                            check = steps[own[0]]
-                            self.assertEqual(check['if'], "${{ inputs.repository != '' }}")
-                            self.assertEqual(check['env']['REPOSITORY'], '${{ inputs.repository }}')
-                            self.assertFalse(
-                                [s for s in steps[: own[0]] if 'checkout' in s.get('uses', '')
-                                 and s.get('with', {}).get('path') != '.cplieger-ci'],
-                            )  # fmt: skip
-                        else:
-                            self.assertTrue(checked(jobs, name), 'no check in the job or its needs')
-        self.assertEqual(
-            sorted(set(found)),
-            [
-                'deadset-ci.yaml:analyze',
-                'go-os-ci.yaml:validate',
-                'perf-ci.yaml:build',
-                'perf-ci.yaml:compare',
-                'perf-ci.yaml:plan',
-                'perf-measure.yaml:measure',
-            ],
-        )
-
-    def test_a_job_that_runs_after_a_failed_check_is_not_checked(self):
-        jobs = yaml.safe_load((WORKFLOWS / 'perf-ci.yaml').read_text())['jobs']
-        self.assertIn("needs.plan.outputs.set != ''", jobs['compare']['if'])
-        self.assertTrue(checked(jobs, 'compare'))
-        for condition, want in (
-            ("${{ !cancelled() && needs.plan.outputs.set != '' }}", True),
-            ("${{ needs.plan.outputs.set != '' }}", True),
-            ("${{ !cancelled() && inputs.mode == 'gate' }}", False),
-            ("${{ always() && needs.measure.outputs.set != '' }}", False),
-            ("${{ always() && needs.plan.outputs.sha != '' }}", True),
-            ("${{ failure() || needs.plan.outputs.set != '' }}", False),
-            ('${{ cancelled() }}', False),
-            ("${{ success() || inputs.mode == 'gate' }}", False),
-            ('${{ !success() }}', False),
-            ("${{ success() && needs.plan.outputs.set != '' }}", True),
-            ("${{ success() && inputs.mode == 'gate' }}", True),
-            ('${{ Success() && !Always() }}', False),
-            ("${{ ALWAYS ( ) && inputs.mode == 'gate' }}", False),
-            ("success() && inputs.mode == 'gate'", True),
-        ):
-            with self.subTest(condition):
-                changed = {**jobs, 'compare': {**jobs['compare'], 'if': condition}}
-                self.assertEqual(checked(changed, 'compare'), want)
-        steps = jobs['plan']['steps']
-        early = {**jobs['plan'], 'steps': [{'id': 'plan'}, *steps]}
-        self.assertFalse(checked({**jobs, 'plan': early}, 'compare'))
-        self.assertFalse(checked({**jobs, 'plan': {**jobs['plan'], 'outputs': {}}}, 'compare'))
+                        self.assertTrue(own, 'no check step in the job')
+                        self.assertLess(own[0], i)
+                        check = steps[own[0]]
+                        self.assertEqual(check['if'], "${{ inputs.repository != '' }}")
+                        self.assertEqual(check['env']['REPOSITORY'], '${{ inputs.repository }}')
+                        self.assertFalse(
+                            [s for s in steps[: own[0]] if 'checkout' in s.get('uses', '')
+                             and s.get('with', {}).get('path') != '.cplieger-ci'],
+                        )  # fmt: skip
+        self.assertEqual(sorted(set(found)), sorted(f'{w}:{j}' for w, j in CHECKING_JOBS))
 
     def run_check(self, workflow: str, job: str, repository: str, owner_: str):
         step = next(
@@ -725,12 +648,7 @@ class RepositoryInput(unittest.TestCase):
         )
 
     def test_the_check_takes_only_a_repository_of_the_caller_s_owner(self):
-        for workflow, job in (
-            ('deadset-ci.yaml', 'analyze'),
-            ('go-os-ci.yaml', 'validate'),
-            ('perf-ci.yaml', 'plan'),
-            ('perf-measure.yaml', 'measure'),
-        ):
+        for workflow, job in CHECKING_JOBS:
             for name, own in owner_fixture.OWN_REPO.items():
                 other = next(f for o, f in owner_fixture.OWN_REPO.items() if o != name)
                 with self.subTest(workflow, owner=name):

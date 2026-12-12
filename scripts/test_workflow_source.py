@@ -154,6 +154,8 @@ class SourceCheckout(unittest.TestCase):
             {
                 'deadset-ci.yaml:analyze',
                 'go-os-ci.yaml:validate',
+                'perf-ci.yaml:build',
+                'perf-ci.yaml:compare',
                 'perf-ci.yaml:plan',
                 'perf-measure.yaml:measure',
             },
