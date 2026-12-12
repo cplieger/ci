@@ -256,6 +256,45 @@ jobs:
           set -euo pipefail
           RENOVATE_TOOLS="$RUNNER_TEMP/renovate" python3 -m unittest -v scripts.test_renovate_config
 
+  # A TypeScript consumer runs `prettier --check .` over its synced files with the
+  # synced config, so a synced file Prettier would reformat reddens every sync PR.
+  synced-prettier:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # classify-repos.py, which names the synced files, imports PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.4
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Probe the synced files with Prettier
+        env:
+          # renovate: datasource=npm depName=prettier
+          PRETTIER_VERSION: 3.10.2
+        run: python3 -m unittest -v scripts.test_synced_prettier
+
   # The two-channel release scripts:
   # release_channels.py (tag shapes and repo tables), promote.py (the
   # promotion checks), ghcr_retention.py (the dev-version selection),

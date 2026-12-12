@@ -31,7 +31,7 @@ A synced file is overwritten on the next sync, so change it here, never in the r
 
 The synced `codeql.yml` skips CodeQL on a pull request that changes only dependency files ([workflows](workflows.md#the-security-workflows)).
 
-`configs/prettier.json` sets `requirePragma` for `*.md` files, so Prettier formats a Markdown file only when it opens with `<!-- @format -->`. Prettier would otherwise pad every table column to the width of its widest cell, and the Markdown in these repositories keeps its tables compact.
+`configs/prettier.json` sets `requirePragma` for `*.md` files, so Prettier formats a Markdown file only when it opens with `<!-- @format -->`. Prettier would otherwise pad every table column to the width of its widest cell, and the Markdown in these repositories keeps its tables compact. A TypeScript repository checks its synced files with Prettier too, so every synced YAML, JSON and `.mjs` file here must already be in the shape that config gives it, and the `synced-prettier` job of this repository's own CI fails a change that is not.
 
 `LICENSE` is never synced. Each repository's license depends on what the repository is, so each one keeps its own.
 
