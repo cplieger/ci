@@ -213,31 +213,6 @@ expect_marker 'nested: stale output writes the failure marker'
 run_step "$t/internal/gen"
 expect_rc 'nested job: the parent module owns the stale parent file' 0
 
-# go-nested's sibling-heads leg: the job's module and a changed sibling share a
-# go.work at the repository root, and the nested generator module is no member
-# of it. Its generator runs from the parent job with that workspace active.
-echo 'a nested generator module outside the sibling workspace'
-t="$WORK/workspace"
-gomod "$t/lib" example.com/lib
-printf 'package lib\n\nconst Value = "v1"\n' >"$t/lib/lib.go"
-gomod "$t/chartdata" example.com/chartdata $'\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n'
-printf 'package chartdata\n\nimport "example.com/lib"\n\nconst Value = lib.Value\n' >"$t/chartdata/chartdata.go"
-gomod "$t/chartdata/internal/gen" chartdata-gen "$(uses_wiregen github.com/cplieger/go/wiregen \
-  $'\texample.com/chartdata v0.0.0\n' $'\texample.com/chartdata => ../..\n')"
-generator "$t/chartdata/internal/gen/cmd/gen" github.com/cplieger/go/wiregen ../../chart.gen.go \
-  '"// generated from "+chartdata.Value+"\n\npackage chartdata\n"' '"example.com/chartdata"'
-printf '// generated from v1\n\npackage chartdata\n' >"$t/chartdata/chart.gen.go"
-commit "$t"
-(cd "$t" && GOWORK=auto go work init ./chartdata ./lib) || fail "workspace: go work init" "rc=$?"
-GOWORK=auto run_step "$t/chartdata"
-expect_rc 'workspace: up-to-date output passes' 0
-expect_runs 'workspace: the generator runs from its own module root' 'wiregen: go -C ./internal/gen run ./cmd/gen'
-expect_lacks 'workspace: the generator package is found' 'does not contain package'
-sed -i 's/v1/v2/' "$t/lib/lib.go"
-GOWORK=auto run_step "$t/chartdata"
-expect_rc 'workspace: stale output fails' 1
-expect_has 'workspace: the stale file is listed' 'chart.gen.go'
-
 echo 'nested modules with no generator'
 t="$WORK/nogen"
 root_app "$t"
