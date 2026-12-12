@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""The go.work each Go module of a repository needs on a pull request that changes a module it requires.
+"""Which of a set of in-repo Go modules each module of a repository reaches.
 
 Reads one `<dir> TAB <required dir>` edge per line on stdin, with MOD_DIRS and
-CHANGED_MODS as newline-separated module directories in the environment. Prints a JSON
-object mapping each unchanged module directory that reaches a changed module over those
-edges, directly or through another module, to its workspace: the space-separated
-directories to pass to `go work init`, its own first. A changed module, or one reaching no
-changed one, is left out, so its leg builds against the versions its go.mod names, as the
-push of the same change does.
+TARGET_MODS as newline-separated module directories in the environment. Prints a JSON
+object mapping each module directory that reaches a target module over those edges,
+directly or through another module, to the sorted list of the targets it reaches, itself
+excluded. A module reaching no target is left out.
 """
 
 from __future__ import annotations
@@ -35,20 +33,18 @@ def reachable(edges: dict[str, set[str]], start: str) -> set[str]:
 
 
 def main() -> None:
-    changed = set(dirs(os.environ.get('CHANGED_MODS', '')))
+    targets = set(dirs(os.environ.get('TARGET_MODS', '')))
     edges: dict[str, set[str]] = {}
     for line in dirs(sys.stdin.read()):
         consumer, _, required = line.partition('\t')
         if consumer.strip() and required.strip():
             edges.setdefault(consumer.strip(), set()).add(required.strip())
-    workspaces = {}
+    reach = {}
     for d in dirs(os.environ.get('MOD_DIRS', '')):
-        if d in changed:
-            continue
-        heads = sorted(reachable(edges, d) & changed)
-        if heads:
-            workspaces[d] = ' '.join([d, *heads])
-    print(json.dumps(workspaces, sort_keys=True, separators=(',', ':')))
+        hits = sorted(reachable(edges, d) & targets)
+        if hits:
+            reach[d] = hits
+    print(json.dumps(reach, sort_keys=True, separators=(',', ':')))
 
 
 if __name__ == '__main__':

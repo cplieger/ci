@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: go-workspace.sh <dir>...    (probed by scripts/test_go_sibling_heads.py)
+# Usage: go-workspace.sh <dir>...    (probed by scripts/test_meta_detect.py)
 # Writes a go.work in the current directory, the repository root, naming those module
 # dirs, so each one builds against the others' checked-out source instead of the
 # versions its go.mod names. A committed go.work is removed first, because `go work
