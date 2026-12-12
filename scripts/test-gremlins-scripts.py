@@ -7705,25 +7705,25 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
     stub = tmp / 'wire' / 'scripts' / 'gremlins-prepare.sh'
     stub.write_text('printf \'%s\\n\' "$@" >args\n')
     for label, body, env, want in (
-        ('the plan job prepares the head', plan_steps.get(prep, ''), {}, ['x']),
+        ('the plan job prepares the head', plan_steps.get(prep, ''), {}, ['cplieger/x']),
         (
             'an unsharded run prepares the head',
             run_steps.get(prep, ''),
             {'SHARDS': '', 'SHARD': ''},
-            ['x'],
+            ['cplieger/x'],
         ),
         (
             'a shard prepares from its plan',
             run_steps.get(prep, ''),
             {'SHARDS': '3', 'SHARD': '2'},
-            ['x', 'plan/plan.json', '2'],
+            ['cplieger/x', 'plan/plan.json', '2'],
         ),
     ):
         (tmp / 'wire' / 'args').unlink(missing_ok=True)
         proc = subprocess.run(
             ['bash', '-e', '-c', body],
             cwd=tmp / 'wire',
-            env={**os.environ, 'REPO': 'x', **env},
+            env={**os.environ, 'FULL': 'cplieger/x', **env},
             capture_output=True,
             text=True,
             check=False,
@@ -9918,7 +9918,16 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         'only is kept, one whose reads fail runs, named, and one under 10000 bytes of non-test '
         'Go in its clone is skipped',
         ok=rc == 0
-        and outputs == {'repos': ['a', 'down', 'go', 'z']}
+        and outputs
+        == {
+            'repos': ['a', 'down', 'go', 'z'],
+            'matrix': [
+                {'repo': 'a', 'full_name': 'cplieger/a'},
+                {'repo': 'down', 'full_name': 'cplieger/down'},
+                {'repo': 'go', 'full_name': 'cplieger/go'},
+                {'repo': 'z', 'full_name': 'cplieger/z'},
+            ],
+        }
         and '::warning::down: its Go modules could not be read' in log
         and '### down: its Go modules could not be read' in summary
         and '- include: a (12000 bytes of non-test Go)' in log
@@ -9934,7 +9943,15 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         'workflow fan-out: a stalled clone is cut at its bound and the repo runs, named, '
         'beside the others',
         ok=rc == 0
-        and outputs == {'repos': ['a', 'stall', 'z']}
+        and outputs
+        == {
+            'repos': ['a', 'stall', 'z'],
+            'matrix': [
+                {'repo': 'a', 'full_name': 'cplieger/a'},
+                {'repo': 'stall', 'full_name': 'cplieger/stall'},
+                {'repo': 'z', 'full_name': 'cplieger/z'},
+            ],
+        }
         and '::warning::stall: its Go modules could not be read' in log
         and bounds == ['120', '120', '120']
         and took < 25,
@@ -9945,7 +9962,14 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         'workflow fan-out: a nested-only repo whose every module dir go-units skips runs, '
         'named, so its call refuses the dir',
         ok=rc == 0
-        and outputs == {'repos': ['a', 'odd']}
+        and outputs
+        == {
+            'repos': ['a', 'odd'],
+            'matrix': [
+                {'repo': 'a', 'full_name': 'cplieger/a'},
+                {'repo': 'odd', 'full_name': 'cplieger/odd'},
+            ],
+        }
         and '::warning::odd: every Go module dir it holds was skipped' in log
         and '### odd: every Go module dir it holds was skipped' in summary,
         detail=f'{rc} {outputs} {log[-300:]}',
@@ -9965,8 +9989,8 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         and repo.get('strategy', {}).get('fail-fast') is False
         and repo.get('strategy', {}).get('max-parallel') == 2
         and repo.get('strategy', {}).get('matrix')
-        == {'repo': '${{ fromJSON(needs.fanout.outputs.repos) }}'}
-        and repo.get('with') == {'repository': '${{ matrix.repo }}'}
+        == {'include': '${{ fromJSON(needs.fanout.outputs.matrix) }}'}
+        and repo.get('with') == {'repository': '${{ matrix.full_name }}'}
         and repo.get('secrets') == {'CI_SCHEDULE': '${{ secrets.CI_SCHEDULE }}'},
         detail=str(repo),
     )
