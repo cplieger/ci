@@ -32,6 +32,7 @@ HOST = 'deploy.example'
 MAIN_BRANCH = {'name': 'main'}
 DEV_RULESET = audit.expected_ruleset('dev')
 MAIN_RULESET = audit.expected_ruleset('main')
+LEGACY_TAGS_RULESET = audit.expected_ruleset('legacy-tags')
 PERF_TREND_RULESET = audit.expected_ruleset('perf-trend')
 MAIN_DEFAULT = Path(__file__).resolve().parent / 'testdata' / 'audit' / 'main-default.json'
 RENOVATE_JSON = '{"extends": ["github>cplieger/.github:two-branch"]}\n'
@@ -159,10 +160,15 @@ def two_channel(name: str = 'httpx') -> dict:
     s['two_channel'] = audit.release_channels.is_two_branch(repo)
     s['main_channel'] = audit.release_channels.has_main_channel(repo)
     s.update(audit.GOV_HARD)
-    s['rulesets_full'] = {'dev': live(DEV_RULESET), 'main': live(MAIN_RULESET)}
+    s['rulesets_full'] = {
+        'dev': live(DEV_RULESET),
+        'main': live(MAIN_RULESET),
+        'legacy-tags': live(LEGACY_TAGS_RULESET),
+    }
     s['custom_rulesets'] = [
         {'name': 'dev', 'enforcement': 'active'},
         {'name': 'main', 'enforcement': 'active'},
+        {'name': 'legacy-tags', 'enforcement': 'active'},
     ]
     s['ruleset_bypass_actors'] = [('main', 'RepositoryRole', 5, 'always')]
     s['required_checks'] = ['ci / validate']
@@ -1740,8 +1746,11 @@ def dev_only() -> dict:
     """A dev-only repo graded clean: the dev ruleset alone and no renovate.json."""
     with DEV_ONLY:
         s = two_channel('devonly-app')
-    s['rulesets_full'] = {'dev': live(DEV_RULESET)}
-    s['custom_rulesets'] = [{'name': 'dev', 'enforcement': 'active'}]
+    s['rulesets_full'] = {'dev': live(DEV_RULESET), 'legacy-tags': live(LEGACY_TAGS_RULESET)}
+    s['custom_rulesets'] = [
+        {'name': 'dev', 'enforcement': 'active'},
+        {'name': 'legacy-tags', 'enforcement': 'active'},
+    ]
     s['ruleset_bypass_actors'] = [('dev', 'RepositoryRole', 5, 'always')]
     s['renovate_json'] = ''
     return s
@@ -2148,6 +2157,55 @@ class PerfTrendRuleset(unittest.TestCase):
                 )
                 want = [] if enrolled is None else [unexpected]
                 self.assertEqual([w for w in warn if 'perf-trend' in w], want)
+
+
+class LegacyTagsRuleset(unittest.TestCase):
+    """A two-branch repository's legacy/ tags can be created and never moved or deleted."""
+
+    def test_the_committed_body_forbids_moving_and_deleting_legacy_tags_and_nothing_else(self):
+        self.assertEqual(
+            LEGACY_TAGS_RULESET,
+            {
+                'name': 'legacy-tags',
+                'target': 'tag',
+                'enforcement': 'active',
+                'bypass_actors': [],
+                'conditions': {'ref_name': {'include': ['refs/tags/legacy/**'], 'exclude': []}},
+                'rules': [{'type': 'deletion'}, {'type': 'update'}],
+            },
+        )
+
+    def test_a_missing_or_changed_ruleset_is_hard_on_every_two_branch_repo(self):
+        for base in (two_channel, dev_only):
+            with self.subTest(base=base.__name__):
+                s = base()
+                del s['rulesets_full']['legacy-tags']
+                hard, _, _ = audit.compliance(s)
+                self.assertIn(
+                    "ruleset 'legacy-tags' missing "
+                    '(want the body in configs/rulesets/legacy-tags.json)',
+                    hard,
+                )
+                s = base()
+                s['rulesets_full']['legacy-tags']['target'] = 'branch'
+                hard, _, _ = audit.compliance(s)
+                self.assertTrue(
+                    any("ruleset 'legacy-tags' differs" in h and 'target' in h for h in hard), hard
+                )
+
+    def test_the_ruleset_is_unexpected_on_a_main_only_repo(self):
+        s = main_only()
+        s['rulesets_full']['legacy-tags'] = live(LEGACY_TAGS_RULESET)
+        s['custom_rulesets'] = [
+            *s['custom_rulesets'],
+            {'name': 'legacy-tags', 'enforcement': 'active'},
+        ]
+        _, warn, _ = audit.compliance(s)
+        self.assertIn(
+            "unexpected custom ruleset 'legacy-tags' (active) "
+            '(standard is classic branch protection)',
+            warn,
+        )
 
 
 class MainDefaultIdentity(unittest.TestCase):

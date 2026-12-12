@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Create or update one repo's rulesets from configs/rulesets/, matched by name: dev
-# and main on a two-branch repo (dev alone if dev-only), perf-trend on a repo whose
+# Create or update one repo's rulesets from configs/rulesets/, matched by name: dev,
+# legacy-tags and main on a two-branch repo (no main if dev-only), perf-trend on a repo whose
 # default branch runs the synced performance trend. Usage: scripts/apply-rulesets.sh [--dry-run] <repo>, a
 # repository of the ci's owner (owner.sh). Refuses a repo that is neither (exit 2). Applies main only when a job of ci.yaml on
 # both branches calls a meta-workflow pin whose validate needs the pr-policy intake job, else
@@ -141,6 +141,8 @@ if [ "$two_branch" = true ]; then
       echo "main ruleset refused: ${blocker}" >&2
     fi
   fi
+  # A release tag renamed under legacy/ keeps its old Release and download URLs.
+  files+=("$ROOT/configs/rulesets/legacy-tags.json")
 fi
 if [ "$trend" = true ]; then
   files+=("$ROOT/configs/rulesets/perf-trend.json")

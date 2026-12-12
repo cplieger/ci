@@ -50,6 +50,8 @@ MANAGED_RULESETS = {'code-scanning-merge-protection'}
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RULESETS_DIR = REPO_ROOT / 'configs' / 'rulesets'
 CHANNEL_RULESETS = ('dev', 'main')
+# A two-branch repository's release tags renamed under legacy/ are never moved or deleted.
+LEGACY_TAGS_RULESET = 'legacy-tags'
 # A repository running the synced perf-trend.yaml keeps its trend's history on this branch.
 PERF_TREND_RULESET = 'perf-trend'
 # A dev build creates no Release, so a two-channel repo's hook fires on the package push.
@@ -1481,7 +1483,7 @@ def compliance(s):
 
     two_channel = bool(s.get('two_channel'))
     main_channel = two_channel and bool(s.get('main_channel'))
-    channel_rulesets = CHANNEL_RULESETS if main_channel else ('dev',)
+    channel_rulesets = (*(CHANNEL_RULESETS if main_channel else ('dev',)), LEGACY_TAGS_RULESET)
     for k, exp in GOV_HARD.items():
         if s.get(k) != exp:
             hard.append(f'{k}={s.get(k)} (want {exp})')
@@ -1683,7 +1685,7 @@ def compliance(s):
     # dev's body is compared). A bypass actor warns unless the committed body
     # lists it, on a dev-only repo's main too; an Integration bypass is HARD
     # everywhere (a stale app the API cannot remove from a user-owned repo).
-    expected_names = set(CHANNEL_RULESETS) if two_channel else set()
+    expected_names = {*CHANNEL_RULESETS, LEGACY_TAGS_RULESET} if two_channel else set()
     # An unread workflow listing leaves the trend unknown, so its ruleset is not graded.
     if s.get('perf_trend') is not False:
         expected_names.add(PERF_TREND_RULESET)
