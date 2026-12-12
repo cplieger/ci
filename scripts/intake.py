@@ -301,52 +301,15 @@ def check_rebuild(repo: inventory.Repo, base: str, head: str) -> list[str]:
 
 # pr-policy's head checkout fetches every branch (fetch-depth: 0) under origin/.
 DEV_REF = 'refs/remotes/origin/dev'
-_HUNK = re.compile(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
-
-
-def added_lines(repo: inventory.Repo, base: str, head: str, path: str) -> list[tuple[int, str]]:
-    """(line number at `head`, text without its newline) of each line the diff adds."""
-    # --text gives a binary file lines too, split at LF as git splits any file.
-    diff = repo.output(
-        'diff',
-        '--no-renames',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--no-color',
-        '--text',
-        '-U0',
-        base,
-        head,
-        '--',
-        f':(literal){path}',
-    )
-    out, number = [], None
-    for line in diff.split('\n'):
-        if line.startswith('diff '):
-            # A type change (file to symlink) prints a second header for the path.
-            number = None
-        elif m := _HUNK.match(line):
-            number = int(m[1])
-        elif number is not None and line.startswith('+'):
-            out.append((number, line[1:]))
-            number += 1
-    return out
 
 
 def check_hotfix(repo: inventory.Repo, base: str, head: str) -> list[str]:
     dev = repo.commit(DEV_REF)
-    out = []
-    for path in changed_paths(repo, base, head):
-        added = added_lines(repo, base, head, path)
-        copy = repo.blob(dev, path)
-        on_dev = set(copy.removesuffix('\n').split('\n')) if copy else set()
-        missing = next(((n, text) for n, text in added if text not in on_dev), None)
-        if missing:
-            where = "dev's copy" if copy is not None else 'dev, which has no such file'
-            out.append(f'{path}: line {missing[0]} {missing[1]!r} is not a line of {where}')
-        elif copy is None and repo.blob(base, path) is None:
-            out.append(f'{path}: added, where dev has no such file')
-    return out
+    return [
+        f'{path}: {problem}'
+        for path in changed_paths(repo, base, head)
+        if (problem := inventory.uncarried(repo, base, head, path, dev, 'dev'))
+    ]
 
 
 def check_intake(args) -> list[str]:

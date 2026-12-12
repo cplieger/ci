@@ -1496,6 +1496,53 @@ def canonical_copy(canonical: Path, path: str) -> str | None:
     return data.decode(errors='surrogateescape')
 
 
+_HUNK = re.compile(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+
+
+def added_lines(repo: Repo, base: str, head: str, path: str) -> list[tuple[int, str]]:
+    """(line number at `head`, text without its newline) of each line base..head adds to `path`."""
+    # --text gives a binary file lines too, split at LF as git splits any file.
+    diff = repo.output(
+        'diff',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--text',
+        '-U0',
+        base,
+        head,
+        '--',
+        f':(literal){path}',
+    )
+    out, number = [], None
+    for line in diff.split('\n'):
+        if line.startswith('diff '):
+            # A type change (file to symlink) prints a second header for the path.
+            number = None
+        elif m := _HUNK.match(line):
+            number = int(m[1])
+        elif number is not None and line.startswith('+'):
+            out.append((number, line[1:]))
+            number += 1
+    return out
+
+
+def uncarried(repo: Repo, base: str, head: str, path: str, rev: str, name: str) -> str | None:
+    """Why `rev`'s copy of `path` does not carry what base..head added to it, None when
+    it does: every added line is a line of that copy, and a file the range added exists
+    there. Removed lines are not judged. `name` names `rev` in the reason."""
+    copy = repo.blob(rev, path)
+    lines = set(copy.removesuffix('\n').split('\n')) if copy else set()
+    missing = next(((n, t) for n, t in added_lines(repo, base, head, path) if t not in lines), None)
+    if missing:
+        where = f"{name}'s copy" if copy is not None else f'{name}, which has no such file'
+        return f'line {missing[0]} {missing[1]!r} is not a line of {where}'
+    if copy is None and repo.blob(base, path) is None:
+        return f'added, where {name} has no such file'
+    return None
+
+
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
@@ -1525,7 +1572,10 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         return entry
     kind = surface_kind(path)
     if kind is None:
-        entry.update(status='fail', reason='neither an inventory surface nor sync-owned')
+        if problem := uncarried(repo, base, main, path, target, 'the target'):
+            entry.update(status='fail', reason=problem)
+        else:
+            entry['reason'] = "every line main added is a line of the target's copy"
         return entry
     if kind == 'gosum':
         entry['reason'] = 'checksum file following its go.mod'

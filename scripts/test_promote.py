@@ -1060,16 +1060,28 @@ class Checks(unittest.TestCase):
         self.assertEqual(plan['parents'], [m, t])
         self.assertIn('Every check passed', summary)
 
-    def test_dominance_refuses_a_non_machine_path_main_changed(self):
+    def test_dominance_refuses_a_hotfix_the_target_lacks_naming_its_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
             _, t = go_repo(fx)
             fx.g('checkout', '-q', 'main')
-            m = fx.commit('fix: hand edit on main', {'util.go': 'package main\n'})
+            m = fx.commit('fix: hotfix', {'main.go': 'package main\n\n// fixed\n'})
             fx.publish()
             rc, plan, summary = self.run_check(fx, m, t)
         self.assertEqual((rc, plan), (1, None))
-        self.assertIn('util.go: neither an inventory surface nor sync-owned', summary)
+        self.assertIn("main.go: line 3 '// fixed' is not a line of the target's copy", summary)
+
+    def test_dominance_accepts_a_hotfix_the_target_carries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            go_repo(fx)
+            t = fx.commit('feat: farewell', {'bye.go': 'package main\n'})
+            fx.g('checkout', '-q', 'main')
+            m = fx.commit('fix: hotfix', {'main.go': 'package main\n\n// hi\n'})
+            fx.publish()
+            rc, plan, summary = self.run_check(fx, m, t)
+        self.assertEqual(rc, 0, summary)
+        self.assertEqual(plan['parents'], [m, t])
 
     def test_dominance_accepts_a_sync_owned_file_equal_to_the_canonical_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
