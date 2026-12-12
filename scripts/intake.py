@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Pull-request policy of a two-branch repository.
+"""Pull-request policy.
 
-  intake  whether a pull request into `main` holds only what its machine head
-          may carry: a Renovate head only inventory surfaces with no breaking
-          record, plus regular files of a tree its moved pin regenerates; a
-          rebuild head exactly one commit that changes no file
+  intake  whether a pull request into a two-branch repository's `main` holds
+          only what its machine head may carry: a Renovate head only inventory
+          surfaces with no breaking record, plus regular files of a tree its
+          moved pin regenerates; a rebuild head exactly one commit that changes
+          no file
   title   whether the title (env PR_TITLE) is a conventional-commit header
+  synced  whether a head other than the sync's own leaves alone every path the
+          sync writes into this repository, which the next sync overwrites
 
 Reads git objects and files as data; nothing in the repository is executed.
 Exit 0 allowed, 1 refused (each reason as an error annotation), 2 an input error.
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -178,17 +182,22 @@ def check_renovate(repo: inventory.Repo, base: str, head: str) -> list[str]:
     return out
 
 
+def load_classify():
+    """classify-repos.py beside this script; None when it is not there."""
+    source = SCRIPTS / 'classify-repos.py'
+    if not source.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location('classify_repos', source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_sync_owned(path: str | None) -> list[re.Pattern]:
     """The given file, else the set classify-repos.py publishes beside this script."""
     if path:
         return inventory.load_sync_owned(path)
-    source = SCRIPTS / 'classify-repos.py'
-    patterns = None
-    if source.is_file():
-        spec = importlib.util.spec_from_file_location('classify_repos', source)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        patterns = getattr(module, 'sync_owned_patterns', None)
+    patterns = getattr(load_classify(), 'sync_owned_patterns', None)
     if not callable(patterns):
         raise inventory.InventoryError(
             'no sync-owned set: pass --sync-owned or publish sync_owned_patterns() in classify-repos.py'
@@ -204,6 +213,56 @@ def check_sync(repo: inventory.Repo, base: str, head: str, owned: list[re.Patter
         f'{path}: not a sync-owned path'
         for path in changed_paths(repo, base, head)
         if not any(p.fullmatch(path) for p in owned)
+    ]
+
+
+# renovate.json only extends the cplieger/.github preset, so a rule belongs there.
+RENOVATE_HOME = (
+    'a Renovate rule goes in the cplieger/.github preset, default.json, '
+    'or two-branch.json for a rule only two-branch repositories take'
+)
+
+
+def read_repository(event: str) -> dict:
+    """The `repository` object of the event payload at `event`."""
+    try:
+        repository = json.loads(Path(event).read_text()).get('repository')
+    except (OSError, ValueError, AttributeError) as exc:
+        raise inventory.InventoryError(f'event payload {event}: {exc}') from None
+    if not isinstance(repository, dict):
+        raise inventory.InventoryError(f'event payload {event} holds no repository object')
+    return repository
+
+
+def check_synced(args) -> list[str]:
+    if (
+        args.head_ref.startswith(release_channels.SYNC_HEAD_PREFIX)
+        and args.head_repo == args.repository
+    ):
+        return []
+    classify = load_classify()
+    if classify is None:
+        raise inventory.InventoryError('classify-repos.py is not beside intake.py')
+    # The repository facts the sync classifies by (classify-repos.py profile_repo).
+    repository = read_repository(args.event)
+    releasing = release_channels.is_two_branch(repository)
+    dev_only = not release_channels.has_main_channel(repository)
+    repo = inventory.Repo(args.git_dir)
+    base_tip, head = repo.commit(args.base_sha), repo.commit(args.head_sha)
+    base = repo.git('merge-base', base_tip, head).strip()
+    before, after = (
+        classify.synced_sources(
+            classify.classify_tree(repo.paths(sha), releasing=releasing, dev_only=dev_only)
+        )
+        for sha in (base, head)
+    )
+    # Only a path synced on both sides: the sync brings no file before its opt-in
+    # lands and never writes one again once the opt-in is gone.
+    return [
+        f'{path}: synced from cplieger/ci {" or ".join(after[path])}, so the next sync '
+        f'overwrites this change; {RENOVATE_HOME if path == "renovate.json" else "make it there"}'
+        for path in changed_paths(repo, base, head)
+        if path in before and path in after
     ]
 
 
@@ -243,14 +302,19 @@ def parse_args(argv: list[str] | None = None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = parser.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('intake')
-    p.add_argument('--head-ref', required=True)
-    p.add_argument('--head-repo', required=True, help='owner/name the head branch lives in')
-    p.add_argument('--repository', required=True, help='owner/name of the base repository')
-    p.add_argument('--base-sha', required=True)
-    p.add_argument('--head-sha', required=True)
-    p.add_argument('--git-dir', default='.')
-    p.add_argument('--sync-owned', help='file of sync-owned paths and globs')
+    for cmd in ('intake', 'synced'):
+        p = sub.add_parser(cmd)
+        p.add_argument('--head-ref', required=True)
+        p.add_argument('--head-repo', required=True, help='owner/name the head branch lives in')
+        p.add_argument('--repository', required=True, help='owner/name of the base repository')
+        p.add_argument('--base-sha', required=True)
+        p.add_argument('--head-sha', required=True)
+        p.add_argument('--git-dir', default='.')
+    intake_args, synced_args = sub.choices['intake'], sub.choices['synced']
+    intake_args.add_argument('--sync-owned', help='file of sync-owned paths and globs')
+    synced_args.add_argument(
+        '--event', required=True, help='the event payload holding the repository object'
+    )
     sub.add_parser('title')
     return parser.parse_args(argv)
 
@@ -260,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == 'title':
             refusals = check_title(os.environ.get('PR_TITLE', ''))
+        elif args.cmd == 'synced':
+            refusals = check_synced(args)
         else:
             refusals = check_intake(args)
     except inventory.InventoryError as exc:

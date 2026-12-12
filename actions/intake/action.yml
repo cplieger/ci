@@ -1,35 +1,40 @@
 name: intake
 description: >-
-  Pull-request policy of a two-branch repository: what a machine head may merge
-  into main, and the title's conventional-commit form.
+  Pull-request policy: what a machine head may merge into a two-branch
+  repository's main, the title's conventional-commit form, and that no head but
+  the sync's own changes a file the sync writes.
 
 inputs:
   check:
-    description: "`intake` (the content rule of the head) or `title`."
+    description: >-
+      `intake` (the content rule of the head), `title`, or `synced` (the paths
+      the sync writes into this repository).
     required: true
   title:
     description: Pull request title (`title`).
     default: ''
   head-ref:
-    description: Head branch (`intake`).
+    description: Head branch (`intake`, `synced`).
     default: ''
   head-repo:
-    description: owner/name of the repository holding the head branch (`intake`).
+    description: owner/name of the repository holding the head branch (`intake`, `synced`).
     default: ''
   base-sha:
     description: >-
-      A commit of the base branch (`intake`); the head is judged from where it
+      A commit of the base branch (`intake`, `synced`); the head is judged from where it
       meets this commit. Pass the commit the pull request's merge ref was built
       on: the event's base SHA is the base branch's tip when the pull request
       opened, and GitHub does not move it.
     default: ''
   head-sha:
-    description: Head commit, present in the working directory's repository (`intake`).
+    description: >-
+      Head commit, present in the working directory's repository (`intake`,
+      `synced`).
     default: ''
   sync-owned:
     description: >-
-      File of sync-owned paths and globs; empty reads the set classify-repos.py
-      publishes at this action's ref.
+      File of sync-owned paths and globs (`intake`); empty reads the set
+      classify-repos.py publishes at this action's ref.
     default: ''
 
 runs:
@@ -65,6 +70,11 @@ runs:
                 args+=(--sync-owned="$SYNC_OWNED")
               fi
               python3 "$script" intake "${args[@]}"
+              ;;
+            synced)
+              python3 "$script" synced --head-ref="$HEAD_REF" --head-repo="$HEAD_REPO" \
+                --repository="$GITHUB_REPOSITORY" --base-sha="$BASE_SHA" --head-sha="$HEAD_SHA" \
+                --event="$GITHUB_EVENT_PATH"
               ;;
             *)
               gha_annotate error "intake: unknown check '%s'" "$CHECK"
