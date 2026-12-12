@@ -248,22 +248,35 @@ def check_synced(args) -> list[str]:
         for sha in (base, head)
     )
 
+    def source_bytes(source: str) -> bytes:
+        try:
+            return (Path(args.sync_source) / source).read_bytes()
+        except OSError as exc:
+            raise inventory.InventoryError(f'sync source {source}: {exc}') from None
+
     def overwritten(path: str) -> bool:
-        # Only a path the sync writes at the head is lost. Synced at the base too,
-        # any change is; arriving with its opt-in, all but a byte copy of a source,
-        # which the sync rewrites unchanged.
+        # Synced at the base too, any change is lost. An arriving path is kept only
+        # absent or as a byte copy of the one source the sync would write from ci's
+        # default branch; a dest whose sources differ (cliff.toml) arrives by sync.
         if path not in after:
             return False
         if path in before:
             return True
         text = repo.blob(head, path)
-        held = None if text is None else text.encode(errors='surrogateescape')
-        return all(held != (SCRIPTS.parent / source).read_bytes() for source in after[path])
+        if text is None:
+            return False
+        held = text.encode(errors='surrogateescape')
+        sources = {source_bytes(source) for source in after[path]}
+        return len(sources) != 1 or held not in sources
 
+    changed = set(changed_paths(repo, base, head))
+    # An opt-in also enrols a file the head leaves unchanged, which the sync replaces.
+    arriving = {path for path in after if path not in before} & set(repo.paths(head))
     return [
         f'{path}: synced from cplieger/ci {" or ".join(after[path])}, so the next sync '
-        f'overwrites this change; {RENOVATE_HOME if path == "renovate.json" else "make it there"}'
-        for path in changed_paths(repo, base, head)
+        f'overwrites {"this change" if path in changed else "it"}; '
+        f'{RENOVATE_HOME if path == "renovate.json" else "make it there"}'
+        for path in sorted(changed | arriving)
         if overwritten(path)
     ]
 
@@ -316,6 +329,9 @@ def parse_args(argv: list[str] | None = None):
     intake_args.add_argument('--sync-owned', help='file of sync-owned paths and globs')
     synced_args.add_argument(
         '--event', required=True, help='the event payload holding the repository object'
+    )
+    synced_args.add_argument(
+        '--sync-source', required=True, help='a checkout of the tree the sync copies from'
     )
     sub.add_parser('title')
     return parser.parse_args(argv)

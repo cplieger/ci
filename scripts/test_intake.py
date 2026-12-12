@@ -1,4 +1,4 @@
-"""Tests for intake.py, its action and the meta workflow's pr-policy job."""
+"""Tests for intake.py, its action and the meta workflow's pr-policy and synced-paths jobs."""
 
 from __future__ import annotations
 
@@ -512,7 +512,7 @@ TWO_BRANCH_REPOSITORY = {
 
 class Synced(unittest.TestCase):
     """Fixture repositories of a two-branch Go repository that holds what the sync
-    writes into it, judged as ci.yaml's pr-policy job passes them."""
+    writes into it, judged as ci.yaml's synced-paths job passes them."""
 
     files: ClassVar[dict[str, str]] = {
         'go.mod': GO_MOD,
@@ -528,8 +528,19 @@ class Synced(unittest.TestCase):
         self.fx = Fixture(self.files)
         self.addCleanup(self.fx.close)
 
+    def use(self, files: dict[str, str]):
+        self.fx = Fixture(files)
+        self.addCleanup(self.fx.close)
+
     def run_synced(
-        self, head_ref: str, head: str, *, head_repo=REPO, repository=None, payload=None
+        self,
+        head_ref: str,
+        head: str,
+        *,
+        head_repo=REPO,
+        repository=None,
+        payload=None,
+        sync_source=ROOT,
     ):
         event = self.fx.dir.parent / f'{self.fx.dir.name}-event.json'
         event.write_text(payload or json.dumps({'repository': repository or TWO_BRANCH_REPOSITORY}))
@@ -543,6 +554,7 @@ class Synced(unittest.TestCase):
             f'--head-sha={head}',
             f'--git-dir={self.fx.dir}',
             f'--event={event}',
+            f'--sync-source={sync_source}',
         ]
         out = []
         with unittest.mock.patch(
@@ -631,6 +643,70 @@ class Synced(unittest.TestCase):
     def test_a_file_arriving_as_its_source_with_its_opt_in_is_allowed(self):
         head = self.fx.change({'tests/shell/run.sh': 'x\n', 'tests/shell/lib.sh': SHELL_LIB})
         self.assert_allowed(self.run_synced('feat/shell-tests', head))
+
+    def test_an_arriving_file_is_judged_against_the_sync_source_not_the_pin(self):
+        template = (ROOT / '.github' / 'workflow-templates' / 'ci.yml').read_text()
+        repinned = re.sub(r'@[0-9a-f]{40}', '@' + 'f' * 40, template)
+        self.assertNotEqual(repinned, template)
+        self.use({'README.md': '# demo\n'})
+        head = self.fx.change({'go.mod': GO_MOD, '.github/workflows/ci.yaml': template})
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, '.github', 'workflow-templates', 'ci.yml')
+            source.parent.mkdir(parents=True)
+            source.write_text(repinned)
+            code, out = self.run_synced('feat/go', head, sync_source=tmp)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(
+            out,
+            '::error::.github/workflows/ci.yaml: synced from cplieger/ci '
+            '.github/workflow-templates/ci.yml, so the next sync overwrites this change; '
+            'make it there',
+        )
+        self.assert_allowed(self.run_synced('feat/go', head))
+
+    def test_an_own_file_an_arriving_opt_in_enrols_is_judged_unchanged(self):
+        for name, own, code, out in (
+            (
+                'own copy',
+                'own\n',
+                1,
+                (
+                    '::error::tests/shell/lib.sh: synced from cplieger/ci configs/shell/lib.sh, '
+                    'so the next sync overwrites it; make it there'
+                ),
+            ),
+            ('source copy', SHELL_LIB, 0, 'synced: allowed'),
+            ('none', None, 0, 'synced: allowed'),
+            ('own copy deleted', 'own\n', 0, 'synced: allowed'),
+        ):
+            with self.subTest(name):
+                own_file = {} if own is None else {'tests/shell/lib.sh': own}
+                self.use({**self.files, **own_file})
+                deleted = {'tests/shell/lib.sh': None} if name.endswith('deleted') else {}
+                head = self.fx.change({'tests/shell/run.sh': 'x\n', **deleted})
+                self.assertEqual(self.run_synced('feat/shell-tests', head), (code, out))
+
+    def test_cliff_toml_arriving_as_either_tier_is_refused(self):
+        for tier in ('stable', 'alpha'):
+            with self.subTest(tier):
+                self.use({'README.md': '# demo\n'})
+                cliff = (ROOT / 'configs' / f'cliff-{tier}.toml').read_text()
+                head = self.fx.change({'go.mod': GO_MOD, 'cliff.toml': cliff})
+                code, out = self.run_synced('feat/go', head)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(
+                    out,
+                    '::error::cliff.toml: synced from cplieger/ci configs/cliff-stable.toml or '
+                    'configs/cliff-alpha.toml, so the next sync overwrites this change; '
+                    'make it there',
+                )
+
+    def test_a_source_missing_from_the_sync_source_is_an_input_error(self):
+        head = self.fx.change({'tests/shell/run.sh': 'x\n', 'tests/shell/lib.sh': SHELL_LIB})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out = self.run_synced('feat/shell-tests', head, sync_source=tmp)
+        self.assertEqual(code, 2)
+        self.assertIn('::error::intake: sync source configs/shell/lib.sh', out)
 
     def test_a_file_leaving_with_its_opt_in_is_allowed(self):
         self.fx.base = self.fx.change(
@@ -782,6 +858,7 @@ class Action(unittest.TestCase):
         self.assertNotIn('${{', run)
         self.assertEqual(env['PR_TITLE'], '${{ inputs.title }}')
         self.assertEqual(env['HEAD_REF'], '${{ inputs.head-ref }}')
+        self.assertEqual(env['SYNC_SOURCE'], '${{ inputs.sync-source }}')
 
     def test_a_title_with_shell_metacharacters_is_data(self):
         _, run = action_body()
@@ -825,6 +902,7 @@ class Action(unittest.TestCase):
                 'HEAD_REPO': REPO,
                 'BASE_SHA': fx.base,
                 'HEAD_SHA': head,
+                'SYNC_SOURCE': str(ROOT),
             }
             proc = subprocess.run(
                 ['bash', '-c', run.replace('/tmp/_ci_failures', str(failures))],
@@ -879,9 +957,9 @@ def evaluate(expression: str, ctx: dict) -> bool:
     return workflow_replay.Scope(ctx, {}, []).condition(expression)
 
 
-HEAD_STEPS = ['checkout', 'Check out the ci source']
 SYNC_OWNERS = ('cplieger', 'escarcelle')
 SOURCES = tuple(f'{owner}/{name}' for owner in SYNC_OWNERS for name in ('ci', '.github'))
+OUTSIDE = ('someone/demo', 'cplieger-fan/demo', *SOURCES)
 
 
 class Workflow(unittest.TestCase):
@@ -893,81 +971,52 @@ class Workflow(unittest.TestCase):
     def step(self, name: str) -> dict:
         return next(s for s in self.job['steps'] if s.get('name') == name)
 
-    def with_job_env(self, ctx: dict) -> dict:
-        scope = workflow_replay.Scope(ctx, {}, [])
-        return {**ctx, 'env': {k: scope.render(v) for k, v in self.job['env'].items()}}
-
     def runs(self, ctx: dict[str, str]) -> list[str]:
         if not evaluate(self.job['if'], ctx):
             return []
-        ctx = self.with_job_env(ctx)
         return [
             s.get('name', 'checkout')
             for s in self.job['steps']
             if 'if' not in s or s['if'] == 'always()' or evaluate(s['if'], ctx)
         ]
 
-    def test_pushes_forks_and_the_syncs_sources_skip_the_job(self):
-        for event in ('push', 'workflow_dispatch'):
-            for branch in ('dev', 'main'):
-                with self.subTest(event=event, branch=branch):
-                    self.assertEqual(self.runs(context(event, branch)), [])
-        for base in ('dev', 'main'):
-            with self.subTest(base=base):
-                self.assertEqual(self.runs(context('pull_request', 'dev', base, fork=True)), [])
-        for owner in SYNC_OWNERS:
-            for name in ('ci', '.github'):
-                with self.subTest(source=f'{owner}/{name}'):
-                    ctx = context('pull_request', 'main', 'main', repository=f'{owner}/{name}')
-                    self.assertEqual(self.runs(ctx), [])
+    def test_main_default_repos_skip_the_job(self):
+        for event, base in (('pull_request', 'main'), ('push', ''), ('workflow_dispatch', '')):
+            with self.subTest(event=event):
+                self.assertEqual(self.runs(context(event, 'main', base)), [])
 
-    def test_a_repository_the_sync_never_writes_skips_the_synced_paths(self):
-        for repository in ('someone/demo', 'cplieger-fan/demo', *SOURCES):
-            with self.subTest(repository=repository):
-                main = context('pull_request', 'main', 'main', repository=repository)
-                self.assertEqual(self.runs(main), [])
-                two_branch = context('pull_request', 'dev', 'main', repository=repository)
-                self.assertEqual(
-                    self.runs(two_branch),
-                    [*HEAD_STEPS, 'Pull request title', 'Main intake', 'Check results'],
-                )
+    def test_a_private_or_forked_dev_default_repo_skips_the_job(self):
+        for flags in ({'private': True}, {'fork': True}):
+            for base in ('dev', 'main'):
+                with self.subTest(base=base, **flags):
+                    self.assertEqual(self.runs(context('pull_request', 'dev', base, **flags)), [])
 
-    def test_every_pull_request_of_a_sync_owner_checks_the_synced_paths(self):
-        only_synced = [*HEAD_STEPS, 'Synced paths', 'Check results']
-        for owner in SYNC_OWNERS:
-            repository = f'{owner}/demo'
-            with self.subTest(repository=repository):
-                ctx = context('pull_request', 'main', 'main', repository=repository)
-                self.assertEqual(self.runs(ctx), only_synced)
-                for base in ('dev', 'main'):
-                    ctx = context('pull_request', 'dev', base, private=True, repository=repository)
-                    self.assertEqual(self.runs(ctx), only_synced)
-
-    def test_two_branch_pull_requests_also_check_the_title_and_main_intake(self):
+    def test_two_branch_pull_requests_check_the_title_and_main_intake(self):
         self.assertEqual(
             self.runs(context('pull_request', 'dev', 'dev')),
-            [*HEAD_STEPS, 'Pull request title', 'Synced paths', 'Check results'],
+            ['Check out the ci source', 'Pull request title', 'Check results'],
         )
         self.assertEqual(
             self.runs(context('pull_request', 'dev', 'main')),
-            [*HEAD_STEPS, 'Pull request title', 'Main intake', 'Synced paths', 'Check results'],
+            [
+                'checkout',
+                'Check out the ci source',
+                'Pull request title',
+                'Main intake',
+                'Check results',
+            ],
         )
+        self.assertEqual(self.runs(context('push', 'dev')), [])
 
-    def test_every_check_runs_the_workflows_own_action_with_pull_request_values(self):
-        title, main, synced = (
-            self.step('Pull request title'),
-            self.step('Main intake'),
-            self.step('Synced paths'),
-        )
-        for s in (title, main, synced):
+    def test_both_checks_run_the_workflows_own_action_with_pull_request_values(self):
+        title, main = self.step('Pull request title'), self.step('Main intake')
+        for s in (title, main):
             self.assertEqual(s['uses'], './.cplieger-ci/actions/intake')
             self.assertTrue(s['continue-on-error'])
         self.assertEqual(
             title['with'], {'check': 'title', 'title': '${{ github.event.pull_request.title }}'}
         )
         self.assertEqual(main['with']['head-ref'], '${{ github.head_ref }}')
-        self.assertEqual({**synced['with'], 'check': 'intake'}, main['with'])
-        self.assertEqual(synced['with']['check'], 'synced')
         checkout = next(s for s in self.job['steps'] if 'actions/checkout@' in s.get('uses', ''))
         self.assertEqual(checkout['with']['ref'], '${{ github.event.pull_request.head.sha }}')
         self.assertEqual(checkout['with']['fetch-depth'], 0)
@@ -975,109 +1024,77 @@ class Workflow(unittest.TestCase):
         self.assertEqual(source['with']['ref'], '${{ job.workflow_sha }}')
         self.assertEqual(source['with']['path'], '.cplieger-ci')
 
-    def check_results(
-        self,
-        base_ref: str,
-        marker: str = '',
-        *,
-        default_branch='dev',
-        repository=REPO,
-        **outcomes: str,
-    ):
+    def check_results(self, base_ref: str, marker: str = '', **outcomes: str):
         step = self.step('Check results')
         self.assertEqual(step['if'], 'always()')
-        ctx = self.with_job_env(
-            context('pull_request', default_branch, base_ref, repository=repository)
-        )
-        scope = workflow_replay.Scope(ctx, {}, [])
         with tempfile.TemporaryDirectory() as tmp:
             failures = Path(tmp, 'failures')
             if marker:
                 failures.write_text(marker + '\n')
-            env = {**os.environ, **ctx['env']}
+            env = {**os.environ}
             for name, expr in step['env'].items():
-                step_id = re.fullmatch(r'\$\{\{ steps\.(\w+)\.outcome \}\}', expr)
-                env[name] = outcomes[step_id[1]] if step_id else scope.render(expr)
+                if expr == '${{ github.base_ref }}':
+                    env[name] = base_ref
+                    continue
+                step_id = re.fullmatch(r'\$\{\{ steps\.(\w+)\.outcome \}\}', expr)[1]
+                env[name] = outcomes[step_id]
             run = step['run'].replace('/tmp/_ci_failures', str(failures))
             return subprocess.run(
                 ['bash', '-e', '-c', run], env=env, capture_output=True, text=True, check=False
             )
 
-    def test_the_outcomes_read_are_the_three_action_steps(self):
+    def test_the_outcomes_read_are_the_two_action_steps(self):
         self.assertEqual(self.step('Pull request title')['id'], 'title')
         self.assertEqual(self.step('Main intake')['id'], 'intake')
-        self.assertEqual(self.step('Synced paths')['id'], 'synced')
 
-    def test_check_results_passes_when_every_due_check_passed(self):
-        for default, base, title, intake_outcome in (
-            ('dev', 'main', 'success', 'success'),
-            ('dev', 'dev', 'success', 'skipped'),
-            ('main', 'main', 'skipped', 'skipped'),
-        ):
-            with self.subTest(default=default, base=base):
-                proc = self.check_results(
-                    base,
-                    default_branch=default,
-                    title=title,
-                    intake=intake_outcome,
-                    synced='success',
-                )
+    def test_check_results_passes_when_both_checks_passed_or_intake_was_not_due(self):
+        for base, intake_outcome in (('main', 'success'), ('dev', 'skipped')):
+            with self.subTest(base=base):
+                proc = self.check_results(base, title='success', intake=intake_outcome)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('All validation steps passed', proc.stdout)
 
     def test_an_action_that_failed_without_a_marker_fails_the_job(self):
-        for default, base, title, intake_outcome, synced, named in (
-            ('dev', 'dev', 'failure', 'skipped', 'success', 'Pull request title'),
-            ('dev', 'main', 'success', 'failure', 'success', 'Pull request intake'),
-            ('dev', 'main', 'success', 'skipped', 'success', 'Pull request intake'),
-            ('dev', 'dev', 'skipped', 'skipped', 'success', 'Pull request title'),
-            ('dev', 'dev', 'success', 'skipped', 'failure', 'Pull request synced'),
-            ('main', 'main', 'skipped', 'skipped', 'failure', 'Pull request synced'),
-            ('main', 'main', 'skipped', 'skipped', 'skipped', 'Pull request synced'),
+        for base, title, intake_outcome, named in (
+            ('dev', 'failure', 'skipped', 'Pull request title'),
+            ('main', 'success', 'failure', 'Pull request intake'),
+            ('main', 'success', 'skipped', 'Pull request intake'),
+            ('dev', 'skipped', 'skipped', 'Pull request title'),
         ):
-            with self.subTest(default=default, base=base, title=title, synced=synced):
-                proc = self.check_results(
-                    base,
-                    default_branch=default,
-                    title=title,
-                    intake=intake_outcome,
-                    synced=synced,
-                )
+            with self.subTest(base=base, title=title, intake=intake_outcome):
+                proc = self.check_results(base, title=title, intake=intake_outcome)
                 self.assertEqual(proc.returncode, 1, proc.stdout)
                 self.assertIn(named, proc.stderr)
 
-    def test_a_skipped_synced_check_passes_where_the_sync_never_writes(self):
-        for repository in ('someone/demo', *SOURCES):
-            with self.subTest(repository=repository):
-                proc = self.check_results(
-                    'main',
-                    repository=repository,
-                    title='success',
-                    intake='success',
-                    synced='skipped',
-                )
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-
     def test_a_recorded_failure_still_fails_the_job(self):
         proc = self.check_results(
-            'main',
-            marker='Pull request intake',
-            title='success',
-            intake='success',
-            synced='success',
+            'main', marker='Pull request intake', title='success', intake='success'
         )
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(proc.stderr, 'Pull request intake\n')
 
-    def aggregate(self, default_branch: str = 'dev', *, private=False, fork=False, **results: str):
+    def aggregate(
+        self,
+        default_branch: str = 'dev',
+        *,
+        private=False,
+        fork=False,
+        repository=REPO,
+        **results: str,
+    ):
         validate = self.jobs['validate']
         self.assertIn('pr-policy', validate['needs'])
+        self.assertIn('synced-paths', validate['needs'])
         step = next(
             s for s in validate['steps'] if s.get('name') == 'Aggregate CI dispatch results'
         )
         env = {**os.environ}
         scope = workflow_replay.Scope(
-            context('pull_request', default_branch, private=private, fork=fork), {}, []
+            context(
+                'pull_request', default_branch, private=private, fork=fork, repository=repository
+            ),
+            {},
+            [],
         )
         for name, expr in step['env'].items():
             if 'needs.' not in expr:
@@ -1096,25 +1113,56 @@ class Workflow(unittest.TestCase):
             return proc, summary.read()
 
     def test_validate_accepts_a_skipped_pr_policy(self):
-        for default_branch in ('dev', 'main'):
-            with self.subTest(default_branch=default_branch):
-                proc, summary = self.aggregate(default_branch)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn('pr-policy: skipped', proc.stdout)
-                self.assertIn('of 18 dispatched jobs', summary)
-                self.assertIn('| pr-policy | skipped |\n', summary)
+        proc, summary = self.aggregate()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('pr-policy: skipped', proc.stdout)
+        self.assertIn('of 19 dispatched jobs', summary)
+        self.assertIn('| pr-policy | skipped |\n', summary)
 
     def test_validate_fails_on_a_failed_pr_policy(self):
-        for default_branch in ('dev', 'main'):
-            for result in ('failure', 'cancelled'):
-                with self.subTest(default_branch=default_branch, result=result):
-                    proc, _ = self.aggregate(default_branch, **{'pr-policy': result})
-                    self.assertEqual(proc.returncode, 1)
-                    self.assertIn(f'::error::pr-policy job: {result}', proc.stdout)
+        for result in ('failure', 'cancelled'):
+            with self.subTest(result=result):
+                proc, _ = self.aggregate(**{'pr-policy': result})
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(f'::error::pr-policy job: {result}', proc.stdout)
 
-    def test_a_main_default_validate_reports_eighteen_jobs(self):
-        proc, summary = self.aggregate('main', go='success', **{'pr-policy': 'success'})
+    def test_a_private_or_forked_dev_default_validate_does_not_list_pr_policy(self):
+        for flags, jobs in (({'private': True}, 18), ({'fork': True}, 17)):
+            with self.subTest(**flags):
+                proc, summary = self.aggregate('dev', go='success', **flags)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertNotIn('pr-policy', proc.stdout + summary)
+                self.assertIn(f'of {jobs} dispatched jobs', summary)
+
+    def test_validate_fails_on_a_failed_synced_paths_whatever_the_branch_model(self):
+        for owner in SYNC_OWNERS:
+            for default_branch, private in (('dev', False), ('dev', True), ('main', False)):
+                for result in ('failure', 'cancelled'):
+                    with self.subTest(
+                        owner, default=default_branch, private=private, result=result
+                    ):
+                        proc, _ = self.aggregate(
+                            default_branch,
+                            private=private,
+                            repository=f'{owner}/demo',
+                            **{'synced-paths': result},
+                        )
+                        self.assertEqual(proc.returncode, 1)
+                        self.assertIn(f'::error::synced-paths job: {result}', proc.stdout)
+
+    def test_validate_lists_no_synced_paths_where_the_sync_never_writes(self):
+        cases = [{'repository': repository} for repository in OUTSIDE] + [{'fork': True}]
+        for case in cases:
+            for default_branch in ('dev', 'main'):
+                with self.subTest(default=default_branch, **case):
+                    proc, summary = self.aggregate(default_branch, **case)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertNotIn('synced-paths', proc.stdout + summary)
+
+    def test_a_main_default_validate_lists_synced_paths_and_no_pr_policy(self):
+        proc, summary = self.aggregate('main', go='success', **{'synced-paths': 'success'})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn('pr-policy', proc.stdout)
         rows = ''.join(
             f'| {job} | {result} |\n'
             for job, result in (
@@ -1135,7 +1183,7 @@ class Workflow(unittest.TestCase):
                 ('scripts', 'skipped'),
                 ('alerts', 'skipped'),
                 ('renovate', 'skipped'),
-                ('pr-policy', 'success'),
+                ('synced-paths', 'success'),
             )
         )
         self.assertEqual(
@@ -1143,6 +1191,105 @@ class Workflow(unittest.TestCase):
             '## CI validate\n\n'
             '**ran 4 / skipped 14** (of 18 dispatched jobs; detect: success)\n\n'
             '| Job | Result |\n|---|---|\n' + rows,
+        )
+
+
+SYNCED_STEPS = [
+    'checkout',
+    'Check out the ci source',
+    'Check out the sync source',
+    'Synced paths',
+]
+
+
+class SyncedPathsJob(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.job = yaml.safe_load(CI_YAML.read_text())['jobs']['synced-paths']
+
+    def step(self, name: str) -> dict:
+        return next(s for s in self.job['steps'] if s.get('name') == name)
+
+    def runs(self, ctx: dict) -> list[str]:
+        if not evaluate(self.job['if'], ctx):
+            return []
+        self.assertFalse([s for s in self.job['steps'] if 'if' in s])
+        return [s.get('name', 'checkout') for s in self.job['steps']]
+
+    def test_pushes_and_forks_skip_the_job(self):
+        for event in ('push', 'workflow_dispatch'):
+            for branch in ('dev', 'main'):
+                with self.subTest(event=event, branch=branch):
+                    self.assertEqual(self.runs(context(event, branch)), [])
+        for base in ('dev', 'main'):
+            with self.subTest(base=base):
+                self.assertEqual(self.runs(context('pull_request', 'dev', base, fork=True)), [])
+
+    def test_a_repository_the_sync_never_writes_skips_the_job(self):
+        for repository in OUTSIDE:
+            for default_branch in ('dev', 'main'):
+                with self.subTest(repository=repository, default=default_branch):
+                    ctx = context('pull_request', default_branch, 'main', repository=repository)
+                    self.assertEqual(self.runs(ctx), [])
+
+    def test_every_pull_request_of_a_sync_owner_runs_the_job(self):
+        for owner in SYNC_OWNERS:
+            for default_branch in ('dev', 'main'):
+                for private in (False, True):
+                    for base in ('dev', 'main'):
+                        with self.subTest(
+                            owner, default=default_branch, private=private, base=base
+                        ):
+                            ctx = context(
+                                'pull_request',
+                                default_branch,
+                                base,
+                                private=private,
+                                repository=f'{owner}/demo',
+                            )
+                            self.assertEqual(self.runs(ctx), SYNCED_STEPS)
+
+    def test_the_check_judges_the_head_against_the_sync_source(self):
+        head = self.job['steps'][0]
+        self.assertEqual(
+            head['with'],
+            {
+                'persist-credentials': False,
+                'ref': '${{ github.event.pull_request.head.sha }}',
+                'fetch-depth': 0,
+            },
+        )
+        self.assertEqual(
+            self.step('Check out the ci source')['with'],
+            {
+                'repository': '${{ job.workflow_repository }}',
+                'ref': '${{ job.workflow_sha }}',
+                'path': '.cplieger-ci',
+                'persist-credentials': False,
+            },
+        )
+        # No ref is the default branch, the tree the sync copies from.
+        self.assertEqual(
+            self.step('Check out the sync source')['with'],
+            {
+                'repository': '${{ job.workflow_repository }}',
+                'path': '.cplieger-ci-sync',
+                'persist-credentials': False,
+            },
+        )
+        synced = self.step('Synced paths')
+        self.assertEqual(synced['uses'], './.cplieger-ci/actions/intake')
+        self.assertNotIn('continue-on-error', synced)
+        self.assertEqual(
+            synced['with'],
+            {
+                'check': 'synced',
+                'head-ref': '${{ github.head_ref }}',
+                'head-repo': '${{ github.event.pull_request.head.repo.full_name }}',
+                'base-sha': '${{ needs.detect.outputs.pr_base }}',
+                'head-sha': '${{ github.event.pull_request.head.sha }}',
+                'sync-source': '.cplieger-ci-sync',
+            },
         )
 
 

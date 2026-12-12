@@ -31,6 +31,11 @@ inputs:
       Head commit, present in the working directory's repository (`intake`,
       `synced`).
     default: ''
+  sync-source:
+    description: >-
+      A checkout of the tree the sync copies from, cplieger/ci's default branch
+      (`synced`).
+    default: ''
   sync-owned:
     description: >-
       File of sync-owned paths and globs (`intake`); empty reads the set
@@ -56,6 +61,7 @@ runs:
         BASE_SHA: ${{ inputs.base-sha }}
         HEAD_SHA: ${{ inputs.head-sha }}
         SYNC_OWNED: ${{ inputs.sync-owned }}
+        SYNC_SOURCE: ${{ inputs.sync-source }}
       run: |
         set -euo pipefail
         . "$GITHUB_ACTION_PATH/../../scripts/gha-log.sh"
@@ -74,7 +80,7 @@ runs:
             synced)
               python3 "$script" synced --head-ref="$HEAD_REF" --head-repo="$HEAD_REPO" \
                 --repository="$GITHUB_REPOSITORY" --base-sha="$BASE_SHA" --head-sha="$HEAD_SHA" \
-                --event="$GITHUB_EVENT_PATH"
+                --event="$GITHUB_EVENT_PATH" --sync-source="$SYNC_SOURCE"
               ;;
             *)
               gha_annotate error "intake: unknown check '%s'" "$CHECK"
