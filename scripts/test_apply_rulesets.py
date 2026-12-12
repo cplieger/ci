@@ -113,9 +113,9 @@ TREND_CALLER = '.github/workflows/perf-trend.yaml'
 PIN_OLD = 'b' * 40
 
 
-def consumer_ci(*pins: str) -> str:
+def consumer_ci(*pins: str, owner: str = 'cplieger') -> str:
     jobs = ''.join(
-        f'  ci{n}:\n    uses: cplieger/ci/.github/workflows/ci.yaml@{pin} # v3\n'
+        f'  ci{n}:\n    uses: {owner}/ci/.github/workflows/ci.yaml@{pin} # v3\n'
         for n, pin in enumerate(pins)
     )
     return f'name: CI\non:\n  pull_request:\njobs:\n{jobs}'
@@ -149,6 +149,7 @@ class ApplyRulesets(unittest.TestCase):
     def fx(
         self,
         repo='httpx',
+        owner='cplieger',
         default='dev',
         dev_ci=None,
         main_ci=None,
@@ -160,31 +161,32 @@ class ApplyRulesets(unittest.TestCase):
         if pinned is None:
             pinned = {PIN_OK: META_CI.read_text(), PIN_OLD: META_CI_WITHOUT_POLICY}
         fx = {
-            f'repos/cplieger/{repo}': {
+            f'repos/{owner}/{repo}': {
                 'id': 77,
                 'name': repo,
+                'full_name': f'{owner}/{repo}',
                 'default_branch': default,
                 'visibility': 'public',
                 'fork': False,
                 'archived': False,
                 **meta,
             },
-            f'repos/cplieger/{repo}/rulesets': list(rulesets),
+            f'repos/{owner}/{repo}/rulesets': list(rulesets),
         }
         for base, body in (('dev', dev_ci), ('main', main_ci)):
             if body is not None:
-                fx[f'repos/cplieger/{repo}/contents/.github/workflows/ci.yaml?ref={base}'] = body
+                fx[f'repos/{owner}/{repo}/contents/.github/workflows/ci.yaml?ref={base}'] = body
         for pin, body in pinned.items():
-            fx[f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}'] = body
+            fx[f'repos/{owner}/ci/contents/.github/workflows/ci.yaml?ref={pin}'] = body
         if trend is not None:
-            fx[f'repos/cplieger/{repo}/contents/{TREND_CALLER}?ref={default}'] = trend
+            fx[f'repos/{owner}/{repo}/contents/{TREND_CALLER}?ref={default}'] = trend
         self.fixture.write_text(json.dumps(fx))
 
     def devonly_script(self) -> pathlib.Path:
         """A copy of the script's tree whose DEV_ONLY_REPOS is {'devonly-app'}."""
         root = self.tmp / 'ci'
         (root / 'scripts').mkdir(parents=True)
-        for name in ('apply-rulesets.sh', 'ghrest.py'):
+        for name in ('apply-rulesets.sh', 'ghrest.py', 'gha-log.sh', 'owner.sh'):
             shutil.copy(SCRIPTS / name, root / 'scripts' / name)
         text, n = re.subn(
             r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',
@@ -197,15 +199,18 @@ class ApplyRulesets(unittest.TestCase):
         shutil.copytree(RULESETS, root / 'configs' / 'rulesets')
         return root / 'scripts' / 'apply-rulesets.sh'
 
-    def run_script(self, *args, script=SCRIPT):
+    def run_script(self, *args, context='cplieger', script=SCRIPT):
+        """`context` is the owner the runner would export; None exports none."""
         self.log.write_text('')
-        env = dict(
-            os.environ,
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        env.update(
             PATH=f'{self.tmp / "bin"}:{os.environ["PATH"]}',
             STUB_FIXTURE=str(self.fixture),
             STUB_LOG=str(self.log),
             GITHUB_API_URL='https://api.github.com',
         )
+        if context is not None:
+            env.update(GITHUB_REPOSITORY_OWNER=context, GITHUB_REPOSITORY=f'{context}/ci')
         proc = subprocess.run(['bash', str(script), *args], env=env, capture_output=True, text=True)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return proc, calls
@@ -524,6 +529,85 @@ class ApplyRulesets(unittest.TestCase):
                 proc, calls = self.run_script(*args)
                 self.assertEqual(proc.returncode, 2)
                 self.assertEqual(calls, [])
+        for name in ('bad/name', '..', '.', 'x' * 101):
+            with self.subTest(name=name):
+                proc, calls = self.run_script(name)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(calls, [])
+                self.assertIn(
+                    f'::error::the <repo> argument is {name}, not one repository name',
+                    proc.stderr,
+                )
+
+
+class Owner(ApplyRulesets):
+    """The script serves the owner the Actions context names, through owner.sh."""
+
+    def test_an_organization_owner_applies_its_rulesets_behind_its_own_ci_pin(self):
+        ci = consumer_ci(PIN_OK, owner='escarcelle')
+        self.fx(owner='escarcelle', dev_ci=ci, main_ci=ci)
+        proc, calls = self.run_script('httpx', context='escarcelle')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            self.writes(calls),
+            [
+                ('POST', 'repos/escarcelle/httpx/rulesets', 'dev'),
+                ('POST', 'repos/escarcelle/httpx/rulesets', 'main'),
+            ],
+        )
+        self.assertIn(
+            [
+                'api',
+                '-H',
+                'Accept: application/vnd.github.raw+json',
+                f'repos/escarcelle/ci/contents/.github/workflows/ci.yaml?ref={PIN_OK}',
+            ],
+            calls,
+        )
+        self.assertFalse([c for c in calls if 'cplieger' in ' '.join(c)])
+        self.assertIn('pin a meta workflow of escarcelle/ci whose validate', proc.stdout)
+
+    def test_a_pin_of_the_other_owners_ci_refuses_main_and_still_applies_dev(self):
+        for owner, other in (('cplieger', 'escarcelle'), ('escarcelle', 'cplieger')):
+            with self.subTest(owner=owner):
+                ci = consumer_ci(PIN_OK, owner=other)
+                self.fx(owner=owner, dev_ci=ci, main_ci=ci)
+                proc, calls = self.run_script('httpx', context=owner)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(
+                    self.writes(calls), [('POST', f'repos/{owner}/httpx/rulesets', 'dev')]
+                )
+                self.assertIn(
+                    f"main ruleset refused: dev: want exactly one {owner}/ci ci.yaml pin, found ''",
+                    proc.stderr,
+                )
+
+    def test_a_repository_github_answers_under_another_name_is_refused_before_any_write(self):
+        for full in ('escarcelle/httpx', 'cplieger/httpx-renamed', 'evil/httpx', None):
+            with self.subTest(full=full):
+                self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK), full_name=full)
+                proc, calls = self.run_script('httpx')
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual([c[-1] for c in calls], ['repos/cplieger/httpx'])
+                self.assertIn(
+                    f'refusing cplieger/httpx: GitHub answers it as {full or "null"}, '
+                    'not a repository of cplieger',
+                    proc.stderr,
+                )
+
+    def test_a_third_owner_or_none_is_refused_before_any_call(self):
+        self.fx(dev_ci=consumer_ci(PIN_OK), main_ci=consumer_ci(PIN_OK))
+        for context, named in (
+            ('evil', 'names evil, which is not one of the known owners cplieger, escarcelle'),
+            (None, 'is empty'),
+        ):
+            with self.subTest(context=context):
+                proc, calls = self.run_script('httpx', context=context)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(calls, [])
+                self.assertIn(
+                    f'::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) {named}', proc.stderr
+                )
 
 
 if __name__ == '__main__':

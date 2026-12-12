@@ -754,14 +754,14 @@ def test_limit_boundary_is_inclusive(td: Path) -> None:
 
 
 def test_denylisted_repo_skips(td: Path) -> None:
-    # Asserted as a literal set, not read from the module: iterating the module's
-    # own value would make removing an entry invisible to this probe.
-    expected = {'cplieger/.github'}
+    # Asserted as literals, not read from the module: iterating the module's own
+    # value would make removing an entry invisible to this probe.
     check(
-        'the denylist is exactly the repository with no source file',
-        ok=expected == CA.EXCLUDED_REPOSITORIES,
-        detail=str(sorted(CA.EXCLUDED_REPOSITORIES)),
+        'the denylist is exactly the repository name with no source file',
+        ok={'.github'} == CA.EXCLUDED_NAMES,
+        detail=str(sorted(CA.EXCLUDED_NAMES)),
     )
+    expected = {'cplieger/.github', 'escarcelle/.github'}
     make_repo(td, {'README.md': 'no source here\n'}, origin='cplieger/ci')
     for repository in sorted(expected):
         got = run_audit(td, repository=repository)
@@ -784,7 +784,15 @@ def test_denylisted_repo_skips(td: Path) -> None:
             ),
             detail=got.stdout.strip(),
         )
-    for repository in ('cplieger/ci', 'cplieger/some-app'):
+    for repository in (
+        'cplieger/ci',
+        'cplieger/some-app',
+        'escarcelle/ci',
+        'evil/.github',
+        'cpliegerx/.github',
+        '.github',
+        'cplieger/.github/x',
+    ):
         got = run_audit(td, repository=repository)
         check(
             f'{repository}, off the denylist, is measured',

@@ -1,4 +1,4 @@
-# Unified release pipeline for cplieger consumer repos, in two channels. Only
+# Unified release pipeline for consumer repos, in two channels. Only
 # detect's `Select channel` maps the branch to a channel, which travels as data:
 # `dev` publishes the dev channel (`vX.Y.Z-dev.N` tags, `:dev` GHCR images, the
 # npm `dev` dist-tag, no GitHub Release), `main` the stable channel (`vX.Y.Z`,
@@ -122,7 +122,7 @@ jobs:
             refs/heads/dev) CHANNEL=dev ;;
             refs/heads/main)
               if [ "$DEV_ONLY" = true ]; then
-                gha_annotate error 'release.yaml publishes nothing from refs/heads/main of %s, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py), which publishes dev pre-releases only. Push or dispatch on dev.' "$REPO_NAME"
+                gha_annotate error 'release.yaml publishes nothing from refs/heads/main of %s, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository), which publishes dev pre-releases only. Push or dispatch on dev.' "$REPO_NAME"
                 exit 1
               fi
               CHANNEL=stable

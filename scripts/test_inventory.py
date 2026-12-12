@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 import inventory
+import owner_fixture
 
 SCRIPTS = Path(__file__).resolve().parent
 FIXTURES = SCRIPTS / 'testdata' / 'inventory'
@@ -2215,12 +2216,12 @@ class SecurityMarking(FixtureCase):
 
 
 class CoverageCorpus(unittest.TestCase):
-    """inventory-corpus.sh against a stub Renovate and a local `owner/app` remote."""
+    """inventory-corpus.sh against a stub Renovate and a local `cplieger/app` remote."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        remote = self.tmp / 'remote' / 'owner' / 'app.git'
+        remote = self.tmp / 'remote' / 'cplieger' / 'app.git'
         seed = self.tmp / 'seed'
         subprocess.run(['git', 'init', '-q', '-b', 'main', str(seed)], check=True)
         (seed / 'Dockerfile').write_text(f'FROM alpine:3.24.2@sha256:{HEX1}\n')
@@ -2251,8 +2252,9 @@ class CoverageCorpus(unittest.TestCase):
         subprocess.run([*git, 'add', '.'], check=True)
         subprocess.run([*git, 'commit', '-q', '-m', 'no dependencies'], check=True)
         subprocess.run(['git', 'clone', '-q', '--bare', str(seed), str(remote)], check=True)
-        other = remote.with_name('other.git')
-        subprocess.run(['git', 'clone', '-q', '--bare', str(seed), str(other)], check=True)
+        for full in ('cplieger/other', 'escarcelle/app', 'escarcelle/other'):
+            other = self.tmp / 'remote' / f'{full}.git'
+            subprocess.run(['git', 'clone', '-q', '--bare', str(seed), str(other)], check=True)
         self.stub = self.tmp / 'renovate-stub.sh'
         self.stub.write_text(
             '#!/bin/sh\nset -eu\ncp "$1" "$STUB_SEEN"\nshift\nprintf "%s\\n" "$@" >"$STUB_ARGS"\n'
@@ -2261,16 +2263,20 @@ class CoverageCorpus(unittest.TestCase):
             '  [ -f "$src" ] || src=$STUB_REPORT\n  cp "$src" "$p" ;;\nesac; done\n'
         )
         self.stub.chmod(0o755)
-        # gh applies the script's own --jq filter to a fixture listing, and refuses any other call.
+        # gh answers each known owner's account type and the listing of its type's
+        # endpoint with the fixture rows, logging each call, and refuses any other call.
         gh = self.tmp / 'bin' / 'gh'
         gh.parent.mkdir()
         gh.write_text(
-            '#!/bin/sh\nset -eu\nprintf "%s\\n" "$@" >"$STUB_GH_ARGS"\n'
-            'if [ $# -ne 5 ] || [ "$1 $2 $3 $4" != '
-            '"api --paginate user/repos?per_page=100&affiliation=owner --jq" ]; then\n'
-            '  echo "unexpected gh call: $*" >&2\n  exit 64\nfi\n'
+            '#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" >>"$STUB_GH_ARGS"\n'
             'if [ -n "${STUB_GH_FAIL:-}" ]; then echo "gh: HTTP 401" >&2; exit 1; fi\n'
-            'jq -r "$5" "$STUB_GH_REPOS"\n'
+            'case "$#:$*" in\n'
+            '  "4:api users/cplieger --jq .type") echo User ;;\n'
+            '  "4:api users/escarcelle --jq .type") echo Organization ;;\n'
+            '  "3:api --paginate user/repos?per_page=100&affiliation=owner") cat "$STUB_GH_REPOS" ;;\n'
+            '  "3:api --paginate orgs/escarcelle/repos?per_page=100") cat "$STUB_GH_REPOS" ;;\n'
+            '  *) echo "unexpected gh call: $*" >&2; exit 64 ;;\n'
+            'esac\n'
         )
         gh.chmod(0o755)
 
@@ -2282,12 +2288,13 @@ class CoverageCorpus(unittest.TestCase):
         package_files: dict,
         problems=(),
         base: str | None = None,
-        repos=('owner/app',),
+        repos=('cplieger/app',),
         listing=(),
         gh_fail=False,
         bases=(),
         per_base: dict | None = None,
         entries: dict | None = None,
+        context: dict | None = None,
         script: Path = CORPUS,
     ) -> subprocess.CompletedProcess:
         report = self.tmp / 'fixture-report.json'
@@ -2305,7 +2312,13 @@ class CoverageCorpus(unittest.TestCase):
                                 'problems': [] if files is not None else ['boom'],
                                 'packageFiles': files or {},
                             }
-                            for name in ('owner/app', 'owner/other', 'owner/devonly-app')
+                            for name in (
+                                'cplieger/app',
+                                'cplieger/other',
+                                'escarcelle/app',
+                                'escarcelle/other',
+                                'cplieger/devonly-app',
+                            )
                         }
                         | (entries or {}),
                     }
@@ -2323,6 +2336,13 @@ class CoverageCorpus(unittest.TestCase):
             'STUB_GH_REPOS': str(self.tmp / 'listing.json'),
             'CORPUS_GIT_BASE': f'file://{self.tmp / "remote"}',
         }
+        for name in ('GITHUB_REPOSITORY_OWNER', 'GITHUB_REPOSITORY'):
+            env.pop(name, None)
+        env.update(
+            {'GITHUB_REPOSITORY_OWNER': 'cplieger', 'GITHUB_REPOSITORY': 'cplieger/ci'}
+            if context is None
+            else context
+        )
         if gh_fail:
             env['STUB_GH_FAIL'] = '1'
         argv = ['bash', str(script), *(['--base', base] if base else [])]
@@ -2356,7 +2376,7 @@ class CoverageCorpus(unittest.TestCase):
             }
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('checked owner/app@main: 1 package file(s) Renovate manages', proc.stdout)
+        self.assertIn('checked cplieger/app@main: 1 package file(s) Renovate manages', proc.stdout)
         self.assertIn('RESULT: PASS', proc.stdout)
         seen = json.loads((self.tmp / 'seen.json').read_text())
         self.assertEqual(seen, {'force': {'baseBranchPatterns': ['main']}})
@@ -2368,7 +2388,7 @@ class CoverageCorpus(unittest.TestCase):
                 '--report-type=file',
                 f'--report-path={self.tmp / "work" / "report-main.json"}',
                 '--autodiscover=false',
-                'owner/app',
+                'cplieger/app',
             ],
         )
 
@@ -2377,7 +2397,7 @@ class CoverageCorpus(unittest.TestCase):
             {'regex': [self.pf('tools.json')], 'dockerfile': [self.pf('Dockerfile')]}
         )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn('UNREAD owner/app@main: tools.json', proc.stdout)
+        self.assertIn('UNREAD cplieger/app@main: tools.json', proc.stdout)
 
     def test_an_up_to_date_file_the_engine_does_not_read_fails(self):
         no_updates_key = {'packageFile': 'renovate-pins.txt', 'deps': [{'depName': 'y'}]}
@@ -2390,7 +2410,7 @@ class CoverageCorpus(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(
             [line for line in proc.stdout.splitlines() if line.startswith('UNREAD')],
-            ['UNREAD owner/app@main: renovate-pins.txt', 'UNREAD owner/app@main: tools.json'],
+            ['UNREAD cplieger/app@main: renovate-pins.txt', 'UNREAD cplieger/app@main: tools.json'],
         )
         self.assertNotIn('RESULT: PASS', proc.stdout)
 
@@ -2404,19 +2424,19 @@ class CoverageCorpus(unittest.TestCase):
             }
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('checked owner/app@main: 0 package file(s) Renovate manages', proc.stdout)
+        self.assertIn('checked cplieger/app@main: 0 package file(s) Renovate manages', proc.stdout)
 
     def test_one_dependency_renovate_does_not_skip_makes_the_file_managed(self):
         mixed = self.pf('tools.json', skip='disabled')
         mixed['deps'].append({'depName': 'y', 'updates': []})
         proc = self.run_corpus({'regex': [mixed]})
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('UNREAD owner/app@main: tools.json', proc.stdout)
+        self.assertIn('UNREAD cplieger/app@main: tools.json', proc.stdout)
 
     def test_an_explicit_base_narrows_renovate_and_reads_that_branch(self):
         proc = self.run_corpus({'npm': [self.pf('package.json')]}, base='dev')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('checked owner/app@dev: 1 package file(s) Renovate manages', proc.stdout)
+        self.assertIn('checked cplieger/app@dev: 1 package file(s) Renovate manages', proc.stdout)
         seen = json.loads((self.tmp / 'seen.json').read_text())
         self.assertEqual(seen, {'force': {'baseBranchPatterns': ['dev']}})
         args = (self.tmp / 'args.txt').read_text().split()
@@ -2425,7 +2445,7 @@ class CoverageCorpus(unittest.TestCase):
     def test_a_dev_only_package_file_is_unread_on_main(self):
         proc = self.run_corpus({'npm': [self.pf('package.json')]})
         self.assertEqual(proc.returncode, 1)
-        self.assertIn('UNREAD owner/app@main: package.json', proc.stdout)
+        self.assertIn('UNREAD cplieger/app@main: package.json', proc.stdout)
 
     def tools_json(self, skip: str = '') -> dict:
         return {'regex': [self.pf('tools.json', skip=skip)]}
@@ -2442,7 +2462,7 @@ class CoverageCorpus(unittest.TestCase):
             lines.index('== Renovate lookup on main over 1 repo(s)'),
             lines.index('== Renovate lookup on dev over 1 repo(s)'),
         )
-        self.assertIn('DEV-ONLY owner/app@dev: tools.json', lines)
+        self.assertIn('DEV-ONLY cplieger/app@dev: tools.json', lines)
         self.assertEqual([line for line in lines if line.startswith('UNREAD')], [])
         self.assertIn('RESULT: PASS', lines)
 
@@ -2455,7 +2475,7 @@ class CoverageCorpus(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(
             [line for line in proc.stdout.splitlines() if line.startswith(('UNREAD', 'DEV-ONLY'))],
-            ['UNREAD owner/app@main: tools.json', 'UNREAD owner/app@dev: tools.json'],
+            ['UNREAD cplieger/app@main: tools.json', 'UNREAD cplieger/app@dev: tools.json'],
         )
 
     def test_without_main_in_this_run_an_unread_file_fails_on_any_base(self):
@@ -2463,7 +2483,7 @@ class CoverageCorpus(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         proc = self.run_corpus(self.tools_json(), base='dev')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('UNREAD owner/app@dev: tools.json', proc.stdout.splitlines())
+        self.assertIn('UNREAD cplieger/app@dev: tools.json', proc.stdout.splitlines())
         self.assertNotIn('DEV-ONLY', proc.stdout)
 
     def test_main_without_a_clean_result_marks_nothing_dev_only(self):
@@ -2471,10 +2491,10 @@ class CoverageCorpus(unittest.TestCase):
             {}, bases=('main', 'dev'), per_base={'main': None, 'dev': self.tools_json()}
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('owner/app: no clean Renovate result in the report', proc.stderr)
-        self.assertIn('UNREAD owner/app@dev: tools.json', proc.stdout.splitlines())
+        self.assertIn('cplieger/app: no clean Renovate result in the report', proc.stderr)
+        self.assertIn('UNREAD cplieger/app@dev: tools.json', proc.stdout.splitlines())
         self.assertNotIn('DEV-ONLY', proc.stdout)
-        self.assertFalse((self.tmp / 'work' / 'expected-main-owner_app.txt').exists())
+        self.assertFalse((self.tmp / 'work' / 'expected-main-cplieger_app.txt').exists())
 
     def test_a_lockfile_renovate_updates_with_its_package_file_must_be_read(self):
         proc = self.run_corpus(
@@ -2483,7 +2503,7 @@ class CoverageCorpus(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(
             [line for line in proc.stdout.splitlines() if line.startswith('UNREAD')],
-            ['UNREAD owner/app@dev: yarn.lock'],
+            ['UNREAD cplieger/app@dev: yarn.lock'],
         )
 
     def test_a_renovate_problem_fails_closed(self):
@@ -2503,10 +2523,10 @@ class CoverageCorpus(unittest.TestCase):
                 proc = self.run_corpus(package_files)
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
                 self.assertIn(
-                    'checked owner/app@main: 0 package file(s) Renovate manages', proc.stdout
+                    'checked cplieger/app@main: 0 package file(s) Renovate manages', proc.stdout
                 )
                 self.assertIn(
-                    '::error::Renovate extracted no dependency from owner/app@main, '
+                    '::error::Renovate extracted no dependency from cplieger/app@main, '
                     'where inventory.py reads 1 record(s)',
                     proc.stderr.splitlines(),
                 )
@@ -2515,21 +2535,23 @@ class CoverageCorpus(unittest.TestCase):
     def test_an_empty_extraction_fails_beside_a_live_repo(self):
         proc = self.run_corpus(
             {},
-            repos=('owner/app', 'owner/other'),
+            repos=('cplieger/app', 'cplieger/other'),
             entries={
-                'owner/other': {
+                'cplieger/other': {
                     'problems': [],
                     'packageFiles': {'dockerfile': [self.pf('Dockerfile', updates=False)]},
                 }
             },
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('checked owner/other@main: 1 package file(s) Renovate manages', proc.stdout)
+        self.assertIn(
+            'checked cplieger/other@main: 1 package file(s) Renovate manages', proc.stdout
+        )
         self.assertEqual(
             [line for line in proc.stderr.splitlines() if line.startswith('::error::')],
             [
                 (
-                    '::error::Renovate extracted no dependency from owner/app@main, '
+                    '::error::Renovate extracted no dependency from cplieger/app@main, '
                     'where inventory.py reads 1 record(s)'
                 )
             ],
@@ -2540,7 +2562,7 @@ class CoverageCorpus(unittest.TestCase):
         proc = self.run_corpus({'github-actions': [self.pf('.github/workflows/ci.yaml')]})
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn(
-            '::error::Renovate extracted no dependency from owner/app@main, '
+            '::error::Renovate extracted no dependency from cplieger/app@main, '
             'where inventory.py reads 1 record(s)',
             proc.stderr.splitlines(),
         )
@@ -2549,7 +2571,7 @@ class CoverageCorpus(unittest.TestCase):
     def test_a_revision_without_dependencies_may_extract_nothing(self):
         proc = self.run_corpus({}, base='bare')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('checked owner/app@bare: 0 package file(s) Renovate manages', proc.stdout)
+        self.assertIn('checked cplieger/app@bare: 0 package file(s) Renovate manages', proc.stdout)
         self.assertNotIn('::error::', proc.stderr)
         self.assertIn('RESULT: PASS', proc.stdout)
 
@@ -2557,7 +2579,7 @@ class CoverageCorpus(unittest.TestCase):
         proc = self.run_corpus({}, base='broken')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn(
-            '::error::Renovate extracted no dependency from owner/app@broken, and inventory.py '
+            '::error::Renovate extracted no dependency from cplieger/app@broken, and inventory.py '
             'cannot read its records: inventory: package-lock.json: no `packages` map '
             '(lockfileVersion 2 or later required) ',
             proc.stderr.splitlines(),
@@ -2581,24 +2603,24 @@ class CoverageCorpus(unittest.TestCase):
             with self.subTest(shape=shape):
                 proc = self.run_corpus(
                     {},
-                    repos=('owner/app', 'owner/other'),
-                    entries={'owner/app': shape, 'owner/other': live},
+                    repos=('cplieger/app', 'cplieger/other'),
+                    entries={'cplieger/app': shape, 'cplieger/other': live},
                 )
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
                 self.assertIn(
-                    'owner/app: report has no packageFiles.<manager>[].{packageFile,deps} result',
+                    'cplieger/app: report has no packageFiles.<manager>[].{packageFile,deps} result',
                     proc.stderr,
                 )
-                self.assertNotIn('checked owner/app@main', proc.stdout)
-                self.assertIn('checked owner/other@main: 1 package file(s)', proc.stdout)
+                self.assertNotIn('checked cplieger/app@main', proc.stdout)
+                self.assertIn('checked cplieger/other@main: 1 package file(s)', proc.stdout)
                 self.assertNotIn('RESULT: PASS', proc.stdout)
 
     BROKEN = (
         (
-            'UNREADABLE owner/app@broken: package-lock.json: no `packages` map '
+            'UNREADABLE cplieger/app@broken: package-lock.json: no `packages` map '
             '(lockfileVersion 2 or later required)'
         ),
-        "UNREADABLE owner/app@broken: go.mod: example.com/x 'master' is not go-semver",
+        "UNREADABLE cplieger/app@broken: go.mod: example.com/x 'master' is not go-semver",
     )
 
     def test_an_updated_file_the_engine_recognises_but_refuses_fails(self):
@@ -2613,9 +2635,9 @@ class CoverageCorpus(unittest.TestCase):
         lines = proc.stdout.splitlines()
         for line in self.BROKEN:
             self.assertIn(line, lines)
-        self.assertIn('UNREAD owner/app@broken: package-lock.json', lines)
-        self.assertIn('UNREAD owner/app@broken: go.mod', lines)
-        self.assertNotIn('UNREAD owner/app@broken: package.json', lines)
+        self.assertIn('UNREAD cplieger/app@broken: package-lock.json', lines)
+        self.assertIn('UNREAD cplieger/app@broken: go.mod', lines)
+        self.assertNotIn('UNREAD cplieger/app@broken: package.json', lines)
         self.assertNotIn('RESULT: PASS', proc.stdout)
 
     def test_a_refused_file_renovate_does_not_manage_still_fails(self):
@@ -2625,19 +2647,21 @@ class CoverageCorpus(unittest.TestCase):
         for line in self.BROKEN:
             self.assertIn(line, lines)
         self.assertEqual([line for line in lines if line.startswith('UNREAD ')], [])
-        self.assertIn('checked owner/app@broken: 1 package file(s) Renovate manages', lines)
+        self.assertIn('checked cplieger/app@broken: 1 package file(s) Renovate manages', lines)
         self.assertNotIn('RESULT: PASS', proc.stdout)
 
     @staticmethod
-    def listed(name, default='dev', visibility='public', *, archived=False, fork=False):
-        return {
-            'name': name,
-            'full_name': f'owner/{name}',
-            'archived': archived,
-            'fork': fork,
-            'visibility': visibility,
-            'default_branch': default,
-        }
+    def listed(
+        name, default='dev', visibility='public', *, archived=False, fork=False, owner='cplieger'
+    ):
+        return owner_fixture.repo_row(
+            owner,
+            name,
+            archived=archived,
+            fork=fork,
+            visibility=visibility,
+            default_branch=default,
+        )
 
     LISTING = (
         listed('app'),
@@ -2661,13 +2685,13 @@ class CoverageCorpus(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('over 2 repo(s)', proc.stdout)
         args = (self.tmp / 'args.txt').read_text().split()
-        self.assertEqual(args[-3:], ['--autodiscover=false', 'owner/app', 'owner/other'])
+        self.assertEqual(args[-3:], ['--autodiscover=false', 'cplieger/app', 'cplieger/other'])
         for name in ('app', 'other'):
-            self.assertIn(f'checked owner/{name}@main: 1 package file(s)', proc.stdout)
-            self.assertTrue((self.tmp / 'work' / f'clone-main-owner_{name}' / '.git').is_dir())
+            self.assertIn(f'checked cplieger/{name}@main: 1 package file(s)', proc.stdout)
+            self.assertTrue((self.tmp / 'work' / f'clone-main-cplieger_{name}' / '.git').is_dir())
         self.assertEqual(
             sorted(p.name for p in (self.tmp / 'work').iterdir() if p.name.startswith('clone-')),
-            ['clone-main-owner_app', 'clone-main-owner_other'],
+            ['clone-main-cplieger_app', 'clone-main-cplieger_other'],
         )
 
     def test_no_eligible_repo_fails_before_renovate(self):
@@ -2679,12 +2703,91 @@ class CoverageCorpus(unittest.TestCase):
         self.assertTrue((self.tmp / 'gh-args.txt').exists())
         self.assertFalse((self.tmp / 'args.txt').exists())
 
+    def test_two_owners_each_corpus_reaches_only_its_own_repository(self):
+        listing = (self.listed('app'), self.listed('other', owner='escarcelle'))
+        for name, kind, path, full in (
+            ('cplieger', 'User', 'user/repos?per_page=100&affiliation=owner', 'cplieger/app'),
+            (
+                'escarcelle',
+                'Organization',
+                'orgs/escarcelle/repos?per_page=100',
+                'escarcelle/other',
+            ),
+        ):
+            with self.subTest(name):
+                (self.tmp / 'gh-args.txt').unlink(missing_ok=True)
+                subprocess.run(['rm', '-rf', str(self.tmp / 'work')], check=True)
+                proc = self.run_corpus(
+                    {'dockerfile': [self.pf('Dockerfile')]},
+                    repos=(),
+                    listing=listing,
+                    context={'GITHUB_REPOSITORY_OWNER': name},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(
+                    (self.tmp / 'gh-args.txt').read_text().splitlines(),
+                    [f'api users/{name} --jq .type', f'api --paginate {path}'],
+                    kind,
+                )
+                args = (self.tmp / 'args.txt').read_text().split()
+                self.assertEqual(args[-2:], ['--autodiscover=false', full])
+                self.assertIn('over 1 repo(s)', proc.stdout)
+                clones = sorted(
+                    p.name for p in (self.tmp / 'work').iterdir() if p.name.startswith('clone-')
+                )
+                self.assertEqual(clones, [f'clone-main-{full.replace("/", "_")}'])
+
+    def test_a_third_owner_or_none_is_refused_before_any_call(self):
+        for context, words in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, 'names evil, which is not one of the known'),
+            ({'GITHUB_REPOSITORY': 'evil/ci'}, 'names evil, which is not one of the known'),
+            ({}, 'GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) is empty'),
+        ):
+            for repos in ((), ('cplieger/app',)):
+                with self.subTest(context=context, repos=repos):
+                    (self.tmp / 'gh-args.txt').unlink(missing_ok=True)
+                    proc = self.run_corpus(
+                        {'dockerfile': [self.pf('Dockerfile')]},
+                        repos=repos,
+                        listing=self.LISTING,
+                        context=context,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn(words, proc.stderr)
+                    self.assertFalse((self.tmp / 'gh-args.txt').exists())
+                    self.assertFalse((self.tmp / 'args.txt').exists())
+
+    def test_a_named_repository_outside_the_owner_is_refused_before_any_call(self):
+        for repo in ('app', 'escarcelle/app', 'evil/app', 'cplieger/', 'cplieger/a/b'):
+            with self.subTest(repo):
+                proc = self.run_corpus(
+                    {'dockerfile': [self.pf('Dockerfile')]}, repos=('cplieger/app', repo)
+                )
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn(
+                    f'::error::{repo} is not <owner>/<name> under cplieger, the owner this ci '
+                    'serves',
+                    proc.stderr,
+                )
+                self.assertFalse((self.tmp / 'args.txt').exists())
+
+    def test_a_listing_row_that_cannot_be_attributed_fails_before_renovate(self):
+        unattributed = {k: v for k, v in self.listed('other').items() if k != 'owner'}
+        proc = self.run_corpus(
+            {'dockerfile': [self.pf('Dockerfile')]},
+            repos=(),
+            listing=(self.listed('app'), unattributed),
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('a repository row names no owner login or full name', proc.stderr)
+        self.assertFalse((self.tmp / 'args.txt').exists())
+
     def devonly_script(self) -> Path:
         """A copy of inventory-corpus.sh and what it runs, whose DEV_ONLY_REPOS is
         {'devonly-app'}, beside a `devonly-app` remote that has a dev and no main."""
         tools = self.tmp / 'tools'
         tools.mkdir()
-        for name in ('inventory-corpus.sh', 'gha-log.sh', 'inventory.py'):
+        for name in ('inventory-corpus.sh', 'gha-log.sh', 'owner.sh', 'inventory.py'):
             shutil.copy(SCRIPTS / name, tools / name)
         text, n = re.subn(
             r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',
@@ -2694,7 +2797,7 @@ class CoverageCorpus(unittest.TestCase):
         )
         self.assertEqual(n, 1)
         (tools / 'release_channels.py').write_text(text)
-        remote = self.tmp / 'remote' / 'owner'
+        remote = self.tmp / 'remote' / 'cplieger'
         subprocess.run(
             [
                 *('git', 'clone', '-q', '--bare', '--single-branch', '--branch', 'dev'),
@@ -2722,13 +2825,13 @@ class CoverageCorpus(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('== Renovate lookup on main over 1 repo(s)', proc.stdout)
         self.assertIn('== Renovate lookup on dev over 2 repo(s)', proc.stdout)
-        self.assertIn('checked owner/app@main: 1 package file(s)', proc.stdout)
+        self.assertIn('checked cplieger/app@main: 1 package file(s)', proc.stdout)
         for name in ('app', 'devonly-app'):
-            self.assertIn(f'checked owner/{name}@dev: 1 package file(s)', proc.stdout)
+            self.assertIn(f'checked cplieger/{name}@dev: 1 package file(s)', proc.stdout)
         self.assertNotIn('devonly-app@main', proc.stdout)
         self.assertEqual(
             sorted(p.name for p in (self.tmp / 'work').iterdir() if p.name.startswith('clone-')),
-            ['clone-dev-owner_app', 'clone-dev-owner_devonly-app', 'clone-main-owner_app'],
+            ['clone-dev-cplieger_app', 'clone-dev-cplieger_devonly-app', 'clone-main-cplieger_app'],
         )
 
     def test_a_base_left_with_no_repo_fails_before_renovate(self):
@@ -2748,12 +2851,12 @@ class CoverageCorpus(unittest.TestCase):
             script=script,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn('checked owner/devonly-app@dev: 1 package file(s)', proc.stdout)
+        self.assertIn('checked cplieger/devonly-app@dev: 1 package file(s)', proc.stdout)
 
     def test_an_explicit_dev_only_repo_is_checked_on_every_base(self):
         proc = self.run_corpus(
             {'dockerfile': [self.pf('Dockerfile')]},
-            repos=('owner/devonly-app',),
+            repos=('cplieger/devonly-app',),
             base='main',
             script=self.devonly_script(),
         )

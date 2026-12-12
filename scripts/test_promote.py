@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -18,9 +20,13 @@ from pathlib import Path
 from typing import ClassVar
 
 import ghrest
-import promote
+import owner_fixture
 import workflow_replay
 import yaml
+
+owner_fixture.set_context()
+
+import promote  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -457,6 +463,7 @@ def run_snapshot(fx, repo='demo', target='', meta=None, runs=None, on_poll=None)
     out.write_text('')
     meta = {
         'name': repo,
+        'full_name': f'{promote.OWNER}/{repo}',
         'default_branch': 'dev',
         'visibility': 'public',
         'archived': False,
@@ -481,7 +488,7 @@ def run_snapshot(fx, repo='demo', target='', meta=None, runs=None, on_poll=None)
         return answer
 
     def release_runs(name, sha):
-        return gh_pages(f'repos/cplieger/{name}{RUNS_PATH}?branch=main&head_sha={sha}')
+        return gh_pages(f'repos/{promote.OWNER}/{name}{RUNS_PATH}?branch=main&head_sha={sha}')
 
     real_wait = promote.wait_for_main_release
     clock = iter(range(0, 10**6, promote.MAIN_RUN_POLL_SECONDS))
@@ -706,10 +713,11 @@ class Snapshot(unittest.TestCase):
             rc, values, _ = self.run_snapshot(fx, target=t[:10])
         self.assertEqual((rc, values['target'], values['main']), (0, t, m))
 
-    def test_single_main_and_malformed_repos_are_refused_before_any_read(self):
+    def test_single_main_repos_are_refused_before_any_read(self):
+        # A malformed name never reaches here: RepositoryName below.
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
-            for repo in ('tool-catalog', 'ci', '../x', 'a b'):
+            for repo in ('tool-catalog', 'ci'):
                 with self.subTest(repo=repo):
                     rc, values, calls = self.run_snapshot(fx, repo=repo)
                     self.assertEqual((rc, values, calls), (1, {}, []))
@@ -751,6 +759,46 @@ class Snapshot(unittest.TestCase):
                 with self.subTest(target=target):
                     rc, values, _ = self.run_snapshot(fx, target=target)
                     self.assertEqual((rc, values), (1, {}))
+
+    def test_each_owner_snapshots_only_its_own_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = go_repo(fx)
+            fx.publish()
+            for as_owner in promote.owner.KNOWN_OWNERS:
+                with (
+                    self.subTest(owner=as_owner),
+                    unittest.mock.patch.object(promote, 'OWNER', as_owner),
+                ):
+                    rc, values, calls = self.run_snapshot(fx)
+                    self.assertEqual((rc, values), (0, {'repo': 'demo', 'target': t, 'main': m}))
+                    self.assertEqual(calls[0], f'repos/{as_owner}/demo')
+                    self.assertTrue(all(c.startswith(f'repos/{as_owner}/demo') for c in calls))
+
+    def test_a_repository_github_answers_under_another_name_is_refused_before_any_clone(self):
+        """GitHub answers a moved or renamed repository at its old path, so a ci of one
+        owner would otherwise promote a repository that moved to the other."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            for as_owner, full in (
+                ('cplieger', 'escarcelle/demo'),
+                ('escarcelle', 'cplieger/demo'),
+                ('cplieger', 'cplieger/demo-renamed'),
+                ('cplieger', 'evil/demo'),
+                ('cplieger', None),
+            ):
+                with (
+                    self.subTest(owner=as_owner, full=full),
+                    unittest.mock.patch.object(promote, 'OWNER', as_owner),
+                    redirect_stderr(io.StringIO()) as err,
+                ):
+                    rc, values, calls = self.run_snapshot(fx, meta={'full_name': full})
+                self.assertEqual((rc, values, calls), (1, {}, [f'repos/{as_owner}/demo']))
+                self.assertIn(
+                    f'::error::refused: GitHub answers {as_owner}/demo as {full}, '
+                    f'not a repository of {as_owner}',
+                    err.getvalue(),
+                )
 
 
 class GoModuleGate(unittest.TestCase):
@@ -1520,6 +1568,32 @@ class StableImageOfARenamedRepo(unittest.TestCase):
                 self.assertEqual(seen['heads'], [f'demo:{self.TAG}'])
                 self.assertEqual(seen['statuses'], [])
 
+    def test_an_organization_owner_takes_only_its_own_receipts(self):
+        """A receipt posted before a move names the old owner, whose package the
+        organization's ci never serves."""
+        packages = {'old-demo': {self.TAG: 'sha256:main'}, 'older': {self.TAG: 'sha256:main'}}
+        with unittest.mock.patch.object(promote, 'OWNER', 'escarcelle'):
+            got, seen = self.run_vulns(
+                packages,
+                [
+                    self.receipt('old-demo', owner='cplieger'),
+                    self.receipt('older', owner='escarcelle'),
+                ],
+            )
+            self.assertEqual(got, [])
+            self.assertEqual(seen['heads'], [f'demo:{self.TAG}', f'older:{self.TAG}'])
+            self.assertEqual(
+                seen['statuses'], [f'repos/escarcelle/demo/commits/{seen["tag_commit"]}/statuses']
+            )
+            self.assertEqual(
+                seen['scanned'], ['ghcr.io/escarcelle/demo@t', 'ghcr.io/escarcelle/older@m']
+            )
+            got, seen = self.run_vulns(packages, [self.receipt('old-demo', owner='cplieger')])
+            self.assertEqual(len(got), 1, got)
+            self.assertIn(f'ghcr.io/escarcelle/demo:{self.TAG}', got[0])
+            self.assertEqual(seen['heads'], [f'demo:{self.TAG}'])
+            self.assertEqual(seen['scanned'], [])
+
     def test_main_s_tag_in_no_package_a_receipt_of_it_names_is_refused(self):
         other_tag_package = {'other': {self.TAG: 'sha256:other'}, 'stale': {'v0.9.0': 'x'}}
         for label, statuses in (
@@ -1849,6 +1923,31 @@ class Tag(unittest.TestCase):
     def test_refuses_without_a_credential_or_with_a_malformed_digest(self):
         self.assertEqual(self.run_tag(FakeRegistry(), env={'GHCR_TOKEN': ''}), 2)
         self.assertEqual(self.run_tag(FakeRegistry(), digest='sha256:short'), 2)
+
+    def test_each_owner_tags_only_its_own_package(self):
+        for as_owner in promote.owner.KNOWN_OWNERS:
+            registry = FakeRegistry()
+            seen = []
+
+            def urlopen(req, timeout=None, registry=registry, seen=seen):
+                seen.append((req.full_url, req.get_header('Authorization') or ''))
+                return registry(req, timeout)
+
+            with (
+                self.subTest(owner=as_owner),
+                unittest.mock.patch.object(promote, 'OWNER', as_owner),
+            ):
+                self.assertEqual(self.run_tag(urlopen, digest=registry.digest), 0)
+                token_url, basic = seen[0]
+                self.assertEqual(
+                    token_url,
+                    f'https://ghcr.io/token?scope=repository:{as_owner}/demo:pull,push'
+                    '&service=ghcr.io',
+                )
+                user = base64.b64decode(basic.removeprefix('Basic ')).decode()
+                self.assertEqual(user, f'{as_owner}:pat')
+                for url, _ in seen[1:]:
+                    self.assertTrue(url.startswith(f'https://ghcr.io/v2/{as_owner}/demo/'), url)
 
 
 class Move(unittest.TestCase):
@@ -2608,6 +2707,60 @@ class Preview(unittest.TestCase):
             (seen.get('GO_LANES_JSON'), seen.get('REPO_TYPE'), seen.get('CHANNEL')),
             ('["alpha"]', 'go', 'stable'),
         )
+
+
+class Context(unittest.TestCase):
+    def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        for env, named in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(env=env):
+                done = subprocess.run(
+                    [sys.executable, str(Path(promote.__file__)), 'snapshot', '--repo', 'demo'],
+                    env={**base, **env, 'GH_TOKEN': '', 'PATH': '/nonexistent'},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(named, done.stderr)
+
+
+class RepositoryName(unittest.TestCase):
+    SHA = 'a' * 40
+
+    def argv(self, command: str, repo: str) -> list[str]:
+        sha = self.SHA
+        rest = {
+            'snapshot': [],
+            'preview': ['--target', sha, '--main', sha],
+            'check': ['--target', sha, '--main', sha, '--plan-file', 'p.json'],
+            'create': ['--main', sha, '--target', sha, '--plan-file', 'p.json'],
+            'tag': ['--digest', DIGEST, '--r', sha],
+            'move': ['--main', sha, '--target', sha, '--r', sha],
+        }[command]
+        return [command, '--repo', repo, *rest]
+
+    def test_every_command_refuses_a_name_that_leaves_the_owner_before_any_call(self):
+        for command in ('snapshot', 'preview', 'check', 'create', 'tag', 'move'):
+            for repo in ('../x', 'a/b', '..', '.', '', 'a b', '../../github/docs'):
+                with self.subTest(command, repo=repo):
+                    err = io.StringIO()
+                    with (
+                        unittest.mock.patch.object(promote, 'gh_json') as gh_json,
+                        unittest.mock.patch.object(promote, 'clone_repo') as clone,
+                        redirect_stderr(err),
+                        self.assertRaises(SystemExit) as caught,
+                    ):
+                        promote.parse_args(self.argv(command, repo))
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn(f'the name is {repo!r}, not one repository name', err.getvalue())
+                    gh_json.assert_not_called()
+                    clone.assert_not_called()
+            with self.subTest(command, repo='demo'):
+                self.assertEqual(promote.parse_args(self.argv(command, 'demo')).repo, 'demo')
 
 
 class RestTransport(unittest.TestCase):

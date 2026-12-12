@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import owner
+import owner_fixture
+import workflow_replay
 
 HERE = Path(__file__).resolve().parent
+RENDERER = HERE.parent / 'actions/render-hub-overview/render-hub-overview.py'
 
 
 def load(name: str, path: Path):
@@ -17,9 +27,7 @@ def load(name: str, path: Path):
     return module
 
 
-render = load(
-    'render_hub_overview', HERE.parent / 'actions/render-hub-overview/render-hub-overview.py'
-)
+render = load('render_hub_overview', RENDERER)
 sync = load('sync_hub_overviews', HERE / 'sync-hub-overviews.py')
 
 BLOB = 'https://github.com/cplieger/demo/blob/main'
@@ -102,6 +110,299 @@ class PendingFields(unittest.TestCase):
         about = 'x' * 100
         fields, _ = sync.pending_fields(PAGE, about, current)
         self.assertEqual(fields, {'description': about})
+
+
+README = '# demo\n\n<!-- hub-overview BEGIN -->\nA demo.\n<!-- hub-overview END -->\n'
+
+
+def other(o: str) -> str:
+    return next(k for k in owner.KNOWN_OWNERS if k != o)
+
+
+class RenderOwner(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        (Path(self.tmp.name) / 'README.md').write_text(README)
+
+    def run_render(self, *args: str, context: dict[str, str]):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        return subprocess.run(
+            [sys.executable, str(RENDERER), '--repo-root', self.tmp.name, *args],
+            capture_output=True,
+            text=True,
+            env={**env, **context},
+            check=False,
+        )
+
+    def assert_page_of(self, got, o: str):
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn(f'docker pull {o}/demo:latest', got.stdout)
+        self.assertIn(f'`ghcr.io/{o}/demo`', got.stdout)
+        self.assertIn(f'(https://github.com/{o}/demo/blob/main/README.md)', got.stdout)
+        self.assertIn(f'(https://github.com/{o}/demo/releases)', got.stdout)
+        self.assertNotIn(other(o), got.stdout)
+
+    def test_each_owner_renders_its_own_repository_from_the_context(self):
+        for o in owner.KNOWN_OWNERS:
+            with self.subTest(owner=o):
+                context = {'GITHUB_REPOSITORY_OWNER': o, 'GITHUB_REPOSITORY': f'{o}/demo'}
+                self.assert_page_of(self.run_render(context=context), o)
+
+    def test_the_owner_part_of_github_repository_serves_without_the_owner_variable(self):
+        for o in owner.KNOWN_OWNERS:
+            with self.subTest(owner=o):
+                got = self.run_render(context={'GITHUB_REPOSITORY': f'{o}/demo'})
+                self.assert_page_of(got, o)
+
+    def test_an_owner_argument_names_the_owner(self):
+        for o in owner.KNOWN_OWNERS:
+            with self.subTest(owner=o):
+                context = {'GITHUB_REPOSITORY_OWNER': other(o)}
+                got = self.run_render('--owner', o, '--repo', 'demo', context=context)
+                self.assert_page_of(got, o)
+
+    def test_no_owner_fails_naming_the_variable(self):
+        got = self.run_render('--repo', 'demo', context={})
+        self.assertEqual(got.returncode, 1)
+        self.assertIn('::error::GITHUB_REPOSITORY_OWNER is not set', got.stderr)
+        self.assertEqual(got.stdout, '')
+
+    def test_a_third_owner_is_refused_before_rendering(self):
+        cases = {
+            'GITHUB_REPOSITORY_OWNER': (['--repo', 'demo'], {'GITHUB_REPOSITORY_OWNER': 'evil'}),
+            'GITHUB_REPOSITORY': ([], {'GITHUB_REPOSITORY': 'evil/demo'}),
+            '--owner': (
+                ['--owner', 'evil', '--repo', 'demo'],
+                {'GITHUB_REPOSITORY_OWNER': 'cplieger'},
+            ),
+        }
+        for source, (args, context) in cases.items():
+            with self.subTest(source=source):
+                got = self.run_render(*args, context=context)
+                self.assertEqual(got.returncode, 1)
+                self.assertIn(f"::error::{source} names 'evil', which is not one of", got.stderr)
+                self.assertEqual(got.stdout, '')
+        got = self.run_render('--owner', '', '--repo', 'demo', context={})
+        self.assertEqual(got.returncode, 1)
+        self.assertIn('::error::--owner is empty', got.stderr)
+
+
+NO_CALLS = {'credentials': [], 'login': [], 'render': [], 'hub': [], 'about': []}
+
+
+class SyncOwner(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for name, image in (('demo', True), ('library', False)):
+            repo = Path(self.tmp.name) / name
+            repo.mkdir()
+            (repo / 'README.md').write_text(README)
+            if image:
+                (repo / 'Dockerfile').write_text('FROM scratch\n')
+
+    def run_sync(self, *args: str, context: dict[str, str]):
+        """sync.main with every network call recorded; the exit code (or the
+        SystemExit) and the calls."""
+        calls: dict[str, list] = {key: [] for key in NO_CALLS}
+        current = {'full_description': PAGE, 'description': ABOUT}
+        argv = ['sync-hub-overviews.py', '--workspace', self.tmp.name, *args]
+        with (
+            mock.patch.dict(os.environ, context, clear=True),
+            mock.patch.object(sys, 'argv', argv),
+            mock.patch.object(
+                sync,
+                'hub_credentials',
+                side_effect=lambda: calls['credentials'].append(()) or ('user', 'secret'),
+            ),
+            mock.patch.object(
+                sync, 'hub_login', side_effect=lambda *a: calls['login'].append(a) or 'jwt'
+            ),
+            mock.patch.object(
+                sync, 'render', side_effect=lambda *a: calls['render'].append(a) or PAGE
+            ),
+            mock.patch.object(
+                sync, 'hub_get_repo', side_effect=lambda *a: calls['hub'].append(a) or current
+            ),
+            mock.patch.object(
+                sync, 'github_about', side_effect=lambda *a: calls['about'].append(a) or ABOUT
+            ),
+            mock.patch.object(sync, 'hub_patch', side_effect=AssertionError('no write')),
+            mock.patch('builtins.print'),
+        ):
+            try:
+                return sync.main(), calls
+            except SystemExit as exit_:
+                return exit_, calls
+
+    def test_each_owner_syncs_its_own_repository_and_image(self):
+        for o in owner.KNOWN_OWNERS:
+            with self.subTest(owner=o):
+                code, calls = self.run_sync(context={'GITHUB_REPOSITORY_OWNER': o})
+                self.assertEqual(code, 0)
+                demo = Path(self.tmp.name) / 'demo'
+                self.assertEqual(calls['render'], [(demo, o, 'main')])
+                self.assertEqual(calls['hub'], [('jwt', f'{o}/demo')])
+                self.assertEqual(calls['about'], [(o, 'demo')])
+
+    def test_an_owner_argument_names_the_owner(self):
+        for o in owner.KNOWN_OWNERS:
+            with self.subTest(owner=o):
+                context = {'GITHUB_REPOSITORY_OWNER': other(o)}
+                code, calls = self.run_sync('--owner', o, context=context)
+                self.assertEqual(code, 0)
+                self.assertEqual(calls['hub'], [('jwt', f'{o}/demo')])
+                self.assertEqual(calls['about'], [(o, 'demo')])
+
+    def test_no_owner_fails_naming_the_variable_before_any_call(self):
+        code, calls = self.run_sync(context={})
+        self.assertIsInstance(code, SystemExit)
+        self.assertIn('GITHUB_REPOSITORY_OWNER is not set', str(code.code))
+        self.assertEqual(calls, NO_CALLS)
+
+    def test_a_third_owner_is_refused_before_any_call(self):
+        cases = {
+            'GITHUB_REPOSITORY_OWNER': ((), {'GITHUB_REPOSITORY_OWNER': 'evil'}),
+            'GITHUB_REPOSITORY': ((), {'GITHUB_REPOSITORY': 'evil/ci'}),
+            '--owner': (('--owner', 'evil'), {'GITHUB_REPOSITORY_OWNER': 'cplieger'}),
+        }
+        for source, (args, context) in cases.items():
+            with self.subTest(source=source):
+                code, calls = self.run_sync(*args, context=context)
+                self.assertIsInstance(code, SystemExit)
+                self.assertIn(f"{source} names 'evil', which is not one of", str(code.code))
+                self.assertEqual(calls, NO_CALLS)
+
+
+# Answers owner.sh's account-type read and either listing with $LISTING, and the
+# Dockerfile probe for every repository; git records each clone.
+WORKFLOW_GH_STUB = """#!/usr/bin/env bash
+printf 'gh %s\\n' "$*" >>"$STUB_LOG"
+case "$*" in
+  'api users/cplieger --jq .type') echo User ;;
+  'api users/escarcelle --jq .type') echo Organization ;;
+  'api --paginate user/repos?per_page=100&affiliation=owner' | 'api --paginate orgs/escarcelle/repos?per_page=100')
+    cat "$LISTING" ;;
+  */contents/Dockerfile*) exit 0 ;;
+  *) exit 1 ;;
+esac
+"""
+LISTING_READS = {
+    'cplieger': 'api --paginate user/repos?per_page=100&affiliation=owner',
+    'escarcelle': 'api --paginate orgs/escarcelle/repos?per_page=100',
+}
+CLONE = 'git clone --quiet --depth 1 --single-branch'
+WORKFLOW_GIT_STUB = """#!/usr/bin/env bash
+printf 'git %s\\n' "$*" >>"$STUB_LOG"
+"""
+
+
+class SyncWorkflow(unittest.TestCase):
+    """sync-hub-overviews.yaml clones and syncs only its own owner's image repositories."""
+
+    def replay(self, owner_: str, listing: list[dict], only: str = '', **args: str):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bindir = tmp / 'bin'
+        bindir.mkdir()
+        for name, body in (('gh', WORKFLOW_GH_STUB), ('git', WORKFLOW_GIT_STUB)):
+            (bindir / name).write_text(body)
+            (bindir / name).chmod(0o755)
+        (tmp / 'listing.json').write_text(json.dumps(listing))
+        (tmp / 'cwd').mkdir()
+        (tmp / 'cwd' / 'scripts').symlink_to(HERE)
+        context = {
+            'github': {
+                'repository': f'{owner_}/ci',
+                'repository_owner': owner_,
+                'event': {'inputs': {'only': only, 'apply': False}},
+            },
+            'secrets': {'CI_SCHEDULE': 'tok'},
+        }
+        (tmp / 'ctx.json').write_text(json.dumps(context))
+        argv = ['--workflow', str(HERE.parent / '.github/workflows/sync-hub-overviews.yaml')]
+        argv += ['--job', 'sync', '--context', str(tmp / 'ctx.json'), '--cwd', str(tmp / 'cwd')]
+        argv += ['--out', str(tmp / 'out.json')]
+        for flag, step in args.items():
+            argv += [f'--{flag.replace("_", "-")}', step]
+        log = tmp / 'stub.log'
+        env = {
+            'PATH': f'{bindir}:{os.environ["PATH"]}',
+            'STUB_LOG': str(log),
+            'LISTING': str(tmp / 'listing.json'),
+        }
+        with mock.patch.dict(os.environ, env), mock.patch('sys.stderr'):
+            rc = workflow_replay.main(argv)
+        result = json.loads((tmp / 'out.json').read_text())
+        return rc, result, log.read_text().splitlines() if log.exists() else []
+
+    def test_two_owners_each_clone_only_their_own_image_repository(self):
+        for owner_, own in owner_fixture.OWN_REPO.items():
+            with self.subTest(owner_):
+                rc, result, log = self.replay(
+                    owner_,
+                    owner_fixture.TWO_OWNER_LISTING,
+                    stop_before='Sync overviews to Docker Hub',
+                )
+                self.assertEqual(rc, 0, result.get('failed'))
+                name = own.split('/')[1]
+                self.assertEqual(
+                    log,
+                    [
+                        f'gh api users/{owner_} --jq .type',
+                        f'gh {LISTING_READS[owner_]}',
+                        f'gh api repos/{own}/contents/Dockerfile --silent',
+                        f'{CLONE} https://github.com/{own}.git {result["runner_temp"]}/hubsync/{name}',
+                    ],
+                )
+
+    def test_the_only_filter_takes_names_of_the_own_owner(self):
+        rc, result, log = self.replay(
+            'cplieger',
+            owner_fixture.TWO_OWNER_LISTING,
+            only='mine',
+            stop_before='Sync overviews to Docker Hub',
+        )
+        self.assertEqual(rc, 0, result.get('failed'))
+        self.assertEqual(
+            [line for line in log if line.startswith('git ')],
+            [f'{CLONE} https://github.com/cplieger/mine.git {result["runner_temp"]}/hubsync/mine'],
+        )
+        rc, result, log = self.replay(
+            'cplieger',
+            owner_fixture.TWO_OWNER_LISTING,
+            only='theirs',
+            stop_before='Sync overviews to Docker Hub',
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn('Clone the image repos', result['failed'])
+        self.assertFalse([line for line in log if line.startswith(('git ', 'gh api repos/'))], log)
+
+    def test_a_third_owner_or_none_is_refused_before_any_call(self):
+        for owner_, words in (
+            ('evil', 'github.repository_owner names evil, which is not one of the known owners'),
+            ('', 'github.repository_owner is empty'),
+        ):
+            with self.subTest(owner_):
+                rc, result, log = self.replay(
+                    owner_,
+                    owner_fixture.TWO_OWNER_LISTING,
+                    stop_before='Sync overviews to Docker Hub',
+                )
+                self.assertEqual(rc, 1)
+                self.assertIn('Clone the image repos', result['failed'])
+                self.assertIn(words, result['failed'])
+                self.assertEqual(log, [])
+
+    def test_missing_hub_credentials_name_the_running_ci(self):
+        for owner_ in owner.KNOWN_OWNERS:
+            with self.subTest(owner_):
+                rc, result, _ = self.replay(owner_, [], skip='Clone the image repos')
+                self.assertEqual(rc, 1)
+                self.assertIn(
+                    f'DOCKERHUB_USERNAME and DOCKERHUB_TOKEN must be set on {owner_}/ci',
+                    result['failed'],
+                )
 
 
 if __name__ == '__main__':

@@ -9,6 +9,8 @@ dir.
 
 Inputs:
     repo:           e.g. "reactive" (without owner)
+    ci_repository:  <owner>/<name> of the ci that runs the weekly workflow,
+                    which the body's header links; a known owner only.
     artifacts_dir:  directory containing per-entry subdirs like
                     stryker-<key>/ (scripts/mutation_cost.py entry_key), each
                     holding mutation.json (the mutation-testing-elements schema report) and
@@ -43,6 +45,7 @@ import json
 import sys
 from pathlib import Path
 
+import owner
 import trackerlib
 import workflow_commands
 
@@ -139,7 +142,7 @@ def aggregate(entry_dirs: list[tuple[str, Path]]):
 
 HEADER_TPL = """# Stryker mutation testing tracker
 
-Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-stryker.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-stryker.yaml).
+Auto-updated weekly by [`{ci}/.github/workflows/weekly-stryker.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-stryker.yaml).
 Last update: {week_ending}
 
 **This week**: {score}% mutation score, {cov}% mutant coverage. {surviving} surviving mutant{plural}.
@@ -222,7 +225,7 @@ def render_bucket(title: str, mutants: list[dict], cap: int, open_attr: str) -> 
     return block, overflow
 
 
-def build_body(week: str, agg: dict, run_url: str, existing: str) -> tuple[str, bool]:
+def build_body(week: str, agg: dict, run_url: str, existing: str, ci: str) -> tuple[str, bool]:
     score, cov, surviving = agg['score'], agg['mutant_coverage'], agg['surviving']
 
     new_row = f'| {week} | {score}% | {cov}% | {surviving} |'
@@ -266,6 +269,7 @@ def build_body(week: str, agg: dict, run_url: str, existing: str) -> tuple[str, 
         )
 
     header = HEADER_TPL.format(
+        ci=ci,
         week_ending=week,
         score=score,
         cov=cov,
@@ -296,6 +300,9 @@ def main() -> int:
         description='Aggregate weekly Stryker runs into the tracker issue body.'
     )
     p.add_argument('--repo', required=True, help='repo name without owner')
+    p.add_argument(
+        '--ci-repository', required=True, help='<owner>/<name> of the ci the header links'
+    )
     p.add_argument('--artifacts-dir', required=True, type=Path)
     p.add_argument('--week', required=True, help='YYYY-MM-DD HH:MM')
     p.add_argument('--run-url', required=True)
@@ -308,6 +315,10 @@ def main() -> int:
         help='Write the count of parsed package-dir reports here; 0 means the workflow should leave the issue untouched.',
     )
     args = p.parse_args()
+    try:
+        owner.check_repository(args.ci_repository, '--ci-repository')
+    except owner.OwnerError as err:
+        sys.exit(str(err))
 
     # Entries are matched by meta.json CONTENT, not artifact names, and searched
     # at any depth, because actions/download-artifact only creates the
@@ -345,7 +356,7 @@ def main() -> int:
     if args.existing_body_file and args.existing_body_file.exists():
         existing = args.existing_body_file.read_text()
 
-    body, regression = build_body(args.week, agg, args.run_url, existing)
+    body, regression = build_body(args.week, agg, args.run_url, existing, args.ci_repository)
     print(body)
 
     if args.regression_marker_file:

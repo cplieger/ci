@@ -6,12 +6,14 @@ working tree and PATCHes it directly, so a renderer change need not wait on 22
 release cadences. It also sets the Hub short description from the GitHub About
 line (read with an authenticated `gh api`), cut to Hub's 100-byte limit and left
 alone when the line is empty or unreadable. Dry-run by default; `--apply` writes.
-Credentials: DOCKERHUB_TOKEN with DOCKERHUB_USERNAME, else the `docker login`
-entry in ~/.docker/config.json; the token is never printed.
+The owner, of the GitHub repositories and the Hub images alike, is --owner, else
+GITHUB_REPOSITORY_OWNER (or the owner part of GITHUB_REPOSITORY), and must be a
+known one. Credentials: DOCKERHUB_TOKEN with DOCKERHUB_USERNAME, else the
+`docker login` entry in ~/.docker/config.json; the token is never printed.
 
 Usage:
-    sync-hub-overviews.py --workspace /workspace              # dry run, all repos
-    sync-hub-overviews.py --only docker-radvd --apply         # one repo, for real
+    sync-hub-overviews.py --owner <owner> --workspace /workspace      # dry run, all repos
+    sync-hub-overviews.py --owner <owner> --only docker-radvd --apply  # one repo, for real
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import owner
 import workflow_commands
 
 HUB_API = 'https://hub.docker.com/v2'
@@ -204,10 +207,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--workspace', default='.', help='directory holding the repo clones')
     ap.add_argument('--only', action='append', default=[], help='limit to this repo (repeatable)')
-    ap.add_argument('--owner', default='cplieger', help='GitHub owner (default: cplieger)')
+    ap.add_argument('--owner', help='GitHub owner (default: GITHUB_REPOSITORY_OWNER)')
     ap.add_argument('--ref', default='main', help='git ref the links point at (default: main)')
     ap.add_argument('--apply', action='store_true', help='write to Docker Hub (default: dry run)')
     args = ap.parse_args()
+    try:
+        args.owner = owner.argument_or_context(args.owner, '--owner')
+    except owner.OwnerError as err:
+        raise SystemExit(str(err)) from err
 
     if not RENDERER.is_file():
         raise SystemExit(f'renderer not found at {RENDERER}')

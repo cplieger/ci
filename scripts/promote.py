@@ -42,11 +42,12 @@ from pathlib import Path
 
 import ghrest
 import inventory
+import owner
 import release_channels as rc
 import workflow_commands
 from purity import PurityInputError, first_party, lane_holds, purity_violations, tree_files
 
-OWNER = 'cplieger'
+OWNER = owner.module_owner()
 SCRIPTS = Path(__file__).resolve().parent
 CI_ROOT = SCRIPTS.parent
 COMPUTE = CI_ROOT / 'actions/git-cliff-version/compute.sh'
@@ -65,7 +66,6 @@ CLONE_URL = 'https://github.com/{owner}/{repo}'
 RECEIPT_RUN_URL_RE = re.compile(
     r'https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/actions/runs/\d+'
 )
-REPO_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 FULL_SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 VULN_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:-]*$')
 TARGET_RE = re.compile(r'^[0-9a-f]{7,40}$')
@@ -477,6 +477,8 @@ def registry_token(repo: str) -> str:
 
 
 def registry_push_token(repo: str, credential: str) -> str:
+    # GHCR authenticates the token and only needs a non-empty user name, so an
+    # organization owner's name serves too.
     basic = base64.b64encode(f'{OWNER}:{credential}'.encode()).decode()
     _, body = registry_request(
         f'https://{REGISTRY}/token?scope=repository:{OWNER}/{repo}:pull,push&service={REGISTRY}',
@@ -794,13 +796,16 @@ def on_dev_first_parent(clone: Path, target: str, *, bare: bool) -> bool:
 
 def enrolment_refusal(repo: str) -> str:
     """Why `repo` cannot be promoted, or ''; the shape checks read nothing."""
-    if not REPO_RE.fullmatch(repo):
-        return f'{repo!r} is not a repository name'
     if repo in rc.SINGLE_MAIN_REPOS:
         return f'{repo} publishes from main directly and has no dev branch'
     if repo in rc.DEV_ONLY_REPOS:
         return f'{repo} is dev-only: it publishes dev pre-releases and promotes nothing'
     meta = gh_json(f'repos/{OWNER}/{repo}') or {}
+    # GitHub answers a moved or renamed repository at its old path.
+    if meta.get('full_name') != f'{OWNER}/{repo}':
+        return (
+            f'GitHub answers {OWNER}/{repo} as {meta.get("full_name")}, not a repository of {OWNER}'
+        )
     if meta.get('archived') or meta.get('fork'):
         return f'{repo} is archived or a fork'
     if meta.get('visibility') != 'public':
@@ -1223,13 +1228,9 @@ def run_checks(
 
 def cmd_check(args) -> int:
     work = Path(args.work_dir)
-    if not REPO_RE.fullmatch(args.repo) or not all(
-        FULL_SHA_RE.fullmatch(s) for s in (args.main, args.target)
-    ):
+    if not all(FULL_SHA_RE.fullmatch(s) for s in (args.main, args.target)):
         print(
-            workflow_commands.command(
-                'error', 'check needs a repository name and two full commit SHAs'
-            ),
+            workflow_commands.command('error', 'check needs two full commit SHAs'),
             file=sys.stderr,
         )
         return 2
@@ -1388,15 +1389,9 @@ def push_tag(repo: str, digest: str, tag: str, credential: str) -> None:
 def cmd_tag(args) -> int:
     """Tags the digest `promoted-<R>` in the repository's own package by pushing back the
     manifest bytes read at that digest, so the digest cannot change; then reads it back."""
-    if not (
-        REPO_RE.fullmatch(args.repo)
-        and DIGEST_RE.fullmatch(args.digest)
-        and FULL_SHA_RE.fullmatch(args.r)
-    ):
+    if not (DIGEST_RE.fullmatch(args.digest) and FULL_SHA_RE.fullmatch(args.r)):
         print(
-            workflow_commands.command(
-                'error', 'tag needs a repository name, a sha256 digest and R'
-            ),
+            workflow_commands.command('error', 'tag needs a sha256 digest and R'),
             file=sys.stderr,
         )
         return 2
@@ -1443,14 +1438,11 @@ def cmd_move(args) -> int:
     is not an ancestor of R, so GitHub refuses and main is untouched."""
     shas = (args.main, args.target, args.r)
     if not (
-        REPO_RE.fullmatch(args.repo)
-        and all(FULL_SHA_RE.fullmatch(s) for s in shas)
+        all(FULL_SHA_RE.fullmatch(s) for s in shas)
         and (not args.digest or DIGEST_RE.fullmatch(args.digest))
     ):
         print(
-            workflow_commands.command(
-                'error', 'move needs a repository name, three full SHAs and a digest or none'
-            ),
+            workflow_commands.command('error', 'move needs three full SHAs and a digest or none'),
             file=sys.stderr,
         )
         return 2
@@ -1471,6 +1463,15 @@ def cmd_move(args) -> int:
     return 0
 
 
+def repo_name(value: str) -> str:
+    """argparse type of every repository name argument: owner.check_name, so no path
+    is built from a name that leaves the owner."""
+    try:
+        return owner.check_name(value, 'the name')
+    except owner.OwnerError as err:
+        raise argparse.ArgumentTypeError(str(err)) from None
+
+
 def parse_args(argv: list[str] | None = None):
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1479,7 +1480,9 @@ def parse_args(argv: list[str] | None = None):
     sub = p.add_subparsers(dest='command', required=True)
 
     snap = sub.add_parser('snapshot', help='resolve the repository, T and M')
-    snap.add_argument('--repo', required=True, help='repository name, without the owner')
+    snap.add_argument(
+        '--repo', required=True, type=repo_name, help='repository name, without the owner'
+    )
     snap.add_argument('--target', default='', help='commit on dev (default: the head of dev)')
     snap.set_defaults(func=cmd_snapshot)
 
@@ -1488,7 +1491,7 @@ def parse_args(argv: list[str] | None = None):
         ('check', cmd_check, 'run the promotion checks and plan R'),
     ):
         s = sub.add_parser(name, help=text)
-        s.add_argument('--repo', required=True)
+        s.add_argument('--repo', required=True, type=repo_name)
         s.add_argument('--target', required=True, help="snapshot's T")
         s.add_argument('--main', required=True, help="snapshot's M")
         s.set_defaults(func=func)
@@ -1502,20 +1505,20 @@ def parse_args(argv: list[str] | None = None):
             )
 
     create = sub.add_parser('create', help='create R, a commit no ref names yet')
-    create.add_argument('--repo', required=True)
+    create.add_argument('--repo', required=True, type=repo_name)
     create.add_argument('--main', required=True, help="snapshot's M")
     create.add_argument('--target', required=True, help="snapshot's T")
     create.add_argument('--plan-file', required=True)
     create.set_defaults(func=cmd_create)
 
     tag = sub.add_parser('tag', help="tag the promoted digest `promoted-<R>` in the repo's package")
-    tag.add_argument('--repo', required=True)
+    tag.add_argument('--repo', required=True, type=repo_name)
     tag.add_argument('--digest', required=True)
     tag.add_argument('--r', required=True, help="create's R")
     tag.set_defaults(func=cmd_tag)
 
     move = sub.add_parser('move', help='move main to R')
-    move.add_argument('--repo', required=True)
+    move.add_argument('--repo', required=True, type=repo_name)
     move.add_argument('--main', required=True, help="snapshot's M")
     move.add_argument('--target', required=True, help="snapshot's T")
     move.add_argument('--digest', default='', help="create's digest, empty for no image lane")

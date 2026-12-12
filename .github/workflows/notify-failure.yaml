@@ -13,7 +13,7 @@
 # branch never closes a red `main`. The issue closes only on a green run that
 # covered everything. Label `weekly-ci-failure`, the same one the private
 # repos' inline `notify` jobs use, so one triage query reads both. The issue
-# is assigned to the repository owner: an issue the workflow token opens
+# is assigned to the account holder: an issue the workflow token opens
 # notifies nobody otherwise.
 #
 # This tracks the RUNNER failing. The result trackers some callers maintain
@@ -118,7 +118,8 @@ jobs:
           # treats schedule as on-default without comparing.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TITLE: ${{ inputs.workflow }} run is failing
-          ASSIGNEE: ${{ github.repository_owner }}
+          # owner.ACCOUNT_HOLDER: an organization owner cannot be an assignee.
+          ASSIGNEE: cplieger
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/ci/scripts/gha-log.sh"

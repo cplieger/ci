@@ -1178,19 +1178,30 @@ def prepared_scope(tmp: Path, slot: int, module: str) -> list[str]:
 
 
 def prepare(
-    tmp: Path, repo: str, *args: str, extra_env: dict[str, str] | None = None
+    tmp: Path,
+    repo: str,
+    *args: str,
+    extra_env: dict[str, str] | None = None,
+    owner: str = 'cplieger',
+    full: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, dict]:
-    """Run gremlins-prepare.sh from a ci-checkout-shaped tmp, cloning tmp/src/<repo>.git.
+    """Run gremlins-prepare.sh as OWNER's ci from a ci-checkout-shaped tmp, cloning
+    tmp/src/<repo>.git; FULL replaces the OWNER/REPO argument.
 
-    git's url.insteadOf sends the script's own https://github.com/cplieger/ URL
-    to the local bare repo, so the script runs exactly as the jobs call it.
+    git's url.insteadOf sends the script's own https://github.com/<OWNER>/ URL
+    to the local bare repo, and the other known owner's to a missing one, so the
+    script runs exactly as the jobs call it and a clone under the wrong owner fails.
     Returns the process and the GITHUB_OUTPUT it wrote.
     """
     for name, dest in (('scripts', HERE), ('configs', CENTRAL.parent)):
         if not (tmp / name).exists():
             (tmp / name).symlink_to(dest)
     (tmp / 'gitconfig').write_text(
-        f'[url "file://{tmp}/src/"]\n\tinsteadOf = https://github.com/cplieger/\n'
+        ''.join(
+            f'[url "file://{tmp}/{"src" if o == owner else "elsewhere"}/"]\n'
+            f'\tinsteadOf = https://github.com/{o}/\n'
+            for o in ('cplieger', 'escarcelle')
+        )
     )
     out = tmp / 'github-output'
     out.write_text('')
@@ -1199,10 +1210,12 @@ def prepare(
         'GIT_CONFIG_GLOBAL': str(tmp / 'gitconfig'),
         'GIT_CONFIG_NOSYSTEM': '1',
         'GITHUB_OUTPUT': str(out),
+        'GITHUB_REPOSITORY_OWNER': owner,
+        'GITHUB_REPOSITORY': f'{owner}/ci',
         **(extra_env or {}),
     }
     proc = subprocess.run(
-        ['bash', str(PREPARE), repo, *args],
+        ['bash', str(PREPARE), f'{owner}/{repo}' if full is None else full, *args],
         cwd=tmp,
         env=env,
         capture_output=True,
@@ -1238,6 +1251,80 @@ def nested_only_fixture(work: Path, modules: list[str], *, root: bool) -> None:
         (work / m / 'm.go').write_text('package m\n\nfunc One() int { return 1 }\n')
     run('add', '.')
     run('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'fixture')
+
+
+def test_prepare_clones_the_repository_of_the_running_ci_s_owner(tmp: Path) -> None:
+    work = tmp / 'work'
+    nested_only_fixture(work, [], root=True)
+    publish_fixture(tmp, 'r', work)
+    for owner in ('cplieger', 'escarcelle'):
+        shutil.rmtree(tmp / 'source', ignore_errors=True)
+        proc, outputs = prepare(tmp, 'r', owner=owner)
+        check(
+            f'prepare owner: run as {owner}, it clones {owner}/r and measures it',
+            ok=proc.returncode == 0 and outputs.get('modules') == '.',
+            detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+        )
+    for owner, words in (
+        ('evil', 'names evil, which is not one of the known owners cplieger, escarcelle'),
+        ('', 'is empty, so the owner whose repositories this serves is unknown'),
+    ):
+        shutil.rmtree(tmp / 'source', ignore_errors=True)
+        proc, outputs = prepare(tmp, 'r', owner=owner, extra_env={'GITHUB_REPOSITORY': ''})
+        check(
+            f'prepare owner: a run as {owner or "no owner"} is refused before any clone, '
+            'naming GITHUB_REPOSITORY_OWNER',
+            ok=proc.returncode == 2
+            and f'::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) {words}' in proc.stderr
+            and not (tmp / 'source').exists()
+            and outputs == {},
+            detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+        )
+    shutil.rmtree(tmp / 'source', ignore_errors=True)
+    subprocess.run(
+        ['git', 'clone', '-q', '--no-checkout', str(work), str(tmp / 'source')], check=True
+    )
+    proc, outputs = prepare(tmp, 'r', extra_env={'SOURCE_READY': '1'})
+    check(
+        "prepare owner: the caller's own checkout is measured with nothing cloned",
+        ok=proc.returncode == 0 and outputs.get('modules') == '.',
+        detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+    )
+    proc, outputs = prepare(tmp, 'r', owner='evil', extra_env={'SOURCE_READY': '1'})
+    check(
+        "prepare owner: a third owner's call is refused even from the caller's own checkout",
+        ok=proc.returncode == 2
+        and '::error::GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) names evil' in proc.stderr
+        and outputs == {},
+        detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+    )
+    shutil.rmtree(tmp / 'source', ignore_errors=True)
+    for full in (
+        'cplieger/../../github/docs',
+        'cplieger/../x',
+        'cplieger/a/b',
+        'cplieger/..',
+        'cplieger/.',
+        'cplieger/',
+        '',
+        'escarcelle/r',
+        'r',
+    ):
+        proc, outputs = prepare(tmp, 'r', full=full)
+        words = (
+            '1: full'
+            if full == ''
+            else f'::error::{full} is not <owner>/<name> under cplieger, the owner this ci serves'
+        )
+        check(
+            f'prepare owner: {full!r} is not one repository of the running owner, so it is '
+            'refused with no clone',
+            ok=proc.returncode != 0
+            and words in proc.stderr
+            and not (tmp / 'source').exists()
+            and outputs == {},
+            detail=f'rc={proc.returncode} {outputs!r} {proc.stderr[-300:]}',
+        )
 
 
 def test_prepare_seeds_the_root_only_when_it_has_a_go_mod(tmp: Path) -> None:
@@ -1302,13 +1389,18 @@ def test_prepare_seeds_the_root_only_when_it_has_a_go_mod(tmp: Path) -> None:
         and 'has no Go module to measure' not in spaced.stdout,
         detail=f'rc={spaced.returncode} {outputs!r} {spaced.stdout[-300:]}',
     )
-    shutil.rmtree(tmp / 'source', ignore_errors=True)
-    hostile, _ = prepare(tmp, 'go##[error]x')
+    (tmp / 'hostile').mkdir()
+    hostile, _ = prepare(tmp / 'hostile', 'go##[error]x')
     log = hostile.stdout + hostile.stderr
     check(
-        "prepare seeding: a failed clone replays git's own diagnostics through gha_say, so the "
-        'repo argument git echoes back in its fatal URL issues no workflow command',
-        ok=hostile.returncode != 0 and '##[' not in log and '#%23[' in hostile.stderr,
+        'prepare seeding: a repo argument that is no repository name is refused before any '
+        'clone, inside one annotation line, so it reaches the log as no command of its own',
+        ok=hostile.returncode == 2
+        and hostile.stdout == ''
+        and hostile.stderr
+        == '::error::cplieger/go##[error]x is not <owner>/<name> under cplieger, the owner '
+        'this ci serves\n'
+        and not (tmp / 'hostile' / 'source').exists(),
         detail=f'rc={hostile.returncode} {log[-400:]!r}',
     )
 
@@ -1906,6 +1998,8 @@ def test_aggregate_consumes_merged_output(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             # Both modules of the repo: the record is of the whole repository, so
             # a result naming a module the plan did not expect is as fatal as one
             # missing (measurement.py R3).
@@ -1983,6 +2077,8 @@ def test_aggregate_flags_disagreeing_verdicts(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2044,6 +2140,8 @@ def test_aggregate_tells_a_mode_difference_from_a_flaky_verdict(tmp: Path) -> No
             [
                 sys.executable,
                 str(AGGREGATE),
+                '--ci-repository',
+                'cplieger/ci',
                 '--expected-modules',
                 ' '.join(dirs),
                 '--refused',
@@ -2212,6 +2310,8 @@ def test_aggregate_flags_sudden_perfect_week(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2286,6 +2386,8 @@ def test_aggregate_never_names_an_older_week_as_last_week(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2361,6 +2463,8 @@ def test_aggregate_reads_last_week_from_the_newest_row(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2421,6 +2525,8 @@ def test_aggregate_quiet_on_a_stable_week(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2479,6 +2585,8 @@ def test_aggregate_rerun_replaces_its_own_row(tmp: Path) -> None:
         args = [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2567,6 +2675,8 @@ def test_aggregate_reads_a_flat_single_artifact(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2627,6 +2737,8 @@ def test_aggregate_skips_an_attempt_it_cannot_attribute(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2685,6 +2797,8 @@ def test_aggregate_ignores_another_repos_attempt(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -2746,6 +2860,8 @@ def test_aggregate_publishes_no_figure_the_record_did_not_reconcile(tmp: Path) -
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -3225,6 +3341,8 @@ def aggregate_week(
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -3615,6 +3733,8 @@ def test_enabled_mutators_follows_gremlins(tmp: Path) -> None:
         [
             sys.executable,
             str(AGGREGATE),
+            '--ci-repository',
+            'cplieger/ci',
             '--expected-modules',
             '.',
             '--refused',
@@ -6020,6 +6140,8 @@ def test_aggregate_merges_shards_per_attempt(tmp: Path) -> None:
             [
                 sys.executable,
                 str(AGGREGATE),
+                '--ci-repository',
+                'cplieger/ci',
                 '--expected-modules',
                 '. yamlenv',
                 '--refused',
@@ -7583,25 +7705,25 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
     stub = tmp / 'wire' / 'scripts' / 'gremlins-prepare.sh'
     stub.write_text('printf \'%s\\n\' "$@" >args\n')
     for label, body, env, want in (
-        ('the plan job prepares the head', plan_steps.get(prep, ''), {}, ['x']),
+        ('the plan job prepares the head', plan_steps.get(prep, ''), {}, ['cplieger/x']),
         (
             'an unsharded run prepares the head',
             run_steps.get(prep, ''),
             {'SHARDS': '', 'SHARD': ''},
-            ['x'],
+            ['cplieger/x'],
         ),
         (
             'a shard prepares from its plan',
             run_steps.get(prep, ''),
             {'SHARDS': '3', 'SHARD': '2'},
-            ['x', 'plan/plan.json', '2'],
+            ['cplieger/x', 'plan/plan.json', '2'],
         ),
     ):
         (tmp / 'wire' / 'args').unlink(missing_ok=True)
         proc = subprocess.run(
             ['bash', '-e', '-c', body],
             cwd=tmp / 'wire',
-            env={**os.environ, 'REPO': 'x', **env},
+            env={**os.environ, 'FULL': 'cplieger/x', **env},
             capture_output=True,
             text=True,
             check=False,
@@ -9675,10 +9797,11 @@ def test_shard_history_keeps_a_fuller_measure_over_a_short_sample(tmp: Path) -> 
     )
 
 
-# The listing is the only API call the fanout makes.
+# owner.sh's account-type read and the listing are the only API calls the fanout makes.
 FANOUT_GH = r"""#!/bin/bash
 case "$*" in
-  *user/repos*) cat "$TREES/repos" ;;
+  'api users/cplieger --jq .type') echo User ;;
+  'api --paginate user/repos?per_page=100&affiliation=owner') cat "$TREES/repos" ;;
   *) exit 1 ;;
 esac
 """
@@ -9740,7 +9863,18 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         for p in trees.iterdir():
             p.unlink()
         (tmp / 'timeout.log').unlink(missing_ok=True)
-        (trees / 'repos').write_text(''.join(f'{r}\n' for r in repos))
+        rows = [
+            {
+                'name': r,
+                'full_name': f'cplieger/{r}',
+                'owner': {'login': 'cplieger'},
+                'archived': False,
+                'fork': False,
+                'visibility': 'public',
+            }
+            for r in repos
+        ]
+        (trees / 'repos').write_text(json.dumps(rows))
         for r, flag in repos.items():
             if flag:
                 (trees / f'{r}.{flag}').write_text('')
@@ -9756,6 +9890,7 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
             env={
                 **os.environ,
                 'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
+                'OWNER': 'cplieger',
                 'ONLY': '',
                 'TREES': str(trees),
                 'GITHUB_WORKSPACE': str(tmp),
@@ -9783,7 +9918,16 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         'only is kept, one whose reads fail runs, named, and one under 10000 bytes of non-test '
         'Go in its clone is skipped',
         ok=rc == 0
-        and outputs == {'repos': ['a', 'down', 'go', 'z']}
+        and outputs
+        == {
+            'repos': ['a', 'down', 'go', 'z'],
+            'matrix': [
+                {'repo': 'a', 'full_name': 'cplieger/a'},
+                {'repo': 'down', 'full_name': 'cplieger/down'},
+                {'repo': 'go', 'full_name': 'cplieger/go'},
+                {'repo': 'z', 'full_name': 'cplieger/z'},
+            ],
+        }
         and '::warning::down: its Go modules could not be read' in log
         and '### down: its Go modules could not be read' in summary
         and '- include: a (12000 bytes of non-test Go)' in log
@@ -9799,7 +9943,15 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         'workflow fan-out: a stalled clone is cut at its bound and the repo runs, named, '
         'beside the others',
         ok=rc == 0
-        and outputs == {'repos': ['a', 'stall', 'z']}
+        and outputs
+        == {
+            'repos': ['a', 'stall', 'z'],
+            'matrix': [
+                {'repo': 'a', 'full_name': 'cplieger/a'},
+                {'repo': 'stall', 'full_name': 'cplieger/stall'},
+                {'repo': 'z', 'full_name': 'cplieger/z'},
+            ],
+        }
         and '::warning::stall: its Go modules could not be read' in log
         and bounds == ['120', '120', '120']
         and took < 25,
@@ -9810,7 +9962,14 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         'workflow fan-out: a nested-only repo whose every module dir go-units skips runs, '
         'named, so its call refuses the dir',
         ok=rc == 0
-        and outputs == {'repos': ['a', 'odd']}
+        and outputs
+        == {
+            'repos': ['a', 'odd'],
+            'matrix': [
+                {'repo': 'a', 'full_name': 'cplieger/a'},
+                {'repo': 'odd', 'full_name': 'cplieger/odd'},
+            ],
+        }
         and '::warning::odd: every Go module dir it holds was skipped' in log
         and '### odd: every Go module dir it holds was skipped' in summary,
         detail=f'{rc} {outputs} {log[-300:]}',
@@ -9830,8 +9989,8 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
         and repo.get('strategy', {}).get('fail-fast') is False
         and repo.get('strategy', {}).get('max-parallel') == 2
         and repo.get('strategy', {}).get('matrix')
-        == {'repo': '${{ fromJSON(needs.fanout.outputs.repos) }}'}
-        and repo.get('with') == {'repository': '${{ matrix.repo }}'}
+        == {'include': '${{ fromJSON(needs.fanout.outputs.matrix) }}'}
+        and repo.get('with') == {'repository': '${{ matrix.full_name }}'}
         and repo.get('secrets') == {'CI_SCHEDULE': '${{ secrets.CI_SCHEDULE }}'},
         detail=str(repo),
     )
@@ -13699,7 +13858,7 @@ def test_aggregate_policy_mixture_round_trips_the_tracker(tmp: Path) -> None:
     agg = gremlins_aggregate.aggregate(week)
     token = agg['timeout_policy']
     body1, _ = gremlins_aggregate.build_body(
-        'r', '2026-11-23', agg, 'https://x/runs/1', '', 'default'
+        'r', '2026-11-23', agg, 'https://x/runs/1', '', 'default', 'cplieger/ci'
     )
     cells = gremlins_aggregate.trackerlib.history_rows(body1, gremlins_aggregate.HISTORY_SENTINEL)
     check(
@@ -13711,7 +13870,7 @@ def test_aggregate_policy_mixture_round_trips_the_tracker(tmp: Path) -> None:
         detail=f'{token!r} {cells[:1]}',
     )
     body2, flag2 = gremlins_aggregate.build_body(
-        'r', '2026-11-30', agg, 'https://x/runs/2', body1, 'default'
+        'r', '2026-11-30', agg, 'https://x/runs/2', body1, 'default', 'cplieger/ci'
     )
     check(
         'policy token: the same mixture a week later, reread from the rendered tracker, raises '
@@ -13721,7 +13880,7 @@ def test_aggregate_policy_mixture_round_trips_the_tracker(tmp: Path) -> None:
     )
     low = gremlins_aggregate.aggregate([attempt({'.': a, 'tools': b}, 10.0)] * 2)
     _, flag3 = gremlins_aggregate.build_body(
-        'r', '2026-12-07', low, 'https://x/runs/3', body2, 'default'
+        'r', '2026-12-07', low, 'https://x/runs/3', body2, 'default', 'cplieger/ci'
     )
     check(
         "policy token: the reread weeks stay the mixture's baseline, so a drop under it is flagged",
@@ -16231,8 +16390,10 @@ def aggregate_cli(
     existing: str | None = None,
     sha: str | None = None,
     grid: str | None = None,
+    ci: str = 'cplieger/ci',
 ) -> tuple[subprocess.CompletedProcess, Path, Path]:
-    """Run gremlins-aggregate.py over ART with the plan's expected set; returns it, badge, marker.
+    """Run gremlins-aggregate.py over ART with the plan's expected set, as a job of the ci
+    CI; returns it, badge, marker.
 
     sha and grid are the plan job's prepared commit and the shard job's matrix,
     which the record is minted against; by default the commit every artifact
@@ -16244,6 +16405,8 @@ def aggregate_cli(
     args = [
         sys.executable,
         str(AGGREGATE),
+        '--ci-repository',
+        ci,
         '--repo',
         'gate',
         '--artifacts-dir',
@@ -16269,6 +16432,43 @@ def aggregate_cli(
         body.write_text(existing)
         args += ['--existing-body-file', str(body)]
     return subprocess.run(args, capture_output=True, text=True, check=False), badge, marker
+
+
+def test_aggregate_links_the_weekly_workflow_of_the_ci_it_runs_in(tmp: Path) -> None:
+    art = tmp / 'linked'
+    gate_attempts(art, ('.',))
+    for ci in ('cplieger/ci', 'escarcelle/ci'):
+        link = (
+            f'[`{ci}/.github/workflows/weekly-gremlins.yaml`]'
+            f'(https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml)'
+        )
+        for expected, measured in (('.', True), ('. lost', False)):
+            proc, badge, _ = aggregate_cli(tmp, art, expected, '[]', ci=ci)
+            check(
+                f'ci link: {"a measured" if measured else "an unmeasured"} week run in {ci} links '
+                "that ci's weekly workflow",
+                ok=proc.returncode == 0
+                and proc.stdout.count(link) == 1
+                and badge.exists() == measured
+                and ('is not a measurement of the whole repository' in proc.stdout) != measured,
+                detail=f'rc={proc.returncode} {proc.stdout[:400]} {proc.stderr[-300:]}',
+            )
+    for ci, words in (
+        ('evil/ci', "--ci-repository names 'evil'"),
+        ('ci', "--ci-repository is 'ci', not <owner>/<name>"),
+        ('', "--ci-repository is '', not <owner>/<name>"),
+    ):
+        (tmp / f'regression-{art.name}.txt').unlink(missing_ok=True)
+        proc, badge, marker = aggregate_cli(tmp, art, '.', '[]', ci=ci)
+        check(
+            f'ci link: a ci of {ci!r} is refused before any body, badge or marker',
+            ok=proc.returncode == 1
+            and f'::error::{words}' in proc.stderr
+            and not proc.stdout
+            and not badge.exists()
+            and not marker.exists(),
+            detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
+        )
 
 
 GATE_HISTORY = (
@@ -17631,7 +17831,7 @@ def test_prepare_bounds_its_whole_process_group_and_reads_the_tree_once(tmp: Pat
         ok=proc.returncode == 0
         and outputs.get('modules') == '. a b'
         and len(group) == 1
-        and re.match(r'-k 60 \d+ bash \S*gremlins-prepare\.sh walked$', group[0]),
+        and re.match(r'-k 60 \d+ bash \S*gremlins-prepare\.sh cplieger/walked$', group[0]),
         detail=f'rc={proc.returncode} {outputs.get("modules")!r} {group}',
     )
     check(
@@ -17809,6 +18009,8 @@ def main() -> int:
         return 1
     tests = [
         test_prepare_reads_module_inputs_only_out_of_git,
+        test_prepare_clones_the_repository_of_the_running_ci_s_owner,
+        test_aggregate_links_the_weekly_workflow_of_the_ci_it_runs_in,
         test_prepare_carries_an_option_shaped_refusal_into_its_record,
         test_prepare_names_the_selected_module_it_refused,
         test_prepare_materialises_no_working_tree_of_the_measured_repo,

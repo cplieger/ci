@@ -28,7 +28,12 @@ from pathlib import Path
 from urllib.parse import quote
 
 import ghrest
+import owner
 import workflow_commands
+
+# GitHub search scopes an account's repositories as user: or org: by its type:
+# https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests#search-within-a-users-or-organizations-repositories
+QUALIFIERS = {'User': 'user', 'Organization': 'org'}
 
 
 def search_prs(client: ghrest.Client, query: str) -> dict:
@@ -52,7 +57,7 @@ CHECKLIST = (
 )
 
 
-def stalled_body(author, owner, hours, since, newest, run_url) -> str:
+def stalled_body(author, account, hours, since, newest, run_url) -> str:
     seen = (
         f'Its newest pull request is {describe(newest)}.'
         if newest
@@ -60,7 +65,7 @@ def stalled_body(author, owner, hours, since, newest, run_url) -> str:
     )
     return '\n\n'.join(
         [
-            f'`{author}` has opened no pull request from a `renovate/` branch in any `{owner}` repository in the last {hours} hours, since {since}. {seen}',
+            f'`{author}` has opened no pull request from a `renovate/` branch in any `{account}` repository in the last {hours} hours, since {since}. {seen}',
             'This watches the resident Renovate deployment, which runs docker-renovate-scheduler with a GitHub App token, so it notices the deployment stopping whatever the cause. It cannot see a fault that only another authentication mode meets: the image smoke test covers clone URLs that carry a token.',
             CHECKLIST,
             'This issue is checked daily and closes once the App opens a pull request again.',
@@ -72,7 +77,7 @@ def stalled_body(author, owner, hours, since, newest, run_url) -> str:
 def main(argv=None, client=None, now=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--author', required=True, help='search author, such as app/<slug>')
-    parser.add_argument('--owner', required=True, help='the account whose repositories count')
+    parser.add_argument('--owner', required=True, help='the known owner whose repositories count')
     parser.add_argument('--hours', type=int, default=48)
     parser.add_argument('--run-url', required=True)
     parser.add_argument('--body-file', type=Path, required=True)
@@ -80,11 +85,26 @@ def main(argv=None, client=None, now=None) -> int:
     args = parser.parse_args(argv)
     if args.hours < 1:
         parser.error('--hours must be at least 1')
+    try:
+        owner.check_owner(args.owner, '--owner')
+    except owner.OwnerError as err:
+        print(workflow_commands.command('error', str(err)), file=sys.stderr)
+        return 2
     client = client or ghrest.Client()
     now = now or datetime.now(UTC)
     since = (now - timedelta(hours=args.hours)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        scope = QUALIFIERS[owner.account_type(client, args.owner)]
+    except (ghrest.ApiError, owner.OwnerError) as err:
+        print(
+            workflow_commands.command(
+                'error', f'cannot tell whether {args.owner} is a user or an organization: {err}'
+            ),
+            file=sys.stderr,
+        )
+        return 1
     # `head:renovate` matches head branches that begin with the word renovate.
-    base = f'is:pr author:{args.author} user:{args.owner} head:renovate'
+    base = f'is:pr author:{args.author} {scope}:{args.owner} head:renovate'
 
     try:
         recent = search_prs(client, f'{base} created:>={since}')

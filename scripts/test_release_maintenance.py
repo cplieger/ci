@@ -27,13 +27,17 @@ DOCKER_RELEASE = ROOT / '.github' / 'workflows' / 'docker-release.yaml'
 TESTDATA = SCRIPTS / 'testdata' / 'release-maintenance'
 sys.path.insert(0, str(SCRIPTS))
 
+import owner_fixture  # noqa: E402
 import release_channels as rc  # noqa: E402
+
+owner_fixture.set_context()
+
 import release_maintenance as rm  # noqa: E402
 import tracker_issue  # noqa: E402
 import workflow_replay  # noqa: E402
 
-R = 'knell'
-P = f'repos/cplieger/{R}'
+R = 'cplieger/knell'
+P = f'repos/{R}'
 NOW = dt.datetime(2026, 10, 10, 13, 0, tzinfo=dt.UTC)  # a Saturday
 SHA = 'a' * 40
 MAIN_HEAD = 'b' * 40
@@ -135,7 +139,7 @@ def pr(
         'head': {
             'ref': head,
             'sha': sha,
-            'repo': {'full_name': 'someone/knell' if fork else f'cplieger/{R}'},
+            'repo': {'full_name': 'someone/knell' if fork else R},
         },
         'base': {'ref': base},
         'labels': [{'name': n} for n in labels],
@@ -177,7 +181,7 @@ def other_file_zip() -> bytes:
 def record(findings=(), *, complete=True, errors=(), not_covered=(), commit=MAIN_HEAD):
     return {
         'schema': 1,
-        'repo': f'cplieger/{R}',
+        'repo': R,
         'commit': commit,
         'image': None,
         'findings': list(findings),
@@ -207,7 +211,7 @@ def scan_run(run_id=900, started='2026-10-10T03:05:00Z', event='workflow_dispatc
         'path': '.github/workflows/security.yml',
         'event': event,
         'head_sha': MAIN_HEAD,
-        'head_repository': {'full_name': f'cplieger/{R}'},
+        'head_repository': {'full_name': R},
         'run_started_at': started,
     }
     run.update(over)
@@ -254,62 +258,40 @@ def plan(responses: dict, now=NOW) -> tuple[dict, FakeGh]:
     return rm.plan_repo(rm.Api(gh), R, now), gh
 
 
+LISTING = 'GET user/repos?affiliation=owner&per_page=100&page=1'
+USER = {'GET users/cplieger': {'login': 'cplieger', 'type': 'User'}}
+
+
+def listing(*rows) -> dict:
+    """The fake's answers for cplieger's repository listing holding `rows`."""
+    return {**USER, LISTING: list(rows)}
+
+
+def row_of(name, branch='dev', **fields) -> dict:
+    return owner_fixture.repo_row('cplieger', name, default_branch=branch, **fields)
+
+
 class Discovery(unittest.TestCase):
     def test_only_public_dev_default_repos_outside_the_single_main_set(self):
-        repos = [
-            {
-                'name': 'subflux',
-                'archived': False,
-                'fork': False,
-                'visibility': 'public',
-                'default_branch': 'dev',
-            },
-            {
-                'name': 'envx',
-                'archived': False,
-                'fork': False,
-                'visibility': 'public',
-                'default_branch': 'main',
-            },
-            {
-                'name': 'tool-catalog',
-                'archived': False,
-                'fork': False,
-                'visibility': 'public',
-                'default_branch': 'dev',
-            },
-            {
-                'name': 'old',
-                'archived': True,
-                'fork': False,
-                'visibility': 'public',
-                'default_branch': 'dev',
-            },
-            {
-                'name': 'loki',
-                'archived': False,
-                'fork': True,
-                'visibility': 'public',
-                'default_branch': 'dev',
-            },
-            {
-                'name': 'private-repo',
-                'archived': False,
-                'fork': False,
-                'visibility': 'private',
-                'default_branch': 'dev',
-            },
-            {
-                'name': 'knell',
-                'archived': False,
-                'fork': False,
-                'visibility': 'public',
-                'default_branch': 'dev',
-            },
-        ]
-        gh = FakeGh({'GET user/repos?affiliation=owner&per_page=100&page=1': repos})
-        self.assertEqual(rm.discover(rm.Api(gh), set()), ['knell', 'subflux'])
-        self.assertEqual(rm.discover(rm.Api(gh), {'knell', 'envx'}), ['knell'])
+        gh = FakeGh(
+            listing(
+                row_of('subflux'),
+                row_of('envx', 'main'),
+                row_of('tool-catalog'),
+                row_of('old', archived=True),
+                row_of('loki', fork=True),
+                row_of('private-repo', visibility='private'),
+                row_of('knell'),
+            )
+        )
+        self.assertEqual(rm.discover(rm.Api(gh), set()), ['cplieger/knell', 'cplieger/subflux'])
+        self.assertEqual(rm.discover(rm.Api(gh), {'knell', 'envx'}), ['cplieger/knell'])
+
+    def test_a_name_the_owner_does_not_have_is_refused_naming_the_owner(self):
+        gh = FakeGh(listing(row_of('knell')))
+        with self.assertRaises(rm.GhError) as caught:
+            rm.discover(rm.Api(gh), {'knell', 'nope'})
+        self.assertEqual(str(caught.exception), 'not repositories of cplieger: nope')
 
     def test_a_dev_only_repo_merges_its_dev_security_updates_and_plans_nothing_on_main(self):
         prs = [
@@ -326,7 +308,7 @@ class Discovery(unittest.TestCase):
                 f'GET {mp}/commits/{SHA}/{CHECKS}': GREEN,
             }
         )
-        row = rm.plan_repo(rm.Api(gh), 'subflux', NOW)
+        row = rm.plan_repo(rm.Api(gh), 'cplieger/subflux', NOW)
         self.assertEqual(row['errors'], [])
         self.assertEqual(
             row['merge'], [{'number': 10, 'base': 'dev', 'sha': SHA, 'labels': ['security-minor']}]
@@ -339,22 +321,55 @@ class Discovery(unittest.TestCase):
         )
 
     def test_every_main_default_repo_today_reads_nothing_beyond_the_listing(self):
-        repos = [
-            {
-                'name': n,
-                'archived': False,
-                'fork': False,
-                'visibility': 'public',
-                'default_branch': 'main',
-            }
-            for n in ('subflux', 'tool-catalog', 'ci')
-        ]
-        gh = FakeGh({'GET user/repos?affiliation=owner&per_page=100&page=1': repos})
+        gh = FakeGh(listing(*(row_of(n, 'main') for n in ('subflux', 'tool-catalog', 'ci'))))
         with tempfile.TemporaryDirectory() as tmp:
             args = rm.argparse.Namespace(out=f'{tmp}/plan.json', only='', now=rm.iso(NOW))
             self.assertEqual(rm.cmd_plan(args, rm.Api(gh)), 0)
             self.assertEqual(json.loads(Path(args.out).read_text())['repos'], [])
-        self.assertEqual(gh.called(), ['GET user/repos?affiliation=owner&per_page=100&page=1'])
+        self.assertEqual(gh.called(), ['GET users/cplieger', LISTING])
+
+    def test_a_listing_that_cannot_be_attributed_fails_the_plan_before_any_repo(self):
+        unattributed = {k: v for k, v in row_of('subflux').items() if k != 'owner'}
+        for answers, only, named in (
+            (listing(unattributed), '', 'names no owner login'),
+            (listing(row_of('knell')), 'nope', 'not repositories of cplieger: nope'),
+        ):
+            with (
+                self.subTest(named),
+                tempfile.TemporaryDirectory() as tmp,
+                unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out,
+            ):
+                gh = FakeGh(answers)
+                args = rm.argparse.Namespace(out=f'{tmp}/plan.json', only=only, now='')
+                self.assertEqual(rm.cmd_plan(args, rm.Api(gh)), 1)
+                self.assertFalse(Path(args.out).exists())
+                self.assertIn('::error::the repository listing: ', out.getvalue())
+                self.assertIn(named, out.getvalue())
+                self.assertEqual(gh.called(), ['GET users/cplieger', LISTING])
+
+    def test_two_owners_each_plan_only_their_own_repository(self):
+        listed = [{**row, 'default_branch': 'dev'} for row in owner_fixture.TWO_OWNER_LISTING]
+        for login, kind in owner_fixture.ACCOUNT_TYPES.items():
+            path = owner_fixture.LISTING_PATHS[login]
+            gh = FakeGh(
+                {
+                    f'GET users/{login}': {'login': login, 'type': kind},
+                    f'GET {path}{"&" if "?" in path else "?"}per_page=100&page=1': listed,
+                }
+            )
+            mine = owner_fixture.OWN_REPO[login]
+            with (
+                self.subTest(login),
+                unittest.mock.patch.object(rm, 'OWNER', login),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                args = rm.argparse.Namespace(out=f'{tmp}/plan.json', only='', now=rm.iso(NOW))
+                self.assertEqual(rm.cmd_plan(args, rm.Api(gh)), 0)
+                planned = json.loads(Path(args.out).read_text())['repos']
+            self.assertEqual([row['repo'] for row in planned], [mine])
+            reads = [c.split(' ', 1)[1] for c in gh.called()[2:]]
+            self.assertTrue(reads)
+            self.assertTrue(all(r.startswith(f'repos/{mine}/') for r in reads), reads)
 
 
 class SecurityMerges(unittest.TestCase):
@@ -472,7 +487,7 @@ class SecurityMerges(unittest.TestCase):
             with self.subTest(planned=planned, now=now):
                 result, called, _ = self.fallback(GREEN, base=planned, now_base=now)
                 self.assertTrue(result.startswith('failed: '), result)
-                self.assertIn(f'is not renovate/ of cplieger/{R} into {planned}', result)
+                self.assertIn(f'is not renovate/ of {R} into {planned}', result)
                 self.assertEqual(called, [f'GET {P}/pulls/7'])
 
     def fallback(self, check, head_sha=SHA, labels=('security-patch',), base='main', now_base=''):
@@ -569,7 +584,8 @@ class SecurityMerges(unittest.TestCase):
             rm.cmd_merge(args, FakeGh({}), run_script)
             self.assertEqual(json.loads(Path(args.out).read_text())[R]['rebuild'], 'opened')
         self.assertEqual(
-            seen, [['bash', str(SCRIPTS / 'rebuild-stale.sh'), 'open-pr', R, 'main', 'Because.']]
+            seen,
+            [['bash', str(SCRIPTS / 'rebuild-stale.sh'), 'open-pr', R, 'main', 'Because.']],
         )
 
 
@@ -1764,6 +1780,32 @@ class Scan(unittest.TestCase):
                     row['blockers']['unrouted'][0][:30], 'No scan of `main` was found. R'
                 )
 
+    def test_a_scan_of_another_owners_repository_is_never_this_repositorys(self):
+        moved = 'escarcelle/knell'
+
+        def answers(record_repo, head_repo):
+            out = {k.replace(P, f'repos/{moved}'): v for k, v in world().items()}
+            out[f'GET repos/{moved}/actions/runs/900'] = scan_run(
+                head_repository={'full_name': head_repo}
+            )
+            out[f'GET repos/{moved}/actions/artifacts/77/zip'] = scan_zip(
+                {**record(), 'repo': record_repo}
+            )
+            out[DASHBOARD.replace(P, f'repos/{moved}')] = [
+                {**dashboard_issue(), 'repository_url': f'https://api.github.com/repos/{moved}'}
+            ]
+            return out
+
+        with unittest.mock.patch.object(rm, 'OWNER', 'escarcelle'):
+            row = rm.plan_repo(rm.Api(FakeGh(answers(moved, moved))), moved, NOW)
+            self.assertEqual((row['errors'], row['blockers']['unrouted']), ([], []))
+            row = rm.plan_repo(rm.Api(FakeGh(answers(R, moved))), moved, NOW)
+            self.assertEqual(
+                row['errors'], ['scan of main: artifact 77: the record does not describe run 900']
+            )
+            row = rm.plan_repo(rm.Api(FakeGh(answers(moved, R))), moved, NOW)
+            self.assertEqual(row['blockers']['unrouted'][0][:30], 'No scan of `main` was found. R')
+
     def test_a_qualifying_artifact_on_a_later_page_is_the_scan(self):
         """ "No scan" is a fact about the whole listing: a page of expired or
         other-branch artifacts used to answer it off page one."""
@@ -1821,9 +1863,7 @@ class Scan(unittest.TestCase):
         row, _ = plan(world(**{ARTIFACTS: {'artifacts': []}}))
         self.assertEqual(
             row['blockers']['unrouted'],
-            [
-                f'No scan of `main` was found. Run `gh workflow run security.yml -R cplieger/{R} --ref main`.'
-            ],
+            [f'No scan of `main` was found. Run `gh workflow run security.yml -R {R} --ref main`.'],
         )
         row, _ = plan(
             world(**{f'GET {P}/actions/runs/900': scan_run(started='2026-10-09T00:59:00Z')})
@@ -2010,7 +2050,7 @@ class Issue(unittest.TestCase):
         self.assertEqual(self.modes(), ['fetch', 'upsert'])
         self.assertEqual(
             self.calls[0][:5],
-            ['--repo', f'cplieger/{R}', '--label', 'release-blocked', '--any-title'],
+            ['--repo', R, '--label', 'release-blocked', '--any-title'],
         )
         self.assertNotIn('--title', self.calls[0])
         self.assertEqual(
@@ -2065,7 +2105,7 @@ class Issue(unittest.TestCase):
         )
         self.assertEqual(self.modes(), ['close-when-clean'])
         self.assertEqual(
-            (self.work / f'{R}.comment.md').read_text(), 'Every blocker is clear as of RUN\n'
+            (self.work / 'knell.comment.md').read_text(), 'Every blocker is clear as of RUN\n'
         )
         self.calls = []
         failed = {**self.row(), 'errors': ['scan of main: x']}
@@ -2077,7 +2117,7 @@ class Issue(unittest.TestCase):
 
     def test_a_dev_only_repository_closes_saying_main_is_no_longer_tracked(self):
         self.assertEqual(
-            rm.sync_issue('subflux', self.row(), 'RUN', self.tracker, self.work),
+            rm.sync_issue('cplieger/subflux', self.row(), 'RUN', self.tracker, self.work),
             'closed if open',
         )
         self.assertEqual(
@@ -2534,9 +2574,7 @@ class MergeChecked(unittest.TestCase):
                 self.assertNotIn(delete, gh.called())
 
     def test_auto_merge_is_armed_only_after_the_read_and_pinned_to_the_head_it_read(self):
-        auto = (
-            f'pr merge 5 -R cplieger/{R} --squash --delete-branch --auto --match-head-commit {SHA}'
-        )
+        auto = f'pr merge 5 -R {R} --squash --delete-branch --auto --match-head-commit {SHA}'
         gh = FakeGh({f'GET {P}/pulls/5': pr(5, 'repo-sync/ci/main'), auto: b''})
         with (
             unittest.mock.patch.object(rm, 'Api', return_value=rm.Api(gh)),
@@ -2544,7 +2582,7 @@ class MergeChecked(unittest.TestCase):
         ):
             argv = ['merge-checked', R, '5', '--base', 'main', '--head', 'repo-sync/ci/main']
             self.assertEqual(rm.main(argv), 0)
-        self.assertEqual(out.getvalue(), f'- cplieger/{R}#5: armed\n')
+        self.assertEqual(out.getvalue(), f'- {R}#5: armed\n')
         self.assertEqual(gh.called(), [f'GET {P}/pulls/5', auto])
         gh = FakeGh({f'GET {P}/pulls/5': pr(5, 'repo-sync/ci/main', 'dev'), auto: b''})
         result = rm.merge_checked(rm.Api(gh), R, 5, run=gh, base='main', head='repo-sync/ci/main')
@@ -2637,11 +2675,18 @@ class MergeChecked(unittest.TestCase):
             unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out,
         ):
             self.assertEqual(rm.main(['merge-checked', R, '5', '--base', 'dev', '--head', 'x']), 1)
-        self.assertIn(f'cplieger/{R}#5: failed: unexpected call GET {P}/pulls/5', out.getvalue())
+        self.assertIn(f'{R}#5: failed: unexpected call GET {P}/pulls/5', out.getvalue())
 
-    def test_a_repository_name_outside_the_charset_or_no_base_is_refused(self):
+    def test_a_repository_outside_the_owner_or_no_base_is_refused(self):
         for argv in (
-            ['merge-checked', 'a/b', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'subflux', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'evil/subflux', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'escarcelle/subflux', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', f'{R}/x', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/a b', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/..', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/.', '5', '--base', 'main', '--head', 'x'],
+            ['merge-checked', 'cplieger/' + 'x' * 101, '5', '--base', 'main', '--head', 'x'],
             ['merge-checked', R, '5', '--base', 'main'],
             ['merge-checked', R, '5', '--head', 'x'],
             ['merge-checked', R, '5', '--base', 'release', '--head', 'x'],
@@ -2652,6 +2697,28 @@ class MergeChecked(unittest.TestCase):
                 self.assertRaises(SystemExit),
             ):
                 rm.main(argv)
+
+    def test_each_known_owner_acts_only_on_its_own_repositories(self):
+        for login, other in (('cplieger', 'escarcelle'), ('escarcelle', 'cplieger')):
+            mine, theirs = f'{login}/subflux', f'{other}/subflux'
+            with self.subTest(login), unittest.mock.patch.object(rm, 'OWNER', login):
+                gh = FakeGh({f'GET repos/{mine}/pulls/5': Status(404)})
+                for full in (theirs, 'evil/subflux', f'{login}/..', f'{login}/'):
+                    with self.assertRaises(ValueError) as caught:
+                        rm.merge_checked(rm.Api(gh), full, 5, run=gh, base='main', head='x')
+                    self.assertEqual(
+                        str(caught.exception), f'{full!r} is not a repository of {login}'
+                    )
+                self.assertEqual(gh.called(), [])
+                with self.assertRaises(rm.GhError):
+                    rm.merge_checked(rm.Api(gh), mine, 5, run=gh, base='main', head='x')
+                self.assertEqual(gh.called(), [f'GET repos/{mine}/pulls/5'])
+
+    def test_own_head_is_the_repository_itself_on_either_owner(self):
+        for full in ('cplieger/x', 'escarcelle/x'):
+            with self.subTest(full):
+                self.assertTrue(rm.own_head({'head': {'repo': {'full_name': full}}}, full))
+                self.assertFalse(rm.own_head({'head': {'repo': {'full_name': 'evil/x'}}}, full))
 
 
 class Workflow(unittest.TestCase):
@@ -2681,7 +2748,7 @@ class Workflow(unittest.TestCase):
             {
                 'client-id': '${{ secrets.SYNC_APP_ID }}',
                 'private-key': '${{ secrets.SYNC_APP_PRIVATE_KEY }}',
-                'owner': 'cplieger',
+                'owner': '${{ github.repository_owner }}',
                 'permission-checks': 'read',
                 'permission-contents': 'write',
                 'permission-metadata': 'read',
@@ -2780,6 +2847,33 @@ class Workflow(unittest.TestCase):
         )
 
 
+class Context(unittest.TestCase):
+    def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        for env, named in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as tmp:
+                done = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / 'release_maintenance.py'),
+                        'plan',
+                        '--out',
+                        f'{tmp}/p',
+                    ],
+                    env={**base, **env, 'GH_TOKEN': '', 'PATH': tmp},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(named, done.stderr)
+                self.assertFalse(Path(tmp, 'p').exists())
+
+
 class ApiTransport(unittest.TestCase):
     """Api reads through scripts/ghrest.py and reports every failure as a GhError."""
 
@@ -2808,7 +2902,7 @@ class ApiTransport(unittest.TestCase):
     def test_a_command_with_a_non_zero_exit_is_a_gh_error(self):
         api, seen = self.api((1, b'', b'Pull request is not mergeable'))
         with self.assertRaises(rm.GhError) as caught:
-            api.command(['pr', 'merge', '5', '-R', f'{rm.OWNER}/{R}', '--squash'])
+            api.command(['pr', 'merge', '5', '-R', R, '--squash'])
         self.assertIn('Pull request is not mergeable', str(caught.exception))
         self.assertEqual(seen[0][:2], ['pr', 'merge'])
 

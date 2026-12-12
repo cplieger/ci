@@ -3,7 +3,7 @@
 
 Subcommands, run by security-scan.yaml on a scheduled or dispatched run of `main`:
 
-    platforms <repo>  the platforms of ghcr.io/cplieger/<repo>:latest as GITHUB_OUTPUT
+    platforms <repo>  the platforms of ghcr.io/<owner>/<repo>:latest as GITHUB_OUTPUT
                       lines; a failed read is an `error=` line, never an empty image.
     sbom <repo> <index> --out FILE
                       the SPDX documents attested to that image index by the release
@@ -719,9 +719,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('platforms')
-    p.add_argument('repo', type=lambda s: s if promote.REPO_RE.match(s) else parser.error(s))
+    p.add_argument('repo', type=promote.repo_name)
     b = sub.add_parser('sbom')
-    b.add_argument('repo', type=lambda s: s if promote.REPO_RE.match(s) else parser.error(s))
+    b.add_argument('repo', type=promote.repo_name)
     b.add_argument('index')
     b.add_argument('--out', required=True)
     sub.add_parser('go-modules')

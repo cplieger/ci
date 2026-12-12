@@ -20,7 +20,10 @@ import threading
 import unittest
 import unittest.mock
 
+import owner_fixture
 import yaml
+
+owner_fixture.set_context()
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -110,7 +113,12 @@ if f'{method} {where}' in fx.get('fail', {}):
 if (method, where) == ('GET', 'installation/repositories') and 'listing' in fx:
     reply(200, fx['listing'])
 if (method, where) == ('GET', 'installation/repositories'):
-    rows = [{'name': n, 'fork': n in fx.get('forks', [])} for n in fx['repos']]
+    full = [n if '/' in n else f'cplieger/{n}' for n in fx['repos']]
+    rows = [
+        {'name': f.split('/')[1], 'full_name': f, 'owner': {'login': f.split('/')[0]},
+         'fork': f.split('/')[1] in fx.get('forks', [])}
+        for f in full
+    ]
     reply(200, {'total_count': len(rows), 'repositories': rows if q.get('page') == '1' else []})
 if method == 'GET' and parts[3:] == ['pulls'] and query:
     rows = [r for r in fx.get('pulls', {}).get(repo, []) if q.get('base', r['base']['ref']) == r['base']['ref']]
@@ -160,15 +168,20 @@ def read_log(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def run_sync(script, manifest, fixture, *extra, source_dir=ROOT):
+def run_sync(script, manifest, fixture, *extra, source_dir=ROOT, context=None):
     """{rc, stdout, stderr, git, gh, added} of one `script` run over a manifest dict;
     `added` is each staged file as [repo, dest, text, executable]. One worker unless
-    `extra` names --workers, so the call logs keep the serial order."""
+    `extra` names --workers, so the call logs keep the serial order. `context` is the
+    Actions context it runs in (this module's when None)."""
     if '--workers' not in extra:
         extra = (*extra, '--workers', '1')
     with tempfile.TemporaryDirectory() as name:
         tmp = pathlib.Path(name)
         env = install_stubs(tmp, fixture)
+        if context is not None:
+            for var in ('GITHUB_REPOSITORY_OWNER', 'GITHUB_REPOSITORY'):
+                env.pop(var, None)
+            env.update(context)
         text = manifest if isinstance(manifest, str) else yaml.safe_dump(manifest, sort_keys=False)
         (tmp / 'sync.yml').write_text(text)
         proc = subprocess.run(
@@ -194,6 +207,7 @@ def run_sync(script, manifest, fixture, *extra, source_dir=ROOT):
             'git': read_log(tmp / 'git.log'),
             'gh': read_log(tmp / 'gh.log'),
             'added': read_log(tmp / 'add.log'),
+            'manifest': str(tmp / 'sync.yml'),
         }
 
 
@@ -441,6 +455,97 @@ class MainDefault(unittest.TestCase):
                 self.assertEqual(got['rc'], 1)
                 self.assertIn('forks cannot be excluded — refusing to sync', got['stderr'])
                 self.assertEqual(got['git'], [])
+
+
+class Owner(unittest.TestCase):
+    """The engine writes only to the running ci's owner's repositories."""
+
+    @staticmethod
+    def manifest(*targets):
+        return {
+            'group': [{'repos': ''.join(f'{t}\n' for t in targets), 'files': ['.editorconfig']}]
+        }
+
+    def test_two_owners_each_sync_writes_only_its_own_repository(self):
+        # Each owner holds a `theirs` and only cplieger's is a fork: escarcelle's
+        # sync reads its own row alone.
+        fixture = {
+            'listing': {
+                'total_count': 2,
+                'repositories': [
+                    owner_fixture.repo_row('cplieger', 'theirs', fork=True),
+                    owner_fixture.repo_row('escarcelle', 'theirs'),
+                ],
+            },
+            'diff': {'escarcelle/theirs@default': ['.editorconfig']},
+        }
+        got = run_sync(
+            SCRIPTS / 'sync-files.py',
+            self.manifest('escarcelle/theirs'),
+            fixture,
+            context={'GITHUB_REPOSITORY_OWNER': 'escarcelle', 'GITHUB_REPOSITORY': 'escarcelle/ci'},
+        )
+        self.assertEqual(got['rc'], 0, got['stdout'] + got['stderr'])
+        clones = [c[1][-2] for c in got['git'] if 'clone' in c[1]]
+        self.assertEqual(clones, ['https://github.com/escarcelle/theirs.git'])
+        commits = [c[1] for c in got['git'] if 'commit' in c[1]]
+        self.assertEqual(len(commits), 1)
+        self.assertIn('chore(sync): synced file(s) with escarcelle/ci', commits[0])
+        posts = [
+            c for c in api_calls(got['gh']) if c[:2] == ('POST', 'repos/escarcelle/theirs/pulls')
+        ]
+        self.assertEqual(len(posts), 1)
+        body = posts[0][2]
+        self.assertEqual(body['title'], 'chore(sync): synced file(s) with escarcelle/ci')
+        self.assertTrue(
+            body['body'].startswith(
+                'Synced from [escarcelle/ci](https://github.com/escarcelle/ci) by '
+            ),
+            body['body'],
+        )
+        self.assertIn('change the canonical copy in escarcelle/ci instead', body['body'])
+        self.assertEqual([c[1] for c in api_calls(got['gh']) if 'cplieger' in c[1]], [])
+
+    def test_a_target_outside_the_owner_is_refused_before_any_call(self):
+        for target in ('escarcelle/theirs', 'evil/x', 'theirs', 'cplieger/a/b', 'cplieger/'):
+            for mode in ((), ('--arm-open-prs',), ('--allow-forks',)):
+                with self.subTest(target=target, mode=mode):
+                    got = run_sync(
+                        SCRIPTS / 'sync-files.py',
+                        self.manifest('cplieger/a', target),
+                        {'repos': ['a']},
+                        *mode,
+                    )
+                    self.assertNotEqual(got['rc'], 0)
+                    self.assertIn(
+                        f'::error::sync-files: {got["manifest"]}: {target!r} is not <owner>/<name> '
+                        'under cplieger, the owner this ci serves',
+                        got['stderr'],
+                    )
+                    self.assertEqual((got['git'], got['gh']), ([], []))
+
+    def test_a_listing_row_that_cannot_be_attributed_refuses_to_sync(self):
+        row = {k: v for k, v in owner_fixture.repo_row('cplieger', 'a').items() if k != 'owner'}
+        fixture = {**MAIN_FIXTURE, 'listing': {'total_count': 1, 'repositories': [row]}}
+        got = run_sync(SCRIPTS / 'sync-files.py', MAIN_MANIFEST, fixture)
+        self.assertEqual(got['rc'], 1)
+        self.assertIn('forks cannot be excluded — refusing to sync', got['stderr'])
+        self.assertIn('a repository row names no owner login or full name', got['stderr'])
+        self.assertEqual(got['git'], [])
+
+    def test_a_third_owner_or_none_is_refused_before_any_call(self):
+        for context, words in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "names 'evil'"),
+            ({}, 'is not set'),
+        ):
+            with self.subTest(context):
+                got = run_sync(
+                    SCRIPTS / 'sync-files.py', MAIN_MANIFEST, MAIN_FIXTURE, context=context
+                )
+                self.assertNotEqual(got['rc'], 0)
+                self.assertIn('sync-files.py: GITHUB_REPOSITORY_OWNER', got['stderr'])
+                self.assertIn(words, got['stderr'])
+                self.assertEqual((got['git'], got['gh']), ([], []))
 
 
 class TwoBranch(unittest.TestCase):
@@ -1713,7 +1818,7 @@ class Workflow(unittest.TestCase):
             {
                 'client-id': '${{ secrets.SYNC_APP_ID }}',
                 'private-key': '${{ secrets.SYNC_APP_PRIVATE_KEY }}',
-                'owner': 'cplieger',
+                'owner': '${{ github.repository_owner }}',
                 'permission-checks': 'read',
                 'permission-contents': 'write',
                 'permission-metadata': 'read',

@@ -375,7 +375,9 @@ class BehindCheckTest(unittest.TestCase):
         self.assertIn(f'[{sha[:7]}]', self.issue()['body'])
 
     def test_the_issue_is_assigned_to_the_person_the_workflow_names(self):
-        (assignee,) = re.findall(r'--assignee (\S+)', WORKFLOW.read_text())
+        text = WORKFLOW.read_text()
+        self.assertEqual(re.findall(r'--assignee (\S+)', text), ['"$ASSIGNEE"'])
+        (assignee,) = re.findall(r'^\s+ASSIGNEE: (\S+)$', text, re.MULTILINE)
         self.assertEqual(assignee, 'cplieger')
         self.commit(self.primary, 'a.txt', 'fix: one')
         self.push(self.primary)

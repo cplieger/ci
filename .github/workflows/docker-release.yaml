@@ -145,7 +145,7 @@ env:
   # regenerates AFTER each buildx release, so a same-day pin fails every docker
   # release with "Cannot find Buildx release <v> in releases JSON". The
   # durable guard is a minimumReleaseAge for docker/buildx in the shared preset
-  # (cplieger/.github default.json). ci.yaml's build-ability job passes NO
+  # (default.json in the owner's .github). ci.yaml's build-ability job passes NO
   # version input, so PRs stay green while releases fail.
   # renovate: datasource=github-releases depName=docker/buildx
   BUILDX_VERSION: v0.39.1
@@ -214,7 +214,7 @@ jobs:
           esac
           DEV_ONLY=$(python3 "$CI_TOOLS/release_channels.py" dev-only "$REPO_NAME")
           if [ "$DEV_ONLY" = true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            gha_annotate error 'docker-release.yaml publishes nothing from refs/heads/main of %s, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py).' "$REPO_NAME"
+            gha_annotate error 'docker-release.yaml publishes nothing from refs/heads/main of %s, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository).' "$REPO_NAME"
             exit 1
           fi
 

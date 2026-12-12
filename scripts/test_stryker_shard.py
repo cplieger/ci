@@ -24,6 +24,8 @@ import yaml
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import owner_fixture  # noqa: E402
+
 SHARD = SCRIPTS / 'stryker-shard.py'
 WORKFLOW = SCRIPTS.parent / '.github' / 'workflows' / 'weekly-stryker.yaml'
 REPO_WORKFLOW = SCRIPTS.parent / '.github' / 'workflows' / 'mutation-stryker-repo.yaml'
@@ -1391,6 +1393,8 @@ class Merge(unittest.TestCase):
                 str(SCRIPTS / 'stryker-aggregate.py'),
                 '--repo',
                 'r',
+                '--ci-repository',
+                'cplieger/ci',
                 '--artifacts-dir',
                 str(artifacts),
                 '--week',
@@ -1866,7 +1870,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(
             repo['with'],
             {
-                'repository': '${{ matrix.repo }}',
+                'repository': '${{ matrix.full_name }}',
                 'honour-opt-out': "${{ github.event_name == 'schedule' }}",
             },
         )
@@ -1945,9 +1949,18 @@ class Wiring(unittest.TestCase):
         )
 
     def discover(
-        self, tree: list[str], *, dir_: str = '', opt_out: bool = True, files: dict | None = None
+        self,
+        tree: list[str],
+        *,
+        dir_: str = '',
+        opt_out: bool = True,
+        files: dict | None = None,
+        owner: str = 'cplieger',
+        full: str | None = None,
     ) -> tuple[int, dict, str]:
-        """Replay the discover job's steps on a stub clone holding TREE's paths and FILES' contents."""
+        """Replay the discover job's steps, as OWNER's ci called for FULL (OWNER/a by
+        default), on a stub clone holding TREE's paths and FILES' contents; each clone's
+        arguments go to `self.clones`."""
         tmp = self.tmp_dir()
         (tmp / 'scripts').symlink_to(SCRIPTS)
         (tmp / 'bin').mkdir()
@@ -1957,7 +1970,7 @@ class Wiring(unittest.TestCase):
             (tmp / 'contents' / rel).write_text(text)
         (tmp / 'bin' / 'git').write_text(
             '#!/bin/bash\n'
-            'if [ "$1" = clone ]; then mkdir -p scan; while IFS= read -r c; do [ -n "$c" ] || continue\n'
+            'if [ "$1" = clone ]; then printf "%s\\n" "$*" >>git.log; mkdir -p scan; while IFS= read -r c; do [ -n "$c" ] || continue\n'
             '  mkdir -p "scan/$(dirname "$c")"; echo "{}" > "scan/$c"; done < tree\n'
             '  [ -d contents ] && cp -R contents/. scan/; exit 0; fi\n'
             f'echo {SHA}\n'
@@ -1967,6 +1980,9 @@ class Wiring(unittest.TestCase):
         env = {
             **os.environ,
             'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
+            'GITHUB_REPOSITORY_OWNER': owner,
+            'GITHUB_REPOSITORY': f'{owner}/ci',
+            'FULL': f'{owner}/a' if full is None else full,
             'REPO': 'a',
             'DIR': dir_,
             'OPT_OUT': 'true' if opt_out else 'false',
@@ -1990,7 +2006,76 @@ class Wiring(unittest.TestCase):
             if out.exists()
             else {}
         )
+        clones = tmp / 'git.log'
+        self.clones = clones.read_text().splitlines() if clones.exists() else []
         return proc.returncode, outputs, log
+
+    def test_two_owners_each_discover_clones_its_own_repository(self):
+        for owner in ('cplieger', 'escarcelle'):
+            with self.subTest(owner):
+                rc, _, log = self.discover(['stryker.config.json'], owner=owner)
+                self.assertEqual(rc, 0, log)
+                self.assertEqual(
+                    self.clones, [f'clone --depth 1 https://github.com/{owner}/a.git scan']
+                )
+
+    def test_a_repository_outside_the_caller_s_owner_is_refused_before_any_clone(self):
+        for full in (
+            'cplieger/../../github/docs',
+            'cplieger/../x',
+            'cplieger/a/b',
+            'cplieger/..',
+            'cplieger/.',
+            '',
+            'a',
+            'escarcelle/a',
+            'evil/a',
+        ):
+            with self.subTest(full):
+                rc, outputs, log = self.discover(['stryker.config.json'], full=full)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(
+                    f'::error::{full or "empty"} is not <owner>/<name> under cplieger, the owner '
+                    'this ci serves',
+                    log,
+                )
+                self.assertEqual((self.clones, outputs), ([], {}))
+        rc, _, log = self.discover(['stryker.config.json'], owner='evil', full='evil/a')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) names evil', log)
+        self.assertEqual(self.clones, [])
+
+    def test_every_clone_and_publish_names_the_repository_the_discover_job_checked(self):
+        self.assertEqual(
+            self.step('discover', 'Key this repository and dir')['env']['FULL'],
+            '${{ inputs.repository }}',
+        )
+        self.assertEqual(
+            self.step('discover', 'Find the stryker configs')['env']['FULL'],
+            '${{ steps.key.outputs.full }}',
+        )
+        for job, name in (
+            ('plan', 'Clone target repo at pinned SHA'),
+            ('run', 'Clone target repo at pinned SHA'),
+            ('badge', "Publish this entry's mutation-ts badge"),
+            ('aggregate', "Aggregate + update this repo's tracker issue"),
+        ):
+            with self.subTest(job):
+                self.assertEqual(
+                    self.step(job, name)['env']['FULL'], '${{ needs.discover.outputs.full }}'
+                )
+        for job, name in (
+            ('discover', 'Find the stryker configs'),
+            ('plan', 'Clone target repo at pinned SHA'),
+            ('run', 'Clone target repo at pinned SHA'),
+            ('badge', "Publish this entry's mutation-ts badge"),
+            ('aggregate', "Aggregate + update this repo's tracker issue"),
+        ):
+            with self.subTest(job=job):
+                step = self.step(job, name)
+                self.assertNotIn('OWNER', step['env'])
+                self.assertRegex(step['run'], r'"(https://github\.com/)?\$\{FULL\}')
+                self.assertNotIn('cplieger', step['run'])
 
     def test_discover_gives_each_layout_its_own_key_and_runs_a_dir_once(self):
         rc, outputs, log = self.discover(
@@ -2070,11 +2155,16 @@ class Wiring(unittest.TestCase):
         (tmp / 'bin').mkdir()
         (tmp / 'bin' / 'gh').write_text(
             '#!/bin/bash\n'
-            'case "$*" in *user/repos*) printf "a\\nb\\nc\\nd\\ne\\n" ;;\n'
-            '  */a/git/*) echo 1 ;; */b/git/*) echo 0 ;; */c/git/*) exit 1 ;;\n'
-            '  */d/git/*) echo truncated ;; */e/git/*) echo 0 ;; esac\n'
+            'case "$*" in "api users/cplieger --jq .type") echo User ;;\n'
+            '  "api --paginate user/repos?per_page=100&affiliation=owner") cat "$LISTING" ;;\n'
+            '  */cplieger/a/git/*) echo 1 ;; */cplieger/b/git/*) echo 0 ;;\n'
+            '  */cplieger/c/git/*) exit 1 ;; */cplieger/d/git/*) echo truncated ;;\n'
+            '  */cplieger/e/git/*) echo 0 ;; *) exit 2 ;; esac\n'
         )
         (tmp / 'bin' / 'gh').chmod(0o755)
+        (tmp / 'listing.json').write_text(
+            json.dumps([owner_fixture.repo_row('cplieger', r) for r in 'abcde'])
+        )
         out, summary = tmp / 'output', tmp / 'summary'
         body = next(s['run'] for s in self.weekly['fanout']['steps'] if s.get('id') == 'fanout')
         (tmp / '_ci').symlink_to(SCRIPTS.parent)
@@ -2083,6 +2173,8 @@ class Wiring(unittest.TestCase):
             'GITHUB_WORKSPACE': str(tmp),
             'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
             'ONLY': '',
+            'OWNER': 'cplieger',
+            'LISTING': str(tmp / 'listing.json'),
             'GITHUB_OUTPUT': str(out),
             'GITHUB_STEP_SUMMARY': str(summary),
         }

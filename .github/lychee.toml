@@ -6,7 +6,7 @@
 # tracker issue is only useful while an OPEN issue means "a link rotted", so a
 # permanent false positive has to be excluded or the signal dies. Same role
 # a `deadset:ignore` directive plays for a dead-code finding, held centrally
-# because this noise is uniform across the cplieger repos rather than per-repo.
+# because this noise is uniform across the repos the check covers rather than per-repo.
 #
 # Non-synced and ci-internal, like `.github/cliff-ci.toml`: it configures a
 # workflow in THIS repo and is never copied into consumers by sync.yaml.
@@ -55,7 +55,7 @@ exclude = [
   '^https://www\.npmjs\.com/package/',
 
   # 200 with an error badge for any bad target (checked 2026-12-01: a license
-  # badge and an endpoint badge on a nonexistent cplieger repo both answer 200,
+  # badge and an endpoint badge on a nonexistent repo both answer 200,
   # "repo not found" and "resource not found"), so a check can never see a
   # broken shields badge. The only failures it reports are timeouts under the
   # fanout, which answer 200 on a manual retry: the 26 Nov run opened

@@ -1,4 +1,4 @@
-# Mutation-tests the TS package dirs of one public cplieger repository that
+# Mutation-tests the TS package dirs of one public repository that
 # commit a stryker config: plans each dir, shards it by measured cost, merges
 # the shards into one report, records the costs next week prices from, and
 # publishes the badge and tracker issue. weekly-stryker.yaml calls it once per
@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       repository:
-        description: "A public cplieger repository name."
+        description: "The full name, <owner>/<name>, of a public repository of the caller's owner."
         required: true
         type: string
       dir:
@@ -45,6 +45,8 @@ jobs:
       contents: read
     outputs:
       key: ${{ steps.key.outputs.key }}
+      repo: ${{ steps.key.outputs.repo }}
+      full: ${{ steps.key.outputs.full }}
       entries: ${{ steps.entries.outputs.entries }}
       refused: ${{ steps.entries.outputs.refused }}
       opted_out: ${{ steps.entries.outputs.opted_out }}
@@ -70,24 +72,35 @@ jobs:
       - name: Key this repository and dir
         id: key
         env:
-          REPO: ${{ inputs.repository }}
+          FULL: ${{ inputs.repository }}
           DIR: ${{ inputs.dir }}
         run: |
           set -euo pipefail
-          key=$(python3 scripts/mutation_cost.py key --repo "$REPO" --dir "$DIR")
-          echo "key=${key}" >>"$GITHUB_OUTPUT"
+          . scripts/gha-log.sh
+          . scripts/owner.sh
+          # Every later job reads the names from here and none resolves them a second way.
+          owner=$(ci_owner)
+          owner_repo "$owner" "$FULL"
+          repo="${FULL#*/}"
+          key=$(python3 scripts/mutation_cost.py key --repo "$repo" --dir "$DIR")
+          {
+            echo "repo=${repo}"
+            echo "full=${FULL}"
+            echo "key=${key}"
+          } >>"$GITHUB_OUTPUT"
 
       # Plain git over HTTPS draws no API quota, and the clone is anonymous:
       # the callers name public repositories.
       - name: Find the stryker configs
         id: entries
         env:
-          REPO: ${{ inputs.repository }}
+          FULL: ${{ steps.key.outputs.full }}
+          REPO: ${{ steps.key.outputs.repo }}
           DIR: ${{ inputs.dir }}
           OPT_OUT: ${{ inputs.honour-opt-out }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" scan
+          git clone --depth 1 "https://github.com/${FULL}.git" scan
           sha=$(git -C scan rev-parse HEAD)
           args=(--repo "$REPO" --sha "$sha" --root scan --dir "$DIR")
           if [ "$OPT_OUT" = true ]; then args+=(--honour-opt-out); fi
@@ -140,11 +153,11 @@ jobs:
       # the target's code, so it holds no secret.
       - name: Clone target repo at pinned SHA
         env:
-          REPO: ${{ matrix.repo }}
+          FULL: ${{ needs.discover.outputs.full }}
           SHA: ${{ matrix.sha }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" target
+          git clone --depth 1 "https://github.com/${FULL}.git" target
           git -C target fetch --depth 1 origin "${SHA}"
           git -C target -c advice.detachedHead=false checkout --quiet "${SHA}"
 
@@ -335,11 +348,11 @@ jobs:
       # the target's code, so it holds no secret.
       - name: Clone target repo at pinned SHA
         env:
-          REPO: ${{ matrix.repo }}
+          FULL: ${{ needs.discover.outputs.full }}
           SHA: ${{ matrix.sha }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/cplieger/${REPO}.git" target
+          git clone --depth 1 "https://github.com/${FULL}.git" target
           git -C target fetch --depth 1 origin "${SHA}"
           git -C target -c advice.detachedHead=false checkout --quiet "${SHA}"
 
@@ -562,7 +575,7 @@ jobs:
       - name: Publish this entry's mutation-ts badge
         env:
           TOKEN: ${{ secrets.CI_SCHEDULE }}
-          REPO: ${{ matrix.repo }}
+          FULL: ${{ needs.discover.outputs.full }}
           ENTRY: ${{ matrix.repo }}:${{ matrix.dir }}
         run: |
           set -euo pipefail
@@ -585,7 +598,7 @@ jobs:
           else color=red
           fi
           json=$(printf '{"schemaVersion":1,"label":"mutation (TS)","message":"%s%%","color":"%s"}' "$score" "$color")
-          bash actions/publish-badge/publish-badge.sh "cplieger/${REPO}" "$TOKEN" mutation-ts.json "$json"
+          bash actions/publish-badge/publish-badge.sh "${FULL}" "$TOKEN" mutation-ts.json "$json"
 
   # Update the repo's tracker issue, the TS twin of mutation-gremlins-repo.yaml's
   # aggregate job, independent of the badge job so neither failure blocks the
@@ -632,7 +645,9 @@ jobs:
 
       - name: Aggregate + update this repo's tracker issue
         env:
-          REPO: ${{ inputs.repository }}
+          FULL: ${{ needs.discover.outputs.full }}
+          REPO: ${{ needs.discover.outputs.repo }}
+          CI_REPOSITORY: ${{ job.workflow_repository }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
@@ -643,12 +658,13 @@ jobs:
             gha_say 'no report names %s this week, so its tracker issue is left untouched' "${REPO}"
             exit 0
           fi
-          R="cplieger/${REPO}"
+          R="${FULL}"
           title="Stryker mutation testing tracker"
           python3 scripts/tracker_issue.py --repo "$R" --label stryker-tracker --title "$title" \
             --mode fetch --body-file "$RUNNER_TEMP/existing.md"
           python3 scripts/stryker-aggregate.py \
-            --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
+            --repo "$REPO" --ci-repository "$CI_REPOSITORY" --artifacts-dir artifacts \
+            --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --regression-marker-file "$RUNNER_TEMP/regression.txt" \
             --entries-marker-file "$RUNNER_TEMP/entries.txt" \
@@ -704,7 +720,7 @@ jobs:
 
       - name: Write this call's result
         env:
-          REPO: ${{ inputs.repository }}
+          REPO: ${{ needs.discover.outputs.repo }}
           DIR: ${{ inputs.dir }}
           KEY: ${{ needs.discover.outputs.key }}
           NEEDS: ${{ toJSON(needs) }}

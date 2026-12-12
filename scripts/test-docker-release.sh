@@ -713,7 +713,7 @@ for ref in refs/heads/feature/probe refs/tags/v1.2.3 refs/pull/7/merge ""; do
   chk "D-V12 failing the step on '${ref:-<unset>}', having written no output" \
     "$(tail -n1 <<<"$said")|$(wc -c <"$WORK/out" | tr -d ' ')" "EXIT=1|0"
 done
-DEVONLY_MAIN="::error::docker-release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py)."
+DEVONLY_MAIN="::error::docker-release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository)."
 said=$(REPO_NAME=devonly-app CI_TOOLS="$DEVONLY_TOOLS" GITHUB_REF=refs/heads/main DEFAULT_BRANCH=dev REPO_PRIVATE=false REPO_FORK=false run_step caller.sh)
 chk_has "D-V12 a dev-only repository's main is refused" "$said" "$DEVONLY_MAIN"
 chk "D-V12 failing the step on a dev-only main, having written no output" \

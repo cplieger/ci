@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       repos:
-        description: "Comma-separated repo names (owner cplieger), or 'all' for the docker-image repos."
+        description: "Comma-separated names of this ci's owner's repos, or 'all' for the docker-image repos it holds."
         required: false
         default: "all"
       limit:
@@ -58,7 +58,7 @@ jobs:
       contents: read
       id-token: write # keyless cosign signing
     steps:
-      - name: Checkout ci (for gha-log.sh and ghrest.py)
+      - name: Checkout ci (for gha-log.sh, owner.sh and ghrest.py)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
@@ -68,6 +68,7 @@ jobs:
           sparse-checkout: |
             scripts/gha-log.sh
             scripts/ghrest.py
+            scripts/owner.sh
           sparse-checkout-cone-mode: false
 
       - name: Setup Python
@@ -82,30 +83,48 @@ jobs:
 
       # Resolved before the mint, which scopes its token to exactly these. An
       # empty list would mint for every repo of the account, so it fails here.
+      # The owner's listing needs CI_SCHEDULE: the workflow token cannot read user/repos.
       - name: Resolve the repositories
         id: targets
         env:
+          GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           INPUT_REPOS: ${{ inputs.repos }}
         run: |
           set -euf -o pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          owner_known "${OWNER}" github.repository_owner
           if [ "${INPUT_REPOS}" = "all" ]; then
             names="${FLEET}"
           else
             names="$(printf '%s' "${INPUT_REPOS}" | tr ',' ' ')"
           fi
-          repos=""
           for repo in ${names}; do
-            case "${repo}" in
-              *[!A-Za-z0-9._-]* | . | ..) gha_annotate error "not a repository name: '%s'" "${repo}"; exit 1 ;;
-            esac
-            repos="${repos:+${repos},}${repo}"
+            repo_name "${repo}" 'the repos input' || exit 1
+          done
+          listing="$(owner_repos "${OWNER}")"
+          live="$(jq -r 'select(.archived == false and .fork == false) | .full_name' <<< "${listing}")"
+          repos=""
+          full_names=""
+          for repo in ${names}; do
+            full="$(grep -xiF -- "${OWNER}/${repo}" <<< "${live}" || true)"
+            if [ -n "${full}" ]; then
+              repos="${repos:+${repos},}${full#*/}"
+              full_names="${full_names:+${full_names},}${full}"
+            elif [ "${INPUT_REPOS}" = "all" ]; then
+              gha_annotate notice '%s holds no live, non-fork repository %s, so it is left out' "${OWNER}" "${repo}"
+            else
+              gha_annotate error '%s holds no live, non-fork repository %s' "${OWNER}" "${repo}"
+              exit 1
+            fi
           done
           if [ -z "${repos}" ]; then
             echo "::error::no repository to backfill"
             exit 1
           fi
           echo "repos=${repos}" >> "${GITHUB_OUTPUT}"
+          echo "full-names=${full_names}" >> "${GITHUB_OUTPUT}"
 
       - name: Mint the App token
         id: app-token
@@ -113,7 +132,7 @@ jobs:
         with:
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-          owner: cplieger
+          owner: ${{ github.repository_owner }}
           repositories: ${{ steps.targets.outputs.repos }}
           permission-contents: write
           permission-metadata: read
@@ -121,7 +140,7 @@ jobs:
       - name: Sign and upload missing SBOM signatures
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          REPOS: ${{ steps.targets.outputs.repos }}
+          FULL_NAMES: ${{ steps.targets.outputs.full-names }}
           INPUT_LIMIT: ${{ inputs.limit }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -136,18 +155,18 @@ jobs:
           work="$(mktemp -d)"
           signed=0
           skipped=0
-          for repo in ${REPOS//,/ }; do
-            gha_annotate group 'cplieger/%s' "${repo}"
+          for full in ${FULL_NAMES//,/ }; do
+            gha_annotate group '%s' "${full}"
             # Read page by page until the limit is met or the listing ends: GitHub
             # picks the page size it answers with, so a short page is not the end,
             # and a page past the limit is never requested. The cap leaves room
             # for the limit at full pages and nine short ones besides.
             if ! python3 "$GITHUB_WORKSPACE/_ci/scripts/ghrest.py" walk \
-              "repos/cplieger/${repo}/releases" --limit "${INPUT_LIMIT}" \
+              "repos/${full}/releases" --limit "${INPUT_LIMIT}" \
               --cap "$((INPUT_LIMIT / 100 + 10))" >"${work}/releases" \
               || ! listing="$(jq -c '{tag: .tag_name, immutable: (.immutable == true), assets: [.assets[] | {id, name}]}' "${work}/releases")"; then
               echo "::endgroup::"
-              gha_annotate error 'cplieger/%s: could not list the releases' "${repo}"
+              gha_annotate error '%s: could not list the releases' "${full}"
               exit 1
             fi
             if [ -z "${listing}" ]; then
@@ -177,11 +196,11 @@ jobs:
                 skipped=$((skipped + 1))
                 continue
               fi
-              d="${work}/${repo}/${tag}"
+              d="${work}/${full}/${tag}"
               mkdir -p "${d}"
               id="$(jq -r '.assets[] | select(.name == "sbom.spdx.json") | .id' <<< "${release}")"
               gh api -H 'Accept: application/octet-stream' \
-                "repos/cplieger/${repo}/releases/assets/${id}" > "${d}/sbom.spdx.json"
+                "repos/${full}/releases/assets/${id}" > "${d}/sbom.spdx.json"
               if [ "${INPUT_DRY_RUN}" = "true" ]; then
                 gha_say '%s: WOULD sign + upload sbom.spdx.json.sigstore.json' "${tag}"
                 signed=$((signed + 1))
@@ -189,7 +208,7 @@ jobs:
               fi
               cosign sign-blob --yes "${d}/sbom.spdx.json" \
                 --bundle "${d}/sbom.spdx.json.sigstore.json"
-              gh release upload "${tag}" -R "cplieger/${repo}" \
+              gh release upload "${tag}" -R "${full}" \
                 "${d}/sbom.spdx.json.sigstore.json"
               gha_say '%s: signed + uploaded sbom.spdx.json.sigstore.json' "${tag}"
               signed=$((signed + 1))

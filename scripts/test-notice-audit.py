@@ -2,7 +2,7 @@
 """Pin the contract of the NOTICE gate shipped as actions/notice-audit.
 
 The gate runs in every repo's `repo` job, this one included, so its own run here
-proves only that cplieger/ci's NOTICE passes. This probe exercises the template
+proves only that this repository's NOTICE passes. This probe exercises the template
 rules and the published-package-root discovery against fixture checkouts, in the
 shape of scripts/test-comment-audit.py.
 
@@ -52,12 +52,13 @@ NA = load_audit()
 
 def test_template_passes() -> None:
     check(
-        'the three-line template has no findings', ok=NA.template_findings(TEMPLATE, 'probe') == []
+        'the three-line template has no findings',
+        ok=NA.template_findings(TEMPLATE, 'cplieger/probe') == [],
     )
 
 
 def test_wrong_repo_name() -> None:
-    got = NA.template_findings(TEMPLATE, 'other')
+    got = NA.template_findings(TEMPLATE, 'cplieger/other')
     check(
         'a repo name mismatch is reported on line 1 and line 3',
         ok=len(got) == 2 and 'line 1' in got[0] and 'line 3' in got[1],
@@ -73,7 +74,7 @@ def test_year_format() -> None:
         'probe\ncopyright 2026 cplieger\nhttps://github.com/cplieger/probe\n': 'lowercase copyright',
     }
     for body, label in cases.items():
-        got = NA.template_findings(body, 'probe')
+        got = NA.template_findings(body, 'cplieger/probe')
         check(
             f'{label} on line 2 is a finding',
             ok=len(got) == 1 and 'line 2' in got[0],
@@ -81,23 +82,47 @@ def test_year_format() -> None:
         )
 
 
+def test_url_follows_the_owner() -> None:
+    body = 'x\nCopyright 2026 cplieger\nhttps://github.com/escarcelle/x\n'
+    check(
+        "the URL on line 3 is the repository's own, under its owner",
+        ok=NA.template_findings(body, 'escarcelle/x') == [],
+    )
+    got = NA.template_findings(body, 'cplieger/x')
+    want = "NOTICE line 3 is 'https://github.com/escarcelle/x'; expected 'https://github.com/cplieger/x'"
+    check(
+        "another owner's URL on line 3 is a finding naming the expected one",
+        ok=got == [want],
+        detail=str(got),
+    )
+    got = NA.template_findings(
+        'x\nCopyright 2026 escarcelle\nhttps://github.com/escarcelle/x\n', 'escarcelle/x'
+    )
+    check(
+        'line 2 names the copyright holder, not the owner, on an organization',
+        ok=len(got) == 1 and 'line 2' in got[0] and 'Copyright <year> cplieger' in got[0],
+        detail=str(got),
+    )
+
+
 def test_line_endings_and_length() -> None:
     check(
         'a missing final newline is a finding',
-        ok=NA.template_findings(TEMPLATE[:-1], 'probe') == ['NOTICE does not end with a newline'],
+        ok=NA.template_findings(TEMPLATE[:-1], 'cplieger/probe')
+        == ['NOTICE does not end with a newline'],
     )
     check(
         'CRLF endings are a finding',
-        ok=len(NA.template_findings(TEMPLATE.replace('\n', '\r\n'), 'probe')) == 1,
+        ok=len(NA.template_findings(TEMPLATE.replace('\n', '\r\n'), 'cplieger/probe')) == 1,
     )
     check(
         'two lines are a finding',
-        ok=NA.template_findings('probe\nCopyright 2026 cplieger\n', 'probe')
+        ok=NA.template_findings('probe\nCopyright 2026 cplieger\n', 'cplieger/probe')
         == ['NOTICE has 2 line(s); the template has three'],
     )
     check(
         'an empty file is a finding',
-        ok=NA.template_findings('', 'probe') == ['NOTICE does not end with a newline'],
+        ok=NA.template_findings('', 'cplieger/probe') == ['NOTICE does not end with a newline'],
     )
 
 
@@ -105,17 +130,17 @@ def test_extra_block() -> None:
     block = 'This font contains no glyph outlines from any other font.\nSecond line of the block.\n'
     check(
         'one extra block after one blank line is allowed',
-        ok=NA.template_findings(TEMPLATE + '\n' + block, 'probe') == [],
+        ok=NA.template_findings(TEMPLATE + '\n' + block, 'cplieger/probe') == [],
     )
-    got = NA.template_findings(TEMPLATE + block, 'probe')
+    got = NA.template_findings(TEMPLATE + block, 'cplieger/probe')
     check(
         'an extra block with no blank line is a finding',
         ok=len(got) == 1 and 'line 4' in got[0],
         detail=str(got),
     )
-    got = NA.template_findings(TEMPLATE + '\n', 'probe')
+    got = NA.template_findings(TEMPLATE + '\n', 'cplieger/probe')
     check('a trailing blank line with no block is a finding', ok=len(got) == 1, detail=str(got))
-    got = NA.template_findings(TEMPLATE + '\n' + block + '\nA second block.\n', 'probe')
+    got = NA.template_findings(TEMPLATE + '\n' + block + '\nA second block.\n', 'cplieger/probe')
     check('a second block is a finding', ok=len(got) == 1, detail=str(got))
 
 
@@ -220,6 +245,77 @@ def test_repository_name_sources(td: Path) -> None:
     )
 
 
+X_NOTICE = 'x\nCopyright 2026 cplieger\nhttps://github.com/{}/x\n'
+
+
+def test_moved_repository_passes_with_its_own_url(td: Path) -> None:
+    make_repo(td, {'NOTICE': X_NOTICE.format('escarcelle'), 'LICENSE': LICENSE})
+    got = run_audit(td, repository='escarcelle/x')
+    check(
+        'GITHUB_REPOSITORY=escarcelle/x with https://github.com/escarcelle/x passes',
+        ok=got.returncode == 0 and 'NOTICE audit: PASS' in got.stdout,
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+
+
+def test_moved_repository_fails_with_the_old_url(td: Path) -> None:
+    make_repo(td, {'NOTICE': X_NOTICE.format('cplieger'), 'LICENSE': LICENSE})
+    got = run_audit(td, repository='escarcelle/x')
+    check(
+        'GITHUB_REPOSITORY=escarcelle/x with https://github.com/cplieger/x fails on line 3',
+        ok=got.returncode == 1
+        and '1 finding(s)' in got.stdout
+        and "expected 'https://github.com/escarcelle/x'" in got.stdout,
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+
+
+def test_user_repository_passes_with_its_own_url(td: Path) -> None:
+    make_repo(td, {'NOTICE': X_NOTICE.format('cplieger'), 'LICENSE': LICENSE})
+    got = run_audit(td, repository='cplieger/x')
+    check(
+        'GITHUB_REPOSITORY=cplieger/x with https://github.com/cplieger/x passes',
+        ok=got.returncode == 0 and 'NOTICE audit: PASS' in got.stdout,
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+
+
+def test_third_owner_is_refused(td: Path) -> None:
+    make_repo(td, {'NOTICE': X_NOTICE.format('evil'), 'LICENSE': LICENSE}, origin='evil/x')
+    for repository, source in (('evil/x', 'GITHUB_REPOSITORY'), (None, 'the origin remote')):
+        got = run_audit(td, repository=repository)
+        check(
+            f'an owner that is not a known one ({source}) is refused, naming it, with no verdict',
+            ok=got.returncode == 2
+            and f"{source} names 'evil', which is not one of the known owners" in got.stderr
+            and 'NOTICE audit:' not in got.stdout,
+            detail=got.stdout.strip() + got.stderr.strip(),
+        )
+
+
+def test_moved_repository_from_origin(td: Path) -> None:
+    make_repo(
+        td, {'NOTICE': X_NOTICE.format('escarcelle'), 'LICENSE': LICENSE}, origin='escarcelle/x'
+    )
+    got = run_audit(td)
+    check(
+        'with GITHUB_REPOSITORY unset the owner and URL come from origin',
+        ok=got.returncode == 0 and 'NOTICE audit: PASS' in got.stdout,
+        detail=got.stdout.strip() + got.stderr.strip(),
+    )
+
+
+def test_unparseable_repository_name(td: Path) -> None:
+    make_repo(td, {'NOTICE': TEMPLATE, 'LICENSE': LICENSE})
+    for repository in ('cplieger', 'cplieger/', 'cplieger/probe/extra'):
+        got = run_audit(td, repository=repository)
+        check(
+            f'GITHUB_REPOSITORY={repository!r} is not <owner>/<name> and is refused',
+            ok=got.returncode == 2 and 'cannot determine the repository name' in got.stderr,
+            detail=got.stdout.strip() + got.stderr.strip(),
+        )
+
+
 def test_dotted_repo_name(td: Path) -> None:
     body = '.kiro\nCopyright 2026 cplieger\nhttps://github.com/cplieger/.kiro\n'
     make_repo(td, {'NOTICE': body, 'LICENSE': LICENSE}, origin='cplieger/.kiro')
@@ -319,11 +415,18 @@ def main() -> int:
         test_line_endings_and_length,
         test_extra_block,
         test_go_mod_roots_need_go_files,
+        test_url_follows_the_owner,
     ]
     repo_tests = [
         test_template_repo_passes,
         test_missing_notice_fails,
         test_repository_name_sources,
+        test_moved_repository_passes_with_its_own_url,
+        test_moved_repository_fails_with_the_old_url,
+        test_user_repository_passes_with_its_own_url,
+        test_third_owner_is_refused,
+        test_moved_repository_from_origin,
+        test_unparseable_repository_name,
         test_dotted_repo_name,
         test_package_roots_need_copies,
         test_non_publishing_manifests_are_not_roots,

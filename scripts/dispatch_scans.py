@@ -37,10 +37,11 @@ from urllib.parse import quote
 
 import fanout
 import ghrest
+import owner
 import release_channels
 import workflow_commands
 
-OWNER = 'cplieger'
+OWNER = owner.module_owner()
 WORKFLOW = 'security.yml'
 # Reads only; every worker may have a request in flight (fanout.MAX_WORKERS).
 WORKERS = 8
@@ -57,9 +58,9 @@ ATTEMPTS = 4
 
 
 class Target(NamedTuple):
-    """One dispatch: a repository and the ref its scan runs on."""
+    """One dispatch: a repository's `<owner>/<name>` and the ref its scan runs on."""
 
-    repo: str
+    full_name: str
     ref: str
 
 
@@ -82,18 +83,17 @@ def client(pacer: ghrest.Pacer) -> ghrest.Client:
 
 
 def owned_repos(api: ghrest.Client) -> list[dict]:
-    """Every repository of the owner a scan may be dispatched on, in listing order."""
-    listing = api.pages('user/repos?affiliation=owner')
+    """Every repository of OWNER a scan may be dispatched on, in listing order."""
     return [
         r
-        for r in listing
+        for r in owner.owned_repos(api, OWNER)
         if r.get('archived') is False and r.get('fork') is False and r.get('visibility') == 'public'
     ]
 
 
-def has_security_workflow(api: ghrest.Client, repo: str) -> bool:
-    """Whether `repo` has a `security.yml` to dispatch."""
-    return api.get_or_none(f'repos/{OWNER}/{repo}/actions/workflows/{WORKFLOW}') is not None
+def has_security_workflow(api: ghrest.Client, full_name: str) -> bool:
+    """Whether `full_name` has a `security.yml` to dispatch."""
+    return api.get_or_none(f'repos/{full_name}/actions/workflows/{WORKFLOW}') is not None
 
 
 def plan(
@@ -108,7 +108,7 @@ def plan(
 
     def probe(repo: dict) -> str:
         try:
-            return 'present' if has_security_workflow(api, repo['name']) else 'absent'
+            return 'present' if has_security_workflow(api, repo['full_name']) else 'absent'
         except ghrest.ApiError as err:
             return f'the {WORKFLOW} probe was refused: {err}'
 
@@ -116,11 +116,11 @@ def plan(
         if state == 'absent':
             continue
         if state != 'present':
-            refused.append(Row(Target(repo['name'], repo['default_branch']), 'failed', state))
+            refused.append(Row(Target(repo['full_name'], repo['default_branch']), 'failed', state))
             continue
-        rows.append(Target(repo['name'], repo['default_branch']))
+        rows.append(Target(repo['full_name'], repo['default_branch']))
         if release_channels.has_main_channel(repo):
-            rows.append(Target(repo['name'], 'main'))
+            rows.append(Target(repo['full_name'], 'main'))
     return rows, refused
 
 
@@ -142,7 +142,7 @@ def dispatched_since(api: ghrest.Client, target: Target, since: float) -> bool:
     it is not the end, and no run listed at all is the only `False` it gives
     without one."""
     path = (
-        f'repos/{OWNER}/{target.repo}/actions/workflows/{WORKFLOW}/runs'
+        f'repos/{target.full_name}/actions/workflows/{WORKFLOW}/runs'
         f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}'
     )
     newest = api.runs(path, stop=lambda _run: True, per_page=20)
@@ -160,7 +160,7 @@ def dispatch(
     """Dispatch one target, confirming rather than repeating a call that failed on
     GitHub's side. A refusal that is a fact about the repository (a 4xx that is not a
     rate limit) ends the row at once."""
-    path = f'repos/{OWNER}/{target.repo}/actions/workflows/{WORKFLOW}/dispatches'
+    path = f'repos/{target.full_name}/actions/workflows/{WORKFLOW}/dispatches'
     for attempt in range(1, attempts + 1):
         window = now() - SLACK
         try:
@@ -203,7 +203,7 @@ def table(rows: list[Row]) -> str:
         '| Repository | Ref | Dispatch | Note |',
         '|---|---|---|---|',
     ]
-    lines += [f'| {r.target.repo} | {r.target.ref} | {r.state} | {r.note} |' for r in rows]
+    lines += [f'| {r.target.full_name} | {r.target.ref} | {r.state} | {r.note} |' for r in rows]
     return '\n'.join(lines) + '\n'
 
 
@@ -219,7 +219,7 @@ def report(rows: list[Row]) -> None:
         if row.failed:
             print(
                 workflow_commands.command(
-                    'error', f'{row.target.repo} at {row.target.ref}: {row.note}'
+                    'error', f'{row.target.full_name} at {row.target.ref}: {row.note}'
                 ),
                 file=sys.stderr,
             )
@@ -235,7 +235,11 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     api = client(ghrest.Pacer())
-    repos = owned_repos(api)
+    try:
+        repos = owned_repos(api)
+    except owner.OwnerError as err:
+        print(workflow_commands.command('error', str(err)), file=sys.stderr)
+        return 1
     names = wanted(args.only)
     if names:
         known = {r['name'] for r in repos}

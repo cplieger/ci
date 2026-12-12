@@ -1119,10 +1119,61 @@ class GatePolicyTest(unittest.TestCase):
             self.tracker_mode(), 'close-when-clean', "a tag push is its workflow's whole run"
         )
 
-    def test_failure_assigns_the_owner(self) -> None:
-        proc = self.run_gate(event='schedule', jobs=FAILED_JOBS, minutes_ago=5)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(self.tracker_flag('--assignee'), 'cplieger')
+    def test_failure_assigns_the_account_holder_on_either_owner(self) -> None:
+        # The whole track job replayed as each owner's caller: the workflow, not
+        # this test, supplies ASSIGNEE, and an organization cannot be assigned.
+        for login in ('cplieger', 'escarcelle'):
+            with self.subTest(login):
+                self.scenario.write_text(
+                    json.dumps({'jobs': FAILED_JOBS, 'run_started_at': '2026-01-01T00:00:00Z'})
+                )
+                self.tracker_log.write_text('')
+                context = {
+                    'github': {
+                        'event_name': 'schedule',
+                        'repository': f'{login}/x',
+                        'repository_owner': login,
+                        'token': 'x',
+                        'run_id': '12345',
+                        'ref_type': 'branch',
+                        'ref_name': 'main',
+                        'event': {},
+                    },
+                    'inputs': {
+                        'workflow': 'Weekly gremlins',
+                        'run-url': 'https://example/run',
+                        'details': '',
+                        'scope': '',
+                        'watched-minutes': 30,
+                    },
+                }
+                ctx = self.tmp / 'ctx.json'
+                ctx.write_text(json.dumps(context))
+                env = {
+                    **os.environ,
+                    'PATH': f'{self.bindir}{os.pathsep}{os.environ["PATH"]}',
+                    'GH_GATE_SCENARIO': str(self.scenario),
+                    'GH_GATE_TRACKER_LOG': str(self.tracker_log),
+                    'GITHUB_REF_NAME': 'main',
+                }
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(HERE / 'workflow_replay.py'),
+                        *('--workflow', str(NOTIFY_FAILURE), '--job', 'track'),
+                        *('--context', str(ctx), '--cwd', str(self.workspace)),
+                        *('--out', str(self.tmp / 'out.json')),
+                        *('--skip', 'Checkout the tracker transport'),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.tracker_mode(), 'recur')
+                self.assertEqual(self.tracker_flag('--repo'), f'{login}/x')
+                self.assertEqual(self.tracker_flag('--assignee'), 'cplieger')
 
     def test_push_failure_on_the_default_branch_opens_the_shared_tracker(self) -> None:
         proc = self.run_gate(

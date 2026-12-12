@@ -20,16 +20,18 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import owner
 import workflow_commands as wc
 
 COMMENT_CEILING = 0.5
 MARGIN = 1.1
 LIMIT = COMMENT_CEILING * MARGIN
 
-# Repositories holding no file the ratio counts, which emit() would fail for having no
-# code lines. main() fails a listed repository once audit() counts a file in it.
-EXCLUDED_REPOSITORIES = {
-    'cplieger/.github',
+# Repository names that, under any of owner.KNOWN_OWNERS, hold no file the ratio counts,
+# which emit() would fail for having no code lines. main() fails a listed repository once
+# audit() counts a file in it.
+EXCLUDED_NAMES = {
+    '.github',
 }
 SOURCE_SUFFIXES = {
     '.go',
@@ -222,6 +224,12 @@ class Audit:
         if self.code:
             return self.comments / self.code
         return float('inf') if self.comments else 0.0
+
+
+def excluded(repository: str) -> bool:
+    """Whether `repository` is an EXCLUDED_NAMES name under one of owner.KNOWN_OWNERS."""
+    repo_owner, _, name = repository.partition('/')
+    return repo_owner in owner.KNOWN_OWNERS and name in EXCLUDED_NAMES
 
 
 def repository_name(root: Path) -> str:
@@ -841,7 +849,7 @@ def emit(result: Audit, github: bool) -> int:
         wc.say(t'Excluded files: {excluded}')
     if not result.files or result.code == 0:
         message = (
-            'no executable code lines found; list the repository in EXCLUDED_REPOSITORIES '
+            "no executable code lines found; list the repository's name in EXCLUDED_NAMES "
             'if it holds no source file on purpose'
         )
         print(f'Comment ratio: FAIL — {message}')
@@ -899,7 +907,7 @@ def main(argv: list[str]) -> int:
         wc.say(t'comment audit: {exc}', file=sys.stderr)
         return 2
     repository = repository_name(root)
-    if repository not in EXCLUDED_REPOSITORIES:
+    if not excluded(repository):
         return emit(result, args.github)
     if not result.files:
         message = f'{repository} holds no source file the ratio counts'
@@ -908,7 +916,7 @@ def main(argv: list[str]) -> int:
             print(wc.command('notice', message, title='Comment ratio'))
         return 0
     message = (
-        f'{repository} is listed in EXCLUDED_REPOSITORIES but holds {len(result.files)} source '
+        f'{repository} is listed in EXCLUDED_NAMES but holds {len(result.files)} source '
         'file(s) the ratio counts; remove the entry so the repository is measured'
     )
     wc.say(t'Comment ratio: FAIL — {message}')

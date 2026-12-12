@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Clone cplieger/REPO into ./source, which no container mounts, and write for the module
+# Clone FULL, <owner>/<name>, into ./source, which no container mounts, and write for the module
 # at index SLOT of `modules` prep/images.tsv's `SLOT<TAB>go version` row,
 # prep/config/SLOT/.gremlins.yaml and prep/blobs/SLOT.json, every module input read out of
 # git at the pinned commit. A shard passes its run PLAN and SHARD, PLANNED_SHA pins a
 # commit without one, GREMLINS_MODULE measures that one module, and sha, modules, untested,
-# refused, tags and coverpkg go to GITHUB_OUTPUT. The clone is anonymous (public
-# repositories), SOURCE_READY takes the caller's own checkout at ./source instead, and
-# PREPARE_DEADLINE bounds each git call. Usage: gremlins-prepare.sh REPO [PLAN SHARD]
+# refused, tags and coverpkg go to GITHUB_OUTPUT. FULL must be a repository of the running
+# ci's owner (owner.sh owner_repo). The clone is anonymous; SOURCE_READY takes the caller's
+# checkout at ./source instead, and PREPARE_DEADLINE bounds each git call.
+# Usage: gremlins-prepare.sh FULL [PLAN SHARD]
 set -euo pipefail
 
-repo="${1:?repo}"
+full="${1:?full}"
 plan="${2:-}"
 shard="${3:-}"
 if [ -n "${plan}" ] && [ -z "${shard}" ]; then
@@ -20,6 +21,11 @@ fi
 
 # shellcheck source=scripts/gha-log.sh
 . scripts/gha-log.sh
+# shellcheck source=scripts/owner.sh
+. scripts/owner.sh
+owner=$(ci_owner) || exit 2
+owner_repo "${owner}" "${full}" || exit 2
+repo="${full#*/}"
 
 # What one git call may take on its own, and what `timeout -k` gives it between
 # its TERM and its KILL: the job's own cap would otherwise kill the step
@@ -98,7 +104,7 @@ git_refused() {
 # also why a caller's own checkout can stand in for the clone.
 if [ -z "${SOURCE_READY:-}" ]; then
   rc=0
-  git_said clone --depth 1 --no-checkout "https://github.com/cplieger/${repo}.git" source || rc=$?
+  git_said clone --depth 1 --no-checkout "https://github.com/${full}.git" source || rc=$?
   [ "${rc}" -eq 0 ] || git_refused cloning "${rc}"
 elif [ ! -e source/.git ]; then
   gha_annotate error 'SOURCE_READY is set and source/ holds no checkout, so no module was prepared'

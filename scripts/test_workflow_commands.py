@@ -22,9 +22,12 @@ from contextlib import redirect_stderr, redirect_stdout
 
 import intake
 import mutation_cost
+import owner_fixture
 import runner_images
 import workflow_commands as wc
 import yaml
+
+owner_fixture.set_context()
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ACTIONS = SCRIPTS.parent / 'actions'
@@ -390,7 +393,7 @@ class ActionWriters(unittest.TestCase):
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
         subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
         with (
-            unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {HOSTILE}),
+            unittest.mock.patch.object(ca, 'excluded', return_value=True),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': HOSTILE}),
         ):
             argv = ['--check', 'ratio', '--github', str(self.tmp)]
@@ -595,7 +598,8 @@ class PlainWriters(unittest.TestCase):
             'audit': lambda: self.call(lambda: load(SCRIPTS / 'audit.py').load_findings(nothing)),
             'bench-aggregate': lambda: self.py(
                 'bench-aggregate.py',
-                *('--repo', INJECT, '--data-file', nothing, '--week', 'w', '--run-url', 'u'),
+                *('--repo', INJECT, '--repo-url', 'u', '--data-file', nothing),
+                *('--week', 'w', '--run-url', 'u'),
             ),
             'bench-fix-attribution': lambda: self.py(
                 'bench-fix-attribution.py',
@@ -615,7 +619,8 @@ class PlainWriters(unittest.TestCase):
             'gorelease-accept': self.gorelease_accept,
             'gremlins-aggregate': lambda: self.py(
                 'gremlins-aggregate.py',
-                *('--repo', INJECT, '--artifacts-dir', str(self.tmp), '--week', 'w'),
+                *('--repo', INJECT, '--ci-repository', 'cplieger/ci'),
+                *('--artifacts-dir', str(self.tmp), '--week', 'w'),
                 *('--run-url', 'u', '--expected-modules', '.', '--refused', '[]'),
                 *('--sha', 'a' * 40, '--grid', '[{"attempt": "1"}]'),
             ),
@@ -634,7 +639,8 @@ class PlainWriters(unittest.TestCase):
             'release_maintenance': self.release_maintenance,
             'stryker-aggregate': lambda: self.py(
                 'stryker-aggregate.py',
-                *('--repo', INJECT, '--artifacts-dir', str(self.tmp), '--week', 'w'),
+                *('--repo', INJECT, '--ci-repository', 'cplieger/ci'),
+                *('--artifacts-dir', str(self.tmp), '--week', 'w'),
                 *('--run-url', 'u'),
             ),
             'sync-files': self.sync_files,
@@ -792,13 +798,14 @@ class PlainWriters(unittest.TestCase):
         cdr = load(SCRIPTS / 'community_data_refresh.py')
         plan = self.tmp / 'plan.json'
         plan.write_text('[]')
-        a = argparse.Namespace(repo='subflux', plan=str(plan))
+        a = argparse.Namespace(repo='cplieger/subflux', plan=str(plan))
         with unittest.mock.patch.object(cdr, 'apply_issues', return_value=[INJECT]):
             return self.call(lambda: cdr.cmd_issues(a))
 
     def ghcr_retention(self) -> str:
         gr = load(SCRIPTS / 'ghcr_retention.py')
         with (
+            unittest.mock.patch.object(gr, 'packages_root', return_value='users/cplieger/packages'),
             unittest.mock.patch.object(gr, 'list_packages', return_value=[]),
             unittest.mock.patch.object(gr, 'render_table', return_value=f'{INJECT}\n'),
             unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}),
@@ -867,7 +874,7 @@ class PlainWriters(unittest.TestCase):
         rm = load(SCRIPTS / 'release_maintenance.py')
         api = unittest.mock.Mock()
         with unittest.mock.patch.object(rm, 'merge_checked', return_value=INJECT):
-            return self.call(lambda: rm.report_merge_checked(api, 'r', 5, base='dev'))
+            return self.call(lambda: rm.report_merge_checked(api, 'cplieger/r', 5, base='dev'))
 
     def sync_files(self) -> str:
         sf = load(SCRIPTS / 'sync-files.py')
@@ -890,7 +897,7 @@ class PlainWriters(unittest.TestCase):
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
         subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
         with (
-            unittest.mock.patch.object(ca, 'EXCLUDED_REPOSITORIES', {INJECT}),
+            unittest.mock.patch.object(ca, 'excluded', return_value=True),
             unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': INJECT}),
         ):
             ca.main(['--check', 'ratio', str(self.tmp)])

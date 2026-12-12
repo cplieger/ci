@@ -20,6 +20,7 @@ from pathlib import Path
 
 import measurement
 import mutation_cost
+import owner
 import trackerlib
 import workflow_commands
 import yaml
@@ -477,7 +478,7 @@ def run_mode(summary: dict) -> str:
 
 HEADER_TPL = """# Gremlins mutation testing tracker
 
-Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
+Auto-updated weekly by [`{ci}/.github/workflows/weekly-gremlins.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: {week_ending}
 
 **This week**: {eff_mean}% efficacy (±{eff_stddev}% across {attempts} runs), {cov_mean}% mutant coverage. {live_count} live mutant{plural}.
@@ -487,7 +488,7 @@ Last update: {week_ending}
 
 UNMEASURED_TPL = """# Gremlins mutation testing tracker
 
-Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
+Auto-updated weekly by [`{ci}/.github/workflows/weekly-gremlins.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: {week_ending}
 
 **This week is not a measurement of the whole repository**, so it publishes no score and the history below is unchanged:
@@ -849,9 +850,11 @@ def build_body(
     run_url: str,
     existing: str,
     mutators: str,
+    ci: str,
     reasons: list[str] | None = None,
 ) -> tuple[str, bool]:
-    """Returns (new_body, regression_flag); mutators is this run's mutators_label.
+    """Returns (new_body, regression_flag); mutators is this run's mutators_label and
+    ci the <owner>/<name> of the ci whose weekly workflow the header links.
 
     REASONS, from Unmeasured.reasons, are why this week is no measurement of the
     whole repository: with any of them the body names them and carries no score,
@@ -982,11 +985,13 @@ def build_body(
 
     if reasons:
         header = UNMEASURED_TPL.format(
+            ci=ci,
             week_ending=week,
             reason_lines=''.join(f'- {r}\n' for r in reasons),
         )
     else:
         header = HEADER_TPL.format(
+            ci=ci,
             week_ending=week,
             eff_mean=eff_mean,
             eff_stddev=eff_stddev,
@@ -1056,6 +1061,9 @@ def main() -> int:
         description='Aggregate weekly gremlins runs into the tracker issue body.'
     )
     p.add_argument('--repo', required=True, help='repo name without owner')
+    p.add_argument(
+        '--ci-repository', required=True, help='<owner>/<name> of the ci the header links'
+    )
     p.add_argument('--artifacts-dir', required=True, type=Path)
     p.add_argument('--week', required=True, help='YYYY-MM-DD')
     p.add_argument('--run-url', required=True, help='Workflow run URL for artifact link')
@@ -1126,6 +1134,10 @@ def main() -> int:
         "the baseline (default: this checkout's configs/gremlins.yaml)",
     )
     args = p.parse_args()
+    try:
+        owner.check_repository(args.ci_repository, '--ci-repository')
+    except owner.OwnerError as err:
+        sys.exit(str(err))
     try:
         mutators = mutators_label(enabled_mutators(load_config(args.config.read_text())))
     except (OSError, yaml.YAMLError) as e:
@@ -1233,7 +1245,7 @@ def main() -> int:
         existing = args.existing_body_file.read_text()
 
     body, regression = build_body(
-        args.repo, args.week, agg, args.run_url, existing, mutators, reasons
+        args.repo, args.week, agg, args.run_url, existing, mutators, args.ci_repository, reasons
     )
     print(body)
 

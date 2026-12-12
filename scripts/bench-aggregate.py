@@ -225,16 +225,22 @@ def render_rows(points: list[dict], repo_url: str) -> str:
 
 
 def build_body(
-    data: dict, repo: str, week: str, run_url: str, existing: str, module: str = '.'
+    data: dict,
+    repo: str,
+    repo_url: str,
+    week: str,
+    run_url: str,
+    existing: str,
+    module: str = '.',
 ) -> tuple[str, bool, int]:
-    """A nested module's body names its dir in the title and links its own series."""
+    """A nested module's body names its dir in the title and links its own series
+    on `repo_url`'s benchmarks branch."""
     suite, points = next(iter(data['entries'].items()))
     if not points:
         raise DataError(f'suite {suite!r} has no data points')
 
     verdict = compare(points, len(points) - 1)
     entries = len(points[-1].get('benches') or [])
-    repo_url = data.get('repoUrl') or f'https://github.com/cplieger/{repo}'
 
     reg_block, of1 = render_bucket('Regressed', verdict['regressed'], MAX_INLINE, ' open')
     remaining = max(MAX_INLINE - min(len(verdict['regressed']), MAX_INLINE), 0)
@@ -285,6 +291,9 @@ def main() -> int:
         description='Render the weekly benchmark tracker issue body for one repo.'
     )
     ap.add_argument('--repo', required=True, help='repo name without owner')
+    ap.add_argument(
+        '--repo-url', required=True, help="the repo's URL, whose branch the chart is on"
+    )
     ap.add_argument('--data-file', required=True, type=pathlib.Path, help="the consumer's data.js")
     ap.add_argument('--module', default='.', help="the module's dir in the repo, or . for the root")
     ap.add_argument('--week', required=True, help='YYYY-MM-DD HH:MM')
@@ -309,7 +318,7 @@ def main() -> int:
     try:
         data = load_series(args.data_file)
         body, regression, entries = build_body(
-            data, args.repo, args.week, args.run_url, existing, args.module
+            data, args.repo, args.repo_url, args.week, args.run_url, existing, args.module
         )
     except (DataError, OSError) as err:
         workflow_commands.say(t'[{args.repo}] bench-aggregate: {err}', file=sys.stderr)

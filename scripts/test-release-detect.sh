@@ -563,7 +563,7 @@ chk "C4 and the repository's visibility and fork flag" \
 chk "C4 and the repository's name" "$(jq -r .REPO_NAME "$WORK/channel-env.json")" '${{ github.event.repository.name }}'
 chk "C4 every detect step but the two checkouts and Setup Python follows Select channel" \
   "$(fact '.names[2] + " " + (.names | index("Select channel") | tostring)')" "Setup Python 3"
-DEVONLY_MAIN="::error::release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py), which publishes dev pre-releases only. Push or dispatch on dev."
+DEVONLY_MAIN="::error::release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository), which publishes dev pre-releases only. Push or dispatch on dev."
 chk "C9 a dev-only repository's main run is refused before any output" \
   "$(REPO_NAME=devonly-app TOOLS="$DEVONLY_TOOLS" channel_out refs/heads/main dev "" | tr '\n' ' ')" "EXIT=1 "
 chk_has "C9 naming the repository and its dev-only listing" "$(cat "$WORK/channel.err")" "$DEVONLY_MAIN"

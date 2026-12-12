@@ -319,7 +319,7 @@ class Gate(unittest.TestCase):
                 'persist-credentials': False,
             },
         )
-        measured = steps[0]
+        measured = step(self.jobs['compare'], 'Checkout')
         self.assertEqual(measured['with']['ref'], '${{ needs.plan.outputs.sha }}')
         self.assertNotIn('fetch-depth', measured['with'])
         self.assertLess(steps.index(measured), steps.index(trend))

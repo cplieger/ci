@@ -77,10 +77,10 @@ class Checkout(unittest.TestCase):
 
 
 class Redeliver(unittest.TestCase):
-    def run_step(self, hooks, deliveries=None, refs=None):
-        fx = {'repos/cplieger/ci/hooks': hooks, 'refs': refs or {}}
+    def run_step(self, hooks, deliveries=None, refs=None, repo='cplieger/ci', token='token'):
+        fx = {f'repos/{repo}/hooks': hooks, 'refs': refs or {}}
         if deliveries is not None:
-            fx['repos/cplieger/ci/hooks/7/deliveries'] = deliveries
+            fx[f'repos/{repo}/hooks/7/deliveries'] = deliveries
         with tempfile.TemporaryDirectory() as name:
             tmp = pathlib.Path(name)
             (tmp / 'gh').write_text(GH_STUB)
@@ -93,8 +93,8 @@ class Redeliver(unittest.TestCase):
                 'PATH': f'{tmp}{os.pathsep}{os.environ["PATH"]}',
                 'STUB_LOG': str(tmp / 'log'),
                 'STUB_FIXTURE': str(tmp / 'fx.json'),
-                'GH_TOKEN': 'token',
-                'REPO': 'cplieger/ci',
+                'GH_TOKEN': token,
+                'REPO': repo,
                 'REASON': 'test',
                 'GITHUB_API_URL': 'https://api.github.com',
             }
@@ -122,6 +122,31 @@ class Redeliver(unittest.TestCase):
         self.assertIn('hook_id=7', proc.stdout)
         self.assertIn(['api', '-i', f'{API}repos/cplieger/ci/hooks?cursor=1'], calls)
         self.assertEqual(self.posts(calls), ['repos/cplieger/ci/hooks/7/deliveries/1/attempts'])
+
+    def test_two_owners_each_redeliver_their_own_ci_s_hook(self):
+        for repo in ('cplieger/ci', 'escarcelle/ci'):
+            with self.subTest(repo=repo):
+                proc, calls = self.run_step(
+                    [[hook(7)]], [[{'id': 1, 'event': 'push'}]], {'1': 'refs/heads/main'}, repo=repo
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(
+                    calls[0], ['api', '-i', f'{API}repos/{repo}/hooks?per_page=100&page=1']
+                )
+                self.assertEqual(self.posts(calls), [f'repos/{repo}/hooks/7/deliveries/1/attempts'])
+
+    def test_a_missing_token_names_the_running_repository_as_the_pat_s_scope(self):
+        for repo, other in (('cplieger/ci', 'escarcelle'), ('escarcelle/ci', 'cplieger')):
+            with self.subTest(repo=repo):
+                proc, calls = self.run_step([[hook(7)]], repo=repo, token='')
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(
+                    f'::error::RENOVATE_HOOK_PAT secret is missing or empty on {repo}. '
+                    f'Set it to a fine-grained PAT scoped to {repo} with',
+                    proc.stdout,
+                )
+                self.assertNotIn(other, proc.stdout)
+                self.assertEqual(calls, [])
 
     def test_two_matching_hooks_redeliver_nothing(self):
         proc, calls = self.run_step([[hook(7)], [hook(8)]])

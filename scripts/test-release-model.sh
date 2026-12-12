@@ -152,7 +152,7 @@ def git(*args, stdin=None):
 def gh_json(path):
     log(f'GET {path}')
     if path == 'repos/cplieger/app':
-        return {'name': 'app', 'default_branch': 'dev', 'visibility': 'public', 'archived': False, 'fork': False}
+        return {'name': 'app', 'full_name': 'cplieger/app', 'default_branch': 'dev', 'visibility': 'public', 'archived': False, 'fork': False}
     if path.startswith('repos/cplieger/app/git/commits/'):
         sha = path.rsplit('/', 1)[1]
         return {'sha': sha, 'tree': {'sha': git('rev-parse', f'{sha}^{{tree}}')},
@@ -811,10 +811,10 @@ devonly_caller() { # <ref> -> ok, or refused: <error>
 }
 chk "M53 docker-release.yaml's caller check passes the dev-only repository's dev" "$(devonly_caller refs/heads/dev)" "ok"
 chk "M53 and refuses its main" "$(devonly_caller refs/heads/main)" \
-  "refused: ::error::docker-release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py)."
+  "refused: ::error::docker-release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository)."
 TREE=$DTREE REPO_NAME=devonly-app AT=$E2 run_release main devonly-main
 chk "M54 a release run on a dev-only repository's main is refused at detect" "$(result)" \
-  "refused: ::error::release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in cplieger/ci scripts/release_channels.py), which publishes dev pre-releases only. Push or dispatch on dev."
+  "refused: ::error::release.yaml publishes nothing from refs/heads/main of devonly-app, a dev-only repository (DEV_ONLY_REPOS in scripts/release_channels.py of the ci repository), which publishes dev pre-releases only. Push or dispatch on dev."
 chk "M54 running no step after Select channel" "$(jq -r '[.ran[] | select(endswith(" (if false)") | not)] | join(",")' "$RUN.detect.json")" \
   "Checkout (checkout: --cwd),Check out the ci source (checkout: --actions-root),Setup Python,Select channel"
 chk "M54 leaving no stable tag and no branch but dev" \

@@ -23,14 +23,17 @@ from pathlib import Path
 
 import fanout
 import ghrest
+import owner
 import release_channels
 import workflow_commands
 import yaml
 
-OWNER = 'cplieger'
+OWNER = owner.module_owner()
+# The repository the sync copies from, named in each commit and pull request.
+CI = f'{OWNER}/ci'
 BRANCH = f'{release_channels.SYNC_HEAD_PREFIX}ci/default'
 BASES = frozenset({'dev'})
-COMMIT_SUBJECT = 'chore(sync): synced file(s) with cplieger/ci'
+COMMIT_SUBJECT = f'chore(sync): synced file(s) with {CI}'
 PR_TITLE = COMMIT_SUBJECT
 PR_LABEL = 'dependencies'
 CLOSE_COMMENT = "Closing: the target branch already contains this sync's content."
@@ -75,8 +78,8 @@ def load_mapping(manifest_path):
     """Manifest -> {(repo, base or None): {dest: source}}. A target in several
     groups gets the union of their files; a duplicate dest keeps the LAST
     group's source (groups are emitted most-generic-first by classify-repos.py).
-    ManifestError on an unreadable manifest, one with no target, or a base other
-    than dev."""
+    ManifestError on an unreadable manifest, one with no target, a target that is
+    not OWNER/<name>, or a base other than dev."""
     try:
         cfg = yaml.safe_load(Path(manifest_path).read_text())
     except (OSError, yaml.YAMLError) as err:
@@ -98,6 +101,13 @@ def load_mapping(manifest_path):
             raise ManifestError(msg)
         files = group.get('files') or []
         for repo in repos:
+            target_owner, _, name = repo.partition('/')
+            if target_owner != OWNER or not name or '/' in name:
+                msg = (
+                    f'{manifest_path}: {repo!r} is not <owner>/<name> under {OWNER}, '
+                    'the owner this ci serves'
+                )
+                raise ManifestError(msg)
             dest_map = mapping.setdefault((repo, base), {})
             for entry in files:
                 if isinstance(entry, str):
@@ -214,9 +224,9 @@ def ensure_pr(repo, base, into, changed):
     # GitHub renders a newline in a PR body as a line break: one line per paragraph.
     body_lines = [
         (
-            'Synced from [cplieger/ci](https://github.com/cplieger/ci) by '
+            f'Synced from [{CI}](https://github.com/{CI}) by '
             '`scripts/sync-files.py`. Files carrying a `Synced from cplieger/ci` header are '
-            'overwritten on every sync, so change the canonical copy in cplieger/ci '
+            f'overwritten on every sync, so change the canonical copy in {CI} '
             "instead. Auto-merges once this repo's required checks pass."
         ),
         '',
@@ -317,7 +327,7 @@ def sync_target(target, dest_map, source_root, dry_run):
 
 
 def fork_names():
-    """Names of every fork under OWNER.
+    """Full names of every fork OWNER owns.
 
     Fail closed: a target repo is only writable by this engine once it is known
     NOT to be a fork, so an unreadable repo list aborts the run rather than
@@ -334,12 +344,13 @@ def fork_names():
                 and type(r.get('fork')) is bool
             ),
         )
-    except ghrest.ApiError as err:
+        owned = owner.owned_rows(repos, OWNER)
+    except (ghrest.ApiError, owner.OwnerError) as err:
         sys.exit(
             f"sync-files: cannot read {OWNER}'s repo list, so forks cannot "
             f'be excluded — refusing to sync: {err}'
         )
-    return {repo['name'] for repo in repos if repo['fork']}
+    return {repo['full_name'] for repo in owned if repo['fork']}
 
 
 def drop_forks(mapping):
@@ -351,8 +362,7 @@ def drop_forks(mapping):
     forks = fork_names()
     kept = {}
     for target, dest_map in mapping.items():
-        full_name = target[0]
-        if full_name.split('/')[-1] in forks:
+        if target[0] in forks:
             print(
                 workflow_commands.command(
                     'notice', f'{target_label(*target)}: skipped, repo is a fork'
@@ -445,7 +455,7 @@ def arm(pr, merge_checked):
         return
     # A base target's PR is armed or merged only after merge_checked's fresh read of its
     # base and head; merge_checked owns why.
-    if not merge_checked(repo.split('/')[-1], number, base=base, head=branch_for(base)):
+    if not merge_checked(repo, number, base=base, head=branch_for(base)):
         workflow_commands.say(t'  WARN: failed to merge {repo}#{number}')
 
 
@@ -476,7 +486,7 @@ def stale_reason(repo, row, state, check):
         return 'could not be read', True
     if not row.get('auto_merge'):
         return ('a draft, which no run can arm' if row.get('draft') else 'not armed'), True
-    answer = state(repo.split('/')[-1], (row.get('head') or {}).get('sha') or '')
+    answer = state(repo, (row.get('head') or {}).get('sha') or '')
     reasons = {
         None: (f'armed, and its `{check}` could not be read', True),
         'absent': (f'armed, and no `{check}` run exists at its head', True),
@@ -573,14 +583,14 @@ def arm_open_prs(mapping, workers):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='cplieger file-sync engine')
+    ap = argparse.ArgumentParser(description=f'{OWNER} file-sync engine')
     ap.add_argument(
         '--manifest',
         default='.github/sync.yml',
         help='repo↔file mapping (generated by classify-repos.py)',
     )
     ap.add_argument(
-        '--source-dir', default='.', help='root of the cplieger/ci checkout holding the sources'
+        '--source-dir', default='.', help=f'root of the {CI} checkout holding the sources'
     )
     ap.add_argument(
         '--dry-run', action='store_true', help='report diffs only; no push, no PR, no close'

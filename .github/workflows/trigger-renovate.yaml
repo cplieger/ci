@@ -5,7 +5,7 @@ name: Trigger Renovate
 # curl from the runner cannot work: Cloudflare blocks Actions-runner egress to
 # that endpoint (HTTP 403) while allowing Hookshot source ranges.
 # SCOPE: the one-shot run bumps the private infrastructure repo ONLY; every
-# other repo is served by the resident Renovate container's hourly run. RENOVATE_HOOK_PAT is a fine-grained PAT on cplieger/ci
+# other repo is served by the resident Renovate container's hourly run. RENOVATE_HOOK_PAT is a fine-grained PAT on this repository
 # only (Metadata: Read, Webhooks: Read and write), which GITHUB_TOKEN cannot get.
 
 on:
@@ -62,7 +62,7 @@ jobs:
           # or empty. Without this, gh exits 4 with a generic "set the GH_TOKEN
           # environment variable" error that hides the real cause (the secret).
           if [ -z "${GH_TOKEN:-}" ]; then
-            gha_annotate error 'RENOVATE_HOOK_PAT secret is missing or empty on %s. Set it to a fine-grained PAT scoped to cplieger/ci with Metadata: Read + Webhooks: Read and write.' "${REPO}"
+            gha_annotate error 'RENOVATE_HOOK_PAT secret is missing or empty on %s. Set it to a fine-grained PAT scoped to %s with Metadata: Read + Webhooks: Read and write.' "${REPO}" "${REPO}"
             exit 1
           fi
 

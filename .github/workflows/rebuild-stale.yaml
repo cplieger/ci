@@ -64,7 +64,7 @@ jobs:
     permissions:
       contents: read
     env:
-      REPO: ${{ matrix.repo }}
+      FULL_NAME: ${{ matrix.full_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +82,7 @@ jobs:
         with:
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-          owner: cplieger
+          owner: ${{ github.repository_owner }}
           repositories: ${{ matrix.repo }}
           permission-checks: read
           permission-contents: write
@@ -94,13 +94,13 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Rebuild the stale images of cplieger/${{ matrix.repo }}
+      - name: Rebuild the stale images of ${{ matrix.full_name }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BASES: ${{ toJSON(matrix.bases) }}
         run: |
           set -euo pipefail
-          bash scripts/rebuild-stale.sh dispatch "$REPO" "$BASES"
+          bash scripts/rebuild-stale.sh dispatch "$FULL_NAME" "$BASES"
 
   # `needs:` must list every other job in this workflow.
   notify:

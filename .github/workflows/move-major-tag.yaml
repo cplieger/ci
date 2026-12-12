@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${RELEASE_PAT:-}" ]; then
-            echo "::error::RELEASE_PAT secret is missing or empty. Set it to a fine-grained PAT scoped to cplieger/ci with Contents: write + Workflows: write (moving vX/vX.Y onto a commit that touches .github/workflows/ needs the workflows permission GITHUB_TOKEN cannot carry)."
+            echo "::error::RELEASE_PAT secret is missing or empty. Set it to a fine-grained PAT scoped to this repository with Contents: write + Workflows: write (moving vX/vX.Y onto a commit that touches .github/workflows/ needs the workflows permission GITHUB_TOKEN cannot carry)."
             exit 1
           fi
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse a ports.yaml that breaks the rules of the cplieger apps' port registry.
+"""Refuse a ports.yaml that breaks the rules of the apps' port registry.
 
 The rules on FILE alone: every entry holds an integer n from 1 to 78 that is
 not 21 or 61, a name and a repository; no two entries share an n or a name.

@@ -1,8 +1,9 @@
 # Daily check that the resident Renovate deployment still opens pull requests.
-# Whatever stops it, its GitHub App then opens none in any cplieger repository;
-# scripts/renovate_heartbeat.py reads that from GitHub search. One issue in
-# docker-renovate-scheduler, the image the deployment runs, stays open while
-# the window is empty and closes on the first run that finds a pull request.
+# Whatever stops it, its GitHub App then opens none in any repository of this
+# ci's owner; scripts/renovate_heartbeat.py reads that from GitHub search. One
+# issue in that owner's docker-renovate-scheduler, the image the deployment
+# runs, stays open while the window is empty and closes on the first run that
+# finds a pull request.
 # It cannot see a fault that only another authentication mode meets: the
 # image smoke test owns that.
 name: Renovate heartbeat
@@ -41,6 +42,7 @@ jobs:
             scripts/tracker_issue.py
             scripts/trackerlib.py
             scripts/ghrest.py
+            scripts/owner.py
             scripts/workflow_commands.py
           sparse-checkout-cone-mode: false
 
@@ -56,10 +58,10 @@ jobs:
           HOURS: ${{ inputs.hours || 48 }}
           # The App the resident Renovate container authenticates as.
           AUTHOR: app/tribble-trouble
-          OWNER: cplieger
-          REPO: cplieger/docker-renovate-scheduler
-          # An alarm that needs action, so it reaches the owner as notify-failure's do.
-          ASSIGNEE: ${{ github.repository_owner }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository_owner }}/docker-renovate-scheduler
+          # owner.ACCOUNT_HOLDER: an organization owner cannot be an assignee.
+          ASSIGNEE: cplieger
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

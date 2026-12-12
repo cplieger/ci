@@ -32,6 +32,8 @@ GIT_ENV = {
 # FAKE_GH_DIR; an edited body is stored there and read back by the next read.
 # An asset read without `Accept: application/octet-stream` answers the asset's
 # JSON metadata, as GitHub does. FAKE_FULL_PAGES answers every release page full.
+# The origin's repository answers as FAKE_REPO, as GitHub answers a moved one at its
+# old path, and only FAKE_REPO's paths are served.
 FAKE_GH = """\
 #!/usr/bin/env python3
 import json, os, sys, urllib.parse
@@ -42,6 +44,7 @@ with open(os.path.join(d, 'gh.argv'), 'a') as f:
     f.write(json.dumps(args) + '\\n')
 tags = os.environ.get('FAKE_TAGS', 'v1.0.0 v1.1.0').split()
 drafts = os.environ.get('FAKE_DRAFTS', '').split()
+repo = 'repos/' + os.environ.get('FAKE_REPO', 'cplieger/app')
 def answer(status, body, link=None):
     raw = body if isinstance(body, bytes) else json.dumps(body).encode()
     head = f'HTTP/2.0 {status} X\\r\\n'
@@ -64,14 +67,14 @@ if args[:2] == ['api', '-i']:
             path, i = args[i].removeprefix('https://api.github.com/'), i + 1
     where, _, query = path.partition('?')
     q = dict(urllib.parse.parse_qsl(query))
-    if (method, where) == ('GET', 'repos/owner/app'):
-        answer(200, {'full_name': 'owner/app'})
-    if (method, where) == ('GET', 'repos/owner/app/pulls'):
+    if (method, where) == ('GET', 'repos/cplieger/app'):
+        answer(200, {'full_name': repo.removeprefix('repos/')})
+    if (method, where) == ('GET', f'{repo}/pulls'):
         with open(os.path.join(d, 'gh-api.argv'), 'a') as f:
             f.write(path + '\\n')
         pulls = os.path.join(d, f'pulls-{q["base"]}.json')
         answer(200, json.load(open(pulls)) if os.path.exists(pulls) else [])
-    if (method, where) == ('GET', 'repos/owner/app/releases'):
+    if (method, where) == ('GET', f'{repo}/releases'):
         per, page = int(q['per_page']), int(q['page'])
         nxt = f'{where}?per_page={per}&page={page + 1}'
         if os.environ.get('FAKE_FULL_PAGES'):
@@ -81,19 +84,19 @@ if args[:2] == ['api', '-i']:
                 for t in tags + drafts]
         answer(200, rows[(page - 1) * per : page * per],
                link=nxt if len(rows) > page * per else None)
-    if method == 'GET' and where.startswith('repos/owner/app/releases/tags/'):
+    if method == 'GET' and where.startswith(f'{repo}/releases/tags/'):
         tag = urllib.parse.unquote(where.rsplit('/', 1)[1])
         if tag not in tags:
             answer(404, {'message': 'Not Found'})
         edited = os.path.join(d, tag + '.edited.md')
         body = open(edited, newline='').read() if os.path.exists(edited) else 'old body'
         answer(200, {'id': 1000 + tags.index(tag), 'tag_name': tag, 'body': body, 'assets': assets(tag)})
-    if method == 'GET' and where.startswith('repos/owner/app/releases/assets/'):
+    if method == 'GET' and where.startswith(f'{repo}/releases/assets/'):
         tag, _, name = where.rsplit('/', 1)[1].partition('--')
         if 'Accept: application/octet-stream' not in headers:
             answer(200, {'id': f'{tag}--{name}', 'name': name})
         answer(200, open(os.path.join(d, tag + name.removeprefix('sbom')), 'rb').read())
-    if method == 'PATCH' and where.startswith('repos/owner/app/releases/'):
+    if method == 'PATCH' and where.startswith(f'{repo}/releases/'):
         tag = tags[int(where.rsplit('/', 1)[1]) - 1000]
         with open(os.path.join(d, tag + '.edited.md'), 'w', newline='') as f:
             f.write(json.loads(stdin)['body'])
@@ -222,9 +225,11 @@ class BackfillRenderTest(unittest.TestCase):
             check=True,
         )
         # origin names the GitHub repository; git reaches the local bare copy instead.
-        self.git('remote', 'add', 'origin', 'https://github.com/owner/app.git')
+        self.git('remote', 'add', 'origin', 'https://github.com/cplieger/app.git')
         self.git(
-            'config', f'url.{self.tmp / "origin.git"}.insteadOf', 'https://github.com/owner/app.git'
+            'config',
+            f'url.{self.tmp / "origin.git"}.insteadOf',
+            'https://github.com/cplieger/app.git',
         )
 
     def backfill(self, *args: str, cliff_out: str, **env: str) -> str:
@@ -260,7 +265,7 @@ class BackfillRenderTest(unittest.TestCase):
         packages: dict[str, str],
         *,
         shipped=None,
-        repo: str = 'owner/app',
+        repo: str = 'cplieger/app',
         signed_at: str | None = None,
     ) -> None:
         """A release's SBOM asset and the bundle a run of `repo` at `signed_at`
@@ -285,7 +290,7 @@ class BackfillRenderTest(unittest.TestCase):
         )
         for line in (
             '+### Fixed',
-            '+**Full changelog**: https://github.com/owner/app/compare/v1.0.0...v1.1.0',
+            '+**Full changelog**: https://github.com/cplieger/app/compare/v1.0.0...v1.1.0',
             '+- `example.com/dep` v1.0.0 to v1.1.0 (Go)',
             '+<summary>System packages: 1 change (busybox)</summary>',
             '+- `busybox` 1.0 to 1.1',
@@ -307,7 +312,7 @@ class BackfillRenderTest(unittest.TestCase):
         )
         for tag in ('v1.0.0', 'v1.1.0'):
             self.assertIn(
-                '--certificate-github-workflow-repository owner/app '
+                '--certificate-github-workflow-repository cplieger/app '
                 f'--certificate-github-workflow-sha {self.git("rev-parse", tag)} ',
                 verified,
             )
@@ -424,13 +429,13 @@ class BackfillRenderTest(unittest.TestCase):
         self.assertIn('+- `example.com/other` v1.0.0 to v1.2.0 (Go)', out)
         reads = (self.tmp / 'gh-api.argv').read_text()
         for base in ('main', 'dev'):
-            self.assertIn(f'repos/owner/app/pulls?state=closed&base={base}&sort=updated', reads)
+            self.assertIn(f'repos/cplieger/app/pulls?state=closed&base={base}&sort=updated', reads)
 
     def test_two_branch_compare_link_stands_in_for_an_empty_change_list(self):
         self.build(bump_dep=False)
         out = self.backfill(cliff_out='\n')
         self.assertIn(
-            '+**Full changelog**: https://github.com/owner/app/compare/v1.0.0...v1.1.0', out
+            '+**Full changelog**: https://github.com/cplieger/app/compare/v1.0.0...v1.1.0', out
         )
         self.assertNotIn('maintenance stub', out)
         self.assertNotIn('Commits in this range', out)
@@ -450,7 +455,7 @@ class BackfillRenderTest(unittest.TestCase):
         self.build(bump_dep=False)
         carve_outs = self.tmp / 'carve-outs.yaml'
         carve_outs.write_text(
-            'carve_outs:\n  - repo: owner/app\n    tag: v1.1.0\n    reason: hand-written\n'
+            'carve_outs:\n  - repo: cplieger/app\n    tag: v1.1.0\n    reason: hand-written\n'
         )
         for apply, summary in (
             ([], 'DRY-RUN (use --apply to edit): 0 would change'),
@@ -466,6 +471,78 @@ class BackfillRenderTest(unittest.TestCase):
                 self.assertNotIn('Traceback', proc.stderr)
         self.assertFalse((self.tmp / 'gh-api.argv').exists())
         self.assertFalse((self.tmp / 'cliff.argv').exists())
+
+    def carve(self, repo: str) -> Path:
+        carve_outs = self.tmp / 'carve-outs.yaml'
+        carve_outs.write_text(
+            f'carve_outs:\n  - repo: {repo}\n    tag: v1.1.0\n    reason: hand-written\n'
+        )
+        return carve_outs
+
+    def test_carve_out_matches_a_moved_repo(self):
+        """GitHub answers the old origin path with the moved repository's name, and a
+        row keyed by either known owner still protects its release in plan and apply."""
+        self.build(bump_dep=False)
+        for identity, row in (
+            ('escarcelle/app', 'cplieger/app'),
+            ('cplieger/app', 'escarcelle/app'),
+            ('escarcelle/app', 'escarcelle/app'),
+        ):
+            for apply in ([], ['--apply']):
+                with self.subTest(identity=identity, row=row, apply=apply):
+                    proc = self.backfill_proc(
+                        '--carve-outs',
+                        str(self.carve(row)),
+                        *apply,
+                        cliff_out='x',
+                        FAKE_REPO=identity,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn('skip v1.1.0: carved out (hand-written)', proc.stderr)
+                    if apply:
+                        self.assertIn('nothing to apply', proc.stdout)
+                    else:
+                        self.assertIn(f'repo: {identity}  releases: 2', proc.stdout)
+                        self.assertIn('DRY-RUN (use --apply to edit): 0 would change', proc.stdout)
+        self.assertFalse([c for c in self.rest_calls() if '-X' in c], 'no release is edited')
+        self.assertFalse((self.tmp / 'cliff.argv').exists(), 'no carved body is rendered')
+
+    def test_a_row_of_another_name_does_not_carve_a_moved_repo(self):
+        self.build(bump_dep=False)
+        proc = self.backfill_proc(
+            '--carve-outs',
+            str(self.carve('cplieger/other')),
+            cliff_out='x',
+            FAKE_REPO='escarcelle/app',
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn('carved out (', proc.stderr)
+        self.assertIn('== v1.1.0: v1.0.0..v1.1.0', proc.stdout)
+
+    def test_a_clone_of_a_third_owner_is_refused_before_any_release_read(self):
+        self.build(bump_dep=False)
+        proc = self.backfill_proc(
+            '--carve-outs', str(self.carve('cplieger/app')), cliff_out='x', FAKE_REPO='evil/app'
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn(
+            "error: origin (evil/app) names 'evil', which is not one of the known owners "
+            'cplieger, escarcelle',
+            proc.stderr,
+        )
+        self.assertEqual(self.rest_calls(), [['api', '-i', 'repos/cplieger/app']])
+
+    def test_a_row_of_a_third_owner_is_refused_before_any_release_read(self):
+        self.build(bump_dep=False)
+        carve_outs = self.carve('evil/app')
+        proc = self.backfill_proc('--carve-outs', str(carve_outs), cliff_out='x')
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn(
+            f"error: carve-out list {carve_outs}: entry 1 names 'evil/app', not "
+            '<owner>/<name> with an owner of cplieger, escarcelle',
+            proc.stderr,
+        )
+        self.assertEqual(self.rest_calls(), [['api', '-i', 'repos/cplieger/app']])
 
     def test_two_branch_refuses_an_only_tag_with_no_predecessor_before_any_read(self):
         self.build(bump_dep=False)
@@ -492,19 +569,20 @@ class BackfillRenderTest(unittest.TestCase):
         self.assertEqual(
             edited,
             '### Fixed\n\n- Root fix (#2)\n\n'
-            '**Full changelog**: https://github.com/owner/app/compare/v1.0.0...v1.1.0',
+            '**Full changelog**: https://github.com/cplieger/app/compare/v1.0.0...v1.1.0',
         )
         calls = self.rest_calls()
-        self.assertEqual(calls[0], ['api', '-i', 'repos/owner/app'])
+        self.assertEqual(calls[0], ['api', '-i', 'repos/cplieger/app'])
         self.assertEqual(
             calls[1],
-            ['api', '-i', 'https://api.github.com/repos/owner/app/releases?per_page=100&page=1'],
+            ['api', '-i', 'https://api.github.com/repos/cplieger/app/releases?per_page=100&page=1'],
         )
         patches = [c for c in calls if '-X' in c]
         self.assertEqual(
-            patches, [['api', '-i', '-X', 'PATCH', 'repos/owner/app/releases/1001', '--input', '-']]
+            patches,
+            [['api', '-i', '-X', 'PATCH', 'repos/cplieger/app/releases/1001', '--input', '-']],
         )
-        reads = [c for c in calls if c[-1] == 'repos/owner/app/releases/tags/v1.1.0']
+        reads = [c for c in calls if c[-1] == 'repos/cplieger/app/releases/tags/v1.1.0']
         self.assertEqual(
             len(reads),
             5,
@@ -514,11 +592,11 @@ class BackfillRenderTest(unittest.TestCase):
 
     def test_an_origin_that_is_not_github_is_refused_before_any_read(self):
         self.build(bump_dep=False)
-        self.git('remote', 'set-url', 'origin', 'https://example.com/owner/app.git')
+        self.git('remote', 'set-url', 'origin', 'https://example.com/cplieger/app.git')
         proc = self.backfill_proc(cliff_out='')
         self.assertEqual(proc.returncode, 2)
         self.assertIn(
-            'origin is not a github.com remote: https://example.com/owner/app.git', proc.stderr
+            'origin is not a github.com remote: https://example.com/cplieger/app.git', proc.stderr
         )
         self.assertFalse((self.tmp / 'gh.argv').exists())
 
@@ -564,10 +642,10 @@ backfill = load_backfill()
 
 LIST = """\
 carve_outs:
-  - repo: owner/one
+  - repo: cplieger/one
     tag: v2.0.0
     reason: hand-written migration steps
-  - repo: owner/other
+  - repo: escarcelle/other
     tag: v1.1.0
     reason: provenance note
 """
@@ -584,22 +662,51 @@ class CarveOutListTests(unittest.TestCase):
         self.path.write_text(text)
         return backfill.load_carve_outs(self.path, repo)
 
-    def assert_refused(self, text: str) -> str:
+    def assert_refused(self, text: str, repo: str = 'cplieger/one') -> str:
         self.path.write_text(text)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
-            backfill.load_carve_outs(self.path, 'owner/one')
+            backfill.load_carve_outs(self.path, repo)
         self.assertEqual(raised.exception.code, 2)
-        self.assertIn(str(self.path), err.getvalue())
         return err.getvalue()
 
     def test_only_this_repos_entries_are_returned(self):
-        self.assertEqual(self.load(LIST, 'owner/one'), {'v2.0.0': 'hand-written migration steps'})
-        self.assertEqual(self.load(LIST, 'owner/none'), {})
+        self.assertEqual(
+            self.load(LIST, 'cplieger/one'), {'v2.0.0': 'hand-written migration steps'}
+        )
+        self.assertEqual(self.load(LIST, 'cplieger/none'), {})
+        self.assertEqual(self.load(LIST, 'escarcelle/none'), {})
+
+    def test_a_row_matches_its_name_under_either_known_owner(self):
+        for repo, want in (
+            ('escarcelle/one', {'v2.0.0': 'hand-written migration steps'}),
+            ('cplieger/other', {'v1.1.0': 'provenance note'}),
+            ('escarcelle/other', {'v1.1.0': 'provenance note'}),
+        ):
+            with self.subTest(repo=repo):
+                self.assertEqual(self.load(LIST, repo), want)
+
+    def test_a_repo_of_a_third_owner_or_none_is_refused(self):
+        for repo, why in (
+            ('evil/one', "names 'evil', which is not one of the known owners cplieger, escarcelle"),
+            ('cplieger-x/one', "names 'cplieger-x', which is not one of the known owners"),
+            ('/one', 'is empty, so the owner whose repositories this serves is unknown'),
+        ):
+            with self.subTest(repo=repo):
+                self.assertIn(f'error: origin ({repo}) {why}', self.assert_refused(LIST, repo))
+
+    def test_a_row_outside_the_known_owners_is_refused(self):
+        for named in ('evil/one', 'one', 'cplieger/', 'cplieger/one/x', 'cplieger-x/one'):
+            with self.subTest(named=named):
+                err = self.assert_refused(LIST.replace('repo: escarcelle/other', f'repo: {named}'))
+                self.assertIn(
+                    f"carve-out list {self.path}: entry 2 names '{named}', not <owner>/<name>",
+                    err,
+                )
 
     def test_a_malformed_list_exits_2_and_names_the_file(self):
-        self.assert_refused('carve_outs: {}\n')
-        self.assert_refused('carve_outs: [\n')
+        for text in ('carve_outs: {}\n', 'carve_outs: [\n'):
+            self.assertIn(str(self.path), self.assert_refused(text))
         self.assertIn('entry 2', self.assert_refused(LIST.replace('tag: v1.1.0', 'tag: 1.1.0')))
         self.assertIn(
             'entry 1',
@@ -609,13 +716,15 @@ class CarveOutListTests(unittest.TestCase):
     def test_a_missing_list_exits_2(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
-            backfill.load_carve_outs(self.path, 'owner/one')
+            backfill.load_carve_outs(self.path, 'cplieger/one')
         self.assertEqual(raised.exception.code, 2)
 
     def test_the_committed_list_loads(self):
-        carved = backfill.load_carve_outs(backfill.CARVE_OUTS, 'cplieger/web-terminal-engine')
-        self.assertEqual(sorted(carved), ['v2.7.0', 'v5.0.0'])
-        self.assertTrue(all(carved.values()))
+        for repo in ('cplieger/web-terminal-engine', 'escarcelle/web-terminal-engine'):
+            with self.subTest(repo=repo):
+                carved = backfill.load_carve_outs(backfill.CARVE_OUTS, repo)
+                self.assertEqual(sorted(carved), ['v2.7.0', 'v5.0.0'])
+                self.assertTrue(all(carved.values()))
 
 
 class SelectPairsTests(unittest.TestCase):

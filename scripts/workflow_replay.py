@@ -6,7 +6,9 @@ job's or the workflow's `defaults.run` one): `run:` bodies with bash and
 composite actions, with every `${{ }}` and `if:` evaluated against --context
 (github, inputs, needs, secrets, matrix, job; github.workspace is --cwd and
 runner.temp the replay's temp dir, or --runner-temp where one job must read a
-file another wrote there) and the steps so far. `actions/checkout` of the job's
+file another wrote there) and the steps so far. Each step's environment carries
+GITHUB_REPOSITORY and GITHUB_REPOSITORY_OWNER from github.repository and
+github.repository_owner where --context gives them, as the runner exports them. `actions/checkout` of the job's
 own repository is a no-op (the caller prepares --cwd); a checkout of
 `job.workflow_repository` into a `path` links that path to --actions-root, the
 ci source under test. A local action
@@ -38,6 +40,12 @@ SETUP_PYTHON = 'actions/setup-python@'
 OWN_ACTION = re.compile(r'^cplieger/ci/actions/([A-Za-z0-9_-]+)@')
 LOCAL_ACTION = re.compile(r'^\./([A-Za-z0-9_./-]+)$')
 CI_REPOSITORY = 'cplieger/ci'
+# The default variables a step cannot override, from the github context:
+# https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
+CONTEXT_VARIABLES = {
+    'repository': 'GITHUB_REPOSITORY',
+    'repository_owner': 'GITHUB_REPOSITORY_OWNER',
+}
 EXPR = re.compile(r'\$\{\{(.*?)\}\}', re.DOTALL)
 # One expression and nothing around it: fullmatch would let EXPR span
 # `${{ a }}:${{ b }}` as one.
@@ -413,6 +421,10 @@ class Job:
         self.ran: list[str] = []
         self.context = context
         self.default_workdir = ''
+        github = context.get('github') or {}
+        self.github_env = {
+            var: to_str(github[key]) for key, var in CONTEXT_VARIABLES.items() if key in github
+        }
 
     def run_bash(
         self, name: str, body: str, env: dict[str, str], workdir: str = ''
@@ -426,6 +438,7 @@ class Job:
         full = {
             **self.base_env,
             **env,
+            **self.github_env,
             'GITHUB_OUTPUT': str(out_file),
             'GITHUB_ENV': str(env_file),
             'GITHUB_PATH': str(path_file),

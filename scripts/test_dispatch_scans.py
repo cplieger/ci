@@ -14,10 +14,20 @@ import tempfile
 import unittest
 import unittest.mock
 
-import dispatch_scans as ds
 import ghrest
+import owner
+import owner_fixture
+
+owner_fixture.set_context()
+
+import dispatch_scans as ds  # noqa: E402
 
 NOW = 1_800_000_000
+USER = {'login': 'cplieger', 'type': 'User'}
+LISTING_URL = {
+    'cplieger': 'https://api.github.com/user/repos?affiliation=owner&per_page=100&page=1',
+    'escarcelle': 'https://api.github.com/orgs/escarcelle/repos?per_page=100&page=1',
+}
 
 
 def reply(status: int, body=b'', headers: dict | None = None) -> subprocess.CompletedProcess:
@@ -58,14 +68,7 @@ def api(*replies, **kw) -> tuple[ghrest.Client, Script, list]:
 
 
 def repo(name: str, default_branch: str = 'dev', **over) -> dict:
-    return {
-        'name': name,
-        'default_branch': default_branch,
-        'visibility': 'public',
-        'fork': False,
-        'archived': False,
-        **over,
-    }
+    return owner_fixture.repo_row('cplieger', name, default_branch=default_branch, **over)
 
 
 REPOS = [
@@ -79,17 +82,38 @@ REPOS = [
 
 class Discovery(unittest.TestCase):
     def test_only_public_non_fork_live_repositories_are_listed(self):
-        client, run, _ = api(reply(200, REPOS))
+        client, run, _ = api(reply(200, USER), reply(200, REPOS))
         self.assertEqual([r['name'] for r in ds.owned_repos(client)], ['docker-age', 'knell'])
         self.assertEqual(
-            run.paths()[0],
-            'https://api.github.com/user/repos?affiliation=owner&per_page=100&page=1',
+            run.paths(),
+            [
+                'users/cplieger',
+                'https://api.github.com/user/repos?affiliation=owner&per_page=100&page=1',
+            ],
         )
+
+    def test_a_third_owner_is_refused_before_any_call(self):
+        client, run, _ = api()
+        with (
+            unittest.mock.patch.object(ds, 'OWNER', 'evil'),
+            self.assertRaisesRegex(owner.OwnerError, "'evil'"),
+        ):
+            ds.owned_repos(client)
+        self.assertEqual(run.calls, [])
+
+    def test_a_listing_row_without_an_owner_fails_the_listing(self):
+        row = repo('subflux')
+        del row['owner']
+        client, _, _ = api(reply(200, USER), reply(200, [row]))
+        with self.assertRaises(owner.OwnerError):
+            ds.owned_repos(client)
 
     def test_a_repo_without_security_yml_is_skipped_and_a_two_branch_one_adds_main(self):
         client, run, _ = api(reply(200, {'id': 1}), reply(404, {'message': 'Not Found'}))
         rows, refused = ds.plan(client, [repo('knell'), repo('tool-catalog', 'main')], workers=1)
-        self.assertEqual(rows, [ds.Target('knell', 'dev'), ds.Target('knell', 'main')])
+        self.assertEqual(
+            rows, [ds.Target('cplieger/knell', 'dev'), ds.Target('cplieger/knell', 'main')]
+        )
         self.assertEqual(refused, [])
         self.assertEqual(
             run.paths(),
@@ -104,7 +128,11 @@ class Discovery(unittest.TestCase):
         rows, refused = ds.plan(client, [repo('subflux'), repo('knell')], workers=1)
         self.assertEqual(
             rows,
-            [ds.Target('subflux', 'dev'), ds.Target('knell', 'dev'), ds.Target('knell', 'main')],
+            [
+                ds.Target('cplieger/subflux', 'dev'),
+                ds.Target('cplieger/knell', 'dev'),
+                ds.Target('cplieger/knell', 'main'),
+            ],
         )
         self.assertEqual(refused, [])
 
@@ -112,7 +140,7 @@ class Discovery(unittest.TestCase):
         client, _, _ = api(reply(200, {'id': 1}))
         self.assertEqual(
             ds.plan(client, [repo('docker-age', 'main')], workers=1),
-            ([ds.Target('docker-age', 'main')], []),
+            ([ds.Target('cplieger/docker-age', 'main')], []),
         )
 
     def test_the_row_order_follows_the_listing(self):
@@ -121,9 +149,9 @@ class Discovery(unittest.TestCase):
         self.assertEqual(
             rows,
             [
-                ds.Target('docker-age', 'main'),
-                ds.Target('knell', 'dev'),
-                ds.Target('knell', 'main'),
+                ds.Target('cplieger/docker-age', 'main'),
+                ds.Target('cplieger/knell', 'dev'),
+                ds.Target('cplieger/knell', 'main'),
             ],
         )
         self.assertEqual(refused, [])
@@ -133,9 +161,9 @@ class Discovery(unittest.TestCase):
         # and a repository that may have a security.yml is not dropped quietly.
         client, _, _ = api(*[reply(500)] * 4, reply(200, {'id': 1}))
         rows, refused = ds.plan(client, [repo('ui'), repo('docker-age', 'main')], workers=1)
-        self.assertEqual(rows, [ds.Target('docker-age', 'main')])
+        self.assertEqual(rows, [ds.Target('cplieger/docker-age', 'main')])
         self.assertEqual(
-            [(r.target, r.state) for r in refused], [(ds.Target('ui', 'dev'), 'failed')]
+            [(r.target, r.state) for r in refused], [(ds.Target('cplieger/ui', 'dev'), 'failed')]
         )
         self.assertIn('probe was refused', refused[0].note)
 
@@ -153,7 +181,7 @@ def runs(*ages: float) -> dict:
     }
 
 
-TARGET = ds.Target('ui', 'main')
+TARGET = ds.Target('cplieger/ui', 'main')
 DISPATCH = 'repos/cplieger/ui/actions/workflows/security.yml/dispatches'
 
 
@@ -263,7 +291,7 @@ class All(unittest.TestCase):
     def test_one_row_s_refusal_leaves_the_others_dispatched_and_the_writes_paced(self):
         client, run, _ = api(reply(204), reply(404, {'message': 'Not Found'}), reply(204))
         sleeps: list = []
-        rows = [ds.Target('a', 'main'), ds.Target('b', 'main'), ds.Target('c', 'main')]
+        rows = [ds.Target(f'cplieger/{n}', 'main') for n in 'abc']
         out = ds.dispatch_all(client, rows, sleep=sleeps.append)
         self.assertEqual([r.state for r in out], ['dispatched', 'failed', 'dispatched'])
         self.assertEqual(len(run.paths('POST')), 3)
@@ -273,8 +301,8 @@ class All(unittest.TestCase):
 class Report(unittest.TestCase):
     def test_the_table_names_every_row_and_a_failure_is_annotated(self):
         rows = [
-            ds.Row(ds.Target('ui', 'main'), 'dispatched', ''),
-            ds.Row(ds.Target('go', 'dev'), 'failed', 'HTTP 500'),
+            ds.Row(ds.Target('cplieger/ui', 'main'), 'dispatched', ''),
+            ds.Row(ds.Target('cplieger/go', 'dev'), 'failed', 'HTTP 500'),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             summary = pathlib.Path(tmp) / 'summary.md'
@@ -287,9 +315,9 @@ class Report(unittest.TestCase):
             ):
                 ds.report(rows)
             written = summary.read_text()
-        self.assertIn('| ui | main | dispatched |  |', written)
-        self.assertIn('| go | dev | failed | HTTP 500 |', written)
-        self.assertIn('::error::go at dev: HTTP 500', out.getvalue())
+        self.assertIn('| cplieger/ui | main | dispatched |  |', written)
+        self.assertIn('| cplieger/go | dev | failed | HTTP 500 |', written)
+        self.assertIn('::error::cplieger/go at dev: HTTP 500', out.getvalue())
         self.assertIn('rows: 2, undispatched: 1', out.getvalue())
 
 
@@ -308,6 +336,7 @@ class Main(unittest.TestCase):
 
     def test_a_run_dispatches_every_discovered_row(self):
         rc, out, run = self.main(
+            reply(200, USER),
             reply(200, REPOS),
             reply(200, {'id': 1}),
             reply(200, {'id': 2}),
@@ -328,40 +357,102 @@ class Main(unittest.TestCase):
 
     def test_a_row_that_never_landed_fails_the_run(self):
         rc, out, _ = self.main(
+            reply(200, USER),
             reply(200, [repo('docker-age', 'main')]),
             reply(200, {'id': 1}),
             reply(404, {'message': 'Not Found'}),
         )
         self.assertEqual(rc, 1)
-        self.assertIn('::error::docker-age at main', out)
+        self.assertIn('::error::cplieger/docker-age at main', out)
 
     def test_only_limits_the_run_and_an_unknown_name_is_refused(self):
         rc, out, run = self.main(
-            reply(200, REPOS), reply(200, {'id': 1}), reply(204), argv=('--only', 'docker-age')
+            reply(200, USER),
+            reply(200, REPOS),
+            reply(200, {'id': 1}),
+            reply(204),
+            argv=('--only', 'docker-age'),
         )
         self.assertEqual(rc, 0, out)
         self.assertEqual(
             run.paths('POST'),
             ['repos/cplieger/docker-age/actions/workflows/security.yml/dispatches'],
         )
-        rc, out, run = self.main(reply(200, REPOS), argv=('--only', 'loki,nope'))
+        rc, out, run = self.main(reply(200, USER), reply(200, REPOS), argv=('--only', 'loki,nope'))
         self.assertEqual(rc, 1)
         self.assertIn('loki, nope', out)
         self.assertEqual(run.paths('POST'), [])
 
     def test_no_row_at_all_is_a_defect_not_a_quiet_day(self):
-        rc, out, run = self.main(reply(200, REPOS), reply(404, {}), reply(404, {}))
+        rc, out, run = self.main(
+            reply(200, USER), reply(200, REPOS), reply(404, {}), reply(404, {})
+        )
         self.assertEqual(rc, 1)
         self.assertIn('::error::no repository of cplieger', out)
         self.assertEqual(run.paths('POST'), [])
 
     def test_a_dry_run_dispatches_nothing(self):
         rc, out, run = self.main(
-            reply(200, [repo('knell')]), reply(200, {'id': 1}), argv=('--dry-run',)
+            reply(200, USER),
+            reply(200, [repo('knell')]),
+            reply(200, {'id': 1}),
+            argv=('--dry-run',),
         )
         self.assertEqual(rc, 0, out)
         self.assertEqual(run.paths('POST'), [])
         self.assertIn('would dispatch', out)
+
+    def test_two_owners_each_reach_only_their_own_repository(self):
+        for name in owner.KNOWN_OWNERS:
+            with self.subTest(owner=name), unittest.mock.patch.object(ds, 'OWNER', name):
+                full = owner_fixture.OWN_REPO[name]
+                kind = owner_fixture.ACCOUNT_TYPES[name]
+                rc, out, run = self.main(
+                    reply(200, {'login': name, 'type': kind}),
+                    reply(200, owner_fixture.TWO_OWNER_LISTING),
+                    reply(200, {'id': 1}),
+                    reply(204),
+                )
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(
+                    run.paths(),
+                    [
+                        f'users/{name}',
+                        LISTING_URL[name],
+                        f'repos/{full}/actions/workflows/security.yml',
+                    ],
+                )
+                self.assertEqual(
+                    run.paths('POST'), [f'repos/{full}/actions/workflows/security.yml/dispatches']
+                )
+
+    def test_a_listing_that_cannot_be_attributed_fails_the_run_with_an_error(self):
+        rc, out, run = self.main(reply(200, {'login': 'cplieger', 'type': 'Bot'}))
+        self.assertEqual(rc, 1)
+        self.assertIn("::error::users/cplieger answers type 'Bot'", out)
+        self.assertEqual(run.paths('POST'), [])
+
+
+class Context(unittest.TestCase):
+    def run_script(self, env: dict) -> subprocess.CompletedProcess:
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        return subprocess.run(
+            ['python3', str(pathlib.Path(ds.__file__)), '--dry-run'],
+            env={**base, **env, 'GH_TOKEN': ''},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
+        for env, named in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(env=env):
+                done = self.run_script(env)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(named, done.stderr)
 
 
 if __name__ == '__main__':

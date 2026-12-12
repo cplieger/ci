@@ -1,4 +1,4 @@
-# Mutation-tests one cplieger repository with gremlins: sizes its Go modules,
+# Mutation-tests one repository with gremlins: sizes its Go modules,
 # shards each attempt by measured cost, runs the attempts, records the costs next
 # week prices from, and publishes the badge and tracker issue.
 # weekly-gremlins.yaml calls it once per public repository, and a repository
@@ -19,8 +19,10 @@ on:
     inputs:
       repository:
         description: >-
-          A public cplieger repository name, cloned anonymously. Empty measures the
-          calling repository, from its own checkout, which is how a private one runs.
+          The full name, <owner>/<name>, of a public repository of the caller's
+          owner, cloned anonymously.
+          Empty measures the calling repository, from its own checkout, which is how
+          a private one runs.
         required: false
         type: string
         default: ""
@@ -76,6 +78,7 @@ jobs:
     outputs:
       key: ${{ steps.key.outputs.key }}
       repo: ${{ steps.key.outputs.repo }}
+      full: ${{ steps.key.outputs.full }}
       # A job's timeout-minutes cannot read env
       # (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability);
       # scripts/gremlins-run.sh sizes --integration against this same cap.
@@ -110,16 +113,22 @@ jobs:
       - name: Key this repository and module
         id: key
         env:
-          REPO: ${{ inputs.repository }}
+          REPOSITORY: ${{ inputs.repository }}
           MODULE: ${{ inputs.module }}
         run: |
           set -euo pipefail
+          . scripts/gha-log.sh
+          . scripts/owner.sh
           # An empty input measures the calling repository, so every later job
-          # reads the name from here and none resolves it a second way.
-          repo="${REPO:-${GITHUB_REPOSITORY#*/}}"
+          # reads the names from here and none resolves them a second way.
+          full="${REPOSITORY:-${GITHUB_REPOSITORY}}"
+          owner=$(ci_owner)
+          owner_repo "$owner" "$full"
+          repo="${full#*/}"
           key=$(python3 scripts/mutation_cost.py key --repo "$repo" "--dir=${MODULE}")
           {
             echo "repo=${repo}"
+            echo "full=${full}"
             echo "key=${key}"
           } >>"$GITHUB_OUTPUT"
 
@@ -201,14 +210,14 @@ jobs:
       - name: Clone the target repo and scope its modules
         id: prepare
         env:
-          REPO: ${{ needs.setup.outputs.repo }}
+          FULL: ${{ needs.setup.outputs.full }}
           GREMLINS_MODULE: ${{ inputs.module }}
           SOURCE_READY: ${{ inputs.repository == '' && '1' || '' }}
           # The deadline this job owns: scripts/gremlins-prepare.sh bounds every
           # git call of the clone and the preparation by it, so a stalled clone
           # or smudge cannot spend the sizing runs' time or the upload reserve.
           PREPARE_DEADLINE: ${{ env.PLAN_DEADLINE }}
-        run: bash scripts/gremlins-prepare.sh "${REPO}"
+        run: bash scripts/gremlins-prepare.sh "${FULL}"
 
       - name: Size each module's mutation work
         env:
@@ -474,7 +483,7 @@ jobs:
       - name: Clone the target repo and scope its modules
         id: prepare
         env:
-          REPO: ${{ needs.setup.outputs.repo }}
+          FULL: ${{ needs.setup.outputs.full }}
           GREMLINS_MODULE: ${{ inputs.module }}
           SOURCE_READY: ${{ inputs.repository == '' && '1' || '' }}
           # Every matrix row carries the commit the plan job prepared, so this
@@ -485,9 +494,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${SHARDS}" ]; then
-            bash scripts/gremlins-prepare.sh "${REPO}" plan/plan.json "${SHARD}"
+            bash scripts/gremlins-prepare.sh "${FULL}" plan/plan.json "${SHARD}"
           else
-            bash scripts/gremlins-prepare.sh "${REPO}"
+            bash scripts/gremlins-prepare.sh "${FULL}"
           fi
 
       # scripts/gremlins-container.sh owns the memory containment and worker sizing.
@@ -856,7 +865,9 @@ jobs:
           # CI_SCHEDULE must carry contents:write on consumer repos. The push
           # targets each repo's orphan `badges` branch.
           TOKEN: ${{ secrets.CI_SCHEDULE }}
+          FULL: ${{ needs.setup.outputs.full }}
           REPO: ${{ needs.setup.outputs.repo }}
+          CI_REPOSITORY: ${{ job.workflow_repository }}
           # The module set this call expected and the modules it refused, written
           # on the host by the plan job before any measured code ran: no score of
           # the whole repository is published while one of them is missing.
@@ -879,7 +890,8 @@ jobs:
           fi
           badge="$RUNNER_TEMP/mutation.json"
           python3 scripts/gremlins-aggregate.py \
-            --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
+            --repo "$REPO" --ci-repository "$CI_REPOSITORY" --artifacts-dir artifacts \
+            --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --expected-modules="$EXPECTED" --refused "$REFUSED" \
             --sha "$PREPARED_SHA" --grid "$GRID" \
@@ -891,7 +903,7 @@ jobs:
             gha_say 'no measurement of %s this week, so its badge is left untouched' "${REPO}"
             exit 0
           fi
-          bash actions/publish-badge/publish-badge.sh "cplieger/${REPO}" "$TOKEN" mutation.json "$(cat "$badge")"
+          bash actions/publish-badge/publish-badge.sh "${FULL}" "$TOKEN" mutation.json "$(cat "$badge")"
 
   aggregate:
     needs: [setup, plan, shard, run]
@@ -933,7 +945,9 @@ jobs:
 
       - name: Aggregate + update this repo's tracker issue
         env:
+          FULL: ${{ needs.setup.outputs.full }}
           REPO: ${{ needs.setup.outputs.repo }}
+          CI_REPOSITORY: ${{ job.workflow_repository }}
           # The badge job's expected module set, for the same reason: a refusal is
           # named in the tracker body instead of scored.
           EXPECTED: ${{ needs.plan.outputs.modules }}
@@ -950,12 +964,13 @@ jobs:
             gha_say 'no attempt names %s this week, so its tracker issue is left untouched' "${REPO}"
             exit 0
           fi
-          R="cplieger/${REPO}"
+          R="${FULL}"
           title="Gremlins mutation testing tracker"
           python3 scripts/tracker_issue.py --repo "$R" --label gremlins-tracker --title "$title" \
             --mode fetch --body-file "$RUNNER_TEMP/existing.md"
           python3 scripts/gremlins-aggregate.py \
-            --repo "$REPO" --artifacts-dir artifacts --week "$(date -u +'%Y-%m-%d %H:%M')" \
+            --repo "$REPO" --ci-repository "$CI_REPOSITORY" --artifacts-dir artifacts \
+            --week "$(date -u +'%Y-%m-%d %H:%M')" \
             --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             --expected-modules="$EXPECTED" --refused "$REFUSED" \
             --sha "$PREPARED_SHA" --grid "$GRID" \

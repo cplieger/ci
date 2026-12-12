@@ -173,6 +173,33 @@ class Steps(unittest.TestCase):
             self.assertEqual(self.replay(read, {}, '--runner-temp', shared)[0], 0)
             self.assertEqual(self.replay(read, {})[0], 1)
 
+    def test_the_github_context_sets_the_repository_variables_over_the_environment(self):
+        wf = {
+            'jobs': {
+                'j': {
+                    'outputs': {'said': '${{ steps.a.outputs.said }}'},
+                    'steps': [
+                        {
+                            'id': 'a',
+                            'run': (
+                                'echo "said=$GITHUB_REPOSITORY $GITHUB_REPOSITORY_OWNER"'
+                                ' >> "$GITHUB_OUTPUT"'
+                            ),
+                            'env': {'GITHUB_REPOSITORY_OWNER': 'evil'},
+                        }
+                    ],
+                }
+            }
+        }
+        github = {'repository': 'escarcelle/ci', 'repository_owner': 'escarcelle'}
+        process = {'GITHUB_REPOSITORY': 'cplieger/ci', 'GITHUB_REPOSITORY_OWNER': 'cplieger'}
+        with unittest.mock.patch.dict(wr.os.environ, process):
+            rc, res = self.replay(wf, {'github': github})
+            self.assertEqual((rc, res['outputs']), (0, {'said': 'escarcelle/ci escarcelle'}))
+            # A context without them leaves the process environment's values.
+            rc, res = self.replay(wf, {})
+            self.assertEqual((rc, res['outputs']), (0, {'said': 'cplieger/ci evil'}))
+
     def test_a_false_job_condition_runs_nothing(self):
         wf = {'jobs': {'j': {'if': "inputs.x == 'y'", 'steps': [{'run': 'exit 1'}]}}}
         rc, res = self.replay(wf, {'inputs': {'x': 'n'}})

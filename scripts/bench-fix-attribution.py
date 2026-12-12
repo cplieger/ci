@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Re-point a benchmark data point at the commit that was actually benchmarked.
 
-weekly-bench is Pattern C: the benchmark action runs in cplieger/ci while
+weekly-bench is Pattern C: the benchmark action runs in the ci repository while
 measuring a consumer, and it resolves the repo it is acting on from
 `github.context.repo`. That is read from GITHUB_REPOSITORY, which GitHub
 reserves and a workflow cannot overwrite, so every data point it writes names a
-cplieger/ci commit and every chart links back to ci. A chart that cannot name
-the change that made something slower is the one thing this tracker exists for.
+ci commit and every chart links back to ci. A chart that cannot name the change
+that made something slower is the one thing this tracker exists for.
 
 So the workflow repairs the record after the action publishes it. This script
 rewrites the entry the run just appended, taking the real commit metadata from

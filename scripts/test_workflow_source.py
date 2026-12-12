@@ -21,6 +21,9 @@ SOURCE = '.cplieger-ci'
 SOURCE_STEP = 'Check out the ci source'
 OWN_REF = re.compile(r'^cplieger/ci/[^@]+@(?P<ref>.+)$')
 SHA = re.compile(r'^[0-9a-f]{40}$')
+# The step that takes the source out of the workspace, after which a root checkout
+# no longer reaches it.
+MOVE = re.compile(r'\bmv\s+"?(\$GITHUB_WORKSPACE/)?\.cplieger-ci"?\s+"\$RUNNER_TEMP/cplieger-ci"')
 
 
 def jobs_of(path: pathlib.Path):
@@ -116,16 +119,51 @@ class SourceCheckout(unittest.TestCase):
                         if uses_source(s) and not held:
                             unguarded.append(s.get('name', ''))
                     self.assertEqual(unguarded, [])
-                # A later root checkout would empty the workspace and the source with it.
+                # A later root checkout would empty the workspace and the source with
+                # it, until the source is moved out; nothing after the move reads it there.
+                moved = next(
+                    (i for i, s in enumerate(steps) if i > at and MOVE.search(s.get('run', ''))),
+                    len(steps),
+                )
                 later = [
                     s.get('name', '')
-                    for s in steps[at + 1 :]
+                    for s in steps[at + 1 : moved]
                     if s.get('uses', '').startswith('actions/checkout@')
                     and 'path' not in (s.get('with') or {})
                 ]
                 self.assertEqual(later, [])
+                after = [
+                    s.get('name', '')
+                    for s in steps[moved + 1 :]
+                    if SOURCE in str(s.get('env', '')) + s.get('run', '') + str(s.get('with', ''))
+                ]
+                self.assertEqual(after, [])
         expected = {'release.yaml:detect', 'release.yaml:go-nested', 'docker-release.yaml:finalize'}
         self.assertLessEqual({*expected, 'ci.yaml:pr-policy'}, users)
+
+    def test_a_root_checkout_follows_the_source_only_once_it_is_moved_out(self):
+        moved = {
+            label
+            for label, job in jobs()
+            for i, s in enumerate(job.get('steps') or [])
+            if s.get('uses', '').startswith('actions/checkout@')
+            and 'path' not in (s.get('with') or {})
+            and any(MOVE.search(t.get('run', '')) for t in (job.get('steps') or [])[:i])
+        }
+        self.assertLessEqual(
+            {
+                'deadset-ci.yaml:analyze',
+                'go-os-ci.yaml:validate',
+                'perf-ci.yaml:build',
+                'perf-ci.yaml:compare',
+                'perf-ci.yaml:plan',
+                'perf-measure.yaml:measure',
+            },
+            moved,
+        )
+        self.assertRegex('mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"', MOVE)
+        self.assertRegex('mv .cplieger-ci "$RUNNER_TEMP/cplieger-ci"', MOVE)
+        self.assertNotRegex('mv .cplieger-ci "$RUNNER_TEMP/other"', MOVE)
 
     def test_a_condition_reads_without_its_expression_wrapper(self):
         self.assertEqual(condition({'if': "${{ env.PUBLISH == 'true' }}"}), "env.PUBLISH == 'true'")

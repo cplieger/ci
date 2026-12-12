@@ -12,8 +12,10 @@ Usage:
     render-hub-overview.py --repo-root . --owner cplieger --repo docker-radvd \
         --image cplieger/docker-radvd -o hub-overview.md
 
-Exits 1 when the README carries no summary markers, so a release keeps the
-previous Hub page; audit.py checks the markers for every image repo.
+The owner is --owner, else GITHUB_REPOSITORY_OWNER (or the owner part of
+GITHUB_REPOSITORY), and must be a known one. Exits 1 when it is unknown, and when
+the README carries no summary markers, so a release keeps the previous Hub page;
+audit.py checks the markers for every image repo.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import owner
 import workflow_commands as wc
 
 # A page built from these inputs lands near 5 KB, so reaching this cap is a
@@ -191,12 +194,11 @@ def render(args: argparse.Namespace) -> str:
 
 
 def main() -> int:
-    env_repo = os.environ.get('GITHUB_REPOSITORY', '')
-    env_owner, _, env_name = env_repo.partition('/')
+    env_name = os.environ.get('GITHUB_REPOSITORY', '').partition('/')[2]
 
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--repo-root', default='.', help='repo working tree (default: .)')
-    p.add_argument('--owner', default=env_owner or 'cplieger', help='GitHub owner')
+    p.add_argument('--owner', help='GitHub owner (default: GITHUB_REPOSITORY_OWNER)')
     p.add_argument('--repo', default=env_name, help='GitHub repo name')
     p.add_argument('--image', default='', help='Docker Hub image, e.g. cplieger/docker-radvd')
     p.add_argument('--ref', default=os.environ.get('GITHUB_REF_NAME') or 'main')
@@ -205,6 +207,10 @@ def main() -> int:
     p.add_argument('-o', '--output', default='', help='write here instead of stdout')
     args = p.parse_args()
 
+    try:
+        args.owner = owner.argument_or_context(args.owner, '--owner')
+    except owner.OwnerError as err:
+        fail(str(err))
     if not args.repo:
         fail('--repo is required (or set GITHUB_REPOSITORY)')
     if not args.image:

@@ -11,7 +11,7 @@ on:
         type: string
         default: '.'
       repository:
-        description: Another public repository to analyze instead of the caller's (the canary).
+        description: Another public repository of the caller's owner, <owner>/<name>, to analyze instead of the caller's (the canary).
         type: string
         default: ''
       ref:
@@ -56,15 +56,6 @@ jobs:
       run:
         working-directory: ${{ inputs.target }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ inputs.repository || github.repository }}
-          ref: ${{ inputs.ref }}
-          # No step in this job pushes with checkout-persisted credentials;
-          # do not leave the token in .git/config (zizmor: artipacked).
-          persist-credentials: false
-
       - name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,9 +66,33 @@ jobs:
 
       # Every later step reads the workspace as the repository's own.
       - name: Move the ci source out of the workspace
+        working-directory: '.'
         run: |
           set -euo pipefail
           mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      # A caller-named repository is checked before anything is fetched from it.
+      - name: Check the repository input
+        if: ${{ inputs.repository != '' }}
+        working-directory: '.'
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          REPOSITORY: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/owner.sh"
+          owner=$(ci_owner)
+          owner_repo "$owner" "$REPOSITORY"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
 
       # A nested module's central file names go alone, because deadset-ts at
       # the root already reads every tsconfig under it; its deadset.json still
@@ -341,7 +356,7 @@ jobs:
       # tag may add one without moving schema_version, so a deadset pin on an
       # older spec than an analyzer pin fails any run whose analyzer writes such
       # a value (exit 3), which the canary's targets may never do. The pins move
-      # only in a cplieger/ci pull request, whose deadset-canary (the one caller
+      # only in a pull request on ci itself, whose deadset-canary (the one caller
       # that passes repository) checks each pin set here before it merges. A Go
       # product's spec is its build info's deadset-spec dependency; deadset-ts's
       # npm package names none, so its corpus.lock.json does.

@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       repository:
-        description: The measured repository; empty is the caller's.
+        description: The measured repository, <owner>/<name> under the caller's owner; empty is the caller's.
         type: string
         default: ''
       ref:
@@ -68,19 +68,35 @@ jobs:
       prefix: ${{ steps.plan.outputs.prefix }}
       sha: ${{ steps.plan.outputs.sha }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ inputs.repository || github.repository }}
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
       - name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Move the ci source out of the workspace
+        run: mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      # A caller-named repository is checked before anything is fetched from it.
+      - name: Check the repository input
+        if: ${{ inputs.repository != '' }}
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          REPOSITORY: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/owner.sh"
+          owner=$(ci_owner)
+          owner_repo "$owner" "$REPOSITORY"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Setup Python
@@ -91,7 +107,7 @@ jobs:
       - name: Plan
         id: plan
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           EVENT: ${{ github.event_name }}
           SET: ${{ inputs.set }}
           ONLY: ${{ inputs.only }}
@@ -124,6 +140,29 @@ jobs:
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Move the ci source out of the workspace
+        run: mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Check the repository input
+        if: ${{ inputs.repository != '' }}
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          REPOSITORY: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/owner.sh"
+          owner=$(ci_owner)
+          owner_repo "$owner" "$REPOSITORY"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,6 +226,29 @@ jobs:
       # A re-run compare plans its own remeasure shards; the verdict reads only theirs.
       attempt: ${{ github.run_attempt }}
     steps:
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Move the ci source out of the workspace
+        run: mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Check the repository input
+        if: ${{ inputs.repository != '' }}
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          REPOSITORY: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/owner.sh"
+          owner=$(ci_owner)
+          owner_repo "$owner" "$REPOSITORY"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,14 +268,6 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Check out the ci source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .cplieger-ci
-          persist-credentials: false
-
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -229,7 +283,7 @@ jobs:
       - name: Compare
         id: compare
         env:
-          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           PREFIX: ${{ needs.plan.outputs.prefix }}
           SET: ${{ needs.plan.outputs.set }}
           ONLY: ${{ inputs.only }}

@@ -115,12 +115,35 @@ class GremlinsRepo(unittest.TestCase):
         # The name every later job reads, resolved once here, and the artifact
         # namespace built from it: a whole-repository call keys by the repo name.
         self.assertEqual(result['outputs']['repo'], 'x')
+        self.assertEqual(result['outputs']['full'], 'cplieger/x')
         self.assertEqual(result['outputs']['key'], 'x')
-        rc, result = self.replay('setup', inputs={'repository': 'other', 'module': 'm'})
+        rc, result = self.replay('setup', inputs={'repository': 'cplieger/other', 'module': 'm'})
         self.assertEqual(rc, 0, result.get('failed'))
         self.assertEqual(
-            (result['outputs']['repo'], result['outputs']['key']), ('other', 'other~m')
+            (result['outputs']['repo'], result['outputs']['full'], result['outputs']['key']),
+            ('other', 'cplieger/other', 'other~m'),
         )
+
+    def test_the_setup_job_refuses_a_repository_outside_the_caller_s_owner(self):
+        for full in (
+            'cplieger/../../github/docs',
+            'cplieger/../x',
+            'cplieger/a/b',
+            'cplieger/..',
+            'cplieger/.',
+            'other',
+            'escarcelle/other',
+            'evil/other',
+        ):
+            with self.subTest(full):
+                rc, result = self.replay('setup', inputs={'repository': full})
+                self.assertEqual(rc, 1)
+                self.assertIn('Key this repository and module', result['failed'])
+                self.assertIn(
+                    f'{full} is not <owner>/<name> under cplieger, the owner this ci serves',
+                    result['failed'],
+                )
+                self.assertNotIn('full', result.get('outputs', {}))
 
     def test_a_whole_repository_call_with_no_token_is_refused_before_any_measurement(self):
         rc, result = self.replay('setup', secrets={'CI_SCHEDULE': ''})
@@ -149,7 +172,12 @@ class GremlinsRepo(unittest.TestCase):
         needs = {
             'setup': {
                 'result': 'success',
-                'outputs': {'repo': 'x', 'key': 'x', 'plan_timeout_minutes': '90'},
+                'outputs': {
+                    'repo': 'x',
+                    'full': 'cplieger/x',
+                    'key': 'x',
+                    'plan_timeout_minutes': '90',
+                },
             }
         }
         rc, result = self.replay(

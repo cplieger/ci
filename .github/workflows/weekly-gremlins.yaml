@@ -1,7 +1,7 @@
-# Weekly mutation testing across all Go-having cplieger consumer repos. Runs
-# happen here rather than by cross-repo workflow_dispatch, so one place bounds
-# concurrency. Each repo is one call of mutation-gremlins-repo.yaml, so one
-# repo's failure ends only its own call.
+# Weekly mutation testing across the Go-having public repositories of the owner
+# this ci runs under. Runs happen here rather than by cross-repo
+# workflow_dispatch, so one place bounds concurrency. Each repo is one call of
+# mutation-gremlins-repo.yaml, so one repo's failure ends only its own call.
 name: Weekly gremlins
 
 on:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Comma/space-separated repo names to limit the run (for testing a fix). Empty runs every public cplieger repo."
+        description: "Comma/space-separated repo names to limit the run (for testing a fix). Empty runs every public repo."
         required: false
         default: ""
 
@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       repos: ${{ steps.fanout.outputs.repos }}
+      matrix: ${{ steps.fanout.outputs.matrix }}
     steps:
       - name: Checkout ci (for the module discovery)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,46 +40,39 @@ jobs:
           sparse-checkout: |
             scripts/go-units.sh
             scripts/gha-log.sh
+            scripts/owner.sh
           sparse-checkout-cone-mode: false
 
       - name: Discover Go-having repos with non-trivial source
         id: fanout
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          OWNER: ${{ github.repository_owner }}
           # Injected via env (not inline ${{ }} in the script) so a crafted
           # dispatch input can't expand into shell code (template injection).
           ONLY: ${{ github.event.inputs.only }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
-          # Repo discovery over REST, not the GraphQL `gh repo list`: the fanout
-          # is a single point of failure for the whole run, and GraphQL shares a
-          # quota the per-repo reads draw too, so a quota exhaustion there loses
-          # every repo at once. Forks are excluded (same rule as
-          # scripts/audit.py): a fork carries UPSTREAM's code and tests, so its
-          # mutation score measures someone else's suite and its tracker issue
-          # would be unactionable. Public only: this repository's run logs and
-          # artifacts are world-readable (CONTRIBUTING.md).
-          # A nameless row is refused rather than dropped: it would reach
-          # mutation-gremlins-repo.yaml as an empty `repository`, which measures
-          # the calling repository, cplieger/ci, and publishes its badge and
-          # tracker issue. The error ends this step, so the refusal costs the
-          # whole run rather than one repository's call: a red fanout with this
-          # message is the guard, not a listing that failed to read.
-          repos=$(gh api --paginate 'user/repos?per_page=100&affiliation=owner' --jq '
-            .[] | select(.archived == false and .fork == false and .visibility == "public")
-                | .name
-                | if . == null or . == "" then error("a repository in the listing has no name") else . end
-          ')
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          owner_known "$OWNER" github.repository_owner
+          # REST, not the GraphQL `gh repo list`: a GraphQL quota exhaustion would
+          # lose every repo at once. Forks are left out (scripts/audit.py's rule):
+          # their score measures upstream's suite. Public only: this run's logs and
+          # artifacts are world-readable (CONTRIBUTING.md). owner_repos refuses a
+          # row with no full name, which would call mutation-gremlins-repo.yaml with
+          # an empty `repository` and measure this ci instead.
+          listing=$(owner_repos "$OWNER")
+          repos=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing")
 
           # Optional manual filter: the workflow_dispatch 'only' input limits the
           # matrix to named repos (fast iteration when validating a fix). The
-          # scheduled run leaves it empty and covers all cplieger repos.
+          # scheduled run leaves it empty and covers every listed repo.
           if [ -n "${ONLY:-}" ]; then
             wanted=" $(echo "$ONLY" | tr ',' ' ') "
             filtered=""
-            for r in $repos; do
-              case "$wanted" in *" $r "*) filtered="$filtered $r" ;; esac
+            for full in $repos; do
+              case "$wanted" in *" ${full#*/} "*) filtered="$filtered $full" ;; esac
             done
             repos="$filtered"
             gha_say "manual 'only' filter active -> %s" "${repos:-<none matched>}"
@@ -97,17 +91,18 @@ jobs:
             echo "### $1" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
           }
           units_err=$(mktemp)
-          for r in $repos; do
+          for full in $repos; do
+            r=${full#*/}
             rm -rf scan
             : >"$units_err"
             # Plain git over HTTPS draws no API quota; the clone is anonymous.
             # Bounded so a stalled clone is this repo's fault, not the job's timeout.
             if ! timeout 120 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
-              clone --depth 1 "https://github.com/cplieger/${r}.git" scan 2>/dev/null \
+              clone --depth 1 "https://github.com/${full}.git" scan 2>/dev/null \
               || ! units=$(bash _ci/scripts/go-units.sh scan 2>"$units_err" | cut -f1); then
               cat "$units_err" >&2
               fault "${r}: its Go modules could not be read, so it runs, and its call fails if it has none"
-              GO_REPOS+=("$r")
+              GO_REPOS+=("$full")
               continue
             fi
             cat "$units_err" >&2
@@ -115,7 +110,7 @@ jobs:
               # A dir go-units skips for its name still gets a call, whose prepare refuses or measures it.
               if grep -q 'skipped module dir' "$units_err"; then
                 fault "${r}: every Go module dir it holds was skipped, so it runs and its call refuses them"
-                GO_REPOS+=("$r")
+                GO_REPOS+=("$full")
               fi
               continue
             fi
@@ -123,16 +118,22 @@ jobs:
             loc=$(find scan -name .git -prune -o -name '*.go' ! -name '*_test.go' -type f -printf '%s\n' \
               | awk '{ n += $1 } END { print n + 0 }')
             if [ "$loc" -ge 10000 ]; then
-              GO_REPOS+=("$r")
+              GO_REPOS+=("$full")
               gha_say 'include: %s (%s bytes of non-test Go)' "${r}" "${loc}"
             else
               gha_say 'skip:    %s (%s bytes, below the 200 LOC threshold)' "${r}" "${loc}"
             fi
           done
 
-          # select() drops the one empty line printf gives an empty list.
-          repos_json=$(printf '%s\n' "${GO_REPOS[@]}" | jq -R 'select(length > 0)' | jq -s -c .)
-          echo "repos=${repos_json}" >> "$GITHUB_OUTPUT"
+          # select() drops the one empty line printf gives an empty list. Each call
+          # takes the listed full name; the summary keys each call by its name.
+          matrix=$(printf '%s\n' "${GO_REPOS[@]}" | jq -R 'select(length > 0)' \
+            | jq -s -c 'map({repo: (split("/") | .[1]), full_name: .})')
+          repos_json=$(jq -c 'map(.repo)' <<<"$matrix")
+          {
+            echo "repos=${repos_json}"
+            echo "matrix=${matrix}"
+          } >> "$GITHUB_OUTPUT"
           echo ""
           echo "Total repos: $(echo "$repos_json" | jq 'length')"
           if [ "${#GO_REPOS[@]}" -eq 0 ]; then
@@ -150,13 +151,13 @@ jobs:
       # >=4 for ad-hoc PR work.
       max-parallel: 2
       matrix:
-        repo: ${{ fromJSON(needs.fanout.outputs.repos) }}
+        include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/mutation-gremlins-repo.yaml
     with:
-      repository: ${{ matrix.repo }}
+      repository: ${{ matrix.full_name }}
     secrets:
       CI_SCHEDULE: ${{ secrets.CI_SCHEDULE }}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import importlib.util
 import io
 import itertools
 import json
@@ -19,9 +20,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
-import audit
 import ghrest
+import owner_fixture
 import yaml
+
+owner_fixture.set_context()
+
+import audit  # noqa: E402
 
 HOST = 'deploy.example'
 MAIN_BRANCH = {'name': 'main'}
@@ -529,6 +534,21 @@ def gh_path(args) -> str:
     return args[-1].removeprefix(API) if '-i' in args else args[1]
 
 
+def listing_gh(listing: list, login: str = 'cplieger', other=None):
+    """A `gh` that answers `login`'s account type and its repository listing with
+    `listing`, and every other read with `other` (a 404 when it is None)."""
+
+    def fake_gh(*args):
+        path = gh_path(args)
+        if path == f'users/{login}':
+            return gh_ok({'login': login, 'type': owner_fixture.ACCOUNT_TYPES[login]})
+        if path.startswith(owner_fixture.LISTING_PATHS[login]):
+            return gh_ok(listing)
+        return gh_http(404) if other is None else other(*args)
+
+    return fake_gh
+
+
 def legacy_reply(answer, args) -> subprocess.CompletedProcess:
     """The pre-REST `gh api PATH [--jq .content]` reply, for a baseline module:
     the bare body on stdout, an HTTP error's status on stderr alone."""
@@ -542,7 +562,8 @@ def legacy_reply(answer, args) -> subprocess.CompletedProcess:
 
 def audit_over_answers(module, scenario: dict) -> dict:
     """`module`'s collect() and compliance() for one repo whose every API path
-    answers from scenario['answers'] (a path it lacks is a 404). The module is
+    answers from scenario['answers'], or with the HTTP error scenario['statuses']
+    gives it (a path in neither is a 404). The module is
     passed in so a baseline copy of audit.py, which made the pre-REST calls, can
     be driven through the same replies."""
     answers, reads = scenario['answers'], []
@@ -554,6 +575,8 @@ def audit_over_answers(module, scenario: dict) -> dict:
             reads.append(path)
         if '-i' not in args:
             return legacy_reply(answers.get(path), args)
+        if path in scenario.get('statuses', {}):
+            return gh_http(scenario['statuses'][path])
         if path not in answers:
             return gh_http(404)
         return gh_paged(answers[path], scenario.get('links', {}).get(path))
@@ -702,6 +725,96 @@ class PagedListings(unittest.TestCase):
             key='secrets',
         )
         self.assertEqual([s['name'] for s in got], ['DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN'])
+
+    def test_a_first_page_422_is_absence_only_when_the_caller_allows_it(self):
+        path = 'repos/cplieger/httpx/actions/organization-secrets'
+        first = f'{path}?per_page=100&page=1'
+        second = f'{path}?per_page=100&after=t2'
+        got, reads = self.pages({first: gh_http(422)}, path=path, key='secrets')
+        self.assertIs(got, audit.API_ERROR)
+        got, reads = self.pages(
+            {first: gh_http(422)}, path=path, key='secrets', unprocessable_ok=True
+        )
+        self.assertIsNone(got)
+        self.assertEqual(reads, [first])
+        for replies in (
+            {first: gh_paged({'secrets': [{'name': 'A'}]}, nxt=second), second: gh_http(422)},
+            {first: gh_http(404)},
+            {first: gh_http(403)},
+        ):
+            with self.subTest(replies=replies):
+                got, _ = self.pages(replies, path=path, key='secrets', unprocessable_ok=True)
+                self.assertIs(got, audit.API_ERROR)
+
+
+class DockerHubSecrets(unittest.TestCase):
+    """An image repo's Docker Hub secrets are its own or the organization's shared
+    with it; a user's repository has no organization and GitHub answers 422."""
+
+    OWN = 'repos/cplieger/knell/actions/secrets?per_page=100&page=1'
+    SHARED = 'repos/cplieger/knell/actions/organization-secrets?per_page=100&page=1'
+
+    @staticmethod
+    def secrets(*names: str) -> subprocess.CompletedProcess:
+        return gh_paged({'total_count': len(names), 'secrets': [{'name': n} for n in names]})
+
+    def collect(self, own, shared, *, image=True) -> tuple[dict, list]:
+        replies, reads = {self.OWN: own, self.SHARED: shared}, []
+
+        def fake_gh(*args):
+            reads.append(gh_path(args))
+            return replies[gh_path(args)]
+
+        saved = (audit.gh, audit.REST.sleep)
+        audit.gh, audit.REST.sleep = fake_gh, lambda _seconds: None
+        s = {'errors': [], 'has_dockerfile': image}
+        try:
+            audit.collect_dockerhub_secrets('knell', s)
+        finally:
+            audit.gh, audit.REST.sleep = saved
+        return s, reads
+
+    def test_either_source_holds_the_pair(self):
+        both = ('DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN')
+        for name, own, shared, want in (
+            ('user, own pair', self.secrets(*both), gh_http(422), True),
+            ('user, own half', self.secrets('DOCKERHUB_USERNAME'), gh_http(422), False),
+            ('user, none', self.secrets(), gh_http(422), False),
+            ('organization pair', self.secrets(), self.secrets(*both), True),
+            (
+                'split across both',
+                self.secrets('DOCKERHUB_USERNAME'),
+                self.secrets('DOCKERHUB_TOKEN'),
+                True,
+            ),
+            ('organization, neither', self.secrets('OTHER'), self.secrets('OTHER'), False),
+        ):
+            with self.subTest(name):
+                s, reads = self.collect(own, shared)
+                self.assertEqual((s['dockerhub_secrets'], s['errors']), (want, []))
+                self.assertEqual(reads, [self.OWN, self.SHARED])
+
+    def test_a_failed_read_is_an_error_and_decides_only_when_the_other_holds_the_pair(self):
+        both = ('DOCKERHUB_USERNAME', 'DOCKERHUB_TOKEN')
+        s, _ = self.collect(gh_http(403), self.secrets(*both))
+        self.assertEqual(
+            (s['dockerhub_secrets'], s['errors']), (True, ['actions secrets unreadable (API)'])
+        )
+        for shared in (gh_http(403), gh_http(404), gh_paged([])):
+            with self.subTest(shared=shared.stdout):
+                s, _ = self.collect(self.secrets('DOCKERHUB_USERNAME'), shared)
+                self.assertEqual(
+                    (s['dockerhub_secrets'], s['errors']),
+                    (None, ['organization secrets unreadable (API)']),
+                )
+        s, _ = self.collect(gh_http(422), gh_http(422))
+        self.assertEqual(
+            (s['dockerhub_secrets'], s['errors']), (None, ['actions secrets unreadable (API)'])
+        )
+
+    def test_a_repo_without_a_dockerfile_reads_nothing(self):
+        s, reads = self.collect(gh_http(500), gh_http(500), image=False)
+        self.assertEqual((s['dockerhub_secrets'], s['errors'], reads), (None, [], []))
 
 
 class NewestPullRequests(unittest.TestCase):
@@ -2038,10 +2151,11 @@ class PerfTrendRuleset(unittest.TestCase):
 
 
 class MainDefaultIdentity(unittest.TestCase):
-    """Main-default repos read the API as the baseline audit.py did: each recorded
-    scenario's findings, errors and reads, in order, are its `expected`
-    (testdata/audit/main-default.json), with its merge-model lines regraded
-    squash-only. A public release.yaml caller there is HARD."""
+    """Main-default repos read the API as the baseline audit.py did, plus an image
+    repo's organization secrets: each recorded scenario's findings, errors and
+    reads, in order, are its `expected` (testdata/audit/main-default.json), with
+    its merge-model lines regraded squash-only. A public release.yaml caller
+    there is HARD."""
 
     SCENARIOS: ClassVar[list] = json.loads(MAIN_DEFAULT.read_text())['scenarios']
 
@@ -2507,46 +2621,45 @@ class Discovery(unittest.TestCase):
     """main()'s REST repo listing."""
 
     REPOS: ClassVar[list] = [
-        {
-            'name': 'httpx',
-            'archived': False,
-            'fork': False,
-            'visibility': 'public',
-            'default_branch': 'main',
-            'created_at': '2026-01-01T00:00:00Z',
-            'has_issues': True,
-            'owner': {'login': 'cplieger'},
-        },
-        {'name': 'old', 'archived': True, 'fork': False, 'visibility': 'public'},
-        {'name': 'loki', 'archived': False, 'fork': True, 'visibility': 'public'},
+        owner_fixture.repo_row(
+            'cplieger', 'httpx', created_at='2026-01-01T00:00:00Z', has_issues=True
+        ),
+        owner_fixture.repo_row('cplieger', 'old', archived=True),
+        owner_fixture.repo_row('cplieger', 'loki', fork=True),
     ]
 
-    def run_main(self, reply: subprocess.CompletedProcess) -> tuple[int, list, list]:
-        """(exit code, paths asked, metas collect() received) of main() with no
-        repo readable, so it stops right after the listing."""
+    def run_main(self, fake_gh, *argv: str, collect=None) -> tuple[int, list, list, str]:
+        """(exit code, paths asked, metas collect() received, stderr) of main()
+        with no repo readable, so it stops right after the listing; `collect`
+        grades each meta, by default as unreadable."""
         asked, metas = [], []
 
-        def fake_gh(*args):
+        def recorded(*args):
             asked.append(gh_path(args))
-            return reply
+            return fake_gh(*args)
 
         def fake_collect(meta):
             metas.append(meta)
+            if collect is not None:
+                return collect(meta)
             return {'name': meta['name'], 'fatal': True, 'admin_visible': False}
 
         saved = (audit.gh, audit.collect, audit.sys.argv)
-        audit.gh, audit.collect, audit.sys.argv = fake_gh, fake_collect, ['audit.py']
+        audit.gh, audit.collect, audit.sys.argv = recorded, fake_collect, ['audit.py', *argv]
+        err = io.StringIO()
         try:
-            with self.assertRaises(SystemExit) as caught, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught, redirect_stderr(err):
                 audit.main()
         finally:
             audit.gh, audit.collect, audit.sys.argv = saved
-        return caught.exception.code, asked, metas
+        return caught.exception.code, asked, metas, err.getvalue()
 
     def test_the_listing_is_rest_and_drops_archived_repos_and_forks(self):
-        code, asked, metas = self.run_main(gh_ok(self.REPOS))
+        code, asked, metas, _ = self.run_main(listing_gh(self.REPOS))
         self.assertEqual(code, 2)
-        self.assertEqual(asked, ['user/repos?affiliation=owner&per_page=100&page=1'])
+        self.assertEqual(
+            asked, ['users/cplieger', 'user/repos?affiliation=owner&per_page=100&page=1']
+        )
         self.assertEqual(
             metas,
             [
@@ -2564,8 +2677,51 @@ class Discovery(unittest.TestCase):
         )
 
     def test_a_failed_listing_exits_2(self):
-        code, asked, metas = self.run_main(gh_http(401))
+        code, asked, metas, _ = self.run_main(lambda *_args: gh_http(401))
         self.assertEqual((code, len(asked), metas), (2, 1, []))
+
+    def test_a_listing_row_naming_no_owner_fails_the_audit_before_any_repo(self):
+        row = {k: v for k, v in self.REPOS[0].items() if k != 'owner'}
+        code, asked, metas, err = self.run_main(listing_gh([row]))
+        self.assertEqual((code, len(asked), metas), (2, 2, []))
+        self.assertIn('repo listing failed: a repository row names no owner login', err)
+
+    def test_a_name_the_owner_does_not_have_is_refused_naming_the_owner(self):
+        code, _, metas, err = self.run_main(listing_gh(self.REPOS), '--repo', 'theirs')
+        self.assertEqual((code, metas), (2, []))
+        self.assertIn('cplieger has no such repo', err)
+        self.assertIn(': theirs', err)
+
+    def test_two_owners_each_audit_only_their_own_repository(self):
+        """collect() runs for real over a `gh` that answers both owners' rows in
+        every listing: only the own owner's repository is read, at the endpoint
+        its account type names."""
+        for login in owner_fixture.ACCOUNT_TYPES:
+            listing = owner_fixture.LISTING_PATHS[login]
+            mine = f'repos/{owner_fixture.OWN_REPO[login]}'
+            with (
+                self.subTest(login),
+                unittest.mock.patch.object(audit, 'OWNER', login),
+                unittest.mock.patch.object(audit.REST, 'sleep', lambda _seconds: None),
+                redirect_stdout(io.StringIO()),
+            ):
+                code, asked, metas, _ = self.run_main(
+                    listing_gh(owner_fixture.TWO_OWNER_LISTING, login), collect=audit.collect
+                )
+            self.assertEqual(code, 2, 'every read 404s, so no repo is readable')
+            page = f'{listing}{"&" if "?" in listing else "?"}per_page=100&page=1'
+            self.assertEqual(asked[:2], [f'users/{login}', page])
+            self.assertEqual([m['name'] for m in metas], [mine.rsplit('/', 1)[1]])
+            self.assertIn(mine, asked[2:])
+            self.assertEqual(
+                [p for p in asked[2:] if p != mine and not p.startswith(f'{mine}/')], []
+            )
+
+    def test_a_third_owner_is_refused_before_any_call(self):
+        with unittest.mock.patch.object(audit, 'OWNER', 'evil'):
+            code, asked, metas, err = self.run_main(listing_gh(self.REPOS))
+        self.assertEqual((code, asked, metas), (2, [], []))
+        self.assertIn("'evil'", err)
 
 
 RUN_ENV: dict = {
@@ -2864,7 +3020,7 @@ class FindingsOut(unittest.TestCase):
         out_path = Path(tmp.name) / 'findings.json'
         filed = []
         saved = (audit.gh, audit.collect, audit.sys.argv, audit.tracker_issue.main)
-        audit.gh = lambda *_args: gh_ok(listing)
+        audit.gh = listing_gh(listing)
         audit.collect = lambda meta: copy.deepcopy(settings[meta['name']])
         audit.sys.argv = ['audit.py', '--findings-out', str(out_path), *argv]
         audit.tracker_issue.main = lambda *a, **k: filed.append(a) or 0
@@ -2889,15 +3045,15 @@ class FindingsOut(unittest.TestCase):
     @staticmethod
     def meta(name: str, branch: str = 'main', age: timedelta = timedelta(days=30)) -> dict:
         created = datetime.now(UTC) - age
-        return {
-            'name': name,
-            'archived': False,
-            'fork': False,
-            'visibility': 'private',
-            'default_branch': branch,
-            'created_at': created.isoformat().replace('+00:00', 'Z'),
-            'has_issues': True,
-        }
+        return owner_fixture.repo_row(
+            'cplieger',
+            name,
+            private=True,
+            visibility='private',
+            default_branch=branch,
+            created_at=created.isoformat().replace('+00:00', 'Z'),
+            has_issues=True,
+        )
 
     def test_each_graded_repo_is_recorded_with_its_lines_grace_and_errors(self):
         broken, failing = main_only('broken'), main_only('failing')
@@ -3100,11 +3256,7 @@ class Codeowners(unittest.TestCase):
         listing = [{**FindingsOut.meta('httpx'), 'visibility': 'public'}]
         self.files = {'CODEOWNERS': '* @cplieger\n'}
 
-        def fake_gh(*args):
-            if gh_path(args).startswith('user/repos?'):
-                return gh_ok(listing)
-            return self.fake_gh(*args)
-
+        fake_gh = listing_gh(listing, other=self.fake_gh)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
@@ -3154,6 +3306,57 @@ class AuditWorkflow(unittest.TestCase):
         self.assertNotIn('CI_SCHEDULE', json.dumps(grading))
         self.assertNotIn('issues', json.dumps(job.get('permissions', {})))
         self.assertEqual(doc['concurrency'], {'group': 'audit', 'cancel-in-progress': False})
+
+
+class Context(unittest.TestCase):
+    """The owner comes from the Actions context, and everything named after it
+    follows; a third owner or none stops the script before any call."""
+
+    SCRIPT = Path(audit.__file__)
+
+    def test_an_organization_owner_names_its_own_preset_workflows_and_scopes(self):
+        env = {'GITHUB_REPOSITORY_OWNER': 'escarcelle', 'GITHUB_REPOSITORY': 'escarcelle/ci'}
+        spec = importlib.util.spec_from_file_location('audit_escarcelle', self.SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        with unittest.mock.patch.dict(os.environ, env):
+            spec.loader.exec_module(module)
+        self.assertEqual(
+            (module.OWNER, module.CI, module.PRESET, module.REUSABLE),
+            (
+                'escarcelle',
+                'escarcelle/ci',
+                'github>escarcelle/.github',
+                'escarcelle/ci/.github/workflows',
+            ),
+        )
+        self.assertEqual(
+            (module.GO_FIRST_PARTY, module.NPM_SCOPE), ('github.com/escarcelle/', '@escarcelle/')
+        )
+        self.assertTrue(
+            module.ISSUE_INTRO.startswith('Findings of the governance audit in escarcelle/ci.')
+        )
+        s = main_only()
+        s.update({'private': False, 'visibility': 'public', 'ci_wired': False})
+        self.assertIn('CI not wired to escarcelle/ci', module.compliance(s)[0])
+
+    def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
+        for env, named in (
+            ({'GITHUB_REPOSITORY_OWNER': 'evil'}, "'evil'"),
+            ({'GITHUB_REPOSITORY': 'evil/ci'}, "'evil'"),
+            ({}, 'GITHUB_REPOSITORY_OWNER is not set'),
+        ):
+            with self.subTest(env=env):
+                done = subprocess.run(
+                    ['python3', str(self.SCRIPT)],
+                    env={**base, **env, 'GH_TOKEN': ''},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(named, done.stderr)
 
 
 def tag_rows(*names: str) -> list:
@@ -3524,6 +3727,7 @@ class FirstPartyMajors(unittest.TestCase):
             {**FindingsOut.meta('consumer'), 'visibility': 'public'},
             {**FindingsOut.meta('httpx'), 'archived': True},
         ]
+        self.answers['users/cplieger'] = {'login': 'cplieger', 'type': 'User'}
         self.answers['user/repos?affiliation=owner&per_page=100&page=1'] = listing
         for path in audit.CODEOWNERS_PATHS:
             self.answers[f'repos/cplieger/consumer/contents/{path}'] = 404

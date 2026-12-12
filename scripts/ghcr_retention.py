@@ -17,10 +17,11 @@ import sys
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 
+import owner
 import release_channels as rc
 import workflow_commands
 
-OWNER = 'cplieger'
+OWNER = owner.module_owner()
 KEEP_NEWEST = 10
 MAX_AGE_DAYS = 30
 SHA_TAG_RE = re.compile(r'^sha-[0-9a-f]{40}$')
@@ -97,23 +98,33 @@ def select_deletions(
     return sorted(doomed, key=created_at, reverse=True)
 
 
-def list_packages() -> list[str]:
-    return sorted(
-        p['name']
-        for p in gh_paginate(f'users/{OWNER}/packages?package_type=container&per_page=100')
-    )
+class GhApi:
+    """owner.account_type's `.get` over `gh api`."""
+
+    @staticmethod
+    def get(path: str):
+        return json.loads(gh('api', path))
 
 
-def package_path(name: str) -> str:
-    return f'users/{OWNER}/packages/container/{urllib.parse.quote(name, safe="")}'
+def packages_root() -> str:
+    """OWNER's package API root for its account type; OwnerError on an unknown type."""
+    return owner.packages_path(owner.account_type(GhApi, OWNER), OWNER)
 
 
-def list_versions(name: str) -> list[dict]:
-    return gh_paginate(f'{package_path(name)}/versions?per_page=100')
+def list_packages(root: str) -> list[str]:
+    return sorted(p['name'] for p in gh_paginate(f'{root}?package_type=container&per_page=100'))
 
 
-def delete_version(name: str, version_id: int) -> None:
-    gh('api', '-X', 'DELETE', f'{package_path(name)}/versions/{version_id}')
+def package_path(root: str, name: str) -> str:
+    return f'{root}/container/{urllib.parse.quote(name, safe="")}'
+
+
+def list_versions(root: str, name: str) -> list[dict]:
+    return gh_paginate(f'{package_path(root, name)}/versions?per_page=100')
+
+
+def delete_version(root: str, name: str, version_id: int) -> None:
+    gh('api', '-X', 'DELETE', f'{package_path(root, name)}/versions/{version_id}')
 
 
 def age_days(version: dict, now: datetime) -> int:
@@ -138,11 +149,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--dry-run', action='store_true', help='list the decisions, delete nothing')
     args = p.parse_args(argv)
 
+    try:
+        root = packages_root()
+    except owner.OwnerError as err:
+        print(workflow_commands.command('error', err), file=sys.stderr)
+        return 1
     now = datetime.now(UTC)
     rows: list[tuple[str, int, str, int, str]] = []
     deleted = 0
-    for name in list_packages():
-        versions = list_versions(name)
+    for name in list_packages(root):
+        versions = list_versions(root, name)
         doomed = select_deletions(versions, now, package=name)
         doomed_ids = {v['id'] for v in doomed}
         for v in sorted(
@@ -152,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             if v['id'] in doomed_ids:
                 action = 'would delete' if args.dry_run else 'delete'
                 if not args.dry_run:
-                    delete_version(name, v['id'])
+                    delete_version(root, name, v['id'])
                     deleted += 1
             rows.append((name, v['id'], ', '.join(version_tags(v)), age_days(v, now), action))
     table = render_table(rows)

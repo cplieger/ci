@@ -68,7 +68,7 @@ jobs:
           # hands it to @octokit/auth-app as appId); app-id is deprecated.
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-          owner: cplieger
+          owner: ${{ github.repository_owner }}
           permission-checks: read
           permission-contents: write
           permission-metadata: read
