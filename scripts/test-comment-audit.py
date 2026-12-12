@@ -81,6 +81,58 @@ def test_go_line_and_block_comments() -> None:
     check('go line, block and trailing-code comments', ok=got == (6, 3), detail=str(got))
 
 
+def test_go_generated_tail_is_neither() -> None:
+    hand = ''.join(f'// hand line {n}\n' for n in range(6))
+    tail = '// Per forge:\n' + ''.join(f'//   - forge {n}\n' for n in range(8)) + '// see AP1-9\n'
+    body = (
+        f'package a\n\n{hand}{tail}func F() {{\n'
+        '\t// in the body, right under the signature\n'
+        '}\n\n// after the tail\nvar x = 1\n'
+    )
+    path = Path('a.go')
+    counted = CA.scan(path, body, CA.source_kind(path))
+    got = (counted.comments, counted.code)
+    # 6 hand lines + the body comment + the later comment; the 10-line tail is neither;
+    # package, func, closing brace, var.
+    check(
+        'go generated comment tail is neither comment nor code', ok=got == (8, 4), detail=str(got)
+    )
+    found = [item.token for item in CA.pointers(counted)]
+    check(
+        'go generated comment tail is still read for pointers',
+        ok=found == ['AP1-9'],
+        detail=str(found),
+    )
+
+
+def test_tail_marker_only_opens_on_a_raw_go_line() -> None:
+    cases = {
+        'indented go marker': (
+            'a.go',
+            'package a\nfunc F() {\n\t// Per forge:\n\t// hand\n}\n',
+            (2, 3),
+        ),
+        'go marker with more text': (
+            'a.go',
+            'package a\n// Per forge: none\n// hand\nvar x = 1\n',
+            (2, 2),
+        ),
+        'go marker with a trailing space': (
+            'a.go',
+            'package a\n// Per forge: \n// hand\nvar x = 1\n',
+            (2, 2),
+        ),
+        'typescript marker': (
+            'a.ts',
+            'const a = 1;\n// Per forge:\n// hand\nexport { a };\n',
+            (2, 2),
+        ),
+    }
+    for name, (file, body, want) in cases.items():
+        got = counts(file, body)
+        check(f'{name} counts as authored comment', ok=got == want, detail=str(got))
+
+
 def test_go_blank_lines_count_as_neither() -> None:
     check(
         'go blank lines are not code and not comments',
@@ -946,6 +998,8 @@ def main() -> int:
 
     unit_tests = [
         test_go_line_and_block_comments,
+        test_go_generated_tail_is_neither,
+        test_tail_marker_only_opens_on_a_raw_go_line,
         test_go_blank_lines_count_as_neither,
         test_go_raw_string_holding_comment_markers_is_code,
         test_go_raw_string_holding_a_double_quote_closes,
