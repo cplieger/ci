@@ -8,6 +8,7 @@ import contextlib
 import datetime as dt
 import importlib.util
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -287,16 +288,22 @@ PR_BODY = (
     '- `.editorconfig`'
 )
 RENOVATE = {'source': 'configs/renovate-two-branch.json', 'dest': 'renovate.json'}
-# edge: a dev diff and no PR; rim: in sync with a leftover dev PR to close.
+# edge: a diff on each base and no PR; rim, dev-only: in sync with a leftover dev PR
+# to close.
 TWO_BRANCH_MANIFEST = {
     'group': [
         group(['a'], FILES),
         group(['edge', 'rim'], ['.editorconfig', RENOVATE], base='dev'),
+        group(['edge'], ['.editorconfig', RENOVATE], base='main'),
     ]
 }
 TWO_BRANCH_FIXTURE = {
     'repos': ['a', 'edge', 'rim'],
-    'diff': {'cplieger/a@default': ['.editorconfig'], 'cplieger/edge@dev': ['renovate.json']},
+    'diff': {
+        'cplieger/a@default': ['.editorconfig'],
+        'cplieger/edge@dev': ['renovate.json'],
+        'cplieger/edge@main': ['.editorconfig'],
+    },
     # edge's default-head PR into dev is one the dev lookup must not see.
     'pulls': {
         'cplieger/edge': [listed('edge', 3, 'repo-sync/ci/default', 'dev')],
@@ -556,16 +563,20 @@ class TwoBranch(unittest.TestCase):
     def git_calls(self, verb):
         return [c[1] for c in self.got['git'] if verb in c[1]]
 
-    def test_a_two_branch_target_is_cloned_and_branched_on_dev_alone(self):
+    def test_each_base_is_cloned_and_branched_on_its_own(self):
         clones = [c for c in self.git_calls('clone') if 'cplieger/edge' in c[-2]]
-        self.assertEqual([c[c.index('--branch') + 1] for c in clones], ['dev'])
+        self.assertEqual([c[c.index('--branch') + 1] for c in clones], ['dev', 'main'])
         self.assertEqual(
             [c[-1] for c in self.git_calls('checkout')],
-            ['repo-sync/ci/default', 'repo-sync/ci/dev', 'repo-sync/ci/dev'],
+            ['repo-sync/ci/default', 'repo-sync/ci/dev', 'repo-sync/ci/main', 'repo-sync/ci/dev'],
         )
         self.assertEqual(
             [c[-1] for c in self.git_calls('push')],
-            ['HEAD:refs/heads/repo-sync/ci/default', 'HEAD:refs/heads/repo-sync/ci/dev'],
+            [
+                'HEAD:refs/heads/repo-sync/ci/default',
+                'HEAD:refs/heads/repo-sync/ci/dev',
+                'HEAD:refs/heads/repo-sync/ci/main',
+            ],
         )
         self.assertFalse(
             [c for c in self.got['git'] if 'rev-parse' in c[1] and 'edge' in c[0]],
@@ -581,11 +592,16 @@ class TwoBranch(unittest.TestCase):
                 ('POST', 'repos/cplieger/edge/pulls'),
                 ('GET', 'repos/cplieger/edge/labels/dependencies'),
                 ('POST', 'repos/cplieger/edge/issues/99/labels'),
+                lookup('edge', 'main')[:2],
+                ('POST', 'repos/cplieger/edge/pulls'),
+                ('GET', 'repos/cplieger/edge/labels/dependencies'),
+                ('POST', 'repos/cplieger/edge/issues/99/labels'),
             ],
         )
         self.assertEqual(
             (edge[0][2], edge[1][2]['head'], edge[1][2]['base']), (None, 'repo-sync/ci/dev', 'dev')
         )
+        self.assertEqual((edge[5][2]['head'], edge[5][2]['base']), ('repo-sync/ci/main', 'main'))
 
     def test_a_clean_base_target_closes_its_leftover_dev_pull_request(self):
         self.assertEqual(
@@ -602,29 +618,47 @@ class TwoBranch(unittest.TestCase):
         fixture = {
             **TWO_BRANCH_FIXTURE,
             'pulls': {
-                'cplieger/edge': [listed('edge', 21, 'repo-sync/ci/dev', 'dev', 'someone/edge')],
+                'cplieger/edge': [
+                    listed('edge', 21, 'repo-sync/ci/dev', 'dev', 'someone/edge'),
+                    listed('edge', 23, 'repo-sync/ci/main', 'main', 'someone/edge'),
+                ],
                 'cplieger/rim': [listed('rim', 22, 'repo-sync/ci/dev', 'dev', 'someone/rim')],
             },
         }
         got = run_sync(SCRIPTS / 'sync-files.py', TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(got['rc'], 0, got['stdout'] + got['stderr'])
         edge = [c[:2] for c in api_calls(got['gh'], 'edge') if '/labels' not in c[1]]
-        self.assertEqual(edge, [lookup('edge', 'dev')[:2], ('POST', 'repos/cplieger/edge/pulls')])
+        self.assertEqual(
+            edge,
+            [
+                lookup('edge', 'dev')[:2],
+                ('POST', 'repos/cplieger/edge/pulls'),
+                lookup('edge', 'main')[:2],
+                ('POST', 'repos/cplieger/edge/pulls'),
+            ],
+        )
         self.assertEqual([c[:2] for c in api_calls(got['gh'], 'rim')], [lookup('rim', 'dev')[:2]])
 
     def test_the_summary_counts_targets(self):
         self.assertIn('::group::cplieger/edge (base: dev)', self.got['stdout'])
-        self.assertIn('\n- 3 target(s): 2 synced · 1 already in sync', self.got['stdout'])
+        self.assertIn('::group::cplieger/edge (base: main)', self.got['stdout'])
+        self.assertIn('\n- 4 target(s): 3 synced · 1 already in sync', self.got['stdout'])
+
+    def test_the_main_head_is_the_one_the_intake_accepts(self):
+        import release_channels
+
+        self.assertEqual(load_sync().branch_for('main'), release_channels.MAIN_SYNC_HEAD)
+        self.assertEqual(release_channels.main_intake_kind(load_sync().branch_for('main')), 'sync')
 
     def test_an_unknown_base_writes_nothing(self):
         manifest = {'group': [group(['edge'], FILES, base='feature')]}
         got = run_sync(SCRIPTS / 'sync-files.py', manifest, TWO_BRANCH_FIXTURE)
         self.assertEqual(got['rc'], 1)
         self.assertIn("unknown base 'feature'", got['stderr'])
-        self.assertIn("want one of ['dev']", got['stderr'])
+        self.assertIn("want one of ['dev', 'main']", got['stderr'])
         self.assertEqual((got['git'], got['gh']), ([], []))
 
-    def test_only_keeps_the_dev_target_of_a_repo(self):
+    def test_only_keeps_both_bases_of_a_repo(self):
         got = run_sync(
             SCRIPTS / 'sync-files.py',
             TWO_BRANCH_MANIFEST,
@@ -633,8 +667,8 @@ class TwoBranch(unittest.TestCase):
             'edge',
             '--dry-run',
         )
-        self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), 1)
-        self.assertIn('1 target(s)', got['stdout'])
+        self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), 2)
+        self.assertIn('2 target(s)', got['stdout'])
 
 
 class Mapping(unittest.TestCase):
@@ -674,11 +708,18 @@ class Mapping(unittest.TestCase):
             mapping['cplieger/edge', None], {'cliff.toml': 'configs/cliff-stable.toml'}
         )
 
-    def test_main_is_not_a_sync_base(self):
-        with self.assertRaises(self.sync.ManifestError) as caught:
-            self.load({'group': [group(['edge'], FILES, 'main')]})
-        self.assertIn("unknown base 'main'", str(caught.exception))
-        self.assertEqual(self.sync.BASES, frozenset({'dev'}))
+    def test_dev_and_main_are_the_sync_bases(self):
+        mapping = self.load(
+            {'group': [group(['edge'], ['.editorconfig'], base) for base in ('dev', 'main')]}
+        )
+        self.assertEqual(
+            mapping,
+            {
+                (('cplieger/edge', base)): {'.editorconfig': '.editorconfig'}
+                for base in ('dev', 'main')
+            },
+        )
+        self.assertEqual(self.sync.BASES, frozenset({'dev', 'main'}))
 
 
 class SweepLookups(unittest.TestCase):
@@ -698,7 +739,7 @@ class SweepLookups(unittest.TestCase):
                     listed('edge', 3, 'repo-sync/ci/default', 'dev'),
                 ],
             },
-            'api': pulls({11: 'dev'}),
+            'api': pulls({11: 'dev', 12: 'main'}),
         }
         proc, calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -707,11 +748,12 @@ class SweepLookups(unittest.TestCase):
             [
                 '- Enabling auto-merge on cplieger/a#8',
                 '- Enabling auto-merge on cplieger/edge#11',
+                '- Enabling auto-merge on cplieger/edge#12',
             ],
         )
         self.assertEqual(
             [api_call(c) for c in calls if '/pulls?' in c[-1]],
-            [lookup('a'), lookup('edge', 'dev'), lookup('rim', 'dev')],
+            [lookup('a'), lookup('edge', 'dev'), lookup('edge', 'main'), lookup('rim', 'dev')],
         )
 
     def test_a_failed_lookup_is_a_warning_and_skips_only_that_target(self):
@@ -1322,7 +1364,7 @@ class Sweep(unittest.TestCase):
             ],
         )
 
-    def test_a_two_branch_repo_is_swept_on_its_dev_head_scoped_to_dev(self):
+    def test_a_two_branch_repo_is_swept_on_each_base_head_scoped_to_that_base(self):
         fixture = {
             'repos': [],
             'pulls': {
@@ -1332,32 +1374,37 @@ class Sweep(unittest.TestCase):
                     listed('edge', 3, 'repo-sync/ci/default', 'dev'),
                 ]
             },
-            'api': pulls({11: 'dev'}),
+            'api': pulls({11: 'dev', 12: 'main'}),
         }
         proc, calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         edge = [c for c in calls if any('cplieger/edge' in a for a in c)]
-        self.assertEqual([api_call(c) for c in edge if '/pulls?' in c[-1]], [lookup('edge', 'dev')])
-        self.assertEqual([c[2] for c in edge if c[:2] == ['pr', 'merge']], ['11'])
+        self.assertEqual(
+            [api_call(c) for c in edge if '/pulls?' in c[-1]],
+            [lookup('edge', 'dev'), lookup('edge', 'main')],
+        )
+        self.assertEqual([c[2] for c in edge if c[:2] == ['pr', 'merge']], ['11', '12'])
 
     def test_a_sync_pull_request_open_past_the_stale_window_fails_the_sweep(self):
         green = (15368, 'completed', 'success')
-        for hours, code in ((47, 0), (72, 1)):
-            with self.subTest(hours=hours):
+        for (number, base), (hours, code) in itertools.product(
+            ((11, 'dev'), (12, 'main')), ((47, 0), (72, 1))
+        ):
+            with self.subTest(base=base, hours=hours):
                 fixture = {
                     'repos': [],
                     'pulls': {
                         'cplieger/edge': [
-                            listed('edge', 11, 'repo-sync/ci/dev', 'dev', hours_open=hours)
+                            listed('edge', number, f'repo-sync/ci/{base}', base, hours_open=hours)
                         ]
                     },
-                    'api': pulls({11: 'dev'}, armed=True) | checks(green),
+                    'api': pulls({number: base}, armed=True) | checks(green),
                 }
                 proc, _calls = run_sweep(TWO_BRANCH_MANIFEST, fixture)
                 self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
-                self.assertIn('cplieger/edge#11: armed', proc.stdout)
+                self.assertIn(f'cplieger/edge#{number}: armed', proc.stdout)
                 stuck = (
-                    '::error::sync pull request(s) stuck past 48h: cplieger/edge#11 '
+                    f'::error::sync pull request(s) stuck past 48h: cplieger/edge#{number} '
                     '(72h, armed with `ci / validate` green, and GitHub has not merged it)'
                 )
                 self.assertEqual(stuck in proc.stdout, code == 1, proc.stdout)

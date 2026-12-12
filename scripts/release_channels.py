@@ -64,9 +64,9 @@ SYNC_HEAD_PREFIX = 'repo-sync/'
 MACHINE_HEAD_PREFIXES = ('renovate/', SYNC_HEAD_PREFIX, 'rebuild/')
 
 # The only heads a two-branch repo's `main` takes, each with the content rule
-# scripts/intake.py applies to it. A sync head is not among them: main takes a
-# synced file from dev at its next promotion (docs/synced-files.md).
+# scripts/intake.py applies to it. Sync has one branch per base, so it is exact.
 MAIN_INTAKE_PREFIXES = {'renovate/main-': 'renovate', 'rebuild/main-': 'rebuild'}
+MAIN_SYNC_HEAD = f'{SYNC_HEAD_PREFIX}ci/main'
 
 # The two-branch preset's single `main` group (the owner's .github two-branch.json
 # `groupName`) and the branch Renovate names it in multi-base mode: the base
@@ -182,7 +182,9 @@ def main_channel_names(lines: Iterable[str]) -> list[str]:
 
 
 def main_intake_kind(head: str) -> str | None:
-    """`renovate` or `rebuild` for a head `main` takes; None for any other head."""
+    """`renovate`, `sync` or `rebuild` for a head `main` takes; None for any other head."""
+    if head == MAIN_SYNC_HEAD:
+        return 'sync'
     for prefix, kind in MAIN_INTAKE_PREFIXES.items():
         if head.startswith(prefix) and len(head) > len(prefix):
             return kind
