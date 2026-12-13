@@ -13,8 +13,9 @@ n, and the n values new in FILE are the lowest ones the base leaves free.
 With --table, a Markdown page whose table is headed App and Port: each row
 names a live entry by its repository's name, once, each number its other cells
 show is a port that entry lists, written as its own code span, and every live
-entry with a port has a row. A number inside a word or a version, such as
-HTTP/2 or 1.0, and a setting set to 0, such as METRICS_PORT=0, are not ports.
+entry with a port has a row. Only these numbers are not ports: digits inside a
+word (IPv4), digits joined by dots (1.0, 127.0.0.1), the HTTP versions
+HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3, and a setting set to 0 (METRICS_PORT=0).
 
 Exit 0 passes, 1 lists the refusals, 2 means FILE, the base or the page cannot
 be read.
@@ -37,11 +38,14 @@ BLOCK_START, BLOCK_SIZE = 29200, 10
 PORT = re.compile(r'(?P<number>0|[1-9][0-9]{0,4})/(?P<protocol>tcp|udp)')
 # A port shown in a table row; one with no protocol is TCP.
 SHOWN_PORT = re.compile(r'(?P<number>[1-9][0-9]{0,4})(?:/(?P<protocol>tcp|udp))?')
-# A number in a table row that could be a port. Digits inside a word (IPv6,
-# 2xx), a decimal or version (1.0) and an HTTP version (HTTP/2) are not; any
-# other prefix, such as udp/9443, leaves the number to be read and refused.
-NUMBER = r'(?<![\w.])(?<!HTTP/)[0-9]+(?!\w|\.[0-9])'
-ROW_TOKEN = re.compile(rf'`(?P<span>[^`]*)`|(?P<number>{NUMBER})')
+# The not-a-port forms are a closed list: digits inside a word (IPv4, 2xx),
+# digits joined by dots (1.0, 127.0.0.1), HTTP/1.0, HTTP/1.1, HTTP/2 and
+# HTTP/3 in any letter case, and a SETTING_OFF span. Every other number is
+# read, so HTTP/8080 or udp/9443 fails closed.
+HTTP_VERSION = r'(?<!\w)(?i:http)/(?:1\.[01]|[23])(?!\w|\.[0-9])'
+NUMBER = r'(?<!\w)(?<![0-9]\.)[0-9]+(?!\w|\.[0-9])'
+TEXT_TOKEN = re.compile(rf'{HTTP_VERSION}|(?P<number>{NUMBER})')
+ROW_TOKEN = re.compile(rf'`(?P<span>[^`]*)`|{HTTP_VERSION}|(?P<number>{NUMBER})')
 # A setting set to 0, which turns its listener off rather than naming a port.
 SETTING_OFF = re.compile(r'[A-Z][A-Z0-9_]*=0')
 TABLE_HEAD = re.compile(r'\|\s*App\s*\|\s*Port\s*\|')
@@ -326,10 +330,14 @@ def row_ports(row: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
                 found.append((m['number'], None))
                 continue
             span = m['span']
+            if span is None:
+                continue
             port = SHOWN_PORT.fullmatch(span)
             if port and int(port['number']) <= 65535:
                 found.append((f'`{span}`', (int(port['number']), port['protocol'] or 'tcp')))
-            elif re.search(NUMBER, span) and not SETTING_OFF.fullmatch(span):
+            elif not SETTING_OFF.fullmatch(span) and any(
+                t['number'] is not None for t in TEXT_TOKEN.finditer(span)
+            ):
                 found.append((f'`{span}`', None))
     return found
 

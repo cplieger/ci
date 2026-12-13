@@ -32,7 +32,9 @@ The `shell` and `scripts` jobs never both run, so no shell script is checked twi
 
 The Ports table is the table in the cplieger docs repository's `docs/hardening.md` whose first two columns are headed `App` and `Port`, outside code blocks. `scripts/ports-check.py --table` reads it against `ports.yaml`. Each row names a live entry by its repository's name, once, and every live entry that lists a port has a row.
 
-Each number a row shows past its `App` cell, in any column, must be a port its entry lists, written as its own code span, such as `9468` or `443/udp`. A port with no `/tcp` or `/udp` is TCP. A number the check cannot read as one port fails, such as plain text, `:9738`, `udp/9443` or two ports in one span. A number inside a word or a version, such as `IPv4`, `1.0` or `HTTP/2`, is not a port. Nor is a setting set to `0`, such as `METRICS_PORT=0`.
+Each number a row shows past its `App` cell, in any column, must be a port its entry lists, written as its own code span, such as `9468` or `443/udp`. A port with no `/tcp` or `/udp` is TCP. Any number the check cannot read as one port fails, such as plain text, `:9738`, `udp/9443`, `HTTP/8080` or two ports in one span.
+
+Only four forms are not read as ports. They are digits inside a word (`IPv4`), digits joined by dots (`1.0`, `127.0.0.1`), the HTTP versions `HTTP/1.0`, `HTTP/1.1`, `HTTP/2` and `HTTP/3` in any letter case, and a setting set to `0` in its own code span (`METRICS_PORT=0`).
 
 The check reads `ports.yaml` at the commit of this workflow that the docs repository pins. So an entry added here reaches that check only when the pin moves to a commit that carries it. The pull request that moves the pin fails until the table shows the entry.
 

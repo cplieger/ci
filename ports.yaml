@@ -42,11 +42,13 @@
 # them. A listener that opens only once a setting is set, at the number the
 # docs suggest, is included, and so is one only on loopback or a container
 # network. Each is number/protocol, such as 9468/tcp or 443/udp, and [] is an
-# app that opens none. A port number belongs to one entry, whatever its
-# protocol. No entry lists a port in the block of an N other than its own,
-# assigned or not, so every block stays free for its app. An app with an N
-# moves its ports to its block at its own 1.0 cut. Until then they are the
-# defaults it ships. A retired entry lists none.
+# app that opens none.
+#
+# A port number belongs to one entry, whatever its protocol. No entry lists a
+# port in the block of an N other than its own, assigned or not, so every
+# block stays free for its app. An app with an N moves its ports to its block
+# at its own 1.0 cut. Until then they are the defaults it ships. A retired
+# entry lists none.
 #
 # cplieger/docs' docs/hardening.md shows the ports in its Ports table, which
 # the check reads against this file. A row names an image by its repository's
