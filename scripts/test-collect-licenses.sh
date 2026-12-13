@@ -44,7 +44,7 @@ tree="$apk/tree"
 mkdir -p "$aports" "$dist" "$spdx" "$tree"
 export APK_LICENSES_APORTS="file://$aports" APK_LICENSES_DISTFILES="file://$apk/distfiles"
 export APK_LICENSES_SPDX="$spdx"
-for id in MIT BSD-2-Clause GPL-2.0-only OLDAP-2.8 blessing; do
+for id in MIT BSD-2-Clause GPL-2.0-only OLDAP-2.8 blessing Classpath-exception-2.0; do
   printf 'the %s text\n' "$id" >"$spdx/$id.txt"
 done
 c1=1111111111111111111111111111111111111111
@@ -59,6 +59,14 @@ srcfile() {
 # tarball <distfile> <top dir>: pack the tree's <top dir> into the distfiles mirror.
 tarball() {
   tar -czf "$dist/$1" -C "$tree" "$2"
+}
+
+# zipball <distfile> <path under the tree ...>: zip each path under its last component.
+zipball() {
+  local zip=$1 p args=()
+  shift
+  for p in "$@"; do args+=("$tree/$p"); done
+  python3 -m zipfile -c "$dist/$zip" "${args[@]}"
 }
 
 # apkbuild <main|community> <commit> <origin> <pkgver> <pkgrel> <builddir> <source ...>:
@@ -87,13 +95,14 @@ stanza() {
   printf 'L:%s\no:%s\nm:fixture\nt:1\nc:%s\nF:usr/share/doc\nR:%s\nZ:Q1fixture=\n' "$3" "$4" "$5" "$1"
 }
 
-# image <dir> <stanza ...>: an image root installing the stanzas, and <dir>.manifest
-# listing their names.
+# image <dir> <stanza ...>: an aarch64 image root installing the stanzas, and
+# <dir>.manifest listing their names.
 image() {
   local dir=$1
   shift
-  mkdir -p "$dir/lib/apk/db" "$dir/etc"
+  mkdir -p "$dir/lib/apk/db" "$dir/etc/apk"
   printf '3.25.0\n' >"$dir/etc/alpine-release"
+  printf 'aarch64\n' >"$dir/etc/apk/arch"
   printf '%s\n\n' "$@" >"$dir/lib/apk/db/installed"
   sed -n 's/^P://p' "$dir/lib/apk/db/installed" >"$dir.manifest"
 }
@@ -115,8 +124,8 @@ expect_refusal() { # expect_refusal <label> <rc> <text> <out dir>, after apk_run
 }
 
 # alpha: the root, deep, LICENSES/ and COPYRIGHT shapes, a renamed source, a local
-# patch and a remote non-tar source (neither is fetched); its pkgrel depends on CARCH,
-# which must come from the db's A:.
+# patch and remote signatures (none is fetched); its pkgrel depends on CARCH, which
+# must come from the image's arch, not its first package's noarch A:.
 srcfile alpha-1.0/LICENSE 'alpha license'
 chmod 600 "$tree/alpha-1.0/LICENSE"
 srcfile alpha-1.0/lib/LICENSE 'alpha lib license'
@@ -127,7 +136,7 @@ srcfile alpha-1.0/docs/COPYING.in 'alpha template'
 srcfile alpha-1.0/src/main.c 'int main(void) { return 0; }'
 tarball alpha-1.0.tar.gz alpha-1.0
 apkbuild main "$c1" alpha 1.0 0 '' alpha-1.0.tar.gz::https://example.org/archive/v1.0.tar.gz fix.patch \
-  https://example.org/alpha-data.zip
+  alpha-1.0.tar.gz.asc::https://example.org/archive/v1.0.tar.gz.asc https://example.org/alpha-1.0.tar.gz.sig
 # shellcheck disable=SC2016  # $CARCH expands when the collector sources the APKBUILD
 printf 'case "$CARCH" in aarch64) ;; *) pkgrel=99 ;; esac\n' >>"$aports/$c1/main/alpha/APKBUILD"
 
@@ -156,16 +165,36 @@ srcfile utils-2.41/Documentation/licenses/COPYING.GPL-2.0-only 'utils GPL text'
 tarball utils-2.41.tar.gz utils-2.41
 apkbuild community "$c2" utils 2.41 0 '' https://example.org/utils-2.41.tar.gz
 
-alpha=$(stanza alpha 1.0-r0 '(MIT OR BSD-2-Clause)' alpha "$c1")
+# zipped: its only archive is a zip. twin: a tarball and a zip carry the same LICENSE
+# bytes, both at twin-1.0/LICENSE and, as icu's data zips do, at the zip's root.
+srcfile zipped-1.0/LICENSE 'zipped license'
+srcfile zipped-1.0/src/main.c 'int zipped;'
+zipball zipped-1.0.zip zipped-1.0
+apkbuild main "$c1" zipped 1.0 0 '' https://example.org/zipped-1.0.zip
+srcfile twin-1.0/LICENSE 'twin license'
+tarball twin-1.0.tar.gz twin-1.0
+srcfile twin-zip/twin-1.0/LICENSE 'twin license'
+srcfile twin-zip/LICENSE 'twin license'
+zipball twin-data.zip twin-zip/twin-1.0 twin-zip/LICENSE
+apkbuild main "$c1" twin 1.0 0 '' https://example.org/twin-1.0.tar.gz https://example.org/twin-data.zip
+
+# excepted: no source archive; an exception adds its SPDX text when it has one and is
+# never a missing text when it has none.
+apkbuild main "$c1" excepted 1 0 '' excepted.conf
+
+alpha=$(stanza alpha 1.0-r0 '(MIT OR BSD-2-Clause)' alpha "$c1" noarch)
 alpha_libs=$(stanza alpha-libs 1.0-r0 BSD-2-Clause alpha "$c1")
 deep=$(stanza deep 2.0-r1 OLDAP-2.8 deep "$c1")
 basefs=$(stanza basefs 3-r2 MIT basefs "$c1")
 bare=$(stanza bare 3.4-r0 blessing bare "$c1")
 utils=$(stanza utils 2.41-r0 'GPL-2.0-only AND Public-Domain' utils "$c2")
+zipped=$(stanza zipped 1.0-r0 MIT zipped "$c1")
+twin=$(stanza twin 1.0-r0 MIT twin "$c1")
+excepted=$(stanza excepted 1-r0 '(GPL-2.0-only WITH Classpath-exception-2.0) OR (MIT WITH Fixture-exception)' excepted "$c1")
 
 # --- Alpine: every package's text is found -----------------------------------------
 img="$apk/img-ok"
-image "$img" "$alpha" "$alpha_libs" "$deep" "$basefs" "$bare" "$utils"
+image "$img" "$alpha" "$alpha_libs" "$deep" "$basefs" "$bare" "$utils" "$zipped" "$twin" "$excepted"
 # Blank lines and surrounding blanks in the manifest are ignored.
 printf '\n  utils  \n' >>"$img.manifest"
 o="$apk/out-ok"
@@ -174,7 +203,7 @@ rc=$?
 if [ "$rc" -eq 0 ]; then pass 'apk: an image whose every package has a text exits 0'; else fail 'apk: an image whose every package has a text exits 0' "rc=$rc: $out"; fi
 if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'apk: success prints exactly one line'; else fail 'apk: success prints exactly one line' "$out"; fi
 case "$out" in
-  "collect-licenses: 6 packages, 5 origins, 17 files under $o") pass 'apk: the summary counts packages, origins and files' ;;
+  "collect-licenses: 9 packages, 8 origins, 24 files under $o") pass 'apk: the summary counts packages, origins and files' ;;
   *) fail 'apk: the summary counts packages, origins and files' "$out" ;;
 esac
 for rel in LICENSE lib/LICENSE LICENSES/MIT.txt COPYRIGHT; do
@@ -221,6 +250,22 @@ expect_file 'apk: a community-only APKBUILD is found' "$o/utils/COPYING"
 expect_file 'apk: a deep license file is collected' "$o/utils/Documentation/licenses/COPYING.GPL-2.0-only"
 expect_file 'apk: an id with an SPDX text is added beside the source files' "$o/utils/spdx/GPL-2.0-only.txt"
 expect_absent 'apk: an id with no SPDX text passes on the source'\''s files' "$o/utils/spdx/Public-Domain.txt"
+if cmp -s "$tree/zipped-1.0/LICENSE" "$o/zipped/LICENSE"; then
+  pass 'apk: a zip-only origin collects its LICENSE'
+else
+  fail 'apk: a zip-only origin collects its LICENSE' "missing or different: $o/zipped/LICENSE"
+fi
+expect_absent 'apk: a zip'\''s other files are not collected' "$o/zipped/src"
+if [ "$(find "$o/twin" -type f | LC_ALL=C sort | tr '\n' ' ')" = "$o/twin/LICENSE $o/twin/spdx/MIT.txt " ]; then
+  pass 'apk: the same license bytes from two archives are one text'
+else
+  fail 'apk: the same license bytes from two archives are one text' "$(find "$o/twin" -type f 2>&1)"
+fi
+if [ "$(find "$o/excepted" -type f | LC_ALL=C sort | tr '\n' ' ')" = "$o/excepted/spdx/Classpath-exception-2.0.txt $o/excepted/spdx/GPL-2.0-only.txt $o/excepted/spdx/MIT.txt " ]; then
+  pass 'apk: an exception adds its SPDX text, and one with none is not missing'
+else
+  fail 'apk: an exception adds its SPDX text, and one with none is not missing' "$(find "$o/excepted" -type f 2>&1)"
+fi
 modes=$(find "$o" \( -type f ! -perm 644 \) -o \( -type d ! -perm 755 \))
 if [ -z "$modes" ]; then pass 'apk: files are 0644 and folders 0755 whatever the umask and tarball modes'; else fail 'apk: files are 0644 and folders 0755 whatever the umask and tarball modes' "$modes"; fi
 want=$(printf '%s\n' \
@@ -229,7 +274,10 @@ want=$(printf '%s\n' \
   'bare 3.4-r0 blessing bare' \
   'basefs 3-r2 MIT basefs' \
   'deep 2.0-r1 OLDAP-2.8 deep' \
-  'utils 2.41-r0 GPL-2.0-only AND Public-Domain utils')
+  'excepted 1-r0 (GPL-2.0-only WITH Classpath-exception-2.0) OR (MIT WITH Fixture-exception) excepted' \
+  'twin 1.0-r0 MIT twin' \
+  'utils 2.41-r0 GPL-2.0-only AND Public-Domain utils' \
+  'zipped 1.0-r0 MIT zipped')
 if [ "$(cat "$o/APK-MANIFEST" 2>&1)" = "$want" ]; then pass 'apk: the APK-MANIFEST index reads name version license origin'; else fail 'apk: the APK-MANIFEST index reads name version license origin' "$(cat "$o/APK-MANIFEST" 2>&1)"; fi
 
 (cd "$apk" && sh "$SUBJECT" --apk "$img" --manifest "$img.manifest" --out out-rel >/dev/null 2>&1)
@@ -243,9 +291,13 @@ tarball nolic-1.0.tar.gz nolic-1.0
 apkbuild main "$c1" nolic 1.0 0 '' https://example.org/nolic-1.0.tar.gz
 apkbuild main "$c1" oddid 1 0 '' oddid.conf
 apkbuild main "$c1" noid 1 0 '' noid.conf
+apkbuild main "$c1" exconly 1 0 '' exconly.conf
+apkbuild main "$c1" exbare 1 0 '' exbare.conf
 img="$apk/img-notext"
 image "$img" "$basefs" "$(stanza nolic-libs 1.0-r0 'MIT AND Fixture-Only' nolic "$c1")" \
-  "$(stanza oddid 1-r0 ../spdx/MIT oddid "$c1")" "$(stanza noid 1-r0 '()' noid "$c1")"
+  "$(stanza oddid 1-r0 ../spdx/MIT oddid "$c1")" "$(stanza noid 1-r0 '()' noid "$c1")" \
+  "$(stanza exconly 1-r0 'Fixture-Only WITH Classpath-exception-2.0' exconly "$c1")" \
+  "$(stanza exbare 1-r0 'WITH Classpath-exception-2.0' exbare "$c1")"
 apk_run "$img" "$apk/out-notext"
 expect_refusal 'apk: a package with no text' 1 'nolic (nolic-libs; no SPDX text for: Fixture-Only)' "$apk/out-notext"
 case "$out" in
@@ -253,8 +305,16 @@ case "$out" in
   *) fail 'apk: an id that is no SPDX file name has no text' "$out" ;;
 esac
 case "$out" in
-  *'noid (noid; no SPDX text for: any id, its license field is empty)'*) pass 'apk: a license field with no id has no text' ;;
+  *'noid (noid; no SPDX text for: any id, its license field names no license)'*) pass 'apk: a license field with no id has no text' ;;
   *) fail 'apk: a license field with no id has no text' "$out" ;;
+esac
+case "$out" in
+  *'exconly (exconly; no SPDX text for: Fixture-Only)'*) pass 'apk: an exception'\''s text is not its license'\''s text' ;;
+  *) fail 'apk: an exception'\''s text is not its license'\''s text' "$out" ;;
+esac
+case "$out" in
+  *'exbare (exbare; no SPDX text for: any id, its license field names no license)'*) pass 'apk: an exception alone is no license text' ;;
+  *) fail 'apk: an exception alone is no license text' "$out" ;;
 esac
 case "$out" in
   *basefs*) fail 'apk: a covered origin is not named' "$out" ;;
@@ -314,6 +374,12 @@ img="$apk/img-broken"
 image "$img" "$basefs" "$(stanza broken 1.0-r0 MIT broken "$c1")"
 apk_run "$img" "$apk/out-broken"
 expect_refusal 'apk: a tarball that does not extract' 1 'broken: cannot extract broken-1.0.tar.gz' "$apk/out-broken"
+printf 'not a zip\n' >"$dist/brokenzip-1.0.zip"
+apkbuild main "$c1" brokenzip 1.0 0 '' https://example.org/brokenzip-1.0.zip
+img="$apk/img-brokenzip"
+image "$img" "$basefs" "$(stanza brokenzip 1.0-r0 MIT brokenzip "$c1")"
+apk_run "$img" "$apk/out-brokenzip"
+expect_refusal 'apk: a zip that does not extract' 1 'brokenzip: cannot extract brokenzip-1.0.zip' "$apk/out-brokenzip"
 
 srcfile nodir-1.0/LICENSE 'nodir license'
 tarball nodir-1.0.tar.gz nodir-1.0
@@ -322,7 +388,7 @@ apkbuild main "$c1" nodir 1.0 0 '$srcdir/elsewhere' https://example.org/nodir-1.
 img="$apk/img-nodir"
 image "$img" "$basefs" "$(stanza nodir 1.0-r0 MIT nodir "$c1")"
 apk_run "$img" "$apk/out-nodir"
-expect_refusal 'apk: a builddir in no tarball' 1 'nodir: its builddir elsewhere is in none of its tarballs' "$apk/out-nodir"
+expect_refusal 'apk: a builddir in no archive' 1 'nodir: its builddir elsewhere is in none of its archives' "$apk/out-nodir"
 # shellcheck disable=SC2016  # $startdir expands when the collector sources the APKBUILD
 apkbuild main "$c1" nodir 1.0 0 '$startdir' https://example.org/nodir-1.0.tar.gz
 apk_run "$img" "$apk/out-nodir"
@@ -339,15 +405,28 @@ image "$img" "$basefs" "$(stanza clash 1.0-r0 MIT clash "$c1")"
 apk_run "$img" "$apk/out-clash"
 expect_refusal 'apk: two texts for one path' 1 'clash: two texts for clash/lib/LICENSE' "$apk/out-clash"
 
+# Two archives carry twain-1.0/LICENSE with different bytes; unpacked into one folder,
+# the later one would replace the earlier one.
+srcfile twain-1.0/LICENSE 'twain license, first archive'
+tarball twain-1.0.tar.gz twain-1.0
+srcfile twain-1.0/LICENSE 'twain license, second archive'
+zipball twain-1.0-extra.zip twain-1.0
+apkbuild main "$c1" twain 1.0 0 '' https://example.org/twain-1.0.tar.gz https://example.org/twain-1.0-extra.zip
+img="$apk/img-twain"
+image "$img" "$basefs" "$(stanza twain 1.0-r0 MIT twain "$c1")"
+apk_run "$img" "$apk/out-twain"
+expect_refusal 'apk: two archives with different bytes at one path' 1 'twain: two texts for twain/LICENSE' "$apk/out-twain"
+
 # --- Alpine: the APKBUILD must build what is installed ------------------------------
 img="$apk/img-version"
 image "$img" "$basefs" "$(stanza alpha 1.0-r5 MIT alpha "$c1")"
 apk_run "$img" "$apk/out-version"
 expect_refusal 'apk: an installed version the APKBUILD does not build' 1 "alpha: the APKBUILD at $c1 builds 1.0-r0, but alpha 1.0-r5 is installed" "$apk/out-version"
 img="$apk/img-arch"
-image "$img" "$basefs" "$(stanza alpha 1.0-r0 MIT alpha "$c1" x86_64)"
+image "$img" "$basefs" "$(stanza alpha 1.0-r0 MIT alpha "$c1" aarch64)"
+printf 'x86_64\n' >"$img/etc/apk/arch"
 apk_run "$img" "$apk/out-arch"
-expect_refusal 'apk: CARCH comes from the package'\''s arch' 1 "alpha: the APKBUILD at $c1 builds 1.0-r99" "$apk/out-arch"
+expect_refusal 'apk: CARCH comes from the image'\''s arch' 1 "alpha: the APKBUILD at $c1 builds 1.0-r99" "$apk/out-arch"
 img="$apk/img-split"
 image "$img" "$alpha" "$(stanza alpha-libs 1.0-r0 BSD-2-Clause alpha "$c2")"
 apk_run "$img" "$apk/out-split"
@@ -383,6 +462,11 @@ image "$img" "$basefs"
 printf 'edge\n' >"$img/etc/alpine-release"
 apk_run "$img" "$apk/out-norelease"
 expect_refusal 'apk: an alpine-release with no version' 1 "no Alpine release in $img/etc/alpine-release" "$apk/out-norelease"
+img="$apk/img-noarch"
+image "$img" "$basefs"
+: >"$img/etc/apk/arch"
+apk_run "$img" "$apk/out-noarch"
+expect_refusal 'apk: an apk arch file with no arch' 1 "no arch in $img/etc/apk/arch" "$apk/out-noarch"
 img="$apk/img-ok"
 out=$(sh "$SUBJECT" --apk "$img" --manifest "$apk/absent.manifest" --out "$apk/out-usage" 2>&1)
 rc=$?
