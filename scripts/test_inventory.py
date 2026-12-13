@@ -2206,7 +2206,22 @@ class NonMachinePath(FixtureCase):
         result = self.fx.dominance('B', 'M', 'T_carried')
         self.assertEqual(
             (result['verdict'], result['paths'][0]['reason']),
-            ('pass', "every line main added is a line of the target's copy"),
+            ('pass', "every line main added is a line of the target's or an earlier dev copy"),
+        )
+
+    def test_a_source_change_dev_held_and_then_rewrote_passes(self):
+        self.assertEqual(self.fx.dominance('B', 'M', 'T_rewritten')['verdict'], 'pass')
+
+    def test_a_source_change_no_dev_copy_held_is_refused_naming_its_line(self):
+        result = self.fx.dominance('B', 'M', 'T_elsewhere_again')
+        self.assertEqual(
+            self.failing(result),
+            [
+                (
+                    'main.go',
+                    "line 2 '// a hotfix written straight to main' is not a line of the target's copy, nor of an earlier dev copy",
+                )
+            ],
         )
 
     def test_dockerfile_change_beyond_its_pins_fails_closed(self):

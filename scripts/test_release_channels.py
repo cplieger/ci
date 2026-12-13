@@ -294,15 +294,6 @@ class Tables(unittest.TestCase):
     def test_single_main_repos_are_never_deployed_images(self):
         self.assertFalse(rc.SINGLE_MAIN_REPOS & rc.DEPLOYED_IMAGE_REPOS)
 
-    def test_machine_prefixes_end_with_slash(self):
-        for prefix in rc.MACHINE_HEAD_PREFIXES:
-            self.assertTrue(prefix.endswith('/'), prefix)
-
-    def test_every_main_intake_head_but_hotfix_is_a_machine_head(self):
-        heads = {**rc.MAIN_INTAKE_PREFIXES, rc.MAIN_SYNC_HEAD: 'sync'}
-        for head, kind in heads.items():
-            self.assertEqual(head.startswith(rc.MACHINE_HEAD_PREFIXES), kind != 'hotfix', head)
-
 
 class MainIntakeKind(unittest.TestCase):
     def test_heads_main_takes(self):

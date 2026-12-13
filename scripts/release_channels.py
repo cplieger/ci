@@ -59,13 +59,8 @@ DEV_ONLY_REPOS = frozenset({'subflux'})
 # The branches sync-files.py opens its pull requests from.
 SYNC_HEAD_PREFIX = 'repo-sync/'
 
-# A commit merged from a pull request whose head branch starts with one of these
-# is a machine change; every other head, and a commit with no pull request, is human.
-MACHINE_HEAD_PREFIXES = ('renovate/', SYNC_HEAD_PREFIX, 'rebuild/')
-
 # The only heads a two-branch repo's `main` takes, each with the content rule
 # scripts/intake.py applies to it. Sync has one branch per base, so it is exact.
-# `hotfix/` is the one human head among them, outside MACHINE_HEAD_PREFIXES.
 MAIN_INTAKE_PREFIXES = {
     'renovate/main-': 'renovate',
     'rebuild/main-': 'rebuild',

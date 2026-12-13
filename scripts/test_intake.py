@@ -831,6 +831,25 @@ class Hotfix(IntakeCase):
         (self.fx.dir / 'main.go').symlink_to('package main')
         self.assert_allowed(self.hotfix({}))
 
+    def gitlink(self, sha: str) -> None:
+        (self.fx.dir / 'vendor/lib').mkdir(parents=True, exist_ok=True)
+        git(self.fx.dir, 'update-index', '--add', '--cacheinfo', f'160000,{sha},vendor/lib')
+
+    def test_a_gitlink_is_judged_by_its_subproject_commit_line(self):
+        on_dev, other = '1' * 40, '2' * 40
+        git(self.fx.dir, 'config', 'diff.submodule', 'log')
+        git(self.fx.dir, 'checkout', '-q', 'dev')
+        self.gitlink(on_dev)
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', self.fx.commit('chore: pin lib'))
+        git(self.fx.dir, 'checkout', '-q', 'head')
+        self.gitlink(on_dev)
+        self.assert_allowed(self.hotfix({}))
+        self.gitlink(other)
+        self.assert_refused(
+            self.hotfix({}),
+            f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
+        )
+
     def test_a_hotfix_head_from_a_fork_is_refused(self):
         self.assert_refused(
             self.hotfix({'main.go': self.FIXED}, head_repo='someone/demo'),

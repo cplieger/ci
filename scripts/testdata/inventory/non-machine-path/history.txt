@@ -33,3 +33,15 @@ RUN echo "${TOOL_VERSION}"
 package main
 // a hotfix written straight to main
 // dev work after it
+@@ commit T_rewritten parent T_carried
+@@ file main.go
+package main
+// the hotfix, rewritten on dev
+@@ commit T_elsewhere parent B
+@@ file main.go
+package main
+// other dev work
+@@ commit T_elsewhere_again parent T_elsewhere
+@@ file main.go
+package main
+// other dev work, rewritten
