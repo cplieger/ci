@@ -9,17 +9,13 @@ import (
 	"testing"
 )
 
-// testdata/marotte holds marotte's markers as its chore/copy-of-markers
-// branch (b81e1bad5) writes them: each legacy-ui file reduced to its imports
-// and top-level constants, tabs-drag.ts cut after the last marked declaration,
-// and the lockfile reduced to the two packages the markers name. It pins the
-// verdict on the real npm registry: @cplieger/ui pins 1.3.0-dev.93, where
-// src/primitives/ is gone, so 1.2.0-dev.7 is the fork point, and
-// web-terminal-ui's pin equals the tab-drag markers' version.
-
-// marotteRules rules both copies, as marotte's cited section must.
-const marotteRules = "# marotte client\n\n## Module rules\n\n" +
-	"- The copies stay until the user lifts it (user): `static-src/legacy-ui/` and `static-src/tabs-drag.ts`.\n"
+// testdata/marotte holds marotte's markers from its chore/copy-of-markers
+// branch (b81e1bad5), citing the "Kept copies" section of CONTRIBUTING.md as
+// bdccd271d writes it: legacy-ui files cut to imports and top-level constants,
+// tabs-drag.ts cut after its last marked declaration, the lockfile cut to the
+// two packages the markers name. On the real npm registry @cplieger/ui pins
+// 1.3.0-dev.93, where src/primitives/ is gone, so 1.2.0-dev.7 is the fork
+// point, and web-terminal-ui's pin equals the tab-drag markers' version.
 
 // marotteKeepsNone are the legacy-ui copies that keep no constant of their
 // source, so their consts markers compare nothing.
@@ -67,9 +63,8 @@ func marotteFixture(t *testing.T, edit func(map[string]string)) (all []string) {
 	return all
 }
 
-func marotteConfig(t *testing.T) config {
-	t.Helper()
-	cfg := ruledBase(t, map[string]map[string]string{".kiro": {"steering/marotte-client.md": marotteRules}})
+func marotteConfig() config {
+	cfg := testConfig
 	cfg.npmRegistry = "https://registry.npmjs.org"
 	return cfg
 }
@@ -100,7 +95,7 @@ func wantRefusals(t *testing.T, got []string, want [][3]string) {
 func TestMarotte(t *testing.T) {
 	needTS(t)
 	needNetwork(t)
-	cfg := marotteConfig(t)
+	cfg := marotteConfig()
 
 	t.Run("as marked", func(t *testing.T) {
 		all := marotteFixture(t, nil)

@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/announce.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/announce.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 import { acquireRegions, regionsOf } from "./live-regions.js";
 import type { Politeness } from "./live-regions.js";

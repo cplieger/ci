@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/ask.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/ask.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 import { el, untracked } from "@cplieger/reactive";
 import { listenBackdrop } from "./dialog.js";

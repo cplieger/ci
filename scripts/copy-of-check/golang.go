@@ -8,6 +8,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/mod/module"
@@ -70,11 +71,6 @@ type unit struct {
 	markers []rawMarker
 	order   []string
 	exports []reexport
-}
-
-func (u *unit) lookup(name string) (*decl, bool) {
-	d, ok := u.decls[name]
-	return d, ok
 }
 
 func (u *unit) add(name string, line int, isConst bool, toks []tok) {
@@ -159,9 +155,13 @@ func (g *goFile) addDecl(u *unit, d ast.Decl) {
 		}
 		kw := g.span(d.TokPos, d.TokPos+1)
 		var group []string
-		for _, s := range d.Specs {
+		var rep constRep
+		for i, s := range d.Specs {
 			names := specNames(s)
 			toks := append(slices.Clip(kw), g.span(s.Pos(), s.End())...)
+			if vs, ok := s.(*ast.ValueSpec); ok && d.Tok == token.CONST {
+				toks = append(toks, rep.next(g, vs, i)...)
+			}
 			for _, n := range names {
 				u.add(n, g.tf.Line(s.Pos()), d.Tok == token.CONST, toks)
 			}
@@ -172,6 +172,40 @@ func (g *goFile) addDecl(u *unit, d ast.Decl) {
 		}
 		g.docs[d.Doc] = group
 	}
+}
+
+// constRep tracks a const group's implicit repetition: a spec with no
+// values repeats the type and values of the last spec that has them, so
+// those tokens, and the spec's iota when they use it, are what it declares.
+type constRep struct {
+	toks []tok
+	iota bool
+}
+
+// next returns the tokens spec i of the group declares beyond its own text.
+func (r *constRep) next(g *goFile, s *ast.ValueSpec, i int) []tok {
+	var out []tok
+	if len(s.Values) > 0 {
+		r.toks = g.span(s.Names[len(s.Names)-1].End(), s.End())
+		r.iota = slices.ContainsFunc(s.Values, usesIota)
+	} else {
+		out = slices.Clip(r.toks)
+	}
+	if r.iota {
+		out = append(out, tok{text: "(iota " + strconv.Itoa(i) + ")", line: g.tf.Line(s.Pos())})
+	}
+	return out
+}
+
+func usesIota(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Name == "iota" {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 type offTok struct {
@@ -238,9 +272,7 @@ func specNames(s ast.Spec) []string {
 	case *ast.ValueSpec:
 		var names []string
 		for _, n := range s.Names {
-			if n.Name != "_" {
-				names = append(names, n.Name)
-			}
+			names = append(names, n.Name)
 		}
 		return names
 	}

@@ -181,6 +181,66 @@ func TestWholeFileDiffers(t *testing.T) {
 	}
 }
 
+// TestImplicitRepetition pins that a const spec with no values declares the
+// values it repeats, and its place in the group when they use iota.
+func TestImplicitRepetition(t *testing.T) {
+	const src = "package a\n\nconst (\n\tA = iota + 1\n\tB\n\tC\n)\n\nconst (\n\tX uint8 = 1 << 2\n\tY\n)\n"
+	cases := []struct {
+		name, copy, line, part string
+	}{
+		{"whole file equal", "// copy-of: a/a.go\n" + strings.Replace(src, "package a", "package b", 1), "", ""},
+		{
+			"whole file reordered", "// copy-of: a/a.go\npackage b\n\nconst (\n\tA = iota + 1\n\tC\n\tB\n)\n\nconst (\n\tX uint8 = 1 << 2\n\tY\n)\n",
+			"1", `C differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 6 "(iota 2)"`,
+		},
+		{
+			"repeated type differs", "// copy-of: a/a.go\npackage b\n\nconst (\n\tA = iota + 1\n\tB\n\tC\n)\n\nconst (\n\tX uint8 = 1 << 2\n\tY uint16\n)\n",
+			"1", `Y differs from the source a/a.go: copy line 12 "uint16" vs source line 10 "uint8"`,
+		},
+		{
+			"symbol on a repetition", "package b\n\nconst (\n\tA = iota\n\t// copy-of: a/a.go B\n\tB\n)\n",
+			"5", `B differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 4 "+"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo(t, map[string]string{"go.mod": goMod, "a/a.go": src, "b/b.go": tc.copy})
+			got := check(t, "b/b.go")
+			if tc.part == "" {
+				wantNone(t, got)
+				return
+			}
+			wantOne(t, got, "b/b.go", tc.line, tc.part)
+		})
+	}
+}
+
+// TestBlankSpecs pins that blank declarations, such as an interface
+// assertion, compare in source order under the name _.
+func TestBlankSpecs(t *testing.T) {
+	const src = "package a\n\nvar _ I = (*T)(nil)\n\ntype I interface{}\n\ntype T struct{}\n"
+	cases := []struct {
+		name, from, to, part string
+	}{
+		{"equal", "", "", ""},
+		{"differs", "(*T)(nil)", "T{}", `_ differs from the source a/a.go: copy line 4 "T" vs source line 3 "("`},
+		{"dropped", "var _ I = (*T)(nil)\n", "", "the source a/a.go declares _ (line 3), which the copy does not"},
+		{"added", "type T struct{}\n", "type T struct{}\n\nvar _ = T{}\n", `_ differs from the source a/a.go: copy line 10 "var" vs source line 3 end of _`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := "// copy-of: a/a.go\n" + strings.Replace(strings.Replace(src, "package a", "package b", 1), tc.from, tc.to, 1)
+			repo(t, map[string]string{"go.mod": goMod, "a/a.go": src, "b/b.go": cp})
+			got := check(t, "b/b.go")
+			if tc.part == "" {
+				wantNone(t, got)
+				return
+			}
+			wantOne(t, got, "b/b.go", "1", tc.part)
+		})
+	}
+}
+
 const symbolCopy = `package b
 
 // copy-of: a/a.go WithHTTPClient
@@ -289,12 +349,12 @@ func TestMarkerDoesNotParse(t *testing.T) {
 		{"unclean path", "// copy-of: x/../a.go\npackage b\n", "1", "is absolute or leaves its root"},
 		{"escaping module file", "// copy-of: example.com/x@v1.0.0/../x.go\npackage b\n", "1", "is absolute or leaves its root"},
 		{"other language", "// copy-of: a.ts\npackage b\n", "1", `the source path "a.ts" is not a Go file`},
-		{"ruled without section", "// copy-of: a.go ruled: .kiro/steering/x.md\npackage b\n", "1", "not one quoted heading"},
-		{"ruled unquoted", "// copy-of: a.go ruled: .kiro/steering/x.md Module rules\npackage b\n", "1", "not one quoted heading"},
-		{"ruled empty section", "// copy-of: a.go ruled: .kiro/steering/x.md \" \"\npackage b\n", "1", "not one quoted heading"},
-		{"ruled no doc", "// copy-of: a.go ruled: .kiro \"S\"\npackage b\n", "1", "names no document in .kiro"},
-		{"ruled bad repo", "// copy-of: a.go ruled: a:b/x.md \"S\"\npackage b\n", "1", "which names no repository"},
-		{"ruled escaping doc", "// copy-of: a.go ruled: .kiro/../x.md \"S\"\npackage b\n", "1", "names no document in .kiro"},
+		{"ruled without section", "// copy-of: a.go ruled: docs/rules.md\npackage b\n", "1", "not one quoted heading"},
+		{"ruled unquoted", "// copy-of: a.go ruled: docs/rules.md Module rules\npackage b\n", "1", "not one quoted heading"},
+		{"ruled empty section", "// copy-of: a.go ruled: docs/rules.md \" \"\npackage b\n", "1", "not one quoted heading"},
+		{"ruled no doc", "// copy-of: a.go ruled: \"S\"\npackage b\n", "1", "names no document in this repository"},
+		{"ruled absolute doc", "// copy-of: a.go ruled: /docs/rules.md \"S\"\npackage b\n", "1", "names no document in this repository"},
+		{"ruled escaping doc", "// copy-of: a.go ruled: docs/../../x.md \"S\"\npackage b\n", "1", "names no document in this repository"},
 		{"whole file after code", "package b\n\n// copy-of: a.go\nfunc F() {}\n", "3", "a marker naming no symbol compares the whole file"},
 		{"two whole-file markers", "// copy-of: a.go\n// copy-of: c.go\npackage b\n\nfunc F() {}\n", "2", "the file already has a whole-file marker on line 1"},
 		{"symbol marker in header", "// copy-of: a.go F\npackage b\n\nfunc F() {}\n", "1", "sits in the comment block directly above F"},

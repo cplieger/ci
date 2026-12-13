@@ -100,6 +100,44 @@ func TestTSWholeFileDiffers(t *testing.T) {
 	}
 }
 
+// TestTSDefaultExport pins that an anonymous export default and an export
+// assignment compare as the declaration named default.
+func TestTSDefaultExport(t *testing.T) {
+	needTS(t)
+	cases := []struct {
+		name, src, copy, part string
+	}{
+		{"function equal", "export default function (x: number) { return x; }\n", "export default function (x: number) {\n  return x;\n}\n", ""},
+		{
+			"function differs", "export default function (x: number) { return x; }\n", "export default function (x: number) { return x + 1; }\n",
+			`default differs from the source src/a.ts: copy line 3 "+" vs source line 1 "}"`,
+		},
+		{
+			"class differs", "export default class { n = 1 }\n", "export default class { n = 2 }\n",
+			`default differs from the source src/a.ts: copy line 3 "2" vs source line 1 "1"`,
+		},
+		{
+			"expression differs", "export default { a: 1 };\n", "export default { a: 2 };\n",
+			`default differs from the source src/a.ts: copy line 3 "2" vs source line 1 "1"`,
+		},
+		{
+			"dropped", "export default { a: 1 };\nexport const B = 1;\n", "export const B = 1;\n",
+			"the source src/a.ts declares default (line 1), which the copy does not",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo(t, map[string]string{"package.json": pkgJSON, "src/a.ts": tc.src, "src/b.ts": "// copy-of: src/a.ts\n\n" + tc.copy})
+			got := check(t, "src/b.ts")
+			if tc.part == "" {
+				wantNone(t, got)
+				return
+			}
+			wantOne(t, got, "src/b.ts", "1", tc.part)
+		})
+	}
+}
+
 const tabsSymbols = `import { clamp } from "./math";
 
 // copy-of: src/strip.ts TOUCH_DRAG

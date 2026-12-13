@@ -11,9 +11,7 @@ import (
 // the same shape at a line start, so the two must change together.
 var markerPrefix = regexp.MustCompile(`^//[ \t]*copy-of:`)
 
-const grammar = `write "copy-of: <source> [<symbol>] [consts] [ruled: <repo>/<doc> \"<section>\"]"`
-
-var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+const grammar = `write "copy-of: <source> [<symbol>] [consts] [ruled: <doc> \"<section>\"]"`
 
 // source is a marker's source: a same-module path when pkg is empty,
 // otherwise a module or package at a version, with file naming one of its files.
@@ -31,8 +29,9 @@ func (s source) String() string {
 	return s.pkg + "@" + s.version + "/" + s.file
 }
 
+// citation is a ruled: citation: doc is relative to the repository root.
 type citation struct {
-	repo, doc, section string
+	doc, section string
 }
 
 type marker struct {
@@ -142,21 +141,18 @@ func checkFile(p string, lang *language, what string) string {
 }
 
 func parseCitation(tail string) (c citation, why string) {
-	const want = `write ruled: <repo>/<doc> "<section>"`
+	const want = `write ruled: <doc> "<section>", the doc's path relative to the repository root`
 	tail = strings.TrimSpace(tail)
-	ref, sec, _ := strings.Cut(tail, " ")
-	repo, doc, _ := strings.Cut(ref, "/")
+	doc, sec, _ := strings.Cut(tail, " ")
 	sec = strings.TrimSpace(sec)
 	switch {
-	case !repoName.MatchString(repo) || repo == "." || repo == "..":
-		return citation{}, fmt.Sprintf("ruled: cites %q, which names no repository; %s", ref, want)
-	case !localSlash(doc):
-		return citation{}, fmt.Sprintf("ruled: cites %q, which names no document in %s; %s", ref, repo, want)
+	case !localSlash(doc) || strings.HasPrefix(doc, `"`):
+		return citation{}, fmt.Sprintf("ruled: cites %q, which names no document in this repository; %s", doc, want)
 	case len(sec) < 2 || sec[0] != '"' || sec[len(sec)-1] != '"' ||
 		strings.Contains(sec[1:len(sec)-1], `"`) || strings.TrimSpace(sec[1:len(sec)-1]) == "":
 		return citation{}, fmt.Sprintf("ruled: names its section as %q, not one quoted heading; %s", sec, want)
 	}
-	return citation{repo: repo, doc: doc, section: strings.TrimSpace(sec[1 : len(sec)-1])}, ""
+	return citation{doc: doc, section: strings.TrimSpace(sec[1 : len(sec)-1])}, ""
 }
 
 // localSlash reports whether p is a clean, relative slash path inside its root.

@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/modal-host.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/modal-host.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 const openedAt = new WeakMap<HTMLDialogElement, number>();
 // Observing a node again replaces its options, so OPEN_RECORDS must cover OWN_OPEN:

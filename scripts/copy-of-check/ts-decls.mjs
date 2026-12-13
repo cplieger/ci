@@ -42,9 +42,12 @@ function describe(path, text) {
       } else if (ts.isNamedExports(st.exportClause)) {
         exports.push({ from, names: st.exportClause.elements.map((e) => [e.name.text, (e.propertyName ?? e.name).text]) });
       }
-    } else if (isNamed(st) && st.name) {
-      decls.push({ name: st.name.text, isConst: false, line: line(st.getStart(sf)), toks: own.map(tok) });
-      names.push(st.name.text);
+    } else if (isNamed(st) || ts.isExportAssignment(st)) {
+      // An anonymous export default and an export assignment declare the
+      // module's default export, so they compare under that name.
+      const name = st.name?.text ?? "default";
+      decls.push({ name, isConst: false, line: line(st.getStart(sf)), toks: own.map(tok) });
+      names.push(name);
     }
     owners.push([st, names.length ? names : null]);
   }

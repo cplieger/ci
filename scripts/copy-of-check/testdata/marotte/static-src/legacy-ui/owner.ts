@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/owner.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/owner.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 import { createRoot, untracked } from "@cplieger/reactive";
 import { fxAt, type Fx } from "./fx.js";

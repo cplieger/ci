@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/scroll-lock.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/scroll-lock.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 import type { StyleProp } from "./fx.js";
 import { createDriver, type Driver } from "./owner.js";

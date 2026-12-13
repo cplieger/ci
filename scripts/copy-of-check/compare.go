@@ -31,9 +31,6 @@ func compareUnits(cp, src *unit, label string) string {
 // compareDecl names the first token pair where a copied declaration differs
 // from its source, or returns "" when they are equal.
 func compareDecl(cd, sd *decl, label string) string {
-	if cd == nil {
-		return fmt.Sprintf("the copy declares no %s, which the source %s does; %s", sd.name, label, fixEqual)
-	}
 	for i := range max(len(cd.toks), len(sd.toks)) {
 		if i < len(cd.toks) && i < len(sd.toks) && cd.toks[i].text == sd.toks[i].text {
 			continue

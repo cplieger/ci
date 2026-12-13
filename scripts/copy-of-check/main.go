@@ -3,8 +3,7 @@
 // root, checks every copy-of marker in them against its source, and prints
 // "<path>\t<line>\t<refusal>; <fix>" for each marker it refuses, sorted by
 // path and line. It exits 1 when it refused a marker, and 2 when it cannot
-// run the check. A ruled: citation is read from the default branch of
-// <-git-base>/$GITHUB_REPOSITORY_OWNER/<repo>.git.
+// run the check. A ruled: citation names a document in the same checkout.
 package main
 
 import (
@@ -28,17 +27,13 @@ import (
 type config struct {
 	typescript  string
 	npmRegistry string
-	gitBase     string
-	owner       string
 }
 
 func main() {
 	var cfg config
 	flag.StringVar(&cfg.typescript, "typescript", "", "the `directory` of the @typescript/typescript6 package that reads TypeScript files")
 	flag.StringVar(&cfg.npmRegistry, "npm-registry", "https://registry.npmjs.org", "the npm registry `URL` TypeScript sources are fetched from")
-	flag.StringVar(&cfg.gitBase, "git-base", "https://github.com", "the `URL` the repositories ruled: citations name are cloned from, as <URL>/<owner>/<repo>.git")
 	flag.Parse()
-	cfg.owner = os.Getenv("GITHUB_REPOSITORY_OWNER")
 	found, err := run(os.Stdin, os.Stdout, cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "copy-of-check:", err)
@@ -87,12 +82,10 @@ type checker struct {
 	units    map[string]*unit
 	goMods   map[string]goModule
 	npmPkgs  map[string]npmResult
-	repos    map[string]ruledRepo
 	docs     map[string]ruledDoc
 	ts       *tsProc
 	http     *http.Client
 	cfg      config
-	temps    []string
 	refusals []refusal
 }
 
@@ -103,15 +96,11 @@ func run(in io.Reader, out io.Writer, cfg config) (found bool, err error) {
 	}
 	c := &checker{
 		units: map[string]*unit{}, goMods: map[string]goModule{}, npmPkgs: map[string]npmResult{},
-		repos: map[string]ruledRepo{}, docs: map[string]ruledDoc{},
-		http: &http.Client{Timeout: 2 * time.Minute}, cfg: cfg,
+		docs: map[string]ruledDoc{}, http: &http.Client{Timeout: 2 * time.Minute}, cfg: cfg,
 	}
 	defer func() {
 		if c.ts != nil {
 			err = errors.Join(err, c.ts.close())
-		}
-		for _, d := range c.temps {
-			err = errors.Join(err, os.RemoveAll(d))
 		}
 	}()
 	for p := range bytes.SplitSeq(data, []byte{0}) {
@@ -198,7 +187,7 @@ func placement(raw rawMarker, m *marker, whole *int) string {
 func (c *checker) checkMarker(p string, lang *language, cp *unit, m *marker) error {
 	if m.consts && m.ruled == nil {
 		c.refuse(p, m.line, "consts compares only the constants of a copy the user ruled, and this marker cites no ruling; "+
-			`add ruled: <repo>/<doc> "<section>", or drop consts to compare the file whole`)
+			`add ruled: <doc> "<section>", or drop consts to compare the file whole`)
 		return nil
 	}
 	if m.ruled != nil {
@@ -229,8 +218,7 @@ func (c *checker) checkMarker(p string, lang *language, cp *unit, m *marker) err
 	case m.symbol == "":
 		why = compareUnits(cp, src.u, src.label)
 	default:
-		cd, _ := cp.lookup(m.symbol)
-		why = compareDecl(cd, src.u.decls[src.name], src.label)
+		why = compareDecl(cp.decls[m.symbol], src.u.decls[src.name], src.label)
 	}
 	if why != "" {
 		c.refuse(p, m.line, "%s", why)

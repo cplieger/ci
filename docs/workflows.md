@@ -151,7 +151,7 @@ In `cplieger/ci` itself, a `deadset-canary` job runs the same workflow with the 
 A copy of code kept because an import is barred carries a `copy-of:` marker naming its source, and the `copy-of` job checks every marker in the repository against that source. The marker is a line comment in a Go file (`.go`) or a TypeScript file (`.ts`, `.tsx`, `.mts`, `.cts`). Files under `node_modules`, `vendor` and `testdata` are not checked.
 
 ```text
-// copy-of: <source> [<symbol>] [consts] [ruled: <repo>/<doc> "<section>"]
+// copy-of: <source> [<symbol>] [consts] [ruled: <doc> "<section>"]
 ```
 
 The source takes one of three forms:
@@ -160,13 +160,13 @@ The source takes one of three forms:
 - `<module>@<version>/<file>` names one file of that module or package, relative to its root.
 - `<path>` names a twin in the same module, relative to the module root: the folder of the nearest `go.mod` (Go) or of the nearest `package.json` or `jsr.json` (TypeScript).
 
-With a `<symbol>`, the marker compares one declaration and sits in the comment block directly above it. A Go method is written `Type.Method`. Without a symbol, the marker compares the whole file and sits anywhere before the package clause (Go) or the first statement (TypeScript), blank lines allowed. A whole file is equal when both files declare the same top-level names and each declaration is equal. Imports and the Go package clause are not compared.
+With a `<symbol>`, the marker compares one declaration and sits in the comment block directly above it. A Go method is written `Type.Method`. Without a symbol, the marker compares the whole file and sits anywhere before the package clause (Go) or the first statement (TypeScript), blank lines allowed. A whole file is equal when both files declare the same top-level names and each declaration is equal. Imports and the Go package clause are not compared. Go blank declarations, such as `var _ I = (*T)(nil)`, compare in order under the name `_`, and a TypeScript `export default` with no name, or an `export =`, under the name `default`. A Go constant written without a value compares with the type and value it repeats, and with its place in the group when that value uses `iota`.
 
-Two declarations are equal token for token, with comments and whitespace ignored. Go reads them with `go/scanner`, and TypeScript with the TypeScript compiler's scanner, from the `@typescript/typescript6` package the job installs. In TypeScript the `export` keyword is ignored, function overloads count as one declaration, and so do the parts of a merged interface. A semicolon that ends a statement or member and a comma before a closing bracket are ignored too, since a formatter moves them.
+Two declarations are equal token for token, with comments and whitespace ignored. Go reads them with `go/scanner`, and TypeScript with the TypeScript compiler's parser, from the `@typescript/typescript6` package the job installs. In TypeScript the `export` keyword is ignored, function overloads count as one declaration, and so do the parts of a merged interface. A semicolon that ends a statement or member and a comma before a closing bracket are ignored too, since a formatter moves them.
 
 The version follows the repository's pin. When the nearest `go.mod` requires the module, or the nearest `package-lock.json` installs the package at the top of its `node_modules`, at a version where the source still exists, the marker's version must be that pin, so a bump re-checks the copy. When the source is gone at the pin, or nothing pins the module, the marker's version is the fork point and stays fixed. Go modules are fetched with `go mod download`, which checks them against the checksum database and follows the job's `GOPROXY`. npm packages are read from the registry's tarball, checked against its `sha512` integrity. Nothing is installed in the repository.
 
-A copy the user ruled carries `ruled: <repo>/<doc> "<section>"`. The job reads `<doc>` from the default branch of `<repo>` under the repository's own owner, for example `.kiro/steering/architecture.md`, with an anonymous clone. The section is the Markdown heading whose text is `<section>`, up to the next heading of the same or a higher level. It must hold a line marked `(user)` that names the copy's path, or a folder holding it written with a trailing `/`. Deleting the section lifts the ruling, and every marker citing it then fails.
+A copy the user ruled carries `ruled: <doc> "<section>"`, where `<doc>` is a document in the same repository, relative to its root, for example `ruled: CONTRIBUTING.md "Kept copies"`. The job reads it from the checkout, so a ruling lives in a public document of the copy's own repository. The section is the Markdown heading whose text is `<section>`, at any level, up to the next heading of the same or a higher level. It must name the copy's path from the repository root, or a folder holding it written with a trailing `/`. Deleting the section lifts the ruling, and every marker citing it then fails.
 
 Only a ruled marker may add `consts`, which compares just the top-level constants: a Go `const` declaration, or a TypeScript `const` statement. Each constant the copy keeps must equal its namesake as written, with no folding and no resolution of names. One the copy deleted passes, and one it adds fails. A copy that keeps no constant fails, because the check would compare nothing.
 
@@ -178,9 +178,9 @@ The job fails on each of these, with an error on the marker's file and line that
 - a version that differs from the pin;
 - a source that itself carries a `copy-of:` marker;
 - `consts` without `ruled:`;
-- a `ruled:` citation whose document, section or `(user)` line is missing.
+- a `ruled:` citation whose document or section is missing, or whose section names neither the copy nor a folder holding it.
 
-The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins, registries and the ruling's document, none of which the diff shows. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
+The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins and registries the diff does not show, and on the document a `ruled:` citation names. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
 
 ## The dashboard check
 

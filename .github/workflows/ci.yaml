@@ -456,8 +456,9 @@ jobs:
             run_alerts=true
           fi
 
-          # Outside the gate too: a marker's verdict also depends on a pin, a
-          # registry and a ruled: section, none of which the diff shows.
+          # Outside the gate too: a marker's verdict also depends on a pin and a
+          # registry the diff does not show, and on a ruled: section a
+          # docs-only change can edit.
           copy_of_files=$(set -o pipefail; bash "$CI_TOOLS/copy-of-files.sh" | tr '\0' '\n')
           if [ -n "$copy_of_files" ]; then
             run_copy_of=true
@@ -1107,8 +1108,8 @@ jobs:
           # This job installs one global tool and no project packages.
           package-manager-cache: false
 
-      # The checker reads TypeScript with this compiler's scanner; the typescript
-      # package's 7.x line exports its scanner only as unstable API.
+      # The checker reads TypeScript through this compiler's parser API, which
+      # the typescript package's 7.x line does not export as stable API.
       # self-ci.yaml's copy-of-check job tests the checker with the same version.
       - name: Install TypeScript
         run: |

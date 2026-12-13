@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/popup-core.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/popup-core.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 import { untracked } from "@cplieger/reactive";
 import { isContextPressRelease } from "./context-press.js";

@@ -1,4 +1,4 @@
-// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/toast/index.ts consts ruled: .kiro/steering/marotte-client.md "Module rules"
+// copy-of: @cplieger/ui@1.2.0-dev.7/src/primitives/toast/index.ts consts ruled: CONTRIBUTING.md "Kept copies"
 
 import { ToastEngine } from "./engine.js";
 import type { ToastLevel, ToastOptions, ToastRetry } from "./engine.js";
