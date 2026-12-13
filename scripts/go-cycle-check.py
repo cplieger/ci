@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Refuse a first-party module requirement whose module graph requires this repository back.
 
-Every go.mod under ROOT (default .) is read. Each requirement of a module under
-github.com/<owner>/, the owner GITHUB_REPOSITORY_OWNER names, outside the
-repository's own prefix github.com/<GITHUB_REPOSITORY> gets a scratch module
-requiring its pinned version, and that module's `go mod graph`, run with
-GOWORK=off, must hold no module under the prefix. Requirements of other owners
-are not checked. A graph go cannot read (a network failure, a version the proxy
-cannot serve) fails the check, naming the requirement and go's message.
+Every go.mod under ROOT (default .) is read with `go mod edit -json`. Each
+requirement of a module under github.com/<owner>/, the owner
+GITHUB_REPOSITORY_OWNER names, outside the repository's own prefix
+github.com/<GITHUB_REPOSITORY> gets a scratch module requiring its pinned
+version, and that module's `go mod graph`, run with GOWORK=off, must hold no
+module under the prefix. The scratch go.mod has no go line, so go loads it with
+go 1.16 semantics and the graph is the unpruned closure of the requirement's own
+requirements. Requirements of other owners are not checked. A go.mod go cannot
+parse, and a graph go cannot read (a network failure, a version the proxy cannot
+serve, no answer within GO_TIMEOUT), fail the check with go's message.
 
-Exit 0 passes, 1 lists each path back and each unreadable graph.
+Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -24,66 +28,61 @@ from pathlib import Path
 import owner
 import workflow_commands as wc
 
-# The go tool builds no module from these trees: it ignores testdata, and the
-# others hold vendored copies.
-SKIPPED_DIRS = frozenset({'testdata', 'vendor', 'node_modules'})
 SCRATCH = 'go-cycle-check.invalid/scratch'
+GO_TIMEOUT = 120
+
+GoError = subprocess.CalledProcessError | subprocess.TimeoutExpired
 
 
 def under(module: str, prefix: str) -> bool:
     return module == prefix or module.startswith(prefix + '/')
 
 
-def read_go_mod(path: Path) -> tuple[str | None, list[tuple[str, str]]]:
-    """PATH's go version, None without a go line, and its (module, version) requirements."""
-    go_version = None
-    requires = []
-    block = None
-    for line in path.read_text().splitlines():
-        words = [w.strip('"') for w in line.split('//', 1)[0].split()]
-        if block is not None:
-            if words == [')']:
-                block = None
-            elif block == 'require' and len(words) >= 2:
-                requires.append((words[0], words[1]))
-        elif len(words) == 2 and words[1] == '(':
-            block = words[0]
-        elif len(words) == 2 and words[0] == 'go':
-            go_version = words[1]
-        elif len(words) >= 3 and words[0] == 'require':
-            requires.append((words[1], words[2]))
-    return go_version, requires
+def go(*args: str, cwd: str | None = None) -> str:
+    """`go ARGS`'s output, run with GOWORK=off; a GoError when go fails or outlasts GO_TIMEOUT."""
+    return subprocess.run(
+        ['go', *args],
+        cwd=cwd,
+        env={**os.environ, 'GOWORK': 'off'},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=GO_TIMEOUT,
+    ).stdout
+
+
+def go_message(err: GoError) -> str:
+    if isinstance(err, subprocess.TimeoutExpired):
+        return f'go did not answer within {GO_TIMEOUT} s'
+    return err.stderr.strip() or f'go exited {err.returncode}'
+
+
+def requirements(path: Path) -> list[tuple[str, str]]:
+    """PATH's (module, version) requirements as go parses them."""
+    return [
+        (r['Path'], r['Version'])
+        for r in json.loads(go('mod', 'edit', '-json', str(path))).get('Require') or ()
+    ]
 
 
 def go_mods(root: Path) -> list[Path]:
     found = []
     for directory, subdirs, files in os.walk(root):
-        subdirs[:] = sorted(d for d in subdirs if d not in SKIPPED_DIRS and d != '.git')
+        # The go tool ignores testdata, so a go.mod there is a fixture, not a module.
+        subdirs[:] = sorted(d for d in subdirs if d not in {'testdata', '.git'})
         if 'go.mod' in files:
             found.append(Path(directory, 'go.mod'))
     return found
 
 
-def module_graph(module: str, version: str, go_version: str | None) -> str:
-    """`go mod graph` of a scratch module requiring MODULE@VERSION at GO_VERSION;
-    CalledProcessError when go fails."""
-    go_line = f'go {go_version}\n\n' if go_version else ''
+def module_graph(module: str, version: str) -> str:
     with tempfile.TemporaryDirectory() as scratch:
-        Path(scratch, 'go.mod').write_text(
-            f'module {SCRATCH}\n\n{go_line}require {module} {version}\n'
-        )
-        return subprocess.run(
-            ['go', 'mod', 'graph'],
-            cwd=scratch,
-            env={**os.environ, 'GOWORK': 'off'},
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+        Path(scratch, 'go.mod').write_text(f'module {SCRATCH}\n\nrequire {module} {version}\n')
+        return go('mod', 'graph', cwd=scratch)
 
 
 def paths_back(graph: str, prefix: str) -> list[list[str]]:
-    """The shortest path from the scratch module to each node under PREFIX, scratch left out."""
+    """The shortest path from the scratch module to each first node under PREFIX on a branch, scratch left out."""
     edges: dict[str, list[str]] = {}
     for line in graph.splitlines():
         ends = line.split()
@@ -95,7 +94,7 @@ def paths_back(graph: str, prefix: str) -> list[list[str]]:
     while queue:
         node = queue.popleft()
         for target in edges.get(node, ()):
-            if target in parent or target == SCRATCH:
+            if target in parent:
                 continue
             parent[target] = node
             if not under(target.partition('@')[0], prefix):
@@ -118,31 +117,43 @@ def main(argv: list[str]) -> int:
     except owner.OwnerError as err:
         raise SystemExit(f'go-cycle-check.py: {err}') from None
     prefix = f'github.com/{repository}'
-    graphs: dict[tuple[str, str, str | None], str | subprocess.CalledProcessError] = {}
+    graphs: dict[tuple[str, str], str | GoError] = {}
     checked = 0
     failures = 0
     for path in go_mods(root):
         where = path.relative_to(root).as_posix()
-        go_version, requires = read_go_mod(path)
+        try:
+            requires = requirements(path)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+            failures += 1
+            print(
+                wc.command(
+                    'error',
+                    f'{where} cannot be read by go, so its requirements are not checked: '
+                    f'{go_message(err)}',
+                    file=where,
+                )
+            )
+            continue
         for module, version in requires:
             if not module.startswith(f'github.com/{first_party}/') or under(module, prefix):
                 continue
             checked += 1
-            key = (module, version, go_version)
+            key = (module, version)
             if key not in graphs:
                 try:
                     graphs[key] = module_graph(*key)
-                except subprocess.CalledProcessError as err:
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
                     graphs[key] = err
             graph = graphs[key]
-            if isinstance(graph, subprocess.CalledProcessError):
+            if not isinstance(graph, str):
                 failures += 1
                 print(
                     wc.command(
                         'error',
                         f'{where} requires {module}@{version}, whose module graph go cannot '
                         f'read, so nothing shows it never requires {prefix} back: '
-                        f'{graph.stderr.strip() or f"go exited {graph.returncode}"}',
+                        f'{go_message(graph)}',
                         file=where,
                     )
                 )

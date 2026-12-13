@@ -2,9 +2,11 @@
 """Pin scripts/go-cycle-check.py's verdicts against a stubbed go command.
 
 Each case writes go.mod files into a scratch checkout, puts a fake `go` on PATH
-that answers `go mod graph` from the case's graphs, runs the check as CI does
-and compares its exit code, its error lines and the scratch modules go was
-asked about. The fake refuses a call without GOWORK=off.
+that hands `go mod edit` to the real go and answers `go mod graph` from the
+case's graphs, runs the check as CI does and compares its exit code, its error
+lines and the scratch modules go was asked about. The fake refuses a call
+without GOWORK=off. The real go parses only local files, so no case needs the
+network.
 
 Run: python3 scripts/test-go-cycle-check.py     (exit 0 = pass)
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,11 +24,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / 'go-cycle-check.py'
 SCRATCH = 'go-cycle-check.invalid/scratch'
+STALL = 'stall'
 FAKE_GO = """#!/usr/bin/env python3
-import json, os, pathlib, re, sys
-text = pathlib.Path('go.mod').read_text()
-if sys.argv[1:] != ['mod', 'graph'] or os.environ.get('GOWORK') != 'off':
+import json, os, pathlib, re, sys, time
+if os.environ.get('GOWORK') != 'off':
     sys.exit(f'unexpected call {sys.argv[1:]} with GOWORK={os.environ.get("GOWORK")}')
+if sys.argv[1:3] == ['mod', 'edit']:
+    os.execve(os.environ['REAL_GO'], ['go', *sys.argv[1:]], {**os.environ, 'GOTOOLCHAIN': 'local'})
+if sys.argv[1:] != ['mod', 'graph']:
+    sys.exit(f'unexpected call {sys.argv[1:]}')
+text = pathlib.Path('go.mod').read_text()
 go_line = re.search(r'^go (\\S+)$', text, re.M)
 module, version = re.search(r'^require (\\S+) (\\S+)$', text, re.M).groups()
 with open(os.environ['FAKE_GO_LOG'], 'a') as log:
@@ -33,20 +41,36 @@ with open(os.environ['FAKE_GO_LOG'], 'a') as log:
 graph = json.loads(pathlib.Path(os.environ['FAKE_GO_GRAPHS']).read_text()).get(f'{module}@{version}')
 if graph is None:
     sys.exit(f'go: {module}@{version}: unknown revision {version}')
+if graph == 'stall':
+    time.sleep(60)
 print(graph)
 """
 
 STANDALONE = 'github.com/cplieger/forgeapi/v3'
+REAL_GO = shutil.which('go')
 
 
 def edges(*pairs: tuple[str, str]) -> str:
     return '\n'.join(f'{a} {b}' for a, b in pairs)
 
 
-# (name, owner, {go.mod path: text}, {module@version: graph}, exit code, error lines, go calls)
+def back_line(where: str, path: str) -> str:
+    return (
+        f'::error file={where}::{where} requires {STANDALONE}@v3.0.0, whose module graph '
+        f'requires github.com/cplieger/go back: {path}'
+    )
+
+
+PATH_BACK = edges(
+    (SCRATCH, f'{STANDALONE}@v3.0.0'),
+    (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/go/jsonx@v1.2.0'),
+)
+
+# (name, owner, {go.mod path: text}, {module@version: graph}, exit code, error lines, go calls,
+#  GO_TIMEOUT override or None)
 CASES = [
     (
-        'a graph with no path back passes',
+        'a graph with no path back passes, and the scratch module gets no go line',
         'cplieger',
         {
             'jsonx/go.mod': f'module github.com/cplieger/go/jsonx\n\ngo 1.27.5\n\nrequire {STANDALONE} v3.0.0\n'
@@ -54,14 +78,14 @@ CASES = [
         {
             f'{STANDALONE}@v3.0.0': edges(
                 (SCRATCH, f'{STANDALONE}@v3.0.0'),
-                (SCRATCH, 'go@1.27.5'),
                 (f'{STANDALONE}@v3.0.0', 'golang.org/x/text@v0.45.0'),
                 (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/gox@v1.0.0'),
             )
         },
         0,
         [],
-        [f'{STANDALONE}@v3.0.0 go=1.27.5'],
+        [f'{STANDALONE}@v3.0.0 go=None'],
+        None,
     ),
     (
         'a graph with a path back fails naming each path',
@@ -87,19 +111,38 @@ CASES = [
         },
         1,
         [
-            (
-                f'::error file=sse/go.mod::sse/go.mod requires {STANDALONE}@v3.0.0, whose module '
-                'graph requires github.com/cplieger/go back: '
-                f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/masked@v1.1.0'
-            ),
-            (
-                f'::error file=sse/go.mod::sse/go.mod requires {STANDALONE}@v3.0.0, whose module '
-                'graph requires github.com/cplieger/go back: '
+            back_line('sse/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/masked@v1.1.0'),
+            back_line(
+                'sse/go.mod',
                 f'{STANDALONE}@v3.0.0 -> github.com/cplieger/httpkit@v1.0.0 -> '
-                'github.com/cplieger/go/jsonx@v1.2.0'
+                'github.com/cplieger/go/jsonx@v1.2.0',
             ),
         ],
         [f'{STANDALONE}@v3.0.0 go=None'],
+        None,
+    ),
+    (
+        'a requirement is read as go parses it, an attached paren and an escaped path included',
+        'cplieger',
+        {
+            'paren/go.mod': f'module github.com/cplieger/go/paren\n\nrequire(\n\t{STANDALONE} v3.0.0\n)\n',
+            'escaped/go.mod': (
+                'module github.com/cplieger/go/escaped\n\n'
+                'require "github.com\\x2fcplieger/forgeapi/v3" v3.0.0\n'
+            ),
+        },
+        {f'{STANDALONE}@v3.0.0': PATH_BACK},
+        1,
+        [
+            back_line(
+                'escaped/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/jsonx@v1.2.0'
+            ),
+            back_line(
+                'paren/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/jsonx@v1.2.0'
+            ),
+        ],
+        [f'{STANDALONE}@v3.0.0 go=None'],
+        None,
     ),
     (
         "requirements under the repository's own prefix, of other owners and in testdata are skipped",
@@ -126,6 +169,25 @@ CASES = [
         0,
         [],
         ['github.com/escarcelle/gox@v1.0.0 go=None'],
+        None,
+    ),
+    (
+        'a go.mod go cannot parse fails naming the file',
+        'cplieger',
+        {
+            'broken/go.mod': f'module github.com/cplieger/go/broken\n\nrequire (\n\t{STANDALONE} v3.0.0\n'
+        },
+        {},
+        1,
+        [
+            (
+                '::error file=broken/go.mod::broken/go.mod cannot be read by go, so its requirements '
+                'are not checked: go: errors parsing <root>/broken/go.mod:%0A<root>/broken/go.mod:5: '
+                'syntax error (unterminated block started at <root>/broken/go.mod:3:1)'
+            )
+        ],
+        [],
+        None,
     ),
     (
         'a graph go cannot read fails naming the requirement',
@@ -143,12 +205,40 @@ CASES = [
             for d in ('a', 'b')
         ],
         [f'{STANDALONE}@v3.9.9 go=None'],
+        None,
+    ),
+    (
+        'a graph go does not answer for in time fails naming the requirement',
+        'cplieger',
+        {'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n'},
+        {f'{STANDALONE}@v3.0.0': STALL},
+        1,
+        [
+            (
+                f'::error file=a/go.mod::a/go.mod requires {STANDALONE}@v3.0.0, whose module graph '
+                'go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
+                'go did not answer within 1 s'
+            )
+        ],
+        [f'{STANDALONE}@v3.0.0 go=None'],
+        1,
     ),
 ]
 
+# Runs the check with GO_TIMEOUT replaced, which only an import can do.
+WITH_TIMEOUT = """
+import importlib.util, sys
+sys.path.insert(0, sys.argv[1].rsplit('/', 1)[0])
+spec = importlib.util.spec_from_file_location('check', sys.argv[1])
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+check.GO_TIMEOUT = int(sys.argv[3])
+sys.exit(check.wc.run_main(lambda: check.main([sys.argv[2]])))
+"""
+
 
 def run(
-    owner: str, files: dict[str, str], graphs: dict[str, str]
+    owner: str, files: dict[str, str], graphs: dict[str, str], timeout: int | None
 ) -> tuple[int, list[str], list[str]]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp, 'checkout')
@@ -168,22 +258,30 @@ def run(
             'GITHUB_REPOSITORY_OWNER': owner,
             'GITHUB_REPOSITORY': f'{owner}/go',
             'GOWORK': '',
+            'REAL_GO': REAL_GO,
             'FAKE_GO_GRAPHS': str(Path(tmp, 'graphs.json')),
             'FAKE_GO_LOG': str(log),
         }
-        proc = subprocess.run(
-            [sys.executable, str(CHECK), str(root)], env=env, capture_output=True, text=True
-        )
-        errors = [line for line in proc.stdout.splitlines() if line.startswith('::')]
+        command = [sys.executable, str(CHECK), str(root)]
+        if timeout is not None:
+            command = [sys.executable, '-c', WITH_TIMEOUT, str(CHECK), str(root), str(timeout)]
+        proc = subprocess.run(command, env=env, capture_output=True, text=True)
+        errors = [
+            line.replace(str(root), '<root>')
+            for line in proc.stdout.splitlines()
+            if line.startswith('::')
+        ]
         if proc.stderr:
             errors.append(f'stderr: {proc.stderr.strip()}')
         return proc.returncode, errors, log.read_text().splitlines()
 
 
 def main() -> int:
+    if REAL_GO is None:
+        raise SystemExit('test-go-cycle-check.py: no go on PATH to parse the go.mod files')
     failed = 0
-    for name, owner, files, graphs, want_code, want_errors, want_calls in CASES:
-        code, errors, calls = run(owner, files, graphs)
+    for name, owner, files, graphs, want_code, want_errors, want_calls, timeout in CASES:
+        code, errors, calls = run(owner, files, graphs, timeout)
         if (code, errors, calls) != (want_code, want_errors, want_calls):
             failed += 1
             print(f'FAIL {name}')

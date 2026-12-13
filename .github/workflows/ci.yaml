@@ -650,8 +650,6 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The go repository may require a first-party module of another repository only
-  # while that module's graph never requires the go repository's modules back.
   go-cycle:
     needs: detect
     if: ${{ github.event.repository.name == 'go' }}
