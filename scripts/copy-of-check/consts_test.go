@@ -53,7 +53,7 @@ func TestConsts(t *testing.T) {
 				t.Fatalf("fixture lacks %q", tc.from)
 			}
 			repo(t, map[string]string{"go.mod": goMod, "a/a.go": constsSrc, "b/b.go": strings.Replace(constsCopy, tc.from, tc.to, 1)})
-			got := check(t, "b/b.go")
+			got := checkWith(t, ruledConfig(t), "b/b.go")
 			if tc.parts == nil {
 				wantNone(t, got)
 				return
@@ -96,7 +96,7 @@ func TestConstsTS(t *testing.T) {
 				t.Fatalf("fixture lacks %q", tc.from)
 			}
 			repo(t, map[string]string{"package.json": pkgJSON, "src/owner.ts": constsSrcTS, "src/legacy/owner.ts": strings.Replace(constsCopyTS, tc.from, tc.to, 1)})
-			got := check(t, "src/legacy/owner.ts")
+			got := checkWith(t, ruledConfig(t), "src/legacy/owner.ts")
 			if tc.parts == nil {
 				wantNone(t, got)
 				return
@@ -111,5 +111,5 @@ func TestRuledWholeFile(t *testing.T) {
 		"go.mod": goMod, "radarr/options.go": radarr,
 		"sonarr/options.go": strings.Replace(sonarr, "radarr/options.go", `radarr/options.go ruled: .kiro/steering/x.md "Rules"`, 1),
 	})
-	wantNone(t, check(t, "sonarr/options.go"))
+	wantNone(t, checkWith(t, ruledConfig(t), "sonarr/options.go"))
 }
