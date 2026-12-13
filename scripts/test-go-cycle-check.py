@@ -440,6 +440,25 @@ PROXY_CASES = [
             )
         ],
     ),
+    (
+        'a replace for one version wins over a later one for every version',
+        {
+            'a/go.mod': go_mod(
+                'a',
+                f'require {CLEAN} v1.0.0',
+                f'replace {CLEAN} v1.0.0 => {CLEAN} v1.1.0',
+                f'replace {CLEAN} => {CLEAN} v1.2.0',
+            ),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                f'{CLEAN}@v1.0.0 => {CLEAN}@v1.1.0',
+                f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
+            )
+        ],
+    ),
 ]
 
 

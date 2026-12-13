@@ -90,14 +90,16 @@ def read_go_mod(path: Path) -> tuple[list[tuple[str, str, tuple[str, str] | str]
             # The scratch module sits elsewhere, so a relative directory must not stay relative.
             spelled = str(Path(path.parent, new['Path']).resolve())
         at = f'@{old["Version"]}' if old.get('Version') else ''
-        replaces.append(f'-replace={old["Path"]}{at}={spelled}')
+        replaces.append((bool(at), f'-replace={old["Path"]}{at}={spelled}'))
+    # `go help mod edit`: a -replace without @v drops the replaces for specific versions before it.
+    replaces.sort(key=lambda replace: replace[0])
     requires = []
     for require in parsed.get('Require') or ():
         module, version = require['Path'], require['Version']
         # go prefers the directive naming the required version over one naming every version.
         target = targets.get((module, version), targets.get((module, None), (module, version)))
         requires.append((module, version, target))
-    return requires, tuple(replaces)
+    return requires, tuple(spelled for _, spelled in replaces)
 
 
 def go_mods(root: Path) -> list[Path]:
