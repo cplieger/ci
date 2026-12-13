@@ -50,3 +50,27 @@ func tokAt(d *decl, i int) string {
 	t := d.toks[i]
 	return "line " + strconv.Itoa(t.line) + " " + strconv.Quote(t.text)
 }
+
+// compareConsts compares the top-level constants a ruled copy keeps with
+// their namesakes; a copy keeping none compares nothing and is refused.
+func compareConsts(cp, src *unit, label string) string {
+	kept := 0
+	for _, n := range cp.order {
+		cd := cp.decls[n]
+		if !cd.isCons {
+			continue
+		}
+		sd, ok := src.decls[n]
+		if !ok || !sd.isCons {
+			return fmt.Sprintf("the copy adds the constant %s (line %d), which the source %s does not declare as a constant; a ruled copy keeps only its source's constants, so delete it", n, cd.line, label)
+		}
+		if why := compareDecl(cd, sd, label); why != "" {
+			return why
+		}
+		kept++
+	}
+	if kept == 0 {
+		return fmt.Sprintf("the copy keeps none of the constants of the source %s, so consts compares nothing; drop consts to compare the file whole, or drop the copy", label)
+	}
+	return ""
+}

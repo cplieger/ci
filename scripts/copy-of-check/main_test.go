@@ -32,7 +32,7 @@ func repo(t *testing.T, files map[string]string) string {
 func check(t *testing.T, paths ...string) []string {
 	t.Helper()
 	var out bytes.Buffer
-	found, err := run(strings.NewReader(strings.Join(paths, "\x00")), &out)
+	found, err := run(strings.NewReader(strings.Join(paths, "\x00")), &out, testConfig)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -130,6 +130,25 @@ const (
 func TestWholeFileTwin(t *testing.T) {
 	repo(t, map[string]string{"go.mod": goMod, "radarr/options.go": radarr, "sonarr/options.go": sonarr})
 	wantNone(t, check(t, "sonarr/options.go"))
+}
+
+func TestOptionalPunctuation(t *testing.T) {
+	src := "package a\n\nvar L = []int{1, 2}\n\nfunc G() { F(1, 2); return }\n"
+	repo(t, map[string]string{"go.mod": goMod, "a.go": src})
+	t.Run("equal", func(t *testing.T) {
+		cp := "// copy-of: a.go\npackage b\n\nvar L = []int{\n\t1,\n\t2,\n}\n\nfunc G() {\n\tF(\n\t\t1,\n\t\t2,\n\t)\n\treturn\n}\n"
+		if err := os.WriteFile("b.go", []byte(cp), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantNone(t, check(t, "b.go"))
+	})
+	t.Run("an element added", func(t *testing.T) {
+		cp := "// copy-of: a.go\npackage b\n\nvar L = []int{1, 2, 3,}\n\nfunc G() { F(1, 2); return }\n"
+		if err := os.WriteFile("b.go", []byte(cp), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantOne(t, check(t, "b.go"), "b.go", "1", `L differs from the source a.go: copy line 4 "," vs source line 3 "}"`)
+	})
 }
 
 func TestWholeFileDiffers(t *testing.T) {
@@ -328,13 +347,13 @@ func TestInput(t *testing.T) {
 	})
 	t.Run("unreadable", func(t *testing.T) {
 		repo(t, nil)
-		if _, err := run(strings.NewReader("gone.go"), &bytes.Buffer{}); err == nil {
+		if _, err := run(strings.NewReader("gone.go"), &bytes.Buffer{}, testConfig); err == nil {
 			t.Error("a missing input file ran")
 		}
 	})
 	t.Run("other extension", func(t *testing.T) {
 		repo(t, map[string]string{"x.md": "// copy-of: a.go\n"})
-		if _, err := run(strings.NewReader("x.md"), &bytes.Buffer{}); err == nil {
+		if _, err := run(strings.NewReader("x.md"), &bytes.Buffer{}, testConfig); err == nil {
 			t.Error("a Markdown input ran")
 		}
 	})
@@ -396,7 +415,7 @@ func TestLister(t *testing.T) {
 			t.Fatal(err)
 		}
 		var res bytes.Buffer
-		if _, err := run(bytes.NewReader(bytes.ReplaceAll(out, []byte("d.ts\x00"), nil)), &res); err != nil {
+		if _, err := run(bytes.NewReader(bytes.ReplaceAll(out, []byte("d.ts\x00"), nil)), &res, testConfig); err != nil {
 			t.Fatal(err)
 		}
 		if n := strings.Count(res.String(), "\n"); n != 1 || !strings.HasPrefix(res.String(), "x/y/c.go\t3\t") {

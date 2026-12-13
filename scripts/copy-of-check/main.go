@@ -10,17 +10,27 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode"
 )
 
+type config struct {
+	typescript string
+}
+
 func main() {
-	found, err := run(os.Stdin, os.Stdout)
+	var cfg config
+	flag.StringVar(&cfg.typescript, "typescript", "", "the `directory` of the @typescript/typescript6 package that reads TypeScript files")
+	flag.Parse()
+	found, err := run(os.Stdin, os.Stdout, cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "copy-of-check:", err)
 		os.Exit(2)
@@ -34,12 +44,23 @@ func main() {
 type language struct {
 	symbol      func(name string) bool
 	checkSource func(pkg, version string) error
+	load        func(c *checker, p string) (*unit, error)
 	name        string
 	exts        []string
+	roots       []string
 	scoped      bool
 }
 
 func (l *language) hasExt(p string) bool { return slices.Contains(l.exts, path.Ext(p)) }
+
+func languageOf(p string) (*language, bool) {
+	for _, l := range []*language{goLang, tsLang} {
+		if l.hasExt(p) {
+			return l, true
+		}
+	}
+	return nil, false
+}
 
 type refusal struct {
 	path string
@@ -49,15 +70,22 @@ type refusal struct {
 
 type checker struct {
 	units    map[string]*unit
+	ts       *tsProc
+	cfg      config
 	refusals []refusal
 }
 
-func run(in io.Reader, out io.Writer) (bool, error) {
+func run(in io.Reader, out io.Writer, cfg config) (found bool, err error) {
 	data, err := io.ReadAll(in)
 	if err != nil {
 		return false, err
 	}
-	c := &checker{units: map[string]*unit{}}
+	c := &checker{units: map[string]*unit{}, cfg: cfg}
+	defer func() {
+		if c.ts != nil {
+			err = errors.Join(err, c.ts.close())
+		}
+	}()
 	for p := range bytes.SplitSeq(data, []byte{0}) {
 		if len(p) == 0 {
 			continue
@@ -85,21 +113,22 @@ func (c *checker) write(out io.Writer) error {
 }
 
 func (c *checker) checkFile(p string) error {
-	if !goLang.hasExt(p) {
+	lang, ok := languageOf(p)
+	if !ok {
 		return fmt.Errorf("%s is not a Go or TypeScript file", printable(p))
 	}
-	u, err := c.loadGo(p)
+	u, err := lang.load(c, p)
 	if err != nil {
 		line, why, ok := syntaxError(err)
 		if !ok {
 			return err
 		}
-		c.refuse(p, line, "%s does not parse as Go (%s); fix its syntax", p, why)
+		c.refuse(p, line, "%s does not parse as %s (%s); fix its syntax", p, lang.name, why)
 		return nil
 	}
 	whole := 0
 	for _, raw := range u.markers {
-		m, why := parseMarker(raw.text, goLang)
+		m, why := parseMarker(raw.text, lang)
 		if why == "" {
 			why = placement(raw, &m, &whole)
 		}
@@ -108,7 +137,9 @@ func (c *checker) checkFile(p string) error {
 			continue
 		}
 		m.line = raw.line
-		c.checkMarker(p, u, &m)
+		if err := c.checkMarker(p, lang, u, &m); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -124,33 +155,46 @@ func placement(raw rawMarker, m *marker, whole *int) string {
 	case m.symbol == "":
 		*whole = raw.line
 		return ""
+	case slices.Contains(raw.names, m.symbol):
+		return ""
+	case raw.names != nil:
+		return fmt.Sprintf("the marker for %s sits above %s; move it directly above %s", m.symbol, raw.names[0], m.symbol)
 	case raw.header:
 		return fmt.Sprintf("a marker naming %s sits in the comment block directly above %s, not before the code", m.symbol, m.symbol)
-	case raw.names == nil:
-		return fmt.Sprintf("the marker for %s sits in no declaration's comment block; move it directly above %s", m.symbol, m.symbol)
-	case !slices.Contains(raw.names, m.symbol):
-		return fmt.Sprintf("the marker for %s sits above %s; move it directly above %s", m.symbol, raw.names[0], m.symbol)
 	}
-	return ""
+	return fmt.Sprintf("the marker for %s sits in no declaration's comment block; move it directly above %s", m.symbol, m.symbol)
 }
 
-func (c *checker) checkMarker(p string, cp *unit, m *marker) {
-	src, label, why := c.source(p, m)
+// checkMarker refuses m when its copy differs from its source; an error is
+// a failure of the check itself.
+func (c *checker) checkMarker(p string, lang *language, cp *unit, m *marker) error {
+	if m.consts && m.ruled == nil {
+		c.refuse(p, m.line, "consts compares only the constants of a copy the user ruled, and this marker cites no ruling; "+
+			`add ruled: <repo>/<doc> "<section>", or drop consts to compare the file whole`)
+		return nil
+	}
+	src, label, why, err := c.source(p, lang, m)
+	if err != nil {
+		return err
+	}
 	if why != "" {
 		c.refuse(p, m.line, "%s", why)
-		return
+		return nil
 	}
 	if mk, ok := src.chain(m.symbol); ok {
 		c.refuse(p, m.line, "the source %s itself carries a copy-of marker (%s:%d); point this marker at that marker's source", label, src.path, mk.line)
-		return
+		return nil
 	}
-	if m.symbol == "" {
+	switch {
+	case m.consts:
+		why = compareConsts(cp, src, label)
+	case m.symbol == "":
 		why = compareUnits(cp, src, label)
-	} else {
+	default:
 		sd, ok := src.lookup(m.symbol)
 		if !ok {
 			c.refuse(p, m.line, "the source %s declares no %s; fix the symbol or the source", label, m.symbol)
-			return
+			return nil
 		}
 		cd, _ := cp.lookup(m.symbol)
 		why = compareDecl(cd, sd, label)
@@ -158,39 +202,46 @@ func (c *checker) checkMarker(p string, cp *unit, m *marker) {
 	if why != "" {
 		c.refuse(p, m.line, "%s", why)
 	}
+	return nil
 }
 
 // source loads the unit a marker names, with the label refusals call it by,
-// or says why it cannot.
-func (c *checker) source(copyPath string, m *marker) (src *unit, label, why string) {
+// or says why it cannot; err is a failure of the check itself.
+func (c *checker) source(copyPath string, lang *language, m *marker) (src *unit, label, why string, err error) {
 	label = m.src.String()
 	if m.src.pkg != "" {
-		return nil, label, fmt.Sprintf("the source %s is in another module, which this check does not fetch yet; name a same-module path", label)
+		return nil, label, fmt.Sprintf("the source %s is in another module, which this check does not fetch yet; name a same-module path", label), nil
 	}
-	root, ok := moduleRoot(copyPath, "go.mod")
+	root, ok := moduleRoot(copyPath, lang.roots)
 	if !ok {
-		return nil, label, fmt.Sprintf("no go.mod holds %s, so the same-module source %s has no module root; name the source as <module>@<version>/<file>", copyPath, label)
+		return nil, label, fmt.Sprintf("no %s holds %s, so the same-module source %s has no module root; name the source as <module>@<version>/<file>",
+			strings.Join(lang.roots, " or "), copyPath, label), nil
 	}
 	p := path.Join(root, m.src.file)
-	u, err := c.loadGo(p)
+	u, err := lang.load(c, p)
+	_, setup := errors.AsType[*setupError](err)
 	switch {
 	case err == nil:
-		return u, label, ""
+		return u, label, "", nil
+	case setup:
+		return nil, label, "", err
 	case os.IsNotExist(err):
-		return nil, label, fmt.Sprintf("the source %s does not exist at %s; fix the path, which is relative to the module root", label, p)
+		return nil, label, fmt.Sprintf("the source %s does not exist at %s; fix the path, which is relative to the module root", label, p), nil
 	}
 	if line, msg, ok := syntaxError(err); ok {
-		return nil, label, fmt.Sprintf("the source %s does not parse as Go (%s:%d: %s); fix the source or the marker", label, p, line, msg)
+		return nil, label, fmt.Sprintf("the source %s does not parse as %s (%s:%d: %s); fix the source or the marker", label, lang.name, p, line, msg), nil
 	}
-	return nil, label, fmt.Sprintf("the source %s cannot be read (%v); fix the path", label, err)
+	return nil, label, fmt.Sprintf("the source %s cannot be read (%v); fix the path", label, err), nil
 }
 
-// moduleRoot returns the nearest directory at or above p's that holds name,
-// stopping at the working directory.
-func moduleRoot(p, name string) (string, bool) {
+// moduleRoot returns the nearest directory at or above p's that holds one of
+// names, stopping at the working directory.
+func moduleRoot(p string, names []string) (string, bool) {
 	for dir := path.Dir(p); ; dir = path.Dir(dir) {
-		if st, err := os.Stat(path.Join(dir, name)); err == nil && st.Mode().IsRegular() {
-			return dir, true
+		for _, name := range names {
+			if st, err := os.Stat(path.Join(dir, name)); err == nil && st.Mode().IsRegular() {
+				return dir, true
+			}
 		}
 		if dir == "." {
 			return "", false

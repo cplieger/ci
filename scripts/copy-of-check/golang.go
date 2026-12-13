@@ -16,8 +16,10 @@ import (
 )
 
 var goLang = &language{
-	name: "Go",
-	exts: []string{".go"},
+	name:  "Go",
+	exts:  []string{".go"},
+	roots: []string{"go.mod"},
+	load:  (*checker).loadGo,
 	symbol: func(name string) bool {
 		recv, method, ok := strings.Cut(name, ".")
 		if !ok {
@@ -192,7 +194,8 @@ type offTok struct {
 }
 
 // scanGo returns data's tokens without comments. An automatic semicolon reads
-// as an explicit one, so a line break the compiler ignores compares equal.
+// as an explicit one, and an optional semicolon or comma before a closing
+// bracket is dropped, so a line break gofmt lays out compares equal.
 func scanGo(data []byte) []offTok {
 	fset := token.NewFileSet()
 	tf := fset.AddFile("", -1, len(data))
@@ -208,8 +211,10 @@ func scanGo(data []byte) []offTok {
 		if t == token.SEMICOLON || lit == "" {
 			text = t.String()
 		}
-		// The spec lets a semicolon before a closing ")" or "}" be omitted.
 		if (t == token.RPAREN || t == token.RBRACE) && len(out) > 0 && out[len(out)-1].text == ";" {
+			out = out[:len(out)-1]
+		}
+		if (t == token.RPAREN || t == token.RBRACE || t == token.RBRACK) && len(out) > 0 && out[len(out)-1].text == "," {
 			out = out[:len(out)-1]
 		}
 		out = append(out, offTok{text: text, line: tf.Line(pos), off: tf.Offset(pos)})
@@ -272,6 +277,9 @@ func syntaxError(err error) (line int, msg string, ok bool) {
 	var list scanner.ErrorList
 	if errors.As(err, &list) && len(list) > 0 {
 		return list[0].Pos.Line, list[0].Msg, true
+	}
+	if pe, ok := errors.AsType[*parseError](err); ok {
+		return pe.line, pe.msg, true
 	}
 	return 0, "", false
 }
