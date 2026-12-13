@@ -1,0 +1,277 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"os"
+	"slices"
+	"strings"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
+)
+
+var goLang = &language{
+	name: "Go",
+	exts: []string{".go"},
+	symbol: func(name string) bool {
+		recv, method, ok := strings.Cut(name, ".")
+		if !ok {
+			return token.IsIdentifier(name)
+		}
+		return token.IsIdentifier(recv) && token.IsIdentifier(method)
+	},
+	checkSource: func(pkg, version string) error {
+		err := module.Check(pkg, version)
+		if err == nil && semver.Canonical(version) != version {
+			err = fmt.Errorf("%s@%s: version is not canonical", pkg, version)
+		}
+		if err != nil {
+			return errors.New(strings.TrimSpace(err.Error()) + "; name a module path and its canonical version")
+		}
+		return nil
+	},
+}
+
+// tok is one token of a declaration as the compiler reads it.
+type tok struct {
+	text string
+	line int
+}
+
+type decl struct {
+	name   string
+	toks   []tok
+	line   int
+	isCons bool
+}
+
+// rawMarker is a marker comment before parsing: header when it precedes the
+// code, names holding the declarations whose comment block holds it.
+type rawMarker struct {
+	text   string
+	names  []string
+	line   int
+	header bool
+}
+
+// unit is one parsed file: its markers and its top-level declarations, keyed
+// by name in source order.
+type unit struct {
+	path    string
+	decls   map[string]*decl
+	markers []rawMarker
+	order   []string
+}
+
+func (u *unit) lookup(name string) (*decl, bool) {
+	d, ok := u.decls[name]
+	return d, ok
+}
+
+func (u *unit) add(name string, line int, isConst bool, toks []tok) {
+	if d, ok := u.decls[name]; ok {
+		d.toks = append(d.toks, toks...)
+		return
+	}
+	u.decls[name] = &decl{name: name, line: line, isCons: isConst, toks: slices.Clip(toks)}
+	u.order = append(u.order, name)
+}
+
+// chain returns the marker in u that makes u a refused source for a copy of
+// symbol, or of the whole file when symbol is empty.
+func (u *unit) chain(symbol string) (rawMarker, bool) {
+	for _, m := range u.markers {
+		if symbol == "" || m.header || slices.Contains(m.names, symbol) {
+			return m, true
+		}
+	}
+	return rawMarker{}, false
+}
+
+func (c *checker) loadGo(p string) (*unit, error) {
+	if u, ok := c.units[p]; ok {
+		return u, nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	u, err := parseGo(p, data)
+	if err != nil {
+		return nil, err
+	}
+	c.units[p] = u
+	return u, nil
+}
+
+func parseGo(p string, data []byte) (*unit, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, p, data, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	g := goFile{tf: fset.File(f.Pos()), all: scanGo(data), docs: map[*ast.CommentGroup][]string{}}
+	u := &unit{path: p, decls: map[string]*decl{}}
+	for _, d := range f.Decls {
+		g.addDecl(u, d)
+	}
+	delete(g.docs, nil)
+	for _, cg := range f.Comments {
+		for _, cm := range cg.List {
+			if markerPrefix.MatchString(cm.Text) {
+				u.markers = append(u.markers, rawMarker{
+					text:   cm.Text,
+					line:   g.tf.Line(cm.Pos()),
+					header: cm.End() < f.Package,
+					names:  g.docs[cg],
+				})
+			}
+		}
+	}
+	return u, nil
+}
+
+// goFile is a parsed Go file's token stream, with the declaration names each
+// doc comment group sits above.
+type goFile struct {
+	tf   *token.File
+	docs map[*ast.CommentGroup][]string
+	all  []offTok
+}
+
+// span returns the tokens between two positions.
+func (g *goFile) span(from, to token.Pos) []tok {
+	lo, hi := g.tf.Offset(from), g.tf.Offset(to)
+	i, _ := slices.BinarySearchFunc(g.all, lo, func(t offTok, o int) int { return t.off - o })
+	j := i
+	for j < len(g.all) && g.all[j].off < hi {
+		j++
+	}
+	out := make([]tok, 0, j-i)
+	for _, t := range g.all[i:j] {
+		out = append(out, t.tok)
+	}
+	return out
+}
+
+func (g *goFile) addDecl(u *unit, d ast.Decl) {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		name := funcName(d)
+		u.add(name, g.tf.Line(d.Pos()), false, g.span(d.Pos(), d.End()))
+		g.docs[d.Doc] = []string{name}
+	case *ast.GenDecl:
+		if d.Tok == token.IMPORT {
+			return
+		}
+		kw := g.span(d.TokPos, d.TokPos+1)
+		var group []string
+		for _, s := range d.Specs {
+			names := specNames(s)
+			toks := append(slices.Clip(kw), g.span(s.Pos(), s.End())...)
+			for _, n := range names {
+				u.add(n, g.tf.Line(s.Pos()), d.Tok == token.CONST, toks)
+			}
+			if doc := specDoc(s); doc != nil {
+				g.docs[doc] = names
+			}
+			group = append(group, names...)
+		}
+		g.docs[d.Doc] = group
+	}
+}
+
+type offTok struct {
+	tok
+	off int
+}
+
+// scanGo returns data's tokens without comments. An automatic semicolon reads
+// as an explicit one, so a line break the compiler ignores compares equal.
+func scanGo(data []byte) []offTok {
+	fset := token.NewFileSet()
+	tf := fset.AddFile("", -1, len(data))
+	var s scanner.Scanner
+	s.Init(tf, data, nil, 0)
+	var out []offTok
+	for {
+		pos, t, lit := s.Scan()
+		if t == token.EOF {
+			return out
+		}
+		text := lit
+		if t == token.SEMICOLON || lit == "" {
+			text = t.String()
+		}
+		// The spec lets a semicolon before a closing ")" or "}" be omitted.
+		if (t == token.RPAREN || t == token.RBRACE) && len(out) > 0 && out[len(out)-1].text == ";" {
+			out = out[:len(out)-1]
+		}
+		out = append(out, offTok{text: text, line: tf.Line(pos), off: tf.Offset(pos)})
+	}
+}
+
+// funcName names a method Recv.Method after its receiver's base type.
+func funcName(d *ast.FuncDecl) string {
+	if d.Recv == nil || len(d.Recv.List) == 0 {
+		return d.Name.Name
+	}
+	t := d.Recv.List[0].Type
+	for {
+		switch x := t.(type) {
+		case *ast.StarExpr:
+			t = x.X
+		case *ast.IndexExpr:
+			t = x.X
+		case *ast.IndexListExpr:
+			t = x.X
+		case *ast.ParenExpr:
+			t = x.X
+		case *ast.Ident:
+			return x.Name + "." + d.Name.Name
+		default:
+			return d.Name.Name
+		}
+	}
+}
+
+func specNames(s ast.Spec) []string {
+	switch s := s.(type) {
+	case *ast.TypeSpec:
+		return []string{s.Name.Name}
+	case *ast.ValueSpec:
+		var names []string
+		for _, n := range s.Names {
+			if n.Name != "_" {
+				names = append(names, n.Name)
+			}
+		}
+		return names
+	}
+	return nil
+}
+
+func specDoc(s ast.Spec) *ast.CommentGroup {
+	switch s := s.(type) {
+	case *ast.TypeSpec:
+		return s.Doc
+	case *ast.ValueSpec:
+		return s.Doc
+	}
+	return nil
+}
+
+// syntaxError reports the first error's line and message when err is a
+// parse failure.
+func syntaxError(err error) (line int, msg string, ok bool) {
+	var list scanner.ErrorList
+	if errors.As(err, &list) && len(list) > 0 {
+		return list[0].Pos.Line, list[0].Msg, true
+	}
+	return 0, "", false
+}
