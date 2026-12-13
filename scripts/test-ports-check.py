@@ -262,6 +262,9 @@ TABLE_CASES = [
             f'line 5: wrapper shows `80, 443`, {UNREAD}',
             f'line 5: wrapper shows `70000`, {UNREAD}',
             f'line 5: wrapper shows 9, {UNREAD}',
+            f'line 5: wrapper shows 9443, {UNREAD}',
+            f'line 5: wrapper shows `udp/9999`, {UNREAD}',
+            f'line 5: wrapper shows `tcp/9738`, {UNREAD}',
         ],
     ),
     (

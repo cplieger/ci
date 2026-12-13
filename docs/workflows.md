@@ -30,7 +30,11 @@ This page lists what each reusable workflow and composite action in this reposit
 
 The `shell` and `scripts` jobs never both run, so no shell script is checked twice.
 
-The Ports table is the table in the cplieger docs repository's `docs/hardening.md` whose first two columns are headed `App` and `Port`, outside code blocks. `scripts/ports-check.py --table` reads it against `ports.yaml`. Each row names a live entry by its repository's name, once, and every live entry that lists a port has a row. Each number a row shows past its `App` cell, in any column, must be a port its entry lists, written as its own code span, such as `9468` or `443/udp`. A port with no `/tcp` or `/udp` is TCP. A number the check cannot read as one port, such as plain text, `:9738` or two ports in one span, fails. A setting set to `0`, such as `METRICS_PORT=0`, names no port and is skipped. The check reads `ports.yaml` at the commit of this workflow that the docs repository pins. So an entry added here reaches that check only when the pin moves to a commit that carries it. The pull request that moves the pin fails until the table shows the entry.
+The Ports table is the table in the cplieger docs repository's `docs/hardening.md` whose first two columns are headed `App` and `Port`, outside code blocks. `scripts/ports-check.py --table` reads it against `ports.yaml`. Each row names a live entry by its repository's name, once, and every live entry that lists a port has a row.
+
+Each number a row shows past its `App` cell, in any column, must be a port its entry lists, written as its own code span, such as `9468` or `443/udp`. A port with no `/tcp` or `/udp` is TCP. A number the check cannot read as one port fails, such as plain text, `:9738`, `udp/9443` or two ports in one span. A number inside a word or a version, such as `IPv4`, `1.0` or `HTTP/2`, is not a port. Nor is a setting set to `0`, such as `METRICS_PORT=0`.
+
+The check reads `ports.yaml` at the commit of this workflow that the docs repository pins. So an entry added here reaches that check only when the pin moves to a commit that carries it. The pull request that moves the pin fails until the table shows the entry.
 
 An edit to `docs/monitoring.md` alone still runs the `alerts` job, so it meets the alert-table check. The alert table is each table on the page whose first column is headed `Alert`, outside code blocks, and a row names its alerts in backticks in that column. The LogQL parse runs `lokitool rules lint` on a copy, because that command rewrites the file it reads.
 

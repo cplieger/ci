@@ -13,7 +13,8 @@ n, and the n values new in FILE are the lowest ones the base leaves free.
 With --table, a Markdown page whose table is headed App and Port: each row
 names a live entry by its repository's name, once, each number its other cells
 show is a port that entry lists, written as its own code span, and every live
-entry with a port has a row.
+entry with a port has a row. A number inside a word or a version, such as
+HTTP/2 or 1.0, and a setting set to 0, such as METRICS_PORT=0, are not ports.
 
 Exit 0 passes, 1 lists the refusals, 2 means FILE, the base or the page cannot
 be read.
@@ -37,8 +38,9 @@ PORT = re.compile(r'(?P<number>0|[1-9][0-9]{0,4})/(?P<protocol>tcp|udp)')
 # A port shown in a table row; one with no protocol is TCP.
 SHOWN_PORT = re.compile(r'(?P<number>[1-9][0-9]{0,4})(?:/(?P<protocol>tcp|udp))?')
 # A number in a table row that could be a port. Digits inside a word (IPv6,
-# 2xx), a decimal or version (1.0) and a protocol version (HTTP/2) are not.
-NUMBER = r'(?<![\w.])(?<![A-Za-z]/)[0-9]+(?!\w|\.[0-9])'
+# 2xx), a decimal or version (1.0) and an HTTP version (HTTP/2) are not; any
+# other prefix, such as udp/9443, leaves the number to be read and refused.
+NUMBER = r'(?<![\w.])(?<!HTTP/)[0-9]+(?!\w|\.[0-9])'
 ROW_TOKEN = re.compile(rf'`(?P<span>[^`]*)`|(?P<number>{NUMBER})')
 # A setting set to 0, which turns its listener off rather than naming a port.
 SETTING_OFF = re.compile(r'[A-Z][A-Z0-9_]*=0')

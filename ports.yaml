@@ -37,21 +37,22 @@
 # and web-terminal-server). It lists at least one port, since it holds nothing
 # else. A wrapper that opens no port has no entry.
 #
-# ports lists every port the repository's images listen on today, as their
-# Dockerfiles' EXPOSE, their default listen addresses and their READMEs give
-# them, a listener that opens only once a setting is set, or only on loopback
-# or a container network, included. Each is number/protocol, such as 9468/tcp
-# or 443/udp, and [] is an app that opens none. A port number belongs to one
-# entry, whatever its protocol, and no entry lists a port in the block of an N
-# other than its own, assigned or not, so every block stays free for its app.
-# An app with an N moves its ports to its block at its own 1.0 cut, not when
-# this file lands; until then they are the defaults it ships. A retired entry
-# lists none.
+# ports lists every port the repository's images listen on today. Their
+# Dockerfiles' EXPOSE, their default listen addresses and their docs give
+# them. A listener that opens only once a setting is set, at the number the
+# docs suggest, is included, and so is one only on loopback or a container
+# network. Each is number/protocol, such as 9468/tcp or 443/udp, and [] is an
+# app that opens none. A port number belongs to one entry, whatever its
+# protocol. No entry lists a port in the block of an N other than its own,
+# assigned or not, so every block stays free for its app. An app with an N
+# moves its ports to its block at its own 1.0 cut. Until then they are the
+# defaults it ships. A retired entry lists none.
 #
 # cplieger/docs' docs/hardening.md shows the ports in its Ports table, which
-# reads this file: a row names an image by its repository's name, each number
-# its other columns show is a port that entry lists, written as its own code
-# span, and every live entry with a port has a row.
+# the check reads against this file. A row names an image by its repository's
+# name, and every live entry with a port has a row. Each number its other
+# columns show is a port that entry lists, written as its own code span.
+# docs/workflows.md names the numbers the check does not read as ports.
 #
 # An entry holds n (left out for an image with no block), name, repository
 # (owner/name on GitHub), ports and, optionally, retired (true or false, false
@@ -121,7 +122,7 @@ apps:
     ports: [3493/tcp, 9199/tcp]
   - name: docker-smtp-relay
     repository: cplieger/docker-smtp-relay
-    ports: [25/tcp]
+    ports: [25/tcp, 9154/tcp]
   - name: marotte
     repository: cplieger/marotte
     ports: [9847/tcp]
