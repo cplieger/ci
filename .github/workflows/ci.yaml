@@ -1900,7 +1900,8 @@ jobs:
 
       # configs/collect-licenses.sh runs in consumers' image builds and never
       # in this repo, so its fail-closed contract is measured here or nowhere.
-      # Go is on the runner image; the fixture module needs no network.
+      # Both modes are probed without network: the Alpine mode against file://
+      # fixture mirrors, the Go mode (Go from the setup step) a fixture module.
       - name: Probe license collector
         id: probe-license-collector
         continue-on-error: true

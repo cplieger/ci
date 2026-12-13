@@ -87,7 +87,7 @@ SHELL_TEST = Group(
 )
 # Keyed on a root Dockerfile rather than an opt-in marker: both scripts are
 # inert until a Dockerfile calls them (repin-sha.sh acts only on `# repin:`
-# lines; collect-licenses.sh only when the builder stage runs it).
+# lines; collect-licenses.sh only when a Dockerfile stage runs it).
 REPIN = Group(
     'sha256 pin recompute helper (image repos; inert without # repin: markers)',
     (
