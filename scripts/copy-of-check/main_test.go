@@ -31,8 +31,13 @@ func repo(t *testing.T, files map[string]string) string {
 // check runs the checker over paths and returns its refusal lines.
 func check(t *testing.T, paths ...string) []string {
 	t.Helper()
+	return checkWith(t, testConfig, paths...)
+}
+
+func checkWith(t *testing.T, cfg config, paths ...string) []string {
+	t.Helper()
 	var out bytes.Buffer
-	found, err := run(strings.NewReader(strings.Join(paths, "\x00")), &out, testConfig)
+	found, err := run(strings.NewReader(strings.Join(paths, "\x00")), &out, cfg)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -267,10 +272,6 @@ func TestSourceRefusals(t *testing.T) {
 			"c/c.go": "package c\n\n// copy-of: b/b.go own\nfunc own() {}\n",
 		})
 		wantNone(t, check(t, "c/c.go"))
-	})
-	t.Run("remote source", func(t *testing.T) {
-		repo(t, map[string]string{"go.mod": goMod, "b.go": "package b\n\n// copy-of: example.com/x@v1.2.3 F\nfunc F() {}\n"})
-		wantOne(t, check(t, "b.go"), "b.go", "3", "example.com/x@v1.2.3 is in another module")
 	})
 }
 

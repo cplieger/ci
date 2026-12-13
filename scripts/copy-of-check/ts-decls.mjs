@@ -1,6 +1,7 @@
 // Reads one {"path","text"} JSON request per stdin line and answers each with
-// one JSON line: the file's copy-of comments and top-level declarations, or
-// its first syntax error. argv[2] is the TypeScript package directory.
+// one JSON line: the file's copy-of comments, top-level declarations and
+// export statements, or its first syntax error. argv[2] is the TypeScript
+// package directory.
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 
@@ -16,6 +17,7 @@ function describe(path, text) {
   }
   const tok = (n) => ({ text: n.getText(sf), line: line(n.getStart(sf)) });
   const decls = [];
+  const exports = [];
   // owners pairs each node a marker may sit above with the names it declares.
   const owners = [];
   for (const st of sf.statements) {
@@ -32,13 +34,21 @@ function describe(path, text) {
         names.push(...dn);
         if (i > 0) owners.push([d, dn]);
       });
+    } else if (ts.isExportDeclaration(st)) {
+      const from = st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier) ? st.moduleSpecifier.text : "";
+      // An export * as ns names no declaration, so it is left out.
+      if (!st.exportClause) {
+        exports.push({ from, names: null });
+      } else if (ts.isNamedExports(st.exportClause)) {
+        exports.push({ from, names: st.exportClause.elements.map((e) => [e.name.text, (e.propertyName ?? e.name).text]) });
+      }
     } else if (isNamed(st) && st.name) {
       decls.push({ name: st.name.text, isConst: false, line: line(st.getStart(sf)), toks: own.map(tok) });
       names.push(st.name.text);
     }
     owners.push([st, names.length ? names : null]);
   }
-  return { markers: markers(sf, text, line, owners), decls };
+  return { markers: markers(sf, text, line, owners), decls, exports };
 }
 
 // leaves returns node's tokens as the parser read them, not a fresh scan:

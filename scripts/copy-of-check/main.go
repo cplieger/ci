@@ -14,21 +14,25 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
 type config struct {
-	typescript string
+	typescript  string
+	npmRegistry string
 }
 
 func main() {
 	var cfg config
 	flag.StringVar(&cfg.typescript, "typescript", "", "the `directory` of the @typescript/typescript6 package that reads TypeScript files")
+	flag.StringVar(&cfg.npmRegistry, "npm-registry", "https://registry.npmjs.org", "the npm registry `URL` TypeScript sources are fetched from")
 	flag.Parse()
 	found, err := run(os.Stdin, os.Stdout, cfg)
 	if err != nil {
@@ -40,15 +44,21 @@ func main() {
 	}
 }
 
-// language is what the marker grammar needs to know about a copy's language.
+// language is what the check needs to know about a copy's language.
 type language struct {
 	symbol      func(name string) bool
 	checkSource func(pkg, version string) error
-	load        func(c *checker, p string) (*unit, error)
-	name        string
-	exts        []string
-	roots       []string
-	scoped      bool
+	parse       func(c *checker, p string, data []byte) (*unit, error)
+	// remote fetches pkg at version and finds file, or symbol in file or in
+	// the package's entry when file is empty.
+	remote func(c *checker, lang *language, pkg, version, file, symbol string) (fetched, error)
+	// pin returns the versions the lockfile or go.mod nearest copyPath pins
+	// pkg at, with that file's path, or why it cannot be read.
+	pin    func(copyPath, pkg string) (pins []string, lock, why string)
+	name   string
+	exts   []string
+	roots  []string
+	scoped bool
 }
 
 func (l *language) hasExt(p string) bool { return slices.Contains(l.exts, path.Ext(p)) }
@@ -70,7 +80,10 @@ type refusal struct {
 
 type checker struct {
 	units    map[string]*unit
+	goMods   map[string]goModule
+	npmPkgs  map[string]npmResult
 	ts       *tsProc
+	http     *http.Client
 	cfg      config
 	refusals []refusal
 }
@@ -80,7 +93,10 @@ func run(in io.Reader, out io.Writer, cfg config) (found bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	c := &checker{units: map[string]*unit{}, cfg: cfg}
+	c := &checker{
+		units: map[string]*unit{}, goMods: map[string]goModule{}, npmPkgs: map[string]npmResult{},
+		http: &http.Client{Timeout: 2 * time.Minute}, cfg: cfg,
+	}
 	defer func() {
 		if c.ts != nil {
 			err = errors.Join(err, c.ts.close())
@@ -117,7 +133,7 @@ func (c *checker) checkFile(p string) error {
 	if !ok {
 		return fmt.Errorf("%s is not a Go or TypeScript file", printable(p))
 	}
-	u, err := lang.load(c, p)
+	u, err := c.load(lang, p)
 	if err != nil {
 		line, why, ok := syntaxError(err)
 		if !ok {
@@ -173,31 +189,27 @@ func (c *checker) checkMarker(p string, lang *language, cp *unit, m *marker) err
 			`add ruled: <repo>/<doc> "<section>", or drop consts to compare the file whole`)
 		return nil
 	}
-	src, label, why, err := c.source(p, lang, m)
+	src, err := c.source(p, lang, m)
 	if err != nil {
 		return err
 	}
-	if why != "" {
-		c.refuse(p, m.line, "%s", why)
+	if src.why != "" {
+		c.refuse(p, m.line, "%s", src.why)
 		return nil
 	}
-	if mk, ok := src.chain(m.symbol); ok {
-		c.refuse(p, m.line, "the source %s itself carries a copy-of marker (%s:%d); point this marker at that marker's source", label, src.path, mk.line)
+	if mk, ok := src.u.chain(src.name); ok {
+		c.refuse(p, m.line, "the source %s itself carries a copy-of marker (%s:%d); point this marker at that marker's source", src.label, src.u.path, mk.line)
 		return nil
 	}
+	var why string
 	switch {
 	case m.consts:
-		why = compareConsts(cp, src, label)
+		why = compareConsts(cp, src.u, src.label)
 	case m.symbol == "":
-		why = compareUnits(cp, src, label)
+		why = compareUnits(cp, src.u, src.label)
 	default:
-		sd, ok := src.lookup(m.symbol)
-		if !ok {
-			c.refuse(p, m.line, "the source %s declares no %s; fix the symbol or the source", label, m.symbol)
-			return nil
-		}
 		cd, _ := cp.lookup(m.symbol)
-		why = compareDecl(cd, sd, label)
+		why = compareDecl(cd, src.u.decls[src.name], src.label)
 	}
 	if why != "" {
 		c.refuse(p, m.line, "%s", why)
@@ -205,33 +217,132 @@ func (c *checker) checkMarker(p string, lang *language, cp *unit, m *marker) err
 	return nil
 }
 
-// source loads the unit a marker names, with the label refusals call it by,
-// or says why it cannot; err is a failure of the check itself.
-func (c *checker) source(copyPath string, lang *language, m *marker) (src *unit, label, why string, err error) {
-	label = m.src.String()
+// found is a marker's source: the unit holding it, the name of the
+// declaration a symbol marker compares with, the label refusals call the
+// source by, or why it cannot be found.
+type found struct {
+	u                *unit
+	name, label, why string
+}
+
+// fetched is a remote source, or why it cannot be found; gone says the
+// module or package exists at that version but the file or symbol does not.
+type fetched struct {
+	u         *unit
+	name, why string
+	gone      bool
+}
+
+// source finds the source a marker names; err is a failure of the check
+// itself.
+func (c *checker) source(copyPath string, lang *language, m *marker) (found, error) {
+	label := m.src.String()
 	if m.src.pkg != "" {
-		return nil, label, fmt.Sprintf("the source %s is in another module, which this check does not fetch yet; name a same-module path", label), nil
+		return c.remoteSource(copyPath, lang, m)
 	}
 	root, ok := moduleRoot(copyPath, lang.roots)
 	if !ok {
-		return nil, label, fmt.Sprintf("no %s holds %s, so the same-module source %s has no module root; name the source as <module>@<version>/<file>",
-			strings.Join(lang.roots, " or "), copyPath, label), nil
+		return found{why: fmt.Sprintf("no %s holds %s, so the same-module source %s has no module root; name the source as <module>@<version>/<file>",
+			strings.Join(lang.roots, " or "), copyPath, label)}, nil
 	}
 	p := path.Join(root, m.src.file)
-	u, err := lang.load(c, p)
+	u, err := c.load(lang, p)
 	_, setup := errors.AsType[*setupError](err)
 	switch {
-	case err == nil:
-		return u, label, "", nil
 	case setup:
-		return nil, label, "", err
+		return found{}, err
 	case os.IsNotExist(err):
-		return nil, label, fmt.Sprintf("the source %s does not exist at %s; fix the path, which is relative to the module root", label, p), nil
+		return found{why: fmt.Sprintf("the source %s does not exist at %s; fix the path, which is relative to the module root", label, p)}, nil
+	case err != nil:
+		return found{why: unreadable(label, p, lang, err)}, nil
 	}
+	if m.symbol != "" {
+		if _, ok := u.decls[m.symbol]; !ok {
+			return found{why: fmt.Sprintf("the source %s declares no %s; fix the symbol or the source", label, m.symbol)}, nil
+		}
+	}
+	return found{u: u, name: m.symbol, label: label}, nil
+}
+
+// remoteSource applies the pin rule, then fetches the source at the marker's
+// version: while the repo pins the source's module or package and the source
+// still exists at the pin, the marker must name the pin; once the source is
+// gone there, the marker's version is the fork point.
+func (c *checker) remoteSource(copyPath string, lang *language, m *marker) (found, error) {
+	label := m.src.String()
+	pins, lock, why := lang.pin(copyPath, m.src.pkg)
+	if why != "" {
+		return found{why: why}, nil
+	}
+	if len(pins) > 0 && !slices.Contains(pins, m.src.version) {
+		why, err := c.pinRefusal(lang, m, pins, lock)
+		if err != nil || why != "" {
+			return found{why: why}, err
+		}
+	}
+	at, err := lang.remote(c, lang, m.src.pkg, m.src.version, m.src.file, m.symbol)
+	if err != nil || at.why != "" {
+		return found{why: at.why}, err
+	}
+	return found{u: at.u, name: at.name, label: label}, nil
+}
+
+// pinRefusal says why m must name one of pins instead of its version: the
+// source still exists there.
+func (c *checker) pinRefusal(lang *language, m *marker, pins []string, lock string) (string, error) {
+	for _, v := range pins {
+		at, err := lang.remote(c, lang, m.src.pkg, v, m.src.file, m.symbol)
+		switch {
+		case err != nil:
+			return "", err
+		case at.gone:
+			continue
+		case at.why != "":
+			return at.why, nil
+		}
+		what := source{pkg: m.src.pkg, version: v, file: m.src.file}.String()
+		if m.symbol != "" {
+			what += " " + m.symbol
+		}
+		return fmt.Sprintf("%s pins %s at %s, where the source %s still exists, but the marker names %s; set the marker's version to %s, so a bump re-checks the copy",
+			lock, m.src.pkg, v, what, m.src.version, v), nil
+	}
+	return "", nil
+}
+
+// load reads and parses the repository file p once per run.
+func (c *checker) load(lang *language, p string) (*unit, error) {
+	if u, ok := c.units[p]; ok {
+		return u, nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	return c.parse(lang, p, data)
+}
+
+// parse parses data as the file named name once per run; a remote file's
+// name holds its module or package and version, so it never collides with a
+// repository path.
+func (c *checker) parse(lang *language, name string, data []byte) (*unit, error) {
+	if u, ok := c.units[name]; ok {
+		return u, nil
+	}
+	u, err := lang.parse(c, name, data)
+	if err != nil {
+		return nil, err
+	}
+	c.units[name] = u
+	return u, nil
+}
+
+// unreadable says why the source file p, which exists, cannot be compared.
+func unreadable(label, p string, lang *language, err error) string {
 	if line, msg, ok := syntaxError(err); ok {
-		return nil, label, fmt.Sprintf("the source %s does not parse as %s (%s:%d: %s); fix the source or the marker", label, lang.name, p, line, msg), nil
+		return fmt.Sprintf("the source %s does not parse as %s (%s:%d: %s); fix the source or the marker", label, lang.name, p, line, msg)
 	}
-	return nil, label, fmt.Sprintf("the source %s cannot be read (%v); fix the path", label, err), nil
+	return fmt.Sprintf("the source %s cannot be read (%v); fix the path", label, err)
 }
 
 // moduleRoot returns the nearest directory at or above p's that holds one of

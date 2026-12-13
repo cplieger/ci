@@ -7,7 +7,6 @@ import (
 	"go/parser"
 	"go/scanner"
 	"go/token"
-	"os"
 	"slices"
 	"strings"
 
@@ -16,10 +15,12 @@ import (
 )
 
 var goLang = &language{
-	name:  "Go",
-	exts:  []string{".go"},
-	roots: []string{"go.mod"},
-	load:  (*checker).loadGo,
+	name:   "Go",
+	exts:   []string{".go"},
+	roots:  []string{"go.mod"},
+	parse:  func(_ *checker, p string, data []byte) (*unit, error) { return parseGo(p, data) },
+	remote: (*checker).goSource,
+	pin:    goPin,
 	symbol: func(name string) bool {
 		recv, method, ok := strings.Cut(name, ".")
 		if !ok {
@@ -68,6 +69,7 @@ type unit struct {
 	decls   map[string]*decl
 	markers []rawMarker
 	order   []string
+	exports []reexport
 }
 
 func (u *unit) lookup(name string) (*decl, bool) {
@@ -93,22 +95,6 @@ func (u *unit) chain(symbol string) (rawMarker, bool) {
 		}
 	}
 	return rawMarker{}, false
-}
-
-func (c *checker) loadGo(p string) (*unit, error) {
-	if u, ok := c.units[p]; ok {
-		return u, nil
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
-	}
-	u, err := parseGo(p, data)
-	if err != nil {
-		return nil, err
-	}
-	c.units[p] = u
-	return u, nil
 }
 
 func parseGo(p string, data []byte) (*unit, error) {

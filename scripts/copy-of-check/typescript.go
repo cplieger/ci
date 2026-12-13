@@ -11,7 +11,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -25,9 +27,13 @@ var (
 	npmName = regexp.MustCompile(`^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$`)
 )
 
+var tsExts = []string{".ts", ".tsx", ".mts", ".cts"}
+
+func isTS(p string) bool { return slices.Contains(tsExts, path.Ext(p)) }
+
 var tsLang = &language{
 	name:   "TypeScript",
-	exts:   []string{".ts", ".tsx", ".mts", ".cts"},
+	exts:   tsExts,
 	roots:  []string{"package.json", "jsr.json"},
 	scoped: true,
 	symbol: jsIdent.MatchString,
@@ -41,7 +47,9 @@ var tsLang = &language{
 		}
 		return nil
 	},
-	load: (*checker).loadTS,
+	parse:  (*checker).parseTS,
+	remote: (*checker).npmSource,
+	pin:    npmPin,
 }
 
 // setupError is a failure of the check itself, which exits 2 rather than
@@ -83,6 +91,14 @@ type tsFile struct {
 		Line    int    `json:"line"`
 		IsConst bool   `json:"isConst"`
 	} `json:"decls"`
+	Exports []reexport `json:"exports"`
+}
+
+// reexport is an export statement: From is "" for a local export, and Names
+// pairs each exported name with the name it exports, or is nil for export *.
+type reexport struct {
+	From  string      `json:"from"`
+	Names [][2]string `json:"names"`
 }
 
 func startTS(dir string) (*tsProc, error) {
@@ -120,11 +136,11 @@ func startTS(dir string) (*tsProc, error) {
 	return p, nil
 }
 
-func (p *tsProc) describe(path string, text []byte) (*tsFile, error) {
+func (p *tsProc) describe(name string, text []byte) (*tsFile, error) {
 	req, err := json.Marshal(struct {
 		Path string `json:"path"`
 		Text string `json:"text"`
-	}{path, string(text)})
+	}{name, string(text)})
 	if err != nil {
 		return nil, err
 	}
@@ -165,14 +181,8 @@ func (p *tsProc) close() error {
 	return errors.Join(err, os.Remove(p.script))
 }
 
-func (c *checker) loadTS(p string) (*unit, error) {
-	if u, ok := c.units[p]; ok {
-		return u, nil
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
-	}
+func (c *checker) parseTS(p string, data []byte) (*unit, error) {
+	var err error
 	if c.ts == nil {
 		if c.ts, err = startTS(c.cfg.typescript); err != nil {
 			return nil, &setupError{err}
@@ -185,7 +195,7 @@ func (c *checker) loadTS(p string) (*unit, error) {
 	if f.Error != nil {
 		return nil, &parseError{line: f.Error.Line, msg: f.Error.Msg}
 	}
-	u := &unit{path: p, decls: map[string]*decl{}}
+	u := &unit{path: p, decls: map[string]*decl{}, exports: f.Exports}
 	for _, d := range f.Decls {
 		u.add(d.Name, d.Line, d.IsConst, d.Toks)
 	}
@@ -194,7 +204,6 @@ func (c *checker) loadTS(p string) (*unit, error) {
 			u.markers = append(u.markers, rawMarker{text: m.Text, line: m.Line, header: m.Header, names: m.Names})
 		}
 	}
-	c.units[p] = u
 	return u, nil
 }
 
