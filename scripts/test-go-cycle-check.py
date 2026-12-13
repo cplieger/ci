@@ -7,7 +7,8 @@ case's graphs, runs the check as CI does (in the checkout, with no argument)
 and compares its exit code, its error lines and the scratch modules go was
 asked about. The fake refuses a call without GOWORK=off. Each proxy case runs
 the real go against a GOPROXY=file:// tree instead, so what go itself loads
-(the unpruned graph) is pinned too. No case needs the network.
+(the unpruned graph, replace directives) is pinned too. No case needs the
+network.
 
 Run: python3 scripts/test-go-cycle-check.py     (exit 0 = pass)
 """
@@ -288,10 +289,46 @@ CASES = [
         [f'{STANDALONE}@v3.0.0 go=None'],
         {},
     ),
+    (
+        'a requirement replaced by a directory inside the checkout is skipped',
+        'cplieger',
+        {
+            'a/go.mod': (
+                f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n\n'
+                f'replace {STANDALONE} => ../third_party/forgeapi\n'
+            )
+        },
+        {},
+        0,
+        [],
+        [],
+        {},
+    ),
+    (
+        'a requirement replaced by a directory outside the checkout fails naming the go.mod',
+        'cplieger',
+        {
+            'a/go.mod': (
+                f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n\n'
+                f'replace {STANDALONE} v3.0.0 => ../../forgeapi\n'
+            )
+        },
+        {},
+        1,
+        [
+            (
+                f'::error file=a/go.mod::a/go.mod replaces {STANDALONE}@v3.0.0 with ../../forgeapi, '
+                'a directory outside the checkout, so nothing shows its module graph never requires '
+                'github.com/cplieger/go back'
+            )
+        ],
+        [],
+        {},
+    ),
 ]
 
-
 LEAF = 'github.com/cplieger/go/leaf'
+CLEAN = 'github.com/cplieger/clean'
 MIDDLE = 'github.com/cplieger/middle'
 
 
@@ -305,7 +342,15 @@ def mod(module: str, *requires: str) -> str:
 PROXY = {
     f'{LEAF}@v1.0.0': mod(LEAF),
     f'{MIDDLE}@v1.0.0': mod(MIDDLE, f'{LEAF}@v1.0.0'),
+    f'{MIDDLE}@v0.9.0': mod(MIDDLE),
+    f'{CLEAN}@v1.0.0': mod(CLEAN),
+    f'{CLEAN}@v1.1.0': mod(CLEAN, f'{LEAF}@v1.0.0'),
+    f'{CLEAN}@v1.2.0': mod(CLEAN, f'{MIDDLE}@v0.9.0'),
     f'{STANDALONE}@v3.0.0': mod(STANDALONE, f'{MIDDLE}@v1.0.0'),
+    # A fork keeps the module line of what it forks.
+    'example.com/fork@v1.0.0': mod(CLEAN, f'{LEAF}@v1.0.0'),
+    'example.com/lib@v1.0.0': mod('example.com/lib'),
+    'github.com/cplieger/libfork@v1.0.0': mod('example.com/lib', f'{LEAF}@v1.0.0'),
 }
 
 
@@ -331,6 +376,67 @@ PROXY_CASES = [
                 'a/go.mod',
                 f'{STANDALONE}@v3.0.0',
                 f'{STANDALONE}@v3.0.0 -> {MIDDLE}@v1.0.0 -> {LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        'a replace with another version is checked at that version, one for another version is not',
+        {
+            'a/go.mod': go_mod(
+                'a', f'require {CLEAN} v1.0.0', f'replace {CLEAN} => {CLEAN} v1.1.0'
+            ),
+            'b/go.mod': go_mod(
+                'b', f'require {CLEAN} v1.0.0', f'replace {CLEAN} v0.9.0 => {CLEAN} v1.1.0'
+            ),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                f'{CLEAN}@v1.0.0 => {CLEAN}@v1.1.0',
+                f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        'a replace with a fork is checked, outside the owner or not',
+        {
+            'a/go.mod': go_mod(
+                'a', f'require {CLEAN} v1.0.0', f'replace {CLEAN} v1.0.0 => example.com/fork v1.0.0'
+            ),
+            'b/go.mod': go_mod(
+                'b',
+                'require example.com/lib v1.0.0',
+                'replace example.com/lib => github.com/cplieger/libfork v1.0.0',
+            ),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                f'{CLEAN}@v1.0.0 => example.com/fork@v1.0.0',
+                f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
+            ),
+            proxy_back(
+                'b/go.mod',
+                'example.com/lib@v1.0.0 => github.com/cplieger/libfork@v1.0.0',
+                f'example.com/lib@v1.0.0 -> {LEAF}@v1.0.0',
+            ),
+        ],
+    ),
+    (
+        "a replace of a requirement's requirement applies to its graph",
+        {
+            'a/go.mod': go_mod(
+                'a', f'require {CLEAN} v1.2.0', f'replace {MIDDLE} v0.9.0 => {MIDDLE} v1.0.0'
+            ),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                f'{CLEAN}@v1.2.0',
+                f'{CLEAN}@v1.2.0 -> {MIDDLE}@v0.9.0 -> {LEAF}@v1.0.0',
             )
         ],
     ),

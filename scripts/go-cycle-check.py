@@ -2,16 +2,18 @@
 """Refuse a first-party module requirement whose module graph requires this repository back.
 
 Every go.mod under ROOT (default .) is read with `go mod edit -json`. Each
-requirement of a module under github.com/<owner>/, the owner
-GITHUB_REPOSITORY_OWNER names, outside the repository's own prefix
-github.com/<GITHUB_REPOSITORY> gets a scratch module requiring its pinned
-version, and that module's `go mod graph`, run with GOWORK=off, must hold no
-module under the prefix. The scratch go.mod has no go line, so go loads it with
-go 1.16 semantics and the graph is the unpruned closure of the requirement's own
-requirements. Requirements of other owners are not checked. A go.mod go cannot
-parse, and a graph go cannot read (a network failure, a version the proxy cannot
-serve, no answer within GO_TIMEOUT), fail the check with go's message, and so
-does each graph not yet read once less than GO_TIMEOUT of BUDGET remains.
+requirement outside the repository's prefix github.com/<GITHUB_REPOSITORY> that
+is, or is replaced by, a module under github.com/<owner>/ (the owner
+GITHUB_REPOSITORY_OWNER names) gets a scratch module requiring its pinned version
+under that go.mod's replace directives, and that module's `go mod graph`, run
+with GOWORK=off, must hold no module under the prefix. The scratch go.mod has no
+go line, so go loads it with go 1.16 semantics and the graph is unpruned. One
+replaced by a directory is skipped inside the checkout and fails outside it. A
+path back through a third-party module is out of scope: tidy lists a module whose
+packages build as // indirect, and indirect requirements are checked. A go.mod go
+cannot parse, and a graph go cannot read (a network failure, a version the proxy
+cannot serve, no answer within GO_TIMEOUT), fail the check with go's message, and
+so does each graph not yet read once less than GO_TIMEOUT of BUDGET remains.
 
 Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
@@ -69,12 +71,33 @@ def go_message(err: GoError) -> str:
     return err.stderr.strip() or f'go exited {err.returncode}'
 
 
-def requirements(path: Path) -> list[tuple[str, str]]:
-    """PATH's (module, version) requirements as go parses them."""
-    return [
-        (r['Path'], r['Version'])
-        for r in json.loads(go('mod', 'edit', '-json', '--', str(path))).get('Require') or ()
-    ]
+def read_go_mod(path: Path) -> tuple[list[tuple[str, str, tuple[str, str] | str]], tuple[str, ...]]:
+    """PATH's requirements as go parses them, and its replace directives as `go mod edit` arguments.
+
+    Each requirement is (module, version, target): target is the module@version or the directory, as
+    written, a replace directive puts in its place, or (module, version) when none does.
+    """
+    parsed = json.loads(go('mod', 'edit', '-json', '--', str(path)))
+    targets: dict[tuple[str, str | None], tuple[str, str] | str] = {}
+    replaces = []
+    for replace in parsed.get('Replace') or ():
+        old, new = replace['Old'], replace['New']
+        if new.get('Version'):
+            targets[old['Path'], old.get('Version')] = (new['Path'], new['Version'])
+            spelled = f'{new["Path"]}@{new["Version"]}'
+        else:
+            targets[old['Path'], old.get('Version')] = new['Path']
+            # The scratch module sits elsewhere, so a relative directory must not stay relative.
+            spelled = str(Path(path.parent, new['Path']).resolve())
+        at = f'@{old["Version"]}' if old.get('Version') else ''
+        replaces.append(f'-replace={old["Path"]}{at}={spelled}')
+    requires = []
+    for require in parsed.get('Require') or ():
+        module, version = require['Path'], require['Version']
+        # go prefers the directive naming the required version over one naming every version.
+        target = targets.get((module, version), targets.get((module, None), (module, version)))
+        requires.append((module, version, target))
+    return requires, tuple(replaces)
 
 
 def go_mods(root: Path) -> list[Path]:
@@ -87,21 +110,23 @@ def go_mods(root: Path) -> list[Path]:
     return found
 
 
-def module_graph(module: str, version: str) -> str:
+def module_graph(module: str, version: str, replaces: tuple[str, ...]) -> str:
     with tempfile.TemporaryDirectory() as scratch:
         Path(scratch, 'go.mod').write_text(f'module {SCRATCH}\n')
-        # go validates the path and version here; written into go.mod as text, a path
+        # go validates the paths and versions here; written into go.mod as text, a path
         # holding a newline would add directives.
-        go('mod', 'edit', f'-require={module}@{version}', cwd=scratch)
+        go('mod', 'edit', f'-require={module}@{version}', *replaces, cwd=scratch)
         return go('mod', 'graph', cwd=scratch)
 
 
-def read_graph(module: str, version: str, deadline: float) -> str | GoError:
+def read_graph(
+    module: str, version: str, replaces: tuple[str, ...], deadline: float
+) -> str | GoError:
     """module_graph's answer or its GoError; OutOfTimeError, go not asked, once GO_TIMEOUT no longer fits before DEADLINE."""
     if time.monotonic() + GO_TIMEOUT > deadline:
         return OutOfTimeError()
     try:
-        return module_graph(module, version)
+        return module_graph(module, version, replaces)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
         return err
 
@@ -143,13 +168,18 @@ def main(argv: list[str]) -> int:
     except owner.OwnerError as err:
         raise SystemExit(f'go-cycle-check.py: {err}') from None
     prefix = f'github.com/{repository}'
-    graphs: dict[tuple[str, str], str | GoError] = {}
+    checkout = root.resolve()
+
+    def elsewhere(module: str) -> bool:
+        return module.startswith(f'github.com/{first_party}/') and not under(module, prefix)
+
+    graphs: dict[tuple[str, str, tuple[str, ...]], str | GoError] = {}
     checked = 0
     failures = 0
     for path in go_mods(root):
         where = path.relative_to(root).as_posix()
         try:
-            requires = requirements(path)
+            requires, replaces = read_go_mod(path)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
             failures += 1
             print(
@@ -161,11 +191,29 @@ def main(argv: list[str]) -> int:
                 )
             )
             continue
-        for module, version in requires:
-            if not module.startswith(f'github.com/{first_party}/') or under(module, prefix):
+        for module, version, target in requires:
+            if isinstance(target, str):
+                if not elsewhere(module) or Path(path.parent, target).resolve().is_relative_to(
+                    checkout
+                ):
+                    continue
+                failures += 1
+                print(
+                    wc.command(
+                        'error',
+                        f'{where} replaces {module}@{version} with {target}, a directory outside '
+                        f'the checkout, so nothing shows its module graph never requires {prefix} back',
+                        file=where,
+                    )
+                )
+                continue
+            if under(module, prefix) or not (elsewhere(module) or elsewhere(target[0])):
                 continue
             checked += 1
-            key = (module, version)
+            required = f'{module}@{version}'
+            if target != (module, version):
+                required += f' => {target[0]}@{target[1]}'
+            key = (module, version, replaces)
             if key not in graphs:
                 graphs[key] = read_graph(*key, deadline)
             graph = graphs[key]
@@ -174,7 +222,7 @@ def main(argv: list[str]) -> int:
                 print(
                     wc.command(
                         'error',
-                        f'{where} requires {module}@{version}, whose module graph go cannot '
+                        f'{where} requires {required}, whose module graph go cannot '
                         f'read, so nothing shows it never requires {prefix} back: '
                         f'{go_message(graph)}',
                         file=where,
@@ -186,7 +234,7 @@ def main(argv: list[str]) -> int:
                 print(
                     wc.command(
                         'error',
-                        f'{where} requires {module}@{version}, whose module graph requires '
+                        f'{where} requires {required}, whose module graph requires '
                         f'{prefix} back: {" -> ".join(back)}',
                         file=where,
                     )
