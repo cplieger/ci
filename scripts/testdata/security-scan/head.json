@@ -50,6 +50,20 @@
           }
         },
         {
+          "name": "Check out the ci source",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "repository": "${{ job.workflow_repository }}",
+            "ref": "${{ job.workflow_sha }}",
+            "path": ".cplieger-ci",
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Move the ci source out of the workspace",
+          "run": "set -euo pipefail\nmv \"$GITHUB_WORKSPACE/.cplieger-ci\" \"$RUNNER_TEMP/cplieger-ci\"\n"
+        },
+        {
           "name": "Accept documented misconfig false-positives (all repos)",
           "run": "printf '%s\\n' AVD-DS-0002 AVD-DS-0026 DS-0002 DS-0026 > .trivyignore"
         },
@@ -95,7 +109,10 @@
         },
         {
           "name": "Install Trivy",
-          "run": "set -euo pipefail\ntgz=\"trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz\"\nbase=\"https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}\"\nfor f in \"$tgz\" \"$tgz.sigstore.json\"; do\n  curl -fsSL --connect-timeout 10 --max-time 120 --retry 7 --retry-max-time 150 --retry-all-errors \\\n    -o \"$RUNNER_TEMP/$f\" \"$base/$f\"\ndone\ncosign verify-blob --bundle \"$RUNNER_TEMP/$tgz.sigstore.json\" \\\n  --certificate-identity \"https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/${TRIVY_VERSION}\" \\\n  --certificate-oidc-issuer https://token.actions.githubusercontent.com \"$RUNNER_TEMP/$tgz\"\nmkdir -p \"$RUNNER_TEMP/trivy-bin\"\ntar xzf \"$RUNNER_TEMP/$tgz\" -C \"$RUNNER_TEMP/trivy-bin\" trivy\necho \"$RUNNER_TEMP/trivy-bin\" >> \"$GITHUB_PATH\"\n"
+          "env": {
+            "CI_TOOLS": "${{ runner.temp }}/cplieger-ci/scripts"
+          },
+          "run": "set -euo pipefail\nbash \"$CI_TOOLS/install-trivy.sh\"\n"
         },
         {
           "name": "Trivy filesystem scan (advisory)",

@@ -81,30 +81,8 @@ jobs:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/gha-log.sh"
-          # renovate: datasource=github-releases depName=golangci/golangci-lint
-          VERSION=v2.16.0
-          bin="$RUNNER_TEMP/bin"
-          # install.sh downloads the release tarball from GitHub internally,
-          # and that fetch intermittently returns HTTP 504. `curl --retry` only
-          # covers downloading install.sh itself, not install.sh's own internal
-          # download — so retry the whole install with exponential backoff.
-          attempt=1
-          max=5
-          delay=5
-          until curl -fsSL --retry 3 \
-                  "https://raw.githubusercontent.com/golangci/golangci-lint/${VERSION}/install.sh" \
-                | sh -s -- -b "${bin}" "${VERSION}"; do
-            if [ "${attempt}" -ge "${max}" ]; then
-              gha_annotate error 'golangci-lint install failed after %s attempts' "${max}"
-              exit 1
-            fi
-            gha_annotate warning 'golangci-lint install attempt %s/%s failed, so it is retried in %ss' "${attempt}" "${max}" "${delay}"
-            sleep "${delay}"
-            attempt=$((attempt + 1))
-            delay=$((delay * 2))
-          done
-          echo "${bin}" >> "$GITHUB_PATH"
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" golangci-lint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Install tools
         run: |

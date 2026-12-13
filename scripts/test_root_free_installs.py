@@ -71,14 +71,6 @@ printf '#!/bin/sh\necho %s\n' "$pkg" > "$prefix/bin/${pkg%@*}"
 chmod +x "$prefix/bin/${pkg%@*}"
 """
 
-GOLANGCI_INSTALLER = """#!/bin/sh
-set -e
-[ "$1" = -b ] || exit 2
-mkdir -p "$2"
-printf '#!/bin/sh\\necho golangci-lint %s\\n' "$3" > "$2/golangci-lint"
-chmod +x "$2/golangci-lint"
-"""
-
 
 def jobs(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text())['jobs']
@@ -121,7 +113,8 @@ def fixture(tool: str, version: str) -> tuple[str, bytes]:
         case 'gitleaks':
             return f'gitleaks_{version[1:]}_linux_x64.tar.gz', tgz('gitleaks', tool)
         case 'golangci-lint':
-            return 'install.sh', GOLANGCI_INSTALLER.encode()
+            target = f'golangci-lint-{version[1:]}-linux-amd64'
+            return f'{target}.tar.gz', tgz(f'{target}/golangci-lint', tool)
         case 'markdownlint-cli2':
             return '', b''
     raise AssertionError(tool)
@@ -139,10 +132,18 @@ INSTALLS = (
     ('go-ci.yaml', 'validate', 'gitleaks'),
     ('ci.yaml', 'markdown', 'markdownlint-cli2'),
 )
-NO_DOWNLOAD = ('golangci-lint', 'markdownlint-cli2')
+NO_DOWNLOAD = ('markdownlint-cli2',)
+INSTALL_TOOL = ROOT / 'scripts' / 'install-tool.sh'
 # A pinned version, and the digest literal a replay rewrites to its fixture's.
 PIN_VERSION = re.compile(r'^\s*[A-Z_]*VERSION=(\S+)$', re.MULTILINE)
 PIN_DIGEST = re.compile(r'^(\s*[A-Z_]*SHA256=)[a-f0-9]{64}$', re.MULTILINE)
+
+
+def install_tool_pin(tool: str) -> str:
+    """The `<TOOL>_` prefix of tool's pins in scripts/install-tool.sh."""
+    return tool.upper().replace('-', '_') + '_'
+
+
 NPM_GLOBAL = re.compile(r'^.*\bnpm (?:install|i)\b.*(?:\s-g\b|--global\b).*$', re.MULTILINE)
 SETUP_NODE = 'actions/setup-node@'
 
@@ -220,21 +221,35 @@ class Replay:
         refuse.
         """
         body = step(workflow, job, f'Install {tool}')['run']
-        version = PIN_VERSION.search(body).group(1)
         tmp = Path(tempfile.mkdtemp(prefix='root-free-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         stubs, fixtures, runner_temp = tmp / 'stubs', tmp / 'fixtures', tmp / 'runner'
-        for d in (stubs, fixtures, runner_temp):
+        tools = tmp / 'ci-scripts'
+        for d in (stubs, fixtures, runner_temp, tools):
             d.mkdir()
         for name, text in (('curl', CURL_STUB), ('sudo', SUDO_STUB), ('npm', NPM_STUB)):
             (stubs / name).write_text(text)
             (stubs / name).chmod(0o755)
+        shutil.copy(ROOT / 'scripts' / 'gha-log.sh', tools)
+        installer = INSTALL_TOOL.read_text()
+        prefix = install_tool_pin(tool)
+        if 'install-tool.sh' in body:
+            version = re.search(rf'^{prefix}VERSION=(\S+)$', installer, re.MULTILINE).group(1)
+        else:
+            version = PIN_VERSION.search(body).group(1)
         asset, data = fixture(tool, version)
         if asset:
             (fixtures / asset).write_bytes(data)
+        pinned = hashlib.sha256(data).hexdigest() if digest is None else digest
         if PIN_DIGEST.search(body):
-            pinned = hashlib.sha256(data).hexdigest() if digest is None else digest
             body = PIN_DIGEST.sub(lambda m: m.group(1) + pinned, body)
+        installer = re.sub(
+            rf'^({prefix}SHA256_LINUX_AMD64=)[a-f0-9]{{64}}',
+            rf'\g<1>{pinned}',
+            installer,
+            flags=re.MULTILINE,
+        )
+        (tools / 'install-tool.sh').write_text(installer)
         script = tmp / 'step.sh'
         script.write_text(body)
         env = {
@@ -244,7 +259,8 @@ class Replay:
             'GITHUB_PATH': str(tmp / 'github_path'),
             'FIXTURES': str(fixtures),
             'STUB_LOG': str(tmp / 'log'),
-            'CI_TOOLS': str(ROOT / 'scripts'),
+            'CI_TOOLS': str(tools),
+            'RUNNER_ARCH': 'X64',
         }
         proc = subprocess.run(
             ['bash', '-e', str(script)], cwd=tmp, env=env, capture_output=True, text=True
@@ -265,7 +281,8 @@ class InstallSteps(Replay, unittest.TestCase):
             with self.subTest(workflow=workflow, job=job, tool=tool):
                 bindir, github_path, _ = self.run_install(workflow, job, tool)
                 self.assertEqual(github_path.read_text().splitlines(), [str(bindir)])
-                self.assertEqual(sorted(p.name for p in bindir.iterdir()), [tool])
+                installed = sorted(p.name for p in bindir.iterdir() if not p.name.startswith('.'))
+                self.assertEqual(installed, [tool])
                 later = os.pathsep.join([str(bindir), '/usr/bin', '/bin'])
                 found = shutil.which(tool, path=later)
                 self.assertEqual(found, str(bindir / tool))
@@ -278,20 +295,22 @@ class InstallSteps(Replay, unittest.TestCase):
                 continue
             with self.subTest(workflow=workflow, job=job, tool=tool):
                 body = step(workflow, job, f'Install {tool}')['run']
+                if 'install-tool.sh' in body:
+                    body = INSTALL_TOOL.read_text()
                 self.assertIn('--retry 7 --retry-max-time 150 --retry-all-errors', body)
                 self.assertNotRegex(body, r'curl[^\n]*\|')
                 _, _, log = self.run_install(workflow, job, tool)
                 self.assertNotRegex(log, r'^- ', 'a download went to stdout')
 
-    def test_the_pinned_versions_match_across_workflows(self):
-        for tool in ('shellcheck', 'shfmt'):
-            with self.subTest(tool=tool):
-                versions = {
-                    re.search(r'VERSION=(\S+)', step(w, j, f'Install {tool}')['run']).group(1)
-                    for w, j, t in INSTALLS
-                    if t == tool
-                }
-                self.assertEqual(len(versions), 1, versions)
+    def test_a_mismatched_download_installs_nothing(self):
+        for workflow, job, tool in INSTALLS:
+            if tool in NO_DOWNLOAD:
+                continue
+            with self.subTest(workflow=workflow, job=job, tool=tool):
+                proc, bindir, tmp = self.replay(workflow, job, tool, '0' * 64)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse(bindir.exists() and any(bindir.iterdir()))
+                self.assertFalse((tmp / 'github_path').exists())
 
 
 # The jobs that install cosign, in each workflow that may run them on a pool runner.

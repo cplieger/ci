@@ -1130,40 +1130,38 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
-      # Downloads write to a file before extracting: --retry-all-errors retries a
-      # mid-transfer failure (curl exit 56), and curl resets partial output only for
-      # -o, never for a pipe into tar. 7 retries on curl's exponential backoff span
-      # about two minutes, enough to outlast a release-asset brownout; a wrong pin
-      # takes that long to fail too, since a 404 is retried.
-      - name: Install actionlint
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The scans below read every file in the workspace.
+      - name: Move the ci source out of the workspace
         run: |
-          # renovate: datasource=github-releases depName=rhysd/actionlint
-          VERSION=v1.7.12
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/actionlint.tgz" \
-            "https://github.com/rhysd/actionlint/releases/download/${VERSION}/actionlint_${VERSION#v}_linux_amd64.tar.gz"
-          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$bin" actionlint
-          echo "$bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Install actionlint
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # actionlint checks run: blocks only through a shellcheck on PATH, and
       # skips them silently without one, as on a runner image that ships none.
       - name: Install shellcheck
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # renovate: datasource=github-releases depName=koalaman/shellcheck
-          VERSION=v0.12.0
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/shellcheck.tgz" \
-            "https://github.com/koalaman/shellcheck/releases/download/${VERSION}/shellcheck-${VERSION}.linux.x86_64.tar.gz"
-          tar -xzf "$RUNNER_TEMP/shellcheck.tgz" -C "$bin" --strip-components=1 \
-            "shellcheck-${VERSION}/shellcheck"
-          echo "$bin" >> "$GITHUB_PATH"
-          "$bin/shellcheck" --version
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" shellcheck
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/shellcheck" --version
 
       # Not pipx: only GitHub's hosted image ships it.
       - name: Setup Python
@@ -1335,6 +1333,20 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # markdownlint and lychee read every Markdown file in the workspace.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
       # A runner other than GitHub's hosted image may carry no Node.
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1377,24 +1389,13 @@ jobs:
       # cplieger repos is ~207 fragment-bearing links, so this is a small
       # deterministic check, not a backlog.
       - name: Install lychee
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # Tag is `lychee-vX.Y.Z` (the repo is a workspace and also tags
-          # lychee-lib-*), and the ASSET name carries no version. Both differ
-          # from the usual release-asset pattern; getting either wrong 404s.
-          # renovate: datasource=github-releases depName=lycheeverse/lychee
-          VERSION=v0.24.2
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          # The archive nests the binary one level deep in a target-named
-          # directory, hence --strip-components=1 rather than a bare member name.
-          curl -fsSL --connect-timeout 10 --max-time 60 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/lychee.tgz" \
-            "https://github.com/lycheeverse/lychee/releases/download/lychee-${VERSION}/lychee-x86_64-unknown-linux-gnu.tar.gz"
-          tar -xzf "$RUNNER_TEMP/lychee.tgz" -C "$bin" --strip-components=1 \
-            lychee-x86_64-unknown-linux-gnu/lychee
-          echo "$bin" >> "$GITHUB_PATH"
-          "$bin/lychee" --version
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" lychee
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/lychee" --version
 
       # Directory input + --hidden + --extensions, NOT a '**/*.md' glob, and NO
       # --exclude-path .git. Both verified empirically before shipping: the
@@ -1421,17 +1422,6 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Check out the ci source
-        if: >-
-          ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
-          && github.event.repository.name == 'docs' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .cplieger-ci
-          persist-credentials: false
-
       - name: Install PyYAML
         if: >-
           ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
@@ -1446,7 +1436,9 @@ jobs:
         if: >-
           ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
           && github.event.repository.name == 'docs' }}
-        run: python3 .cplieger-ci/scripts/ports-check.py --github .cplieger-ci/ports.yaml --table docs/hardening.md
+        env:
+          CI_SOURCE: ${{ runner.temp }}/cplieger-ci
+        run: python3 "$CI_SOURCE/scripts/ports-check.py" --github "$CI_SOURCE/ports.yaml" --table docs/hardening.md
 
   # Python lint (ruff). Inline + canonical config, same rationale as markdown:
   # no self-referencing pinned tag, no per-repo config sync. Fires on any *.py
@@ -1501,6 +1493,20 @@ jobs:
       # actionlint, zizmor and gitleaks moved to the always-run `repo` job:
       # they are repo-wide and were duplicated across four jobs.
 
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The lint steps find every script in the workspace.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -1520,36 +1526,24 @@ jobs:
           VERSION=1.38.0
           pip install -q --break-system-packages "yamllint==${VERSION}"
 
+      # The runner's preinstalled shellcheck false-positives SC2317 on
+      # trap-invoked functions (fixed in 0.11.0).
       - name: Install shellcheck
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # The runner's preinstalled shellcheck false-positives SC2317 on
-          # trap-invoked functions (fixed in 0.11.0). Pin it like shell-ci.yaml
-          # so the gate matches local tooling and stays reproducible.
-          # renovate: datasource=github-releases depName=koalaman/shellcheck
-          VERSION=v0.12.0
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/shellcheck.tgz" \
-            "https://github.com/koalaman/shellcheck/releases/download/${VERSION}/shellcheck-${VERSION}.linux.x86_64.tar.gz"
-          tar -xzf "$RUNNER_TEMP/shellcheck.tgz" -C "$bin" --strip-components=1 \
-            "shellcheck-${VERSION}/shellcheck"
-          echo "$bin" >> "$GITHUB_PATH"
-          "$bin/shellcheck" --version
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" shellcheck
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/shellcheck" --version
 
       - name: Install shfmt
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # renovate: datasource=github-releases depName=mvdan/sh
-          VERSION=v3.15.0
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$bin/shfmt" \
-            "https://github.com/mvdan/sh/releases/download/${VERSION}/shfmt_${VERSION}_linux_amd64"
-          chmod +x "$bin/shfmt"
-          echo "$bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" shfmt
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Lint shell scripts (shellcheck)
         id: lint-shell-scripts-shellcheck

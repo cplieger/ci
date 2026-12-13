@@ -147,8 +147,8 @@ jobs:
         run: python3 scripts/test-tracker-body.py
 
   # actions/alert-rules over the fixture repositories in
-  # scripts/testdata/alert-rules, with the promtool and lokitool its action.yml
-  # pins: a test expecting an alert its rule never fires, rules that do not
+  # scripts/testdata/alert-rules, with the promtool and lokitool
+  # scripts/install-tool.sh pins: a test expecting an alert its rule never fires, rules that do not
   # parse and an alert table that disagrees with the rules must fail, a
   # correct set must pass and a repository with no alerts/ folder must skip.
   alert-rules:

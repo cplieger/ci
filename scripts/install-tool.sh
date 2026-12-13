@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Install pinned release binaries into <dest-dir> and print each one's path:
+#   install-tool.sh <dest-dir> <tool>...
+# Every download is checked against its pinned sha256 before it is extracted or
+# run. A binary already installed from the pinned digest is kept, so a rerun
+# downloads nothing.
+# shellcheck disable=SC2034 # the pins are read by name, through sha_var
+set -euo pipefail
+
+# shellcheck source=SCRIPTDIR/gha-log.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+
+# Each <TOOL>_SHA256_<OS>_<ARCH> line's trailer is the release tag it digests,
+# and equals <TOOL>_VERSION (scripts/test_install_tool.py): Renovate moves the
+# version and every digest of one depName in the same pull request.
+
+# renovate: datasource=github-releases depName=rhysd/actionlint
+ACTIONLINT_VERSION=v1.7.12
+# renovate: datasource=github-release-attachments depName=rhysd/actionlint
+ACTIONLINT_SHA256_LINUX_AMD64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 # v1.7.12
+# renovate: datasource=github-release-attachments depName=rhysd/actionlint
+ACTIONLINT_SHA256_LINUX_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6 # v1.7.12
+
+# renovate: datasource=github-releases depName=koalaman/shellcheck
+SHELLCHECK_VERSION=v0.12.0
+# renovate: datasource=github-release-attachments depName=koalaman/shellcheck
+SHELLCHECK_SHA256_LINUX_AMD64=11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e # v0.12.0
+# renovate: datasource=github-release-attachments depName=koalaman/shellcheck
+SHELLCHECK_SHA256_LINUX_ARM64=67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed # v0.12.0
+
+# renovate: datasource=github-releases depName=mvdan/sh
+SHFMT_VERSION=v3.15.0
+# renovate: datasource=github-release-attachments depName=mvdan/sh
+SHFMT_SHA256_LINUX_AMD64=f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41 # v3.15.0
+# renovate: datasource=github-release-attachments depName=mvdan/sh
+SHFMT_SHA256_LINUX_ARM64=80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0c69bd435a # v3.15.0
+
+# The repository also tags lychee-lib-*, so the pin is the whole binary tag.
+# renovate: datasource=github-releases depName=lycheeverse/lychee
+LYCHEE_VERSION=lychee-v0.24.2
+# renovate: datasource=github-release-attachments depName=lycheeverse/lychee
+LYCHEE_SHA256_LINUX_AMD64=1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a # lychee-v0.24.2
+# renovate: datasource=github-release-attachments depName=lycheeverse/lychee
+LYCHEE_SHA256_LINUX_ARM64=91a7bd65685da41b90ccb9bc867a3d649a7818042dae04ff405e55a25bddee4c # lychee-v0.24.2
+
+# renovate: datasource=github-releases depName=golangci/golangci-lint
+GOLANGCI_LINT_VERSION=v2.16.0
+# renovate: datasource=github-release-attachments depName=golangci/golangci-lint
+GOLANGCI_LINT_SHA256_LINUX_AMD64=9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758 # v2.16.0
+# renovate: datasource=github-release-attachments depName=golangci/golangci-lint
+GOLANGCI_LINT_SHA256_LINUX_ARM64=528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066 # v2.16.0
+# renovate: datasource=github-release-attachments depName=golangci/golangci-lint
+GOLANGCI_LINT_SHA256_DARWIN_AMD64=7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe073 # v2.16.0
+# renovate: datasource=github-release-attachments depName=golangci/golangci-lint
+GOLANGCI_LINT_SHA256_DARWIN_ARM64=8f3104e0d219eab74e020263cc3b7a19f5b8868bbf4778ccce2eaaa86bfe5bcf # v2.16.0
+# renovate: datasource=github-release-attachments depName=golangci/golangci-lint
+GOLANGCI_LINT_SHA256_WINDOWS_AMD64=56481aba18cd0c47d93598c85e369090375e83c0ee1da0b4e08f381d6cec8219 # v2.16.0
+# renovate: datasource=github-release-attachments depName=golangci/golangci-lint
+GOLANGCI_LINT_SHA256_WINDOWS_ARM64=f0441ab6d2510278e337ef9e5d62ad4e5bcc3ffc52828016054a19750448e420 # v2.16.0
+
+# renovate: datasource=github-releases depName=prometheus/prometheus
+PROMTOOL_VERSION=v3.17.0
+# renovate: datasource=github-release-attachments depName=prometheus/prometheus
+PROMTOOL_SHA256_LINUX_AMD64=9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427 # v3.17.0
+# renovate: datasource=github-release-attachments depName=prometheus/prometheus
+PROMTOOL_SHA256_LINUX_ARM64=149efa3659ecb9b656f49ed1c3f6527e5d069730a0f7f54e072afa8f2377ae04 # v3.17.0
+
+# renovate: datasource=github-releases depName=grafana/loki
+LOKITOOL_VERSION=v3.7.11
+# renovate: datasource=github-release-attachments depName=grafana/loki
+LOKITOOL_SHA256_LINUX_AMD64=7d16c5dc159b412ea5d460cba5623e50f2120152cc508e3e02a724fa057cc079 # v3.7.11
+# renovate: datasource=github-release-attachments depName=grafana/loki
+LOKITOOL_SHA256_LINUX_ARM64=050e3da584063eb6f61cbfb2bd75b204e0180761df3f6e2d9707cd314da51ccd # v3.7.11
+
+usage() {
+  echo "usage: install-tool.sh <dest-dir> actionlint|shellcheck|shfmt|lychee|golangci-lint|promtool|lokitool..." >&2
+  exit 2
+}
+[ "$#" -ge 2 ] || usage
+dest=$1
+shift
+
+case "$(uname -s)" in
+  Linux) os=linux ;;
+  Darwin) os=darwin ;;
+  MINGW* | MSYS* | CYGWIN*) os=windows ;;
+  *) os= ;;
+esac
+# RUNNER_ARCH first: Git Bash on a Windows ARM64 runner is an emulated x86_64
+# build, so uname -m misreports there.
+case "${RUNNER_ARCH:-$(uname -m)}" in
+  X64 | x86_64 | amd64) arch=amd64 march=x86_64 ;;
+  ARM64 | aarch64 | arm64) arch=arm64 march=aarch64 ;;
+  *) arch= ;;
+esac
+if [ -z "$os" ] || [ -z "$arch" ]; then
+  gha_annotate error 'install-tool: no build for %s %s' "$(uname -s)" "${RUNNER_ARCH:-$(uname -m)}" >&2
+  exit 1
+fi
+
+# 7 retries on curl's exponential backoff span about two minutes, enough to
+# outlast a release-asset brownout; a wrong pin takes that long to fail too,
+# since a 404 is retried. -o, never a pipe: curl resets partial output on a
+# retried mid-transfer failure (exit 56) only when it writes a file.
+fetch() {
+  curl -fsSL --connect-timeout 10 --max-time 300 \
+    --retry 7 --retry-max-time 150 --retry-all-errors \
+    -o "$2" "$1"
+}
+
+# macOS ships shasum; sha256sum comes only with GNU coreutils.
+sha256() {
+  local sum
+  if command -v sha256sum >/dev/null; then
+    sum=$(sha256sum "$1")
+  else
+    sum=$(shasum -a 256 "$1")
+  fi
+  echo "${sum%% *}"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$dest"
+
+for tool in "$@"; do
+  exe=$tool
+  [ "$os" = windows ] && exe=$tool.exe
+  case "$tool" in
+    actionlint)
+      pin=ACTIONLINT version=$ACTIONLINT_VERSION
+      url="https://github.com/rhysd/actionlint/releases/download/${version}/actionlint_${version#v}_${os}_${arch}.tar.gz"
+      member=actionlint
+      ;;
+    shellcheck)
+      pin=SHELLCHECK version=$SHELLCHECK_VERSION
+      url="https://github.com/koalaman/shellcheck/releases/download/${version}/shellcheck-${version}.${os}.${march}.tar.gz"
+      member="shellcheck-${version}/shellcheck"
+      ;;
+    shfmt)
+      pin=SHFMT version=$SHFMT_VERSION
+      url="https://github.com/mvdan/sh/releases/download/${version}/shfmt_${version}_${os}_${arch}"
+      member=
+      ;;
+    lychee)
+      pin=LYCHEE version=$LYCHEE_VERSION
+      url="https://github.com/lycheeverse/lychee/releases/download/${version}/lychee-${march}-unknown-${os}-gnu.tar.gz"
+      member="lychee-${march}-unknown-${os}-gnu/lychee"
+      ;;
+    golangci-lint)
+      pin=GOLANGCI_LINT version=$GOLANGCI_LINT_VERSION
+      name="golangci-lint-${version#v}-${os}-${arch}"
+      ext=tar.gz
+      [ "$os" = windows ] && ext=zip
+      url="https://github.com/golangci/golangci-lint/releases/download/${version}/${name}.${ext}"
+      member="$name/$exe"
+      ;;
+    promtool)
+      pin=PROMTOOL version=$PROMTOOL_VERSION
+      name="prometheus-${version#v}.${os}-${arch}"
+      url="https://github.com/prometheus/prometheus/releases/download/${version}/${name}.tar.gz"
+      member="$name/promtool"
+      ;;
+    lokitool)
+      pin=LOKITOOL version=$LOKITOOL_VERSION
+      url="https://github.com/grafana/loki/releases/download/${version}/lokitool-${os}-${arch}.zip"
+      member="lokitool-${os}-${arch}"
+      ;;
+    *) usage ;;
+  esac
+  sha_var=$(printf '%s_SHA256_%s_%s' "$pin" "$os" "$arch" | tr '[:lower:]' '[:upper:]')
+  want=${!sha_var:-}
+  if [ -z "$want" ]; then
+    gha_annotate error 'install-tool: no %s build pinned for %s/%s' "$tool" "$os" "$arch" >&2
+    exit 1
+  fi
+
+  bin="$dest/$exe"
+  if [ -x "$bin" ] && [ "$(cat "$dest/.$tool.sha256" 2>/dev/null)" = "$want" ]; then
+    echo "$bin"
+    continue
+  fi
+  file="$work/${url##*/}"
+  fetch "$url" "$file"
+  got=$(sha256 "$file")
+  if [ "$got" != "$want" ]; then
+    gha_annotate error 'install-tool: %s %s has sha256 %s, not the pinned %s' "$tool" "${url##*/}" "$got" "$want" >&2
+    exit 1
+  fi
+  case "$file" in
+    *.tar.gz) tar -xzf "$file" -C "$work" "$member" ;;
+    # Windows' own bsdtar reads zip; Git Bash's tar is GNU tar, which cannot,
+    # and its images ship no unzip.
+    *.zip)
+      if [ "$os" = windows ]; then
+        "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$file")" -C "$(cygpath -w "$work")" "$member"
+      else
+        unzip -q "$file" "$member" -d "$work"
+      fi
+      ;;
+    *) member=${file##*/} ;;
+  esac
+  cp "$work/$member" "$bin"
+  chmod 0755 "$bin"
+  echo "$want" >"$dest/.$tool.sha256"
+  echo "$bin"
+done

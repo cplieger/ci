@@ -132,9 +132,16 @@ class SourceCheckout(unittest.TestCase):
                     and 'path' not in (s.get('with') or {})
                 ]
                 self.assertEqual(later, [])
+                # A second checkout of the source puts it back for the steps after it.
+                again = next(
+                    (i for i, s in enumerate(steps) if i > moved and s.get('name') == SOURCE_STEP),
+                    len(steps),
+                )
+                if again < len(steps):
+                    self.assertEqual(steps[again]['with'], steps[at]['with'])
                 after = [
                     s.get('name', '')
-                    for s in steps[moved + 1 :]
+                    for s in steps[moved + 1 : again]
                     if SOURCE in str(s.get('env', '')) + s.get('run', '') + str(s.get('with', ''))
                 ]
                 self.assertEqual(after, [])

@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Check the alert rule files of the repository in the working directory.
-# Env: PROMTOOL_VERSION and LOKITOOL_VERSION (the pins), ALERT_RULES_TOOLS
-# (tool dir, default $RUNNER_TEMP/alert-rules).
+# Env: ALERT_RULES_TOOLS (tool dir, default $RUNNER_TEMP/alert-rules).
 set -euo pipefail
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+install=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../scripts" && pwd)/install-tool.sh
 tools=${ALERT_RULES_TOOLS:-${RUNNER_TEMP:?}/alert-rules}
 rc=0
 
 if [ -f alerts/promql.yaml ]; then
-  promtool=$(bash "$here/install.sh" promtool "${PROMTOOL_VERSION:?}" "$tools")
+  promtool=$(bash "$install" "$tools" promtool)
   if ! "$promtool" check rules alerts/promql.yaml; then
     echo "::error file=alerts/promql.yaml::promtool check rules rejects alerts/promql.yaml"
     rc=1
@@ -24,7 +23,7 @@ elif [ -f alerts/promql_test.yaml ]; then
 fi
 
 if [ -f alerts/logql.yaml ]; then
-  lokitool=$(bash "$here/install.sh" lokitool "${LOKITOOL_VERSION:?}" "$tools")
+  lokitool=$(bash "$install" "$tools" lokitool)
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   # lokitool rules lint rewrites the file it reads and strips its comments

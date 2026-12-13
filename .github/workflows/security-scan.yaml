@@ -95,6 +95,20 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The filesystem scans read every file in the workspace.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
       - name: Accept documented misconfig false-positives (all repos)
         # DS-0002 (no USER): distroless images bake in nonroot UID 65534; some
         # apps legitimately require root. DS-0026 (no HEALTHCHECK): healthchecks
@@ -160,20 +174,11 @@ jobs:
 
       # Outside the workspace, which the filesystem scans read.
       - name: Install Trivy
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
-          tgz="trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz"
-          base="https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}"
-          for f in "$tgz" "$tgz.sigstore.json"; do
-            curl -fsSL --connect-timeout 10 --max-time 120 --retry 7 --retry-max-time 150 --retry-all-errors \
-              -o "$RUNNER_TEMP/$f" "$base/$f"
-          done
-          cosign verify-blob --bundle "$RUNNER_TEMP/$tgz.sigstore.json" \
-            --certificate-identity "https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/${TRIVY_VERSION}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$RUNNER_TEMP/$tgz"
-          mkdir -p "$RUNNER_TEMP/trivy-bin"
-          tar xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/trivy-bin" trivy
-          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+          bash "$CI_TOOLS/install-trivy.sh"
 
       # All Trivy scans here are ADVISORY (exit-code 0): base-image CVEs are often
       # outside the maintainer's control, and build-ability is gated by the
@@ -371,6 +376,19 @@ jobs:
       contents: read
       security-events: write
     steps:
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
       - name: Install cosign
         run: |
           set -euo pipefail
@@ -383,20 +401,11 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Install Trivy
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
-          tgz="trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz"
-          base="https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}"
-          for f in "$tgz" "$tgz.sigstore.json"; do
-            curl -fsSL --connect-timeout 10 --max-time 120 --retry 7 --retry-max-time 150 --retry-all-errors \
-              -o "$RUNNER_TEMP/$f" "$base/$f"
-          done
-          cosign verify-blob --bundle "$RUNNER_TEMP/$tgz.sigstore.json" \
-            --certificate-identity "https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/${TRIVY_VERSION}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$RUNNER_TEMP/$tgz"
-          mkdir -p "$RUNNER_TEMP/trivy-bin"
-          tar xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/trivy-bin" trivy
-          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+          bash "$CI_TOOLS/install-trivy.sh"
 
       - name: Trivy published image scan (advisory)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

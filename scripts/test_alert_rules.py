@@ -2,7 +2,7 @@
 actions/alert-rules over the fixture repositories in testdata/alert-rules.
 
 The promtool and lokitool cases run only when ALERT_RULES_TOOLS names a
-directory the action's install.sh may fill, as self-ci.yaml's alert-rules job
+directory scripts/install-tool.sh may fill, as self-ci.yaml's alert-rules job
 sets it.
 """
 
@@ -16,8 +16,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-
-import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -38,10 +36,6 @@ SELF_CI = ROOT / '.github' / 'workflows' / 'self-ci.yaml'
 TOOLS = os.environ.get('ALERT_RULES_TOOLS', '')
 PROMQL = {'alerts/promql.yaml': 'groups: []\n'}
 GIT_ENV = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
-
-
-def action() -> dict:
-    return yaml.safe_load((ACTION / 'action.yml').read_text())
 
 
 def fixture(name: str, into: Path) -> Path:
@@ -125,17 +119,13 @@ class Wiring(unittest.TestCase):
     def test_both_tools_are_pinned_where_renovate_reads_them(self):
         pins = {
             m['var']: (m['dep'], m['ver'])
-            for m in RENOVATE_PIN.finditer((ACTION / 'action.yml').read_text())
+            for m in RENOVATE_PIN.finditer((ROOT / 'scripts' / 'install-tool.sh').read_text())
         }
         self.assertEqual(pins['PROMTOOL_VERSION'][0], 'prometheus/prometheus')
         self.assertEqual(pins['LOKITOOL_VERSION'][0], 'grafana/loki')
         for var in ('PROMTOOL_VERSION', 'LOKITOOL_VERSION'):
             self.assertRegex(pins[var][1], r'^v\d+\.\d+\.\d+$', var)
-        env = {
-            k: v for step in action()['runs']['steps'] for k, v in (step.get('env') or {}).items()
-        }
-        self.assertEqual(env['PROMTOOL_VERSION'], pins['PROMTOOL_VERSION'][1])
-        self.assertEqual(env['LOKITOOL_VERSION'], pins['LOKITOOL_VERSION'][1])
+        self.assertNotIn('TOOL_VERSION', (ACTION / 'action.yml').read_text())
 
     def test_self_ci_runs_the_tool_cases(self):
         job = load(SELF_CI)['jobs']['alert-rules']
@@ -203,14 +193,10 @@ class RuleTools(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def check(self, name: str) -> subprocess.CompletedProcess:
-        env = {
-            k: v for step in action()['runs']['steps'] for k, v in (step.get('env') or {}).items()
-        }
-        env = {k: v for k, v in env.items() if k.endswith('_VERSION')}
         return subprocess.run(
             ['bash', str(ACTION / 'check.sh')],
             cwd=fixture(name, self.tmp),
-            env={**os.environ, **env, 'ALERT_RULES_TOOLS': TOOLS},
+            env={**os.environ, 'ALERT_RULES_TOOLS': TOOLS},
             capture_output=True,
             text=True,
             timeout=600,

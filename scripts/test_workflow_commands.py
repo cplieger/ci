@@ -457,9 +457,9 @@ class ActionWriters(unittest.TestCase):
         want = f'::error::dashboard-check: no cue or Go build pinned for {ESCAPED}\n'
         self.assertEqual((out.returncode, out.stderr), (1, want))
 
-    def test_alert_rules_install(self):
-        out = self.sh('alert-rules/install.sh', HOSTILE, '1', str(self.tmp / 'tools'), stub=HOSTILE)
-        want = f'::error::alert-rules: no {ESCAPED} build for {ESCAPED}\n'
+    def test_install_tool(self):
+        out = self.sh('../scripts/install-tool.sh', str(self.tmp / 'tools'), 'shfmt', stub=HOSTILE)
+        want = f'::error::install-tool: no build for {ESCAPED} {ESCAPED}\n'
         self.assertEqual((out.returncode, out.stderr), (1, want))
 
 

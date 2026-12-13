@@ -169,19 +169,10 @@ jobs:
       - name: Install Trivy and its database
         run: |
           set -euo pipefail
-          tgz="trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz"
-          base="https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}"
-          for f in "$tgz" "$tgz.sigstore.json"; do
-            curl -fsSL --connect-timeout 10 --max-time 120 --retry 7 --retry-max-time 150 --retry-all-errors \
-              -o "$RUNNER_TEMP/$f" "$base/$f"
-          done
-          cosign verify-blob --bundle "$RUNNER_TEMP/$tgz.sigstore.json" \
-            --certificate-identity "https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/${TRIVY_VERSION}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$RUNNER_TEMP/$tgz"
-          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/trivy-cache"
-          tar xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/bin" trivy
-          "$RUNNER_TEMP/bin/trivy" image --download-db-only --cache-dir "$RUNNER_TEMP/trivy-cache"
-          "$RUNNER_TEMP/bin/trivy" image --download-java-db-only --cache-dir "$RUNNER_TEMP/trivy-cache"
+          bash scripts/install-trivy.sh
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          "$RUNNER_TEMP/trivy-bin/trivy" image --download-db-only --cache-dir "$RUNNER_TEMP/trivy-cache"
+          "$RUNNER_TEMP/trivy-bin/trivy" image --download-java-db-only --cache-dir "$RUNNER_TEMP/trivy-cache"
 
       - name: Check
         env:
@@ -193,7 +184,7 @@ jobs:
           ACCEPT_VULNERABILITIES: ${{ inputs.accept_vulnerabilities }}
         run: |
           set -euo pipefail
-          export TRIVY_BIN="$RUNNER_TEMP/bin/trivy" TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache"
+          export TRIVY_BIN="$RUNNER_TEMP/trivy-bin/trivy" TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache"
           args=(--repo "$REPO" --target "$TARGET" --main "$MAIN" --plan-file "$RUNNER_TEMP/plan.json")
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
           args+=(--accept-vulnerabilities "$ACCEPT_VULNERABILITIES")

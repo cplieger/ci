@@ -76,42 +76,24 @@ jobs:
       # the meta ci.yaml `repo` job. They used to run here AND in go-ci, so a
       # Docker+Go repo checked the same workflows and tree twice.
 
-      # Both downloads in this file write to a FILE first and extract from it,
-      # rather than piping curl into tar: plain `--retry` does not cover a
-      # mid-transfer receive failure (curl exit 56), and `--retry-all-errors`,
-      # which does, is only safe when curl owns the output file — it resets a
-      # partial `-o` write before a retry, and cannot reset a pipe.
       - name: Install shfmt
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # renovate: datasource=github-releases depName=mvdan/sh
-          VERSION=v3.15.0
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$bin/shfmt" \
-            "https://github.com/mvdan/sh/releases/download/${VERSION}/shfmt_${VERSION}_linux_amd64"
-          chmod +x "$bin/shfmt"
-          echo "$bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" shfmt
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      # The runner's preinstalled shellcheck false-positives SC2317 on
+      # trap-invoked functions (fixed in 0.11.0).
       - name: Install shellcheck
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # The runner's preinstalled shellcheck false-positives SC2317 on
-          # trap-invoked functions (fixed in 0.11.0: SC2317 is "less spammy for
-          # nested ones"). Pin it like the linters above so the gate matches
-          # local tooling and stays reproducible.
-          # renovate: datasource=github-releases depName=koalaman/shellcheck
-          VERSION=v0.12.0
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/shellcheck.tgz" \
-            "https://github.com/koalaman/shellcheck/releases/download/${VERSION}/shellcheck-${VERSION}.linux.x86_64.tar.gz"
-          tar -xzf "$RUNNER_TEMP/shellcheck.tgz" -C "$bin" --strip-components=1 \
-            "shellcheck-${VERSION}/shellcheck"
-          echo "$bin" >> "$GITHUB_PATH"
-          "$bin/shellcheck" --version
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" shellcheck
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/shellcheck" --version
 
       # Soft-gate block: each step below runs to completion (continue-on-error)
       # and the final "Check results" step fails the job on any step's failed

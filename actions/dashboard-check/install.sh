@@ -16,11 +16,14 @@ set -euo pipefail
 }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# No Renovate manager tracks the cue pins: move CUE_VERSION and both sha256s
-# together, by hand.
+# Each sha256's trailer is the release tag it digests, which Renovate moves with
+# CUE_VERSION (scripts/test_install_tool.py).
+# renovate: datasource=github-releases depName=cue-lang/cue
 CUE_VERSION=v0.17.1
-CUE_SHA256_AMD64=a39b0c97695069d95d276d99be0f5dbabb081d801bfdc9ba49b76efaf94e2369
-CUE_SHA256_ARM64=0d729be30d52c952ca38fc9dcb692caa09d8463fa0b64df5781312779183fbcd
+# renovate: datasource=github-release-attachments depName=cue-lang/cue
+CUE_SHA256_AMD64=a39b0c97695069d95d276d99be0f5dbabb081d801bfdc9ba49b76efaf94e2369 # v0.17.1
+# renovate: datasource=github-release-attachments depName=cue-lang/cue
+CUE_SHA256_ARM64=0d729be30d52c952ca38fc9dcb692caa09d8463fa0b64df5781312779183fbcd # v0.17.1
 
 # The toolchain that builds promql-check, so the build is the same whatever Go
 # the caller's job has, or none. GOTOOLCHAIN=local refuses a go.mod that asks

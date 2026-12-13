@@ -108,35 +108,9 @@ jobs:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/gha-log.sh"
-          # renovate: datasource=github-releases depName=golangci/golangci-lint
-          VERSION=v2.16.0
-          case "$RUNNER_OS" in
-            Windows) os=windows; ext=zip ;;
-            macOS) os=darwin; ext=tar.gz ;;
-            *) gha_annotate error 'no golangci-lint build for runner OS %s' "$RUNNER_OS"; exit 1 ;;
-          esac
-          case "$RUNNER_ARCH" in
-            X64) arch=amd64 ;;
-            ARM64) arch=arm64 ;;
-            *) gha_annotate error 'no golangci-lint build for runner arch %s' "$RUNNER_ARCH"; exit 1 ;;
-          esac
-          name="golangci-lint-${VERSION#v}-${os}-${arch}"
-          curl -fsSL --connect-timeout 10 --max-time 60 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/golangci-lint.$ext" \
-            "https://github.com/golangci/golangci-lint/releases/download/${VERSION}/${name}.${ext}"
-          dest="$RUNNER_TEMP/golangci-lint"
-          mkdir -p "$dest"
-          if [ "$ext" = zip ]; then
-            # Windows' own bsdtar reads zip; Git Bash's tar is GNU tar, which
-            # cannot, and newer runner images ship no unzip.
-            "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/golangci-lint.zip" -C "$dest"
-          else
-            tar -xzf "$RUNNER_TEMP/golangci-lint.tar.gz" -C "$dest"
-          fi
-          echo "$dest/$name" >> "$GITHUB_PATH"
-          "$dest/$name/golangci-lint" --version
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" golangci-lint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/golangci-lint" --version
 
       # Soft-gate block, as in go-ci.yaml: any step added here has an `id` and
       # ends with
