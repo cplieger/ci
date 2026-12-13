@@ -86,3 +86,7 @@ rules:
       # a run block, so this silences the rule for every step of
       # deadset-ci.yaml: review any new ad-hoc install there by hand.
       - deadset-ci.yaml
+      # copy-of-check's TypeScript compiler: one exact `# renovate:` npm pin,
+      # the version ci.yaml's copy-of job installs. As above, this silences the
+      # rule for every step of self-ci.yaml: review a new ad-hoc install by hand.
+      - self-ci.yaml

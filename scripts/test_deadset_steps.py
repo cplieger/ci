@@ -461,6 +461,7 @@ VALIDATE_JOBS = [
     'PYTHON',
     'SCRIPTS',
     'ALERTS',
+    'COPY_OF',
     'RENOVATE',
     'PR_POLICY',
 ]
