@@ -1884,6 +1884,9 @@ class RegeneratedTreeRipgrep(FixtureCase):
         self.assertEqual(self.failing(result), [('licenses/crates/MANIFEST', reason)])
 
 
+UNCARRIED_V2 = "line 2 '# v2' is not a line of the target's copy"
+
+
 class SyncOnlyChange(FixtureCase):
     fixture = 'sync-only-change'
     canonical = types.MappingProxyType({'.editorconfig': 'root = true\n# v3\n'})
@@ -1906,13 +1909,16 @@ class SyncOnlyChange(FixtureCase):
         result = self.fx.dominance('B', 'M', 'T_stale', canonical=self.canonical)
         self.assertEqual(result['verdict'], 'fail')
 
-    def test_a_path_outside_the_sync_owned_set_fails_closed(self):
-        result = self.fx.dominance(
-            'B', 'M', 'T_same', owned=('cliff.toml',), canonical=self.canonical
-        )
-        self.assertEqual(
-            self.failing(result), [('.editorconfig', 'neither an inventory surface nor sync-owned')]
-        )
+    def test_a_path_outside_the_sync_owned_set_is_judged_by_its_lines(self):
+        for target, failing in (
+            ('T_same', []),
+            ('T_stale', [('.editorconfig', UNCARRIED_V2)]),
+        ):
+            with self.subTest(target=target):
+                result = self.fx.dominance(
+                    'B', 'M', target, owned=('cliff.toml',), canonical=self.canonical
+                )
+                self.assertEqual(self.failing(result), failing)
 
     def test_a_wildcard_entry_owns_the_path(self):
         for owned in (('.editor*',), ('**/.editorconfig',), ('**',)):
@@ -1924,12 +1930,9 @@ class SyncOnlyChange(FixtureCase):
         for owned in (('*/.editorconfig',), ('.editor',), ('editorconfig',)):
             with self.subTest(owned=owned):
                 result = self.fx.dominance(
-                    'B', 'M', 'T_same', owned=owned, canonical=self.canonical
+                    'B', 'M', 'T_stale', owned=owned, canonical=self.canonical
                 )
-                self.assertEqual(
-                    self.failing(result),
-                    [('.editorconfig', 'neither an inventory surface nor sync-owned')],
-                )
+                self.assertEqual(self.failing(result), [('.editorconfig', UNCARRIED_V2)])
 
     def test_the_canonical_copy_is_read_without_newline_translation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2187,10 +2190,38 @@ class WholeSurfaceAddedOrDeleted(FixtureCase):
 class NonMachinePath(FixtureCase):
     fixture = 'non-machine-path'
 
-    def test_source_change_on_main_fails_closed(self):
+    def test_a_source_change_the_target_lacks_is_refused_naming_its_line(self):
         result = self.fx.dominance('B', 'M', 'T')
         self.assertEqual(
-            self.failing(result), [('main.go', 'neither an inventory surface nor sync-owned')]
+            self.failing(result),
+            [
+                (
+                    'main.go',
+                    "line 2 '// a hotfix written straight to main' is not a line of the target's copy",
+                )
+            ],
+        )
+
+    def test_a_source_change_the_target_carries_passes(self):
+        result = self.fx.dominance('B', 'M', 'T_carried')
+        self.assertEqual(
+            (result['verdict'], result['paths'][0]['reason']),
+            ('pass', "every line main added is a line of the target's or an earlier dev copy"),
+        )
+
+    def test_a_source_change_dev_held_and_then_rewrote_passes(self):
+        self.assertEqual(self.fx.dominance('B', 'M', 'T_rewritten')['verdict'], 'pass')
+
+    def test_a_source_change_no_dev_copy_held_is_refused_naming_its_line(self):
+        result = self.fx.dominance('B', 'M', 'T_elsewhere_again')
+        self.assertEqual(
+            self.failing(result),
+            [
+                (
+                    'main.go',
+                    "line 2 '// a hotfix written straight to main' is not a line of the target's copy, nor of an earlier dev copy",
+                )
+            ],
         )
 
     def test_dockerfile_change_beyond_its_pins_fails_closed(self):

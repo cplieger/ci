@@ -294,30 +294,18 @@ class Tables(unittest.TestCase):
     def test_single_main_repos_are_never_deployed_images(self):
         self.assertFalse(rc.SINGLE_MAIN_REPOS & rc.DEPLOYED_IMAGE_REPOS)
 
-    def test_machine_prefixes_end_with_slash(self):
-        for prefix in rc.MACHINE_HEAD_PREFIXES:
-            self.assertTrue(prefix.endswith('/'), prefix)
-
-    def test_every_main_intake_head_is_a_machine_head(self):
-        for head in rc.MAIN_INTAKE_PREFIXES:
-            self.assertTrue(head.startswith(rc.MACHINE_HEAD_PREFIXES), head)
-
 
 class MainIntakeKind(unittest.TestCase):
     def test_heads_main_takes(self):
         cases = {
             'renovate/main-weekly-dependencies': 'renovate',
             'renovate/main-github.com-x-y-vulnerability': 'renovate',
+            'repo-sync/ci/main': 'sync',
             'rebuild/main-2026-10-04': 'rebuild',
+            'hotfix/login-redirect': 'hotfix',
         }
         for head, kind in cases.items():
             self.assertEqual(rc.main_intake_kind(head), kind, head)
-
-    def test_a_sync_head_is_not_a_branch_main_takes(self):
-        """main takes a synced file from dev at its next promotion, so no sync head is an
-        intake: scripts/sync-files.py opens one pull request, into dev."""
-        for head in ('repo-sync/ci/main', 'repo-sync/ci/dev', 'repo-sync/ci/default'):
-            self.assertIsNone(rc.main_intake_kind(head), head)
 
     def test_every_other_head_is_refused(self):
         for head in (
@@ -325,9 +313,13 @@ class MainIntakeKind(unittest.TestCase):
             'rebuild/main-',
             'renovate/dev-weekly-dependencies',
             'renovate/go-1.x',
+            'repo-sync/ci/dev',
             'repo-sync/ci/main-2',
+            'repo-sync/ci/default',
             'rebuild/dev-2026-10-04',
             'feat/main-thing',
+            'hotfix/',
+            'fix/hotfix/login',
             'main',
             '',
         ):

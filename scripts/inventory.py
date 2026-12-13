@@ -895,16 +895,19 @@ class Repo:
         except InventoryError:
             return None
 
-    def names(self, *args: str) -> list[str]:
-        """The NUL-separated names a `-z` git command prints."""
-        # -z prints each name's raw bytes. Decoded as blob() decodes text, a name
-        # that is not UTF-8 lists, and reads back through argv, instead of failing
-        # the whole read.
+    def output(self, *args: str) -> str:
+        """A git command's output, decoded as blob() decodes a file."""
+        # So a name that is not UTF-8 reads back through argv, and a line compares
+        # with a blob, instead of failing the read.
         proc = subprocess.run(['git', '-C', self.git_dir, *args], capture_output=True, check=False)
         if proc.returncode != 0:
             stderr = proc.stderr.decode(errors='replace').strip()
             raise GitReadError(f'git {" ".join(args)}: {stderr}')
-        return [p.decode(errors='surrogateescape') for p in proc.stdout.split(b'\0') if p]
+        return proc.stdout.decode(errors='surrogateescape')
+
+    def names(self, *args: str) -> list[str]:
+        """The NUL-separated names a `-z` git command prints."""
+        return [p for p in self.output(*args).split('\0') if p]
 
     def paths(self, sha: str) -> list[str]:
         if sha not in self._trees:
@@ -1233,11 +1236,16 @@ def load_sync_owned(path: str) -> list[re.Pattern]:
     return [glob_pattern(p) for p in patterns]
 
 
+def _dev_shas(repo: Repo, base: str, target: str, path: str) -> list[str]:
+    """The revisions of dev's first-parent history `base..target` that change `path`."""
+    return repo.git(
+        'log', '--first-parent', '--format=%H', f'{base}..{target}', '--', f':(literal){path}'
+    ).split()
+
+
 def _dev_revisions(repo: Repo, base: str, target: str, path: str):
     """The parsed file at each revision of dev's first-parent history `base..target`."""
-    for sha in repo.git(
-        'log', '--first-parent', '--format=%H', f'{base}..{target}', '--', path
-    ).split():
+    for sha in _dev_shas(repo, base, target, path):
         try:
             parsed = repo.parsed(sha, path)
         except GitReadError:
@@ -1493,6 +1501,71 @@ def canonical_copy(canonical: Path, path: str) -> str | None:
     return data.decode(errors='surrogateescape')
 
 
+_HUNK = re.compile(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+
+
+def added_lines(repo: Repo, base: str, head: str, path: str) -> list[tuple[int, str]]:
+    """(line number at `head`, text without its newline) of each line base..head adds to `path`."""
+    # --text gives a binary file lines too, split at LF as git splits any file, and
+    # --submodule=short prints a gitlink as the line _copy reads, whatever the config says.
+    diff = repo.output(
+        'diff',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--text',
+        '--submodule=short',
+        '-U0',
+        base,
+        head,
+        '--',
+        f':(literal){path}',
+    )
+    out, number = [], None
+    for line in diff.split('\n'):
+        if line.startswith('diff '):
+            # A type change (file to symlink) prints a second header for the path.
+            number = None
+        elif m := _HUNK.match(line):
+            number = int(m[1])
+        elif number is not None and line.startswith('+'):
+            out.append((number, line[1:]))
+            number += 1
+    return out
+
+
+def _copy(repo: Repo, rev: str, path: str) -> str | None:
+    """blob(), with a gitlink read as the one line `git diff` prints for it."""
+    try:
+        return repo.blob(rev, path)
+    except GitReadError:
+        entry = repo.output('ls-tree', '-z', rev, '--', path).split('\t', 1)[0].split(' ')
+        if entry[:2] == ['160000', 'commit']:
+            return f'Subproject commit {entry[2]}\n'
+        raise
+
+
+def uncarried(
+    repo: Repo, base: str, head: str, path: str, rev: str, name: str, earlier: Collection[str] = ()
+) -> str | None:
+    """Why `rev`'s copy of `path` does not carry what base..head added to it, None when
+    it does: every added line is a line of that copy or of one at an `earlier` revision,
+    and a file the range added exists in one of them. Removed lines are not judged.
+    `name` names `rev` in the reason."""
+    copy = _copy(repo, rev, path)
+    older = [c for c in (_copy(repo, r, path) for r in earlier) if c not in (None, copy)]
+    lines = {line for c in (copy, *older) if c for line in c.removesuffix('\n').split('\n')}
+    missing = next(((n, t) for n, t in added_lines(repo, base, head, path) if t not in lines), None)
+    if missing:
+        where = f"{name}'s copy" if copy is not None else f'{name}, which has no such file'
+        nor = ', nor of an earlier dev copy' if older else ''
+        return f'line {missing[0]} {missing[1]!r} is not a line of {where}{nor}'
+    if copy is None and not older and _copy(repo, base, path) is None:
+        return f'added, where {name} has no such file'
+    return None
+
+
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
@@ -1522,7 +1595,14 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         return entry
     kind = surface_kind(path)
     if kind is None:
-        entry.update(status='fail', reason='neither an inventory surface nor sync-owned')
+        # As a surface value dev held and moved on from carries main's, so does a line.
+        earlier = _dev_shas(repo, base, target, path)
+        if problem := uncarried(repo, base, main, path, target, 'the target', earlier):
+            entry.update(status='fail', reason=problem)
+        else:
+            entry['reason'] = (
+                "every line main added is a line of the target's or an earlier dev copy"
+            )
         return entry
     if kind == 'gosum':
         entry['reason'] = 'checksum file following its go.mod'

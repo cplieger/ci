@@ -2,10 +2,11 @@
 """Pull-request policy.
 
   intake  whether a pull request into a two-branch repository's `main` holds
-          only what its machine head may carry: a Renovate head only inventory
+          only what its head may carry: a Renovate head only inventory
           surfaces with no breaking record, plus regular files of a tree its
-          moved pin regenerates; a rebuild head exactly one commit that changes
-          no file
+          moved pin regenerates; the sync head only sync-owned paths; a rebuild
+          head exactly one commit that changes no file; a hotfix head only
+          added lines that dev's copy of the same file already holds
   title   whether the title (env PR_TITLE) is a conventional-commit header
   synced  whether a head other than the sync's own leaves alone every path the
           sync writes into this repository, which the next sync overwrites
@@ -298,10 +299,28 @@ def check_rebuild(repo: inventory.Repo, base: str, head: str) -> list[str]:
     return []
 
 
+# pr-policy's head checkout fetches every branch (fetch-depth: 0) under origin/.
+DEV_REF = 'refs/remotes/origin/dev'
+
+
+def check_hotfix(repo: inventory.Repo, base: str, head: str) -> list[str]:
+    dev = repo.commit(DEV_REF)
+    return [
+        f'{path}: {problem}'
+        for path in changed_paths(repo, base, head)
+        if (problem := inventory.uncarried(repo, base, head, path, dev, 'dev'))
+    ]
+
+
 def check_intake(args) -> list[str]:
     kind = release_channels.main_intake_kind(args.head_ref)
     if kind is None:
-        return [f'{args.head_ref!r} is not a branch main takes: only Renovate and rebuild heads']
+        return [
+            (
+                f'{args.head_ref!r} is not a branch main takes: '
+                'only Renovate, sync, rebuild and hotfix heads'
+            )
+        ]
     if args.head_repo != args.repository:
         return [f'{args.head_ref!r} comes from {args.head_repo!r}, not from {args.repository!r}']
     repo = inventory.Repo(args.git_dir)
@@ -310,10 +329,9 @@ def check_intake(args) -> list[str]:
     if kind == 'renovate':
         return check_renovate(repo, base, head)
     if kind == 'sync':
-        # Unreachable: main_intake_kind answers no `sync`, main taking a synced file from
-        # dev at its next promotion. Kept with the --sync-owned input of actions/intake,
-        # whose removal is a major.
         return check_sync(repo, base, head, load_sync_owned(args.sync_owned))
+    if kind == 'hotfix':
+        return check_hotfix(repo, base, head)
     return check_rebuild(repo, base, head)
 
 

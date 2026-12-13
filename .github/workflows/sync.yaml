@@ -3,8 +3,8 @@ name: Sync shared files
 # Propagates the canonical configs and workflow templates here to consumer
 # repos as auto-merging chore(sync) PRs (scripts/sync-files.py owns the
 # branch names): repo-sync/ci/default for a main-default repo, and
-# repo-sync/ci/dev for a dev-default one, whose main takes the same files
-# whole from dev at its next promotion.
+# repo-sync/ci/dev plus repo-sync/ci/main for a dev-default one, or
+# repo-sync/ci/dev alone where it has no main channel.
 #
 # Authenticates as the tribble-trouble GitHub App, installed on every repo of
 # the account: secrets SYNC_APP_ID (the App ID) and SYNC_APP_PRIVATE_KEY. Its

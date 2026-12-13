@@ -427,7 +427,7 @@ run_promote() { # <label>
 apply_read_preview() { jq -r '[.expressions[] | select(test("needs\\.preview"))] | length' "$WORK/promote-$1.apply.json"; }
 is_r() { (cd "$O" && . "$ROOT/scripts/reconciliation.sh" && is_reconciliation "$1" && echo yes) || echo no; }
 parents_of() { git -C "$O" rev-list --parents -n1 "$1" | cut -d' ' -f2-; }
-BUILT='Built from `main` for dependency and system-package updates'
+BUILT='Built from `main` between promotions'
 
 # ── 1. A nested-only promotion ───────────────────────────────────────────────
 Y1=$(commit_on dev "fix(yamlenv): parse anchors" yamlenv/y.go='package yamlenv\n// v2')

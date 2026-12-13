@@ -9,7 +9,6 @@ package main
 @@ commit M parent B
 @@ file main.go
 package main
-
 // a hotfix written straight to main
 @@ commit M_dockerfile parent B
 @@ file Dockerfile
@@ -29,3 +28,20 @@ FROM alpine:3.24.2@sha256:111111111111111111111111111111111111111111111111111111
 # renovate: datasource=github-releases depName=example/tool
 ARG TOOL_VERSION=v1.1.0
 RUN echo "${TOOL_VERSION}"
+@@ commit T_carried parent B
+@@ file main.go
+package main
+// a hotfix written straight to main
+// dev work after it
+@@ commit T_rewritten parent T_carried
+@@ file main.go
+package main
+// the hotfix, rewritten on dev
+@@ commit T_elsewhere parent B
+@@ file main.go
+package main
+// other dev work
+@@ commit T_elsewhere_again parent T_elsewhere
+@@ file main.go
+package main
+// other dev work, rewritten

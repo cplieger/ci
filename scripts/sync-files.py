@@ -32,7 +32,7 @@ OWNER = owner.module_owner()
 # The repository the sync copies from, named in each commit and pull request.
 CI = f'{OWNER}/ci'
 BRANCH = f'{release_channels.SYNC_HEAD_PREFIX}ci/default'
-BASES = frozenset({'dev'})
+BASES = frozenset({'dev', 'main'})
 COMMIT_SUBJECT = f'chore(sync): synced file(s) with {CI}'
 PR_TITLE = COMMIT_SUBJECT
 PR_LABEL = 'dependencies'
@@ -79,7 +79,7 @@ def load_mapping(manifest_path):
     groups gets the union of their files; a duplicate dest keeps the LAST
     group's source (groups are emitted most-generic-first by classify-repos.py).
     ManifestError on an unreadable manifest, one with no target, a target that is
-    not OWNER/<name>, or a base other than dev."""
+    not OWNER/<name>, or a base other than dev or main."""
     try:
         cfg = yaml.safe_load(Path(manifest_path).read_text())
     except (OSError, yaml.YAMLError) as err:

@@ -1,14 +1,15 @@
 name: intake
 description: >-
-  Pull-request policy: what a machine head may merge into a two-branch
-  repository's main, the title's conventional-commit form, and that no head but
+  Pull-request policy: what a head may merge into a two-branch repository's
+  main, the title's conventional-commit form, and that no head but
   the sync's own changes a file the sync writes.
 
 inputs:
   check:
     description: >-
-      `intake` (the content rule of the head), `title`, or `synced` (the paths
-      the sync writes into this repository).
+      `intake` (the content rule of the head; a hotfix head also reads
+      `refs/remotes/origin/dev` in the working directory's repository),
+      `title`, or `synced` (the paths the sync writes into this repository).
     required: true
   title:
     description: Pull request title (`title`).

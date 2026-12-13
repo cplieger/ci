@@ -1970,7 +1970,7 @@ jobs:
           echo "All validation steps passed"
 
   # Two-branch repositories only, so validate sees `skipped` everywhere else:
-  # the PR title is the changelog line, and `main` takes machine heads only.
+  # the PR title is the changelog line, and `main` takes machine and hotfix heads only.
   # Soft-gated like the jobs above.
   pr-policy:
     # detect's pr_base is the intake's base.
