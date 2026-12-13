@@ -270,6 +270,7 @@ TABLE_CASES = [
             f'line 5: wrapper shows 9999, {UNREAD}',
             f'line 5: wrapper shows `HTTP/65535`, {UNREAD}',
             f'line 5: wrapper shows 9998, {UNREAD}',
+            f'line 5: wrapper shows 9997, {UNREAD}',
         ],
     ),
     (

@@ -15,7 +15,8 @@ names a live entry by its repository's name, once, each number its other cells
 show is a port that entry lists, written as its own code span, and every live
 entry with a port has a row. Only these numbers are not ports: digits inside a
 word (IPv4), digits joined by dots (1.0, 127.0.0.1), the HTTP versions
-HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3, and a setting set to 0 (METRICS_PORT=0).
+HTTP/1.0, HTTP/1.1, HTTP/2 and HTTP/3 in any letter case, and a setting set to
+0 in its own code span (METRICS_PORT=0).
 
 Exit 0 passes, 1 lists the refusals, 2 means FILE, the base or the page cannot
 be read.
@@ -41,9 +42,10 @@ SHOWN_PORT = re.compile(r'(?P<number>[1-9][0-9]{0,4})(?:/(?P<protocol>tcp|udp))?
 # The not-a-port forms are a closed list: digits inside a word (IPv4, 2xx),
 # digits joined by dots (1.0, 127.0.0.1), HTTP/1.0, HTTP/1.1, HTTP/2 and
 # HTTP/3 in any letter case, and a SETTING_OFF span. Every other number is
-# read, so HTTP/8080 or udp/9443 fails closed.
-HTTP_VERSION = r'(?<!\w)(?i:http)/(?:1\.[01]|[23])(?!\w|\.[0-9])'
-NUMBER = r'(?<!\w)(?<![0-9]\.)[0-9]+(?!\w|\.[0-9])'
+# read, so HTTP/8080 or udp/9443 fails closed. A word is letters and digits:
+# an underscore is Markdown emphasis, so _9999_ is read as a port.
+HTTP_VERSION = r'(?<![^\W_])(?i:http)/(?:1\.[01]|[23])(?![^\W_]|\.[0-9])'
+NUMBER = r'(?<![^\W_])(?<![0-9]\.)[0-9]+(?![^\W_]|\.[0-9])'
 TEXT_TOKEN = re.compile(rf'{HTTP_VERSION}|(?P<number>{NUMBER})')
 ROW_TOKEN = re.compile(rf'`(?P<span>[^`]*)`|{HTTP_VERSION}|(?P<number>{NUMBER})')
 # A setting set to 0, which turns its listener off rather than naming a port.
