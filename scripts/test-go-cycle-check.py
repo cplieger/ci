@@ -5,8 +5,9 @@ Each case writes go.mod files into a scratch checkout, puts a fake `go` on PATH
 that hands `go mod edit` to the real go and answers `go mod graph` from the
 case's graphs, runs the check as CI does (in the checkout, with no argument)
 and compares its exit code, its error lines and the scratch modules go was
-asked about. The fake refuses a call without GOWORK=off. The real go parses
-only local files, so no case needs the network.
+asked about. The fake refuses a call without GOWORK=off. Each proxy case runs
+the real go against a GOPROXY=file:// tree instead, so what go itself loads
+(the unpruned graph) is pinned too. No case needs the network.
 
 Run: python3 scripts/test-go-cycle-check.py     (exit 0 = pass)
 """
@@ -289,6 +290,53 @@ CASES = [
     ),
 ]
 
+
+LEAF = 'github.com/cplieger/go/leaf'
+MIDDLE = 'github.com/cplieger/middle'
+
+
+def mod(module: str, *requires: str) -> str:
+    """A go.mod at a pruning go version requiring each module@version of REQUIRES."""
+    lines = [f'module {module}\n\ngo 1.22\n']
+    lines += [f'require {r.replace("@", " ")}\n' for r in requires]
+    return '\n'.join(lines)
+
+
+PROXY = {
+    f'{LEAF}@v1.0.0': mod(LEAF),
+    f'{MIDDLE}@v1.0.0': mod(MIDDLE, f'{LEAF}@v1.0.0'),
+    f'{STANDALONE}@v3.0.0': mod(STANDALONE, f'{MIDDLE}@v1.0.0'),
+}
+
+
+def go_mod(name: str, *lines: str) -> str:
+    return f'module github.com/cplieger/go/{name}\n\ngo 1.22\n\n' + ''.join(f'{x}\n' for x in lines)
+
+
+def proxy_back(where: str, required: str, path: str) -> str:
+    return (
+        f'::error file={where}::{where} requires {required}, whose module graph '
+        f'requires github.com/cplieger/go back: {path}'
+    )
+
+
+# (name, {go.mod path: text}, exit code, error lines), each run against PROXY.
+PROXY_CASES = [
+    (
+        "a path back on a requirement's requirements counts, which only the unpruned graph holds",
+        {'a/go.mod': go_mod('a', f'require {STANDALONE} v3.0.0')},
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                f'{STANDALONE}@v3.0.0',
+                f'{STANDALONE}@v3.0.0 -> {MIDDLE}@v1.0.0 -> {LEAF}@v1.0.0',
+            )
+        ],
+    ),
+]
+
+
 # Runs the check with its constants replaced, which only an import can do.
 WITH_OVERRIDES = """
 import importlib.util, json, sys
@@ -302,14 +350,30 @@ sys.exit(check.wc.run_main(lambda: check.main([])))
 """
 
 
+def write_checkout(tmp: str, files: dict[str, str]) -> Path:
+    root = Path(tmp, 'checkout')
+    for name, text in files.items():
+        Path(root, name).parent.mkdir(parents=True, exist_ok=True)
+        Path(root, name).write_text(text)
+    return root
+
+
+def error_lines(proc: subprocess.CompletedProcess[str], root: Path) -> list[str]:
+    errors = [
+        line.replace(str(root), '<root>')
+        for line in proc.stdout.splitlines()
+        if line.startswith('::')
+    ]
+    if proc.stderr:
+        errors.append(f'stderr: {proc.stderr.strip()}')
+    return errors
+
+
 def run(
     owner: str, files: dict[str, str], graphs: dict[str, str], overrides: dict[str, int]
 ) -> tuple[int, list[str], list[str]]:
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp, 'checkout')
-        for name, text in files.items():
-            Path(root, name).parent.mkdir(parents=True, exist_ok=True)
-            Path(root, name).write_text(text)
+        root = write_checkout(tmp, files)
         bin_dir = Path(tmp, 'bin')
         bin_dir.mkdir()
         Path(bin_dir, 'go').write_text(FAKE_GO)
@@ -331,14 +395,49 @@ def run(
         if overrides:
             command = [sys.executable, '-c', WITH_OVERRIDES, str(CHECK), json.dumps(overrides)]
         proc = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
-        errors = [
-            line.replace(str(root), '<root>')
-            for line in proc.stdout.splitlines()
-            if line.startswith('::')
-        ]
-        if proc.stderr:
-            errors.append(f'stderr: {proc.stderr.strip()}')
-        return proc.returncode, errors, log.read_text().splitlines()
+        return proc.returncode, error_lines(proc, root), log.read_text().splitlines()
+
+
+def run_proxy(files: dict[str, str]) -> tuple[int, list[str]]:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = write_checkout(tmp, files)
+        for key, text in PROXY.items():
+            module, version = key.split('@')
+            at = Path(tmp, 'proxy', module, '@v')
+            at.mkdir(parents=True, exist_ok=True)
+            with Path(at, 'list').open('a') as versions:
+                versions.write(f'{version}\n')
+            Path(at, f'{version}.info').write_text(json.dumps({'Version': version}))
+            Path(at, f'{version}.mod').write_text(text)
+        env = {
+            **os.environ,
+            'GITHUB_REPOSITORY_OWNER': 'cplieger',
+            'GITHUB_REPOSITORY': 'cplieger/go',
+            'GOPROXY': Path(tmp, 'proxy').as_uri(),
+            'GOSUMDB': 'off',
+            'GOPRIVATE': '',
+            'GONOPROXY': '',
+            'GOFLAGS': '-mod=mod -modcacherw',
+            'GOMODCACHE': str(Path(tmp, 'modcache')),
+            'GOTOOLCHAIN': 'local',
+        }
+        proc = subprocess.run(
+            [sys.executable, str(CHECK)], cwd=root, env=env, capture_output=True, text=True
+        )
+        return proc.returncode, error_lines(proc, root)
+
+
+def report(name: str, got: tuple, want: tuple) -> bool:
+    """Print NAME's verdict; GOT and WANT are (exit code, error lines[, go calls])."""
+    if got == want:
+        print(f'ok   {name}')
+        return True
+    print(f'FAIL {name}')
+    print(f'  exit {got[0]}, want {want[0]}')
+    print(f'  errors {json.dumps(got[1], indent=2)}\n  want {json.dumps(want[1], indent=2)}')
+    if len(got) > 2:
+        print(f'  go calls {got[2]}, want {want[2]}')
+    return False
 
 
 def main() -> int:
@@ -346,18 +445,12 @@ def main() -> int:
         raise SystemExit('test-go-cycle-check.py: no go on PATH to parse the go.mod files')
     failed = 0
     for name, owner, files, graphs, want_code, want_errors, want_calls, overrides in CASES:
-        code, errors, calls = run(owner, files, graphs, overrides)
-        if (code, errors, calls) != (want_code, want_errors, want_calls):
-            failed += 1
-            print(f'FAIL {name}')
-            print(f'  exit {code}, want {want_code}')
-            print(
-                f'  errors {json.dumps(errors, indent=2)}\n  want {json.dumps(want_errors, indent=2)}'
-            )
-            print(f'  go calls {calls}, want {want_calls}')
-        else:
-            print(f'ok   {name}')
-    print(f'{len(CASES) - failed}/{len(CASES)} cases passed')
+        got = run(owner, files, graphs, overrides)
+        failed += not report(name, got, (want_code, want_errors, want_calls))
+    for name, files, want_code, want_errors in PROXY_CASES:
+        failed += not report(name, run_proxy(files), (want_code, want_errors))
+    total = len(CASES) + len(PROXY_CASES)
+    print(f'{total - failed}/{total} cases passed')
     return 1 if failed else 0
 
 
