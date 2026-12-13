@@ -654,6 +654,7 @@ jobs:
     needs: detect
     if: ${{ github.event.repository.name == 'go' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    # go-cycle-check.py's BUDGET (480 s) must fit inside this.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1684,11 +1685,11 @@ jobs:
             fi
           ) || { echo "Probe git-cliff bump semantics" >> /tmp/_ci_failures; exit 1; }
 
-      # The license and wiregen probes build Go fixture modules; ubuntu-26.04
+      # The license, wiregen and go cycle probes run Go; ubuntu-26.04
       # keeps Go only in the tool cache, off PATH. Any Go will do, so the version
       # is the one Renovate keeps current in promql-check's go.mod.
       - name: Setup Go for the fixture probes
-        if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh') != '' }}
+        if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh', 'scripts/test-go-cycle-check.py') != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: actions/dashboard-check/promql-check/go.mod

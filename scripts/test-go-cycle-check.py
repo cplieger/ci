@@ -3,7 +3,7 @@
 
 Each case writes go.mod files into a scratch checkout, puts a fake `go` on PATH
 that hands `go mod edit` to the real go and answers `go mod graph` from the
-case's graphs, runs the check as CI does and compares its exit code, its error
+case's graphs, runs the check as CI does (in the checkout, with no argument) and compares its exit code, its error
 lines and the scratch modules go was asked about. The fake refuses a call
 without GOWORK=off. The real go parses only local files, so no case needs the
 network.
@@ -61,13 +61,21 @@ def back_line(where: str, path: str) -> str:
     )
 
 
+# A quoted require path go mod edit -json accepts; written into a go.mod as text, it would
+# add a replace pointing the go repository's module at a local directory.
+SNEAK = (
+    'github.com/cplieger/sneak v1.0.0\nreplace github.com/cplieger/go/jsonx => ./z\n'
+    'require github.com/cplieger/sneak'
+)
+SNEAK_LINE = SNEAK.replace('\n', '%0A')
+
 PATH_BACK = edges(
     (SCRATCH, f'{STANDALONE}@v3.0.0'),
     (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/go/jsonx@v1.2.0'),
 )
 
 # (name, owner, {go.mod path: text}, {module@version: graph}, exit code, error lines, go calls,
-#  GO_TIMEOUT override or None)
+#  {constant: value} overrides)
 CASES = [
     (
         'a graph with no path back passes, and the scratch module gets no go line',
@@ -85,7 +93,7 @@ CASES = [
         0,
         [],
         [f'{STANDALONE}@v3.0.0 go=None'],
-        None,
+        {},
     ),
     (
         'a graph with a path back fails naming each path',
@@ -119,7 +127,7 @@ CASES = [
             ),
         ],
         [f'{STANDALONE}@v3.0.0 go=None'],
-        None,
+        {},
     ),
     (
         'a requirement is read as go parses it, an attached paren and an escaped path included',
@@ -142,7 +150,7 @@ CASES = [
             ),
         ],
         [f'{STANDALONE}@v3.0.0 go=None'],
-        None,
+        {},
     ),
     (
         "requirements under the repository's own prefix, of other owners and in testdata are skipped",
@@ -169,7 +177,7 @@ CASES = [
         0,
         [],
         ['github.com/escarcelle/gox@v1.0.0 go=None'],
-        None,
+        {},
     ),
     (
         'a go.mod go cannot parse fails naming the file',
@@ -182,12 +190,12 @@ CASES = [
         [
             (
                 '::error file=broken/go.mod::broken/go.mod cannot be read by go, so its requirements '
-                'are not checked: go: errors parsing <root>/broken/go.mod:%0A<root>/broken/go.mod:5: '
-                'syntax error (unterminated block started at <root>/broken/go.mod:3:1)'
+                'are not checked: go: errors parsing broken/go.mod:%0Abroken/go.mod:5: '
+                'syntax error (unterminated block started at broken/go.mod:3:1)'
             )
         ],
         [],
-        None,
+        {},
     ),
     (
         'a graph go cannot read fails naming the requirement',
@@ -205,7 +213,7 @@ CASES = [
             for d in ('a', 'b')
         ],
         [f'{STANDALONE}@v3.9.9 go=None'],
-        None,
+        {},
     ),
     (
         'a graph go does not answer for in time fails naming the requirement',
@@ -221,24 +229,81 @@ CASES = [
             )
         ],
         [f'{STANDALONE}@v3.0.0 go=None'],
+        {'GO_TIMEOUT': 1},
+    ),
+    (
+        'graphs past the time budget fail unread, naming each requirement',
+        'cplieger',
+        {
+            'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n',
+            'b/go.mod': 'module github.com/cplieger/go/b\n\nrequire github.com/cplieger/knell v1.0.0\n',
+        },
+        {f'{STANDALONE}@v3.0.0': STALL, 'github.com/cplieger/knell@v1.0.0': ''},
         1,
+        [
+            (
+                f'::error file=a/go.mod::a/go.mod requires {STANDALONE}@v3.0.0, whose module graph '
+                'go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
+                'go did not answer within 3 s'
+            ),
+            (
+                '::error file=b/go.mod::b/go.mod requires github.com/cplieger/knell@v1.0.0, whose '
+                'module graph go cannot read, so nothing shows it never requires '
+                "github.com/cplieger/go back: the check's 5 s time budget ran out"
+            ),
+        ],
+        [f'{STANDALONE}@v3.0.0 go=None'],
+        {'GO_TIMEOUT': 3, 'BUDGET': 5},
+    ),
+    (
+        'a required path go rejects fails naming it, so it cannot add directives to the scratch module',
+        'cplieger',
+        {
+            'sneak/go.mod': (
+                'module github.com/cplieger/go/sneak\n\n'
+                f'require "{SNEAK.replace("\n", "\\n")}" v1.0.0\n'
+            )
+        },
+        {},
+        1,
+        [
+            (
+                f'::error file=sneak/go.mod::sneak/go.mod requires {SNEAK_LINE}@v1.0.0, whose module '
+                'graph go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
+                f'go: -require={SNEAK_LINE}@v1.0.0: invalid path: malformed import path '
+                f'"{SNEAK.replace("\n", "\\n")}": invalid char \' \''
+            )
+        ],
+        [],
+        {},
+    ),
+    (
+        "a go.mod in a directory whose name starts with '-' is read",
+        'cplieger',
+        {'-cache/go.mod': f'module github.com/cplieger/go/cache\n\nrequire {STANDALONE} v3.0.0\n'},
+        {f'{STANDALONE}@v3.0.0': PATH_BACK},
+        1,
+        [back_line('-cache/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/jsonx@v1.2.0')],
+        [f'{STANDALONE}@v3.0.0 go=None'],
+        {},
     ),
 ]
 
-# Runs the check with GO_TIMEOUT replaced, which only an import can do.
-WITH_TIMEOUT = """
-import importlib.util, sys
+# Runs the check with its constants replaced, which only an import can do.
+WITH_OVERRIDES = """
+import importlib.util, json, sys
 sys.path.insert(0, sys.argv[1].rsplit('/', 1)[0])
 spec = importlib.util.spec_from_file_location('check', sys.argv[1])
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
-check.GO_TIMEOUT = int(sys.argv[3])
-sys.exit(check.wc.run_main(lambda: check.main([sys.argv[2]])))
+for name, value in json.loads(sys.argv[2]).items():
+    setattr(check, name, value)
+sys.exit(check.wc.run_main(lambda: check.main([])))
 """
 
 
 def run(
-    owner: str, files: dict[str, str], graphs: dict[str, str], timeout: int | None
+    owner: str, files: dict[str, str], graphs: dict[str, str], overrides: dict[str, int]
 ) -> tuple[int, list[str], list[str]]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp, 'checkout')
@@ -262,10 +327,10 @@ def run(
             'FAKE_GO_GRAPHS': str(Path(tmp, 'graphs.json')),
             'FAKE_GO_LOG': str(log),
         }
-        command = [sys.executable, str(CHECK), str(root)]
-        if timeout is not None:
-            command = [sys.executable, '-c', WITH_TIMEOUT, str(CHECK), str(root), str(timeout)]
-        proc = subprocess.run(command, env=env, capture_output=True, text=True)
+        command = [sys.executable, str(CHECK)]
+        if overrides:
+            command = [sys.executable, '-c', WITH_OVERRIDES, str(CHECK), json.dumps(overrides)]
+        proc = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
         errors = [
             line.replace(str(root), '<root>')
             for line in proc.stdout.splitlines()
@@ -280,8 +345,8 @@ def main() -> int:
     if REAL_GO is None:
         raise SystemExit('test-go-cycle-check.py: no go on PATH to parse the go.mod files')
     failed = 0
-    for name, owner, files, graphs, want_code, want_errors, want_calls, timeout in CASES:
-        code, errors, calls = run(owner, files, graphs, timeout)
+    for name, owner, files, graphs, want_code, want_errors, want_calls, overrides in CASES:
+        code, errors, calls = run(owner, files, graphs, overrides)
         if (code, errors, calls) != (want_code, want_errors, want_calls):
             failed += 1
             print(f'FAIL {name}')

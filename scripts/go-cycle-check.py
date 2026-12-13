@@ -10,7 +10,8 @@ module under the prefix. The scratch go.mod has no go line, so go loads it with
 go 1.16 semantics and the graph is the unpruned closure of the requirement's own
 requirements. Requirements of other owners are not checked. A go.mod go cannot
 parse, and a graph go cannot read (a network failure, a version the proxy cannot
-serve, no answer within GO_TIMEOUT), fail the check with go's message.
+serve, no answer within GO_TIMEOUT), fail the check with go's message, and so
+does each graph not yet read once less than GO_TIMEOUT of BUDGET remains.
 
 Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
@@ -22,6 +23,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from collections import deque
 from pathlib import Path
 
@@ -30,8 +32,16 @@ import workflow_commands as wc
 
 SCRATCH = 'go-cycle-check.invalid/scratch'
 GO_TIMEOUT = 120
+# Inside the go-cycle job's timeout-minutes (10), so the runner never cancels the job before
+# every requirement is named.
+BUDGET = 480
 
-GoError = subprocess.CalledProcessError | subprocess.TimeoutExpired
+
+class OutOfTimeError(Exception):
+    """A graph not read because it might outlast BUDGET."""
+
+
+GoError = subprocess.CalledProcessError | subprocess.TimeoutExpired | OutOfTimeError
 
 
 def under(module: str, prefix: str) -> bool:
@@ -52,6 +62,8 @@ def go(*args: str, cwd: str | None = None) -> str:
 
 
 def go_message(err: GoError) -> str:
+    if isinstance(err, OutOfTimeError):
+        return f"the check's {BUDGET} s time budget ran out"
     if isinstance(err, subprocess.TimeoutExpired):
         return f'go did not answer within {GO_TIMEOUT} s'
     return err.stderr.strip() or f'go exited {err.returncode}'
@@ -61,7 +73,7 @@ def requirements(path: Path) -> list[tuple[str, str]]:
     """PATH's (module, version) requirements as go parses them."""
     return [
         (r['Path'], r['Version'])
-        for r in json.loads(go('mod', 'edit', '-json', str(path))).get('Require') or ()
+        for r in json.loads(go('mod', 'edit', '-json', '--', str(path))).get('Require') or ()
     ]
 
 
@@ -77,8 +89,21 @@ def go_mods(root: Path) -> list[Path]:
 
 def module_graph(module: str, version: str) -> str:
     with tempfile.TemporaryDirectory() as scratch:
-        Path(scratch, 'go.mod').write_text(f'module {SCRATCH}\n\nrequire {module} {version}\n')
+        Path(scratch, 'go.mod').write_text(f'module {SCRATCH}\n')
+        # go validates the path and version here; written into go.mod as text, a path
+        # holding a newline would add directives.
+        go('mod', 'edit', f'-require={module}@{version}', cwd=scratch)
         return go('mod', 'graph', cwd=scratch)
+
+
+def read_graph(module: str, version: str, deadline: float) -> str | GoError:
+    """module_graph's answer or its GoError; OutOfTimeError, go not asked, once GO_TIMEOUT no longer fits before DEADLINE."""
+    if time.monotonic() + GO_TIMEOUT > deadline:
+        return OutOfTimeError()
+    try:
+        return module_graph(module, version)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+        return err
 
 
 def paths_back(graph: str, prefix: str) -> list[list[str]]:
@@ -108,6 +133,7 @@ def paths_back(graph: str, prefix: str) -> list[list[str]]:
 
 
 def main(argv: list[str]) -> int:
+    deadline = time.monotonic() + BUDGET
     root = Path(argv[0] if argv else '.')
     try:
         first_party = owner.context_owner()
@@ -141,10 +167,7 @@ def main(argv: list[str]) -> int:
             checked += 1
             key = (module, version)
             if key not in graphs:
-                try:
-                    graphs[key] = module_graph(*key)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
-                    graphs[key] = err
+                graphs[key] = read_graph(*key, deadline)
             graph = graphs[key]
             if not isinstance(graph, str):
                 failures += 1
