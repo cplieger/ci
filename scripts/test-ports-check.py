@@ -32,6 +32,10 @@ PORT_SHAPE = 'must be number/protocol, a number from 1 to 65535 and tcp or udp, 
 OWN_BLOCK = 'an entry lists ports in its own block only'
 ONE_ENTRY = 'a port number belongs to one entry'
 NO_ENTRY = "names no live entries of the registry; a row names one image by its repository's name"
+UNREAD = (
+    'which the check cannot read as one port; write each port as its own code span, '
+    'such as `9468` or `443/udp`, and any other number in words'
+)
 
 # (fixture, checked against valid.yaml, expected exit code, expected refusal lines)
 CASES = [
@@ -99,9 +103,10 @@ CASES = [
         1,
         [
             (
-                'entry alpha (n 2): the name alpha is already taken by the entry with n 1; '
+                'entry alpha (n 2): the name alpha is already taken by entry #1 (n 1); '
                 'a name belongs to one entry'
-            )
+            ),
+            'entry wrapper: the name wrapper is already taken by entry #3; a name belongs to one entry',
         ],
     ),
     (
@@ -236,6 +241,27 @@ TABLE_CASES = [
                 'it lists 9468/tcp, 29211/tcp'
             ),
             'line 4: delta shows `9190/udp`, a port its entry does not list; it lists 9190/tcp',
+        ],
+    ),
+    (
+        'shown-numbers.md',
+        1,
+        [
+            (
+                'line 3: alpha shows `9470`, a port its entry does not list; '
+                'it lists 9468/tcp, 29211/tcp'
+            ),
+            (
+                'line 3: alpha shows `9999`, a port its entry does not list; '
+                'it lists 9468/tcp, 29211/tcp'
+            ),
+            f'line 4: delta shows 9190, {UNREAD}',
+            f'line 4: delta shows `09190`, {UNREAD}',
+            f'line 4: delta shows `PORT=9191`, {UNREAD}',
+            f'line 5: wrapper shows `:9738`, {UNREAD}',
+            f'line 5: wrapper shows `80, 443`, {UNREAD}',
+            f'line 5: wrapper shows `70000`, {UNREAD}',
+            f'line 5: wrapper shows 9, {UNREAD}',
         ],
     ),
     (

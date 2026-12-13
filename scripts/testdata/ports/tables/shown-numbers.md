@@ -1,0 +1,5 @@
+| App | Port | The setting that changes it | What answers there |
+| --- | --- | --- | --- |
+| alpha | `9468` | `LISTEN_ADDR`, such as `9470` | `/metrics` on `9999` |
+| delta | 9190 and `09190` | `PORT=9191` | The API |
+| wrapper | `:9738`, `80, 443` | none | Your sites on `443` and `70000`, and 9 more |

@@ -11,9 +11,9 @@ app: every n the base holds is still in FILE, the entry at that n keeps its
 name or its repository, a retired entry keeps both, no name moves to another
 n, and the n values new in FILE are the lowest ones the base leaves free.
 With --table, a Markdown page whose table is headed App and Port: each row
-names a live entry by its repository's name, once, each port shown in
-backticks in its Port cell is one that entry lists, and every live entry with
-a port has a row.
+names a live entry by its repository's name, once, each number its other cells
+show is a port that entry lists, written as its own code span, and every live
+entry with a port has a row.
 
 Exit 0 passes, 1 lists the refusals, 2 means FILE, the base or the page cannot
 be read.
@@ -34,11 +34,16 @@ EXCLUDED = {21: "Gerrit's SSH port 29418", 61: "TP-Link Omada's 29810 to 29817"}
 KEYS = ('n', 'name', 'repository', 'ports', 'retired')
 BLOCK_START, BLOCK_SIZE = 29200, 10
 PORT = re.compile(r'(?P<number>0|[1-9][0-9]{0,4})/(?P<protocol>tcp|udp)')
-# A port in a Port cell; one with no protocol is TCP.
-SHOWN_PORT = re.compile(r'(?P<number>0|[1-9][0-9]{0,4})(?:/(?P<protocol>tcp|udp))?')
+# A port shown in a table row; one with no protocol is TCP.
+SHOWN_PORT = re.compile(r'(?P<number>[1-9][0-9]{0,4})(?:/(?P<protocol>tcp|udp))?')
+# A number in a table row that could be a port. Digits inside a word (IPv6,
+# 2xx), a decimal or version (1.0) and a protocol version (HTTP/2) are not.
+NUMBER = r'(?<![\w.])(?<![A-Za-z]/)[0-9]+(?!\w|\.[0-9])'
+ROW_TOKEN = re.compile(rf'`(?P<span>[^`]*)`|(?P<number>{NUMBER})')
+# A setting set to 0, which turns its listener off rather than naming a port.
+SETTING_OFF = re.compile(r'[A-Z][A-Z0-9_]*=0')
 TABLE_HEAD = re.compile(r'\|\s*App\s*\|\s*Port\s*\|')
 FENCE = re.compile(r' {0,3}(?P<fence>`{3,}|~{3,})')
-CODE_SPAN = re.compile(r'`([^`]*)`')
 NAME = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 REPOSITORY = re.compile(r'[A-Za-z0-9-]+/[A-Za-z0-9._-]+')
 DECIMAL = re.compile(r'-?(?:0|[1-9][0-9]*)')
@@ -151,7 +156,7 @@ def ports_of(entry: dict) -> list[tuple[int, str]]:
 def check_file(apps: list) -> list[str]:
     refusals = []
     owner_of_n: dict[int, str] = {}
-    n_of_name: dict[str, object] = {}
+    holder_of_name: dict[str, str] = {}
     for index, entry in enumerate(apps, 1):
         if not isinstance(entry, dict):
             refusals.append(f'entry #{index}: an entry must be a mapping')
@@ -196,13 +201,13 @@ def check_file(apps: list) -> list[str]:
             refusals.append(f'{who}: name is missing')
         elif not isinstance(name, str) or not NAME.fullmatch(name):
             refusals.append(f'{who}: name must be lowercase letters and digits joined by hyphens')
-        elif name in n_of_name:
+        elif name in holder_of_name:
             refusals.append(
-                f'{who}: the name {name} is already taken by the entry with n {n_of_name[name]!r}; '
+                f'{who}: the name {name} is already taken by {holder_of_name[name]}; '
                 'a name belongs to one entry'
             )
         else:
-            n_of_name[name] = n
+            holder_of_name[name] = f'entry #{index}' + (f' (n {n!r})' if n is not None else '')
         repository = entry.get('repository')
         if repository is None:
             refusals.append(f'{who}: repository is missing')
@@ -305,13 +310,37 @@ def shown(entry: dict) -> str:
     return ', '.join(f'{number}/{protocol}' for number, protocol in ports_of(entry))
 
 
+def row_ports(row: list[str]) -> list[tuple[str, tuple[int, str] | None]]:
+    """Each number the row shows past its App cell, as written, with the port it reads as.
+
+    The port is None when the text cannot be read as exactly one port in its
+    own code span, so a number written any other way fails rather than passing
+    unread.
+    """
+    found = []
+    for cell in row[1:]:
+        for m in ROW_TOKEN.finditer(cell):
+            if m['number'] is not None:
+                found.append((m['number'], None))
+                continue
+            span = m['span']
+            port = SHOWN_PORT.fullmatch(span)
+            if port and int(port['number']) <= 65535:
+                found.append((f'`{span}`', (int(port['number']), port['protocol'] or 'tcp')))
+            elif re.search(NUMBER, span) and not SETTING_OFF.fullmatch(span):
+                found.append((f'`{span}`', None))
+    return found
+
+
 def check_table(apps: list, text: str) -> list[tuple[int | None, str]]:
-    """The table's refusals, each with the page line it points at, or None for the whole table."""
+    """The table's refusals, each with the page line it points at, or None for the whole table.
+
+    APPS must be a registry check_file and check_clashes pass.
+    """
     live: dict[str, list[dict]] = {}
     for entry in apps:
-        repository = entry.get('repository') if isinstance(entry, dict) else None
-        if isinstance(repository, str) and '/' in repository and entry.get('retired') is not True:
-            live.setdefault(repository.split('/', 1)[1], []).append(entry)
+        if entry.get('retired') is not True:
+            live.setdefault(entry['repository'].split('/', 1)[1], []).append(entry)
     found = tables(text)
     if not found:
         return [(None, 'the page holds no table whose first two columns are App and Port')]
@@ -339,14 +368,24 @@ def check_table(apps: list, text: str) -> list[tuple[int | None, str]]:
             )
             continue
         held = set(ports_of(entries[0]))
-        for span in CODE_SPAN.findall(row[1] if len(row) > 1 else ''):
-            m = SHOWN_PORT.fullmatch(span)
-            if m and (int(m['number']), m['protocol'] or 'tcp') not in held:
+        for text_shown, port in row_ports(row):
+            if port is None:
                 refusals.append(
                     (
                         line,
                         (
-                            f'{app} shows `{span}`, a port its entry does not list; '
+                            f'{app} shows {text_shown}, which the check cannot read as one port; '
+                            'write each port as its own code span, such as `9468` or `443/udp`, '
+                            'and any other number in words'
+                        ),
+                    )
+                )
+            elif port not in held:
+                refusals.append(
+                    (
+                        line,
+                        (
+                            f'{app} shows {text_shown}, a port its entry does not list; '
                             f'it lists {shown(entries[0]) or "none"}'
                         ),
                     )

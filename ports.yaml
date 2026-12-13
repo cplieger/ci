@@ -1,5 +1,6 @@
 # The port registry of the cplieger images: every port each image listens on
-# today, and each in-house app's index N, from which its block of ports derives.
+# today, and each in-house app's index N, where it has one, from which its
+# block of ports derives.
 #
 # An app's block is 29200 + 10*N to 29200 + 10*N + 9. Its product port is
 # 29200 + 10*N and its ops port is 29200 + 10*N + 1; 29200 + 10*N + 2 to
@@ -17,7 +18,7 @@
 # to 29819) meets TP-Link Omada's 29810 to 29817, both common on a home
 # network.
 #
-# Each entry carries its N explicitly, never implied by its position, so
+# Each entry with an N carries it explicitly, never implied by its position, so
 # sorting the file changes nothing. N 1 to 13 were seeded alphabetically by
 # name when this file landed; that order carries no meaning afterwards, so it
 # is not a rule to re-sort by.
@@ -36,18 +37,21 @@
 # and web-terminal-server). It lists at least one port, since it holds nothing
 # else. A wrapper that opens no port has no entry.
 #
-# ports lists every port the image listens on today, as its Dockerfile's EXPOSE,
-# its default listen addresses and its README give them, a listener that opens
-# only once a setting is set included. Each is number/protocol, such as 9468/tcp
+# ports lists every port the repository's images listen on today, as their
+# Dockerfiles' EXPOSE, their default listen addresses and their READMEs give
+# them, a listener that opens only once a setting is set, or only on loopback
+# or a container network, included. Each is number/protocol, such as 9468/tcp
 # or 443/udp, and [] is an app that opens none. A port number belongs to one
 # entry, whatever its protocol, and no entry lists a port in the block of an N
 # other than its own, assigned or not, so every block stays free for its app.
-# An app's ports move to its block at its own 1.0 cut, not when this file
-# lands; until then they are the defaults it ships. A retired entry lists none.
+# An app with an N moves its ports to its block at its own 1.0 cut, not when
+# this file lands; until then they are the defaults it ships. A retired entry
+# lists none.
 #
 # cplieger/docs' docs/hardening.md shows the ports in its Ports table, which
-# reads this file: a row names an image by its repository's name, each port it
-# shows is one that entry lists, and every live entry with a port has a row.
+# reads this file: a row names an image by its repository's name, each number
+# its other columns show is a port that entry lists, written as its own code
+# span, and every live entry with a port has a row.
 #
 # An entry holds n (left out for an image with no block), name, repository
 # (owner/name on GitHub), ports and, optionally, retired (true or false, false
@@ -78,7 +82,7 @@ apps:
   - n: 6
     name: manade
     repository: cplieger/manade
-    ports: [7464/tcp, 7465/tcp, 9464/tcp]
+    ports: [53/tcp, 53/udp, 7464/tcp, 7465/tcp, 8471/tcp, 9464/tcp]
   - n: 7
     name: pg-autodump
     repository: cplieger/pg-autodump

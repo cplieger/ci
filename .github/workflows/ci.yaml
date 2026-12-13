@@ -1410,17 +1410,21 @@ jobs:
             --exclude-path node_modules \
             .
 
-      # The Ports table of the owner's docs repository shows ports.yaml, read at
+      # The Ports table of the cplieger docs repository shows ports.yaml, read at
       # this workflow's commit, so a registry change reaches the docs check only
       # when that repository's ci pin moves to a commit that carries it.
       - name: Setup Python
-        if: ${{ github.repository == format('{0}/docs', github.repository_owner) }}
+        if: >-
+          ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
+          && github.event.repository.name == 'docs' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
       - name: Check out the ci source
-        if: ${{ github.repository == format('{0}/docs', github.repository_owner) }}
+        if: >-
+          ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
+          && github.event.repository.name == 'docs' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -1429,7 +1433,9 @@ jobs:
           persist-credentials: false
 
       - name: Install PyYAML
-        if: ${{ github.repository == format('{0}/docs', github.repository_owner) }}
+        if: >-
+          ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
+          && github.event.repository.name == 'docs' }}
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
@@ -1437,7 +1443,9 @@ jobs:
           pip install -q --break-system-packages "PyYAML==${VERSION}"
 
       - name: Check the ports table
-        if: ${{ github.repository == format('{0}/docs', github.repository_owner) }}
+        if: >-
+          ${{ (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
+          && github.event.repository.name == 'docs' }}
         run: python3 .cplieger-ci/scripts/ports-check.py --github .cplieger-ci/ports.yaml --table docs/hardening.md
 
   # Python lint (ruff). Inline + canonical config, same rationale as markdown:
