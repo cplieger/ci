@@ -32,8 +32,8 @@ import workflow_commands as wc
 
 SCRATCH = 'go-cycle-check.invalid/scratch'
 GO_TIMEOUT = 120
-# Inside the go-cycle job's timeout-minutes (10), so the runner never cancels the job before
-# every requirement is named.
+# Inside the go-cycle job's timeout-minutes, so the runner never cancels the job before every
+# requirement is named.
 BUDGET = 480
 
 

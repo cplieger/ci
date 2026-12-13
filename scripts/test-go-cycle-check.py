@@ -3,10 +3,10 @@
 
 Each case writes go.mod files into a scratch checkout, puts a fake `go` on PATH
 that hands `go mod edit` to the real go and answers `go mod graph` from the
-case's graphs, runs the check as CI does (in the checkout, with no argument) and compares its exit code, its error
-lines and the scratch modules go was asked about. The fake refuses a call
-without GOWORK=off. The real go parses only local files, so no case needs the
-network.
+case's graphs, runs the check as CI does (in the checkout, with no argument)
+and compares its exit code, its error lines and the scratch modules go was
+asked about. The fake refuses a call without GOWORK=off. The real go parses
+only local files, so no case needs the network.
 
 Run: python3 scripts/test-go-cycle-check.py     (exit 0 = pass)
 """
