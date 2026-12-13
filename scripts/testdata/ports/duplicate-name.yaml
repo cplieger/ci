@@ -2,6 +2,14 @@ apps:
   - n: 1
     name: alpha
     repository: example/alpha
+    ports: []
   - n: 2
     name: alpha
     repository: example/alpha-two
+    ports: []
+  - name: wrapper
+    repository: example/wrapper
+    ports: [80/tcp]
+  - name: wrapper
+    repository: example/wrapper-two
+    ports: [81/tcp]

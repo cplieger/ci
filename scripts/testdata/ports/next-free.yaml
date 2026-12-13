@@ -3,16 +3,21 @@ apps:
   - n: 1
     name: alpha
     repository: example/alpha
+    ports: []
   - n: 2
     name: bravo
     repository: example/bravo
+    ports: []
   - n: 3
     name: charlie
     repository: example/charlie
     retired: true
+    ports: []
   - n: 4
     name: delta
     repository: example/delta
+    ports: []
   - n: 5
     name: echo
     repository: example/echo
+    ports: []

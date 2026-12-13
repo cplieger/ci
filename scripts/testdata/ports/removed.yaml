@@ -3,9 +3,12 @@ apps:
   - n: 1
     name: alpha
     repository: example/alpha
+    ports: []
   - n: 2
     name: bravo
     repository: example/bravo
+    ports: []
   - n: 4
     name: delta
     repository: example/delta
+    ports: []

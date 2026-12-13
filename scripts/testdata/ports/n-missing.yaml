@@ -1,6 +1,12 @@
 apps:
   - name: alpha
     repository: example/alpha
+    ports: []
   - n:
     name: bravo
     repository: example/bravo
+    ports: []
+  - name: charlie
+    repository: example/charlie
+    ports: []
+    retired: true

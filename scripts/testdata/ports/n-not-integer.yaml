@@ -2,15 +2,20 @@ apps:
   - n: "1"
     name: alpha
     repository: example/alpha
+    ports: []
   - n: 2.0
     name: bravo
     repository: example/bravo
+    ports: []
   - n: 03
     name: charlie
     repository: example/charlie
+    ports: []
   - n: 0x4
     name: delta
     repository: example/delta
+    ports: []
   - n: true
     name: echo
     repository: example/echo
+    ports: []
