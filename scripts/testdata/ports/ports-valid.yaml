@@ -1,0 +1,25 @@
+# valid.yaml with ports: alpha's pre-1.0 default and a port of its own block,
+# and a wrapper with no n, whose 443 is both TCP and UDP and whose 29418 sits in
+# the block of 21, which no app takes.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+    ports: [9468/tcp, 29211/tcp]
+  - n: 2
+    name: bravo
+    repository: example/bravo
+    ports: []
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    ports: []
+    retired: true
+  - n: 4
+    name: delta
+    repository: example/delta
+    ports: [9190/tcp]
+    retired: false
+  - name: wrapper
+    repository: example/wrapper
+    ports: [80/tcp, 443/tcp, 443/udp, 29418/tcp]

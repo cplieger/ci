@@ -2,6 +2,8 @@ apps:
   - n: 1
     name: alpha
     repository: example/alpha
+    ports: []
   - n: 1
     name: bravo
     repository: example/bravo
+    ports: []

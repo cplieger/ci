@@ -9,7 +9,7 @@ This page lists what each reusable workflow and composite action in this reposit
 | The repository has | Job | What runs |
 | --- | --- | --- |
 | any files | `repo` | actionlint, zizmor, a gitleaks scan of the working tree, the comment-ratio check, the NOTICE check, and `actions/dashboard-check` on each root `grafana-dashboard.json` and `grafana-dashboard-<suffix>.json` |
-| any files | `markdown` | markdownlint-cli2, and lychee offline for internal links and heading anchors |
+| any files | `markdown` | markdownlint-cli2, lychee offline for internal links and heading anchors, and, in the owner's `docs` repository, the check of the Ports table in `docs/hardening.md` against `ports.yaml` |
 | `go.mod` at the root | `go` | `go-ci.yaml` |
 | a `go.mod` in a subfolder, with tracked Go files | `go-nested` | `go-ci.yaml` once per module folder |
 | a Go module whose `go.mod` requires another module of the repository with no `replace` for it | `go-work` | a build and `go test -race` of every module against the other modules' current code, under a `go.work` the job creates and never commits; it reports each module that fails and never fails `validate` |
@@ -29,6 +29,8 @@ This page lists what each reusable workflow and composite action in this reposit
 | a pull request, in a cplieger or escarcelle repository other than `ci` and `.github`, the sources of the sync | `synced-paths` | a check that a head branch other than the sync's own changes no file the sync writes into the repository. When the pull request adds what makes the sync write a file, such as a first `go.mod`, the file it then writes must be absent or a byte copy of what the sync copies from cplieger/ci's default branch, and `cliff.toml`, whose copy depends on the release tier, must be absent |
 
 The `shell` and `scripts` jobs never both run, so no shell script is checked twice.
+
+The Ports table is the table in `docs/hardening.md` whose first two columns are headed `App` and `Port`, outside code blocks. `scripts/ports-check.py --table` reads it against `ports.yaml`: each row names a live entry by its repository's name, once, each port in backticks in its `Port` cell is one that entry lists, where a port with no `/tcp` or `/udp` is TCP, and every live entry that lists a port has a row. The other columns are prose and are not read. The check reads `ports.yaml` at the commit of this workflow the docs repository pins, so an entry added here reaches that check only when the docs repository's pin moves to a commit that carries it, and the pull request that moves the pin fails until the table shows the entry.
 
 An edit to `docs/monitoring.md` alone still runs the `alerts` job, so it meets the alert-table check. The alert table is each table on the page whose first column is headed `Alert`, outside code blocks, and a row names its alerts in backticks in that column. The LogQL parse runs `lokitool rules lint` on a copy, because that command rewrites the file it reads.
 

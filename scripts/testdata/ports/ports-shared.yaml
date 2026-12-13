@@ -1,0 +1,13 @@
+# One port number in three entries, the third on another protocol.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+    ports: [9468/tcp]
+  - n: 2
+    name: bravo
+    repository: example/bravo
+    ports: [9468/tcp]
+  - name: wrapper
+    repository: example/wrapper
+    ports: [9468/udp]

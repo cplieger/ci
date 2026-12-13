@@ -1,0 +1,17 @@
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+  - n: 2
+    name: bravo
+    repository: example/bravo
+    ports: 9468/tcp
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    ports: [9468, 0/tcp, 65536/tcp, 09468/tcp, 9468/sctp, [9468/tcp], 9469/tcp, 9469/tcp]
+  - n: 4
+    name: delta
+    repository: example/delta
+    ports: [9470/tcp]
+    retired: true

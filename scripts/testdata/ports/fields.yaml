@@ -3,8 +3,11 @@ apps:
     name: Alpha
     repository: alpha
     retired: "true"
+    ports: []
   - n: 2
     repository: example/bravo
     retierd: true
+    ports: []
   - n: 3
     name: charlie
+    ports: []

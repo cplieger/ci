@@ -1,0 +1,19 @@
+# bravo ships alpha's product port as its pre-1.0 default, and the wrapper
+# listens in alpha's block, in the retired charlie's and in the free block of 30.
+apps:
+  - n: 1
+    name: alpha
+    repository: example/alpha
+    ports: []
+  - n: 2
+    name: bravo
+    repository: example/bravo
+    ports: [29210/tcp]
+  - n: 3
+    name: charlie
+    repository: example/charlie
+    ports: []
+    retired: true
+  - name: wrapper
+    repository: example/wrapper
+    ports: [29215/tcp, 29230/udp, 29500/tcp]

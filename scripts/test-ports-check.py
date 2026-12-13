@@ -2,7 +2,8 @@
 """Pin the refusals of scripts/ports-check.py against the fixtures in scripts/testdata/ports.
 
 Each case runs the check as CI does and compares its exit code and its refusal
-lines. The history cases read valid.yaml as the pull request's base.
+lines. The history cases read valid.yaml as the pull request's base, and the
+table cases check a page under tables/ against ports-valid.yaml.
 
 Run: python3 scripts/test-ports-check.py     (exit 0 = pass)
 """
@@ -19,12 +20,18 @@ ROOT = HERE.parent
 CHECK = HERE / 'ports-check.py'
 FIXTURES = HERE / 'testdata' / 'ports'
 BASE = FIXTURES / 'valid.yaml'
+TABLES = FIXTURES / 'tables'
+TABLE_REGISTRY = FIXTURES / 'ports-valid.yaml'
 
 REUSED = (
     'and an n is never reused; a rename keeps the name or the repository, '
     'and a new app takes the next free n'
 )
 RETIRED = 'a retired entry keeps its name and repository, and a new app takes the next free n'
+PORT_SHAPE = 'must be number/protocol, a number from 1 to 65535 and tcp or udp, such as 9468/tcp'
+OWN_BLOCK = 'an entry lists ports in its own block only'
+ONE_ENTRY = 'a port number belongs to one entry'
+NO_ENTRY = "names no live entries of the registry; a row names one image by its repository's name"
 
 # (fixture, checked against valid.yaml, expected exit code, expected refusal lines)
 CASES = [
@@ -34,6 +41,8 @@ CASES = [
     ('renamed.yaml', True, 0, []),
     ('unretired.yaml', True, 0, []),
     ('next-free.yaml', True, 0, []),
+    ('ports-valid.yaml', False, 0, []),
+    ('ports-valid.yaml', True, 0, []),
     (
         'duplicate-n.yaml',
         False,
@@ -59,7 +68,19 @@ CASES = [
             "entry bravo (n 61): n 61 is never assigned, because its block meets TP-Link Omada's 29810 to 29817",
         ],
     ),
-    ('n-missing.yaml', False, 1, ['entry alpha: n is missing', 'entry bravo: n is missing']),
+    (
+        'n-missing.yaml',
+        False,
+        1,
+        [
+            'entry alpha: an entry with no n holds no block, so it lists a port',
+            'entry bravo: n is empty; give the n, or leave n out for an image with no block',
+            (
+                'entry charlie: only an entry with an n is retired; '
+                'an image with no n leaves the file once it opens no port'
+            ),
+        ],
+    ),
     (
         'n-not-integer.yaml',
         False,
@@ -91,9 +112,61 @@ CASES = [
             'entry Alpha (n 1): name must be lowercase letters and digits joined by hyphens',
             'entry Alpha (n 1): repository must be owner/name on GitHub',
             'entry Alpha (n 1): retired must be true or false',
-            "entry #2 (n 2): unknown key 'retierd'; an entry holds n, name, repository and retired",
+            (
+                "entry #2 (n 2): unknown key 'retierd'; "
+                'an entry holds n, name, repository, ports and retired'
+            ),
             'entry #2 (n 2): name is missing',
             'entry charlie (n 3): repository is missing',
+        ],
+    ),
+    (
+        'ports-fields.yaml',
+        False,
+        1,
+        [
+            'entry alpha (n 1): ports is missing; list each port the image listens on, or [] for none',
+            'entry bravo (n 2): ports must be a list, such as [9468/tcp]',
+            f'entry charlie (n 3): port 9468 {PORT_SHAPE}',
+            f"entry charlie (n 3): port '0/tcp' {PORT_SHAPE}",
+            f"entry charlie (n 3): port '65536/tcp' {PORT_SHAPE}",
+            f"entry charlie (n 3): port '09468/tcp' {PORT_SHAPE}",
+            f"entry charlie (n 3): port '9468/sctp' {PORT_SHAPE}",
+            f"entry charlie (n 3): port ['9468/tcp'] {PORT_SHAPE}",
+            'entry charlie (n 3): port 9469/tcp is listed twice',
+            'entry delta (n 4): a retired entry lists no ports',
+        ],
+    ),
+    (
+        'ports-shared.yaml',
+        False,
+        1,
+        [
+            f'entry bravo (n 2): port 9468 already belongs to entry alpha (n 1); {ONE_ENTRY}',
+            f'entry wrapper: port 9468 already belongs to entry alpha (n 1); {ONE_ENTRY}',
+        ],
+    ),
+    (
+        'ports-in-block.yaml',
+        False,
+        1,
+        [
+            (
+                'entry bravo (n 2): port 29210 is in the block of n 1 (29210 to 29219), '
+                f'which belongs to entry alpha (n 1); {OWN_BLOCK}'
+            ),
+            (
+                'entry wrapper: port 29215 is in the block of n 1 (29210 to 29219), '
+                f'which belongs to entry alpha (n 1); {OWN_BLOCK}'
+            ),
+            (
+                'entry wrapper: port 29230 is in the block of n 3 (29230 to 29239), '
+                f'which belongs to entry charlie (n 3); {OWN_BLOCK}'
+            ),
+            (
+                'entry wrapper: port 29500 is in the block of n 30 (29500 to 29509), '
+                f'which the app that takes n 30 gets; {OWN_BLOCK}'
+            ),
         ],
     ),
     ('duplicate-key.yaml', False, 1, ["the file is not valid YAML: duplicate key 'n' at line 6"]),
@@ -151,6 +224,41 @@ CASES = [
     ),
 ]
 
+# (page under tables/, expected exit code, expected refusal lines), each against TABLE_REGISTRY
+TABLE_CASES = [
+    ('valid.md', 0, []),
+    (
+        'unknown-port.md',
+        1,
+        [
+            (
+                'line 3: alpha shows `9469`, a port its entry does not list; '
+                'it lists 9468/tcp, 29211/tcp'
+            ),
+            'line 4: delta shows `9190/udp`, a port its entry does not list; it lists 9190/tcp',
+        ],
+    ),
+    (
+        'missing-app.md',
+        1,
+        [
+            'the table has no row for delta, whose entry lists 9190/tcp',
+            'the table has no row for wrapper, whose entry lists 80/tcp, 443/tcp, 443/udp, 29418/tcp',
+        ],
+    ),
+    (
+        'unknown-app.md',
+        1,
+        [
+            f'line 4: echo {NO_ENTRY}',
+            f'line 5: charlie {NO_ENTRY}',
+            'line 6: alpha already has a row, at line 3',
+        ],
+    ),
+    ('no-table.md', 1, ['the page holds no table whose first two columns are App and Port']),
+    ('two-tables.md', 1, ['line 7: a second table headed App and Port, after the one at line 1']),
+]
+
 FAILURES: list[str] = []
 
 
@@ -189,6 +297,26 @@ def test_fixtures() -> None:
         )
 
 
+def test_tables() -> None:
+    for page, code, expected in TABLE_CASES:
+        got = run(TABLE_REGISTRY, '--table', TABLES / page)
+        check(
+            f'{page} against ports-valid.yaml exits {code} with {len(expected)} refusal(s)',
+            ok=got.returncode == code and refusals(got.stdout) == expected,
+            detail=f'exit {got.returncode}\n{got.stdout}{got.stderr}',
+        )
+    got = run(FIXTURES / 'ports-shared.yaml', '--table', TABLES / 'unknown-app.md')
+    check(
+        'a registry that fails is reported alone, with no table refusal',
+        ok=got.returncode == 1 and len(refusals(got.stdout)) == 2,
+        detail=got.stdout,
+    )
+    check(
+        'a missing page exits 2',
+        ok=run(TABLE_REGISTRY, '--table', TABLES / 'no-such-page.md').returncode == 2,
+    )
+
+
 def test_registry() -> None:
     for args in (['ports.yaml'], ['ports.yaml', '--base', 'ports.yaml']):
         got = run(*args)
@@ -201,6 +329,14 @@ def test_annotations() -> None:
     check(
         '--github writes one error annotation per refusal, on the file',
         ok=len(annotations) == 1 and f'file={FIXTURES / "duplicate-n.yaml"}' in annotations[0],
+        detail=got.stdout,
+    )
+    page = TABLES / 'unknown-port.md'
+    got = run(TABLE_REGISTRY, '--table', page, '--github')
+    annotations = [line for line in got.stdout.splitlines() if line.startswith('::error ')]
+    check(
+        '--github annotates a table refusal on the page, at its line',
+        ok=len(annotations) == 2 and f'file={page},line=3::' in annotations[0],
         detail=got.stdout,
     )
 
@@ -243,6 +379,7 @@ def test_malformed() -> None:
         long_n = Path(tmp) / 'long-n.yaml'
         long_n.write_text(
             f'apps:\n  - n: {"1" * 5000}\n    name: alpha\n    repository: example/alpha\n'
+            '    ports: []\n'
         )
         got = run(long_n)
         check(
@@ -254,7 +391,14 @@ def test_malformed() -> None:
 
 
 def main() -> int:
-    for t in (test_fixtures, test_registry, test_annotations, test_unreadable, test_malformed):
+    for t in (
+        test_fixtures,
+        test_tables,
+        test_registry,
+        test_annotations,
+        test_unreadable,
+        test_malformed,
+    ):
         print(f'{t.__name__}:')
         t()
     print()

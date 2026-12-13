@@ -4,13 +4,17 @@ apps:
     name: delta
     repository: example/delta
     retired: false
+    ports: []
   - n: 2
     name: bravo
     repository: example/bravo
+    ports: []
   - n: 3
     name: charlie
     repository: example/charlie
     retired: true
+    ports: []
   - n: 1
     name: alpha
     repository: example/alpha
+    ports: []

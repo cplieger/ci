@@ -1,10 +1,11 @@
-# The port registry of the cplieger apps: each in-house app's index N, from
-# which its ports are derived.
+# The port registry of the cplieger images: every port each image listens on
+# today, and each in-house app's index N, from which its block of ports derives.
 #
-# An app's product port is 29200 + 10*N and its ops port is 29200 + 10*N + 1.
-# 29200 + 10*N + 2 to 29200 + 10*N + 9 are its later listeners, taken in the
-# order it adds them. The ports are never written here: they come from N, and
-# a second copy could disagree with it.
+# An app's block is 29200 + 10*N to 29200 + 10*N + 9. Its product port is
+# 29200 + 10*N and its ops port is 29200 + 10*N + 1; 29200 + 10*N + 2 to
+# 29200 + 10*N + 9 are its later listeners, taken in the order it adds them. A
+# block is never written here: it comes from N, and a second copy could
+# disagree with it.
 #
 # An in-house app is code cplieger writes and ships as its own program.
 # docker-fclones-scheduler and docker-renovate-scheduler are in because they
@@ -30,52 +31,99 @@
 # with its base, so a live entry can still change both over two pull requests,
 # and review is what tells that rename from a reassignment.
 #
-# An app's default ports move to its block at its own 1.0 cut, not when this
-# file lands. grelot and subflux ship other 29xxx defaults today, and that is
-# expected.
+# An entry with no n is an image with no block: a wrapper of an upstream
+# program, or an in-house image that has no N yet (marotte, web-terminal-kiro
+# and web-terminal-server). It lists at least one port, since it holds nothing
+# else. A wrapper that opens no port has no entry.
 #
-# An entry holds n, name, repository (owner/name on GitHub) and, optionally,
-# retired (true or false, false when absent). scripts/ports-check.py checks the
-# file on every pull request, against its version at the pull request's base.
+# ports lists every port the image listens on today, as its Dockerfile's EXPOSE,
+# its default listen addresses and its README give them, a listener that opens
+# only once a setting is set included. Each is number/protocol, such as 9468/tcp
+# or 443/udp, and [] is an app that opens none. A port number belongs to one
+# entry, whatever its protocol, and no entry lists a port in the block of an N
+# other than its own, assigned or not, so every block stays free for its app.
+# An app's ports move to its block at its own 1.0 cut, not when this file
+# lands; until then they are the defaults it ships. A retired entry lists none.
+#
+# cplieger/docs' docs/hardening.md shows the ports in its Ports table, which
+# reads this file: a row names an image by its repository's name, each port it
+# shows is one that entry lists, and every live entry with a port has a row.
+#
+# An entry holds n (left out for an image with no block), name, repository
+# (owner/name on GitHub), ports and, optionally, retired (true or false, false
+# when absent). scripts/ports-check.py checks the file on every pull request,
+# against its version at the pull request's base, and checks the Ports table on
+# every cplieger/docs pull request.
 apps:
   - n: 1
     name: cert-converter
     repository: cplieger/cert-converter
+    ports: [9468/tcp]
   - n: 2
     name: docker-fclones-scheduler
     repository: cplieger/docker-fclones-scheduler
+    ports: [9469/tcp]
   - n: 3
     name: docker-renovate-scheduler
     repository: cplieger/docker-renovate-scheduler
+    ports: [9470/tcp]
   - n: 4
     name: forge-scout
     repository: cplieger/forge-scout
+    ports: []
   - n: 5
     name: grelot
     repository: cplieger/grelot
+    ports: [9737/tcp]
   - n: 6
     name: manade
     repository: cplieger/manade
+    ports: [7464/tcp, 7465/tcp, 9464/tcp]
   - n: 7
     name: pg-autodump
     repository: cplieger/pg-autodump
+    ports: [9472/tcp]
   - n: 8
     name: plex-exporter
     repository: cplieger/plex-exporter
+    ports: [9594/tcp]
   - n: 9
     name: plex-language-sync
     repository: cplieger/plex-language-sync
+    ports: [9471/tcp]
   - n: 10
     name: seadex-scout
     repository: cplieger/seadex-scout
+    ports: [9118/tcp]
   - n: 11
     name: subflux
     repository: cplieger/subflux
+    ports: [8374/tcp, 8375/tcp]
   - n: 12
     name: tautulli-remap
     repository: cplieger/tautulli-remap
+    ports: []
   - n: 13
     name: tocsin
     # tocsin is knell's name after the org migration; until then its repository
     # is cplieger/knell.
     repository: cplieger/knell
+    ports: [9190/tcp, 9191/tcp]
+  - name: docker-caddy
+    repository: cplieger/docker-caddy
+    ports: [80/tcp, 443/tcp, 443/udp, 2019/tcp, 2020/tcp]
+  - name: docker-nut-upsd
+    repository: cplieger/docker-nut-upsd
+    ports: [3493/tcp, 9199/tcp]
+  - name: docker-smtp-relay
+    repository: cplieger/docker-smtp-relay
+    ports: [25/tcp]
+  - name: marotte
+    repository: cplieger/marotte
+    ports: [9847/tcp]
+  - name: web-terminal-kiro
+    repository: cplieger/web-terminal-kiro
+    ports: [9848/tcp]
+  - name: web-terminal-server
+    repository: cplieger/web-terminal-server
+    ports: [7681/tcp]
