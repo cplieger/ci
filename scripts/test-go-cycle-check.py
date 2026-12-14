@@ -33,6 +33,9 @@ flags = shlex.split(os.environ.get('GOFLAGS', ''))
 if os.environ.get('GOWORK') != 'off' or '-mod=mod' not in flags:
     sys.exit(f'unexpected call {sys.argv[1:]} with GOWORK={os.environ.get("GOWORK")}, GOFLAGS={flags}')
 if sys.argv[1:3] == ['mod', 'edit']:
+    delays = json.loads(pathlib.Path(os.environ['FAKE_GO_GRAPHS']).read_text())
+    here = re.search(r'^module (\\S+)$', pathlib.Path('go.mod').read_text(), re.M)
+    time.sleep(float(delays.get(f'{here and here[1]} {sys.argv[3]}', 0)))
     os.execve(os.environ['REAL_GO'], ['go', *sys.argv[1:]], {**os.environ, 'GOTOOLCHAIN': 'local'})
 if sys.argv[1:] != ['mod', 'graph']:
     sys.exit(f'unexpected call {sys.argv[1:]}')
@@ -270,6 +273,30 @@ CASES = [
             ),
         ],
         ['github.com/cplieger/go/a go=1.16'],
+        {'GO_TIMEOUT': 3, 'BUDGET': 5},
+    ),
+    (
+        'a graph whose go mod edit starts past the time budget fails unread, go not asked for it',
+        'cplieger',
+        {'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n'},
+        {
+            'github.com/cplieger/go/a': '',
+            'github.com/cplieger/go/a -json': '2.5',
+            'github.com/cplieger/go/a -go=1.16': '10',
+        },
+        1,
+        [unread_line('a/go.mod', "the check's 5 s time budget ran out")],
+        [],
+        {'GO_TIMEOUT': 3, 'BUDGET': 5},
+    ),
+    (
+        'a graph whose go mod graph starts past the time budget fails unread, go not asked for it',
+        'cplieger',
+        {'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n'},
+        {'github.com/cplieger/go/a': '', 'github.com/cplieger/go/a -go=1.16': '2.5'},
+        1,
+        [unread_line('a/go.mod', "the check's 5 s time budget ran out")],
+        [],
         {'GO_TIMEOUT': 3, 'BUDGET': 5},
     ),
     (
@@ -648,7 +675,14 @@ PROXY_CASES = [
     ),
     (
         "an exclude of another repository's module does not hide a path back",
-        {'a/go.mod': go_mod('a', f'require {STANDALONE} v3.0.0', f'exclude {MIDDLE} v1.0.0')},
+        {
+            'a/go.mod': go_mod(
+                'a',
+                f'require {STANDALONE} v3.0.0',
+                f'exclude {CLEAN} v1.0.0',
+                f'exclude {MIDDLE} v1.0.0',
+            )
+        },
         1,
         [
             proxy_back(

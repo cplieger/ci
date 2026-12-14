@@ -2,10 +2,11 @@
 """Refuse a go.mod whose module graph reaches another first-party repository that requires this one back.
 
 Reads every go.mod under ROOT (default .), testdata excepted, through `go mod graph` in its own
-directory, unpruned, with its replaces applied and its excludes not. Fails when a path from the main module reaches a module under
-github.com/<GITHUB_REPOSITORY_OWNER>/ outside github.com/<GITHUB_REPOSITORY>, then a module of
-this repository; when a replacement directory lies outside the checkout; and when go cannot
-read a go.mod or a graph, or BUDGET runs out before it is read.
+directory, unpruned, with its replaces applied and its excludes not. Fails when a path from the
+main module reaches a module under github.com/<GITHUB_REPOSITORY_OWNER>/ outside
+github.com/<GITHUB_REPOSITORY>, then a module of this repository; when a replacement directory
+lies outside the checkout; and when go cannot read a go.mod or a graph, or BUDGET runs out
+before it is read.
 
 Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
@@ -32,7 +33,7 @@ BUDGET = 480
 
 
 class OutOfTimeError(Exception):
-    """A graph not read because it might outlast BUDGET."""
+    """A go call not started because GO_TIMEOUT no longer fits before the deadline BUDGET sets."""
 
 
 GoError = subprocess.CalledProcessError | subprocess.TimeoutExpired | OutOfTimeError
@@ -88,16 +89,14 @@ def module_line(directory: Path, go_mod: str, deadline: float) -> str:
 
 
 def module_graph(directory: Path, drops: list[str], deadline: float) -> str:
-    """`go mod graph` of DIRECTORY's go.mod, unpruned, without the excludes DROPS names (path@version)."""
+    """`go mod graph` of DIRECTORY's go.mod, unpruned, less the path@version excludes in DROPS."""
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch, 'go.mod')
         # `go mod graph -go=1.16` would report the graph as go 1.16, before graph pruning, loads
         # it (`go help mod graph`), but go refuses it for a go line of 1.21 or later
         # (LoadModGraph in cmd/go/internal/modload/buildlist.go). A copy with the go line
         # lowered, read through -modfile, loads that graph; go resolves the replace directories
-        # against DIRECTORY and writes go.sum beside the copy. go ignores a requirement on an
-        # excluded version, so any exclude would hide a requirement the standalone still
-        # publishes, and the next consumer without that exclude still builds the path back.
+        # against DIRECTORY and writes go.sum beside the copy.
         copy.write_text(
             go(
                 'mod',
@@ -112,14 +111,6 @@ def module_graph(directory: Path, drops: list[str], deadline: float) -> str:
             )
         )
         return go('mod', 'graph', cwd=directory, deadline=deadline, flags=f"'-modfile={copy}'")
-
-
-def read_graph(directory: Path, drops: list[str], deadline: float) -> str | GoError:
-    """module_graph's answer, or its GoError."""
-    try:
-        return module_graph(directory, drops, deadline)
-    except GO_ERRORS as err:
-        return err
 
 
 def paths_back(
@@ -191,13 +182,16 @@ def check(path: Path, checkout: Path, first_party: str, prefix: str, deadline: f
             )
     if errors:
         return errors
+    # go ignores a requirement on an excluded version, and an exclude applies only in the module
+    # that declares it, so none of this go.mod's excludes is applied.
     drops = [f'{exclude["Path"]}@{exclude["Version"]}' for exclude in parsed.get('Exclude') or ()]
-    graph = read_graph(path.parent, drops, deadline)
-    if not isinstance(graph, str):
+    try:
+        graph = module_graph(path.parent, drops, deadline)
+    except GO_ERRORS as err:
         return [
             (
                 f'has a module graph go cannot read, so nothing shows it never requires {prefix} '
-                f'back: {go_message(graph)}'
+                f'back: {go_message(err)}'
             )
         ]
     builds: dict[str, str] = {}
