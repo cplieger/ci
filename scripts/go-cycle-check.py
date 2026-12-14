@@ -8,12 +8,13 @@ GITHUB_REPOSITORY_OWNER names) gets a scratch module requiring its pinned versio
 under that go.mod's replace directives, and that module's `go mod graph`, run
 with GOWORK=off, must hold no module under the prefix. The scratch go.mod has no
 go line, so go loads it with go 1.16 semantics and the graph is unpruned. One
-replaced by a directory is skipped inside the checkout and fails outside it. A
-path back through a third-party module is out of scope: tidy lists a module whose
-packages build as // indirect, and indirect requirements are checked. A go.mod go
-cannot parse, and a graph go cannot read (a network failure, a version the proxy
-cannot serve, no answer within GO_TIMEOUT), fail the check with go's message, and
-so does each graph not yet read once less than GO_TIMEOUT of BUDGET remains.
+replaced by a directory is read from that directory inside the checkout and fails
+outside it. A path back through a third-party module is out of scope: tidy lists
+a module whose packages build as // indirect, and indirect requirements are
+checked. A go.mod go cannot parse, and a graph go cannot read (a network failure,
+a version the proxy cannot serve, no answer within GO_TIMEOUT), fail the check
+with go's message, and so does each graph not yet read once less than GO_TIMEOUT
+of BUDGET remains.
 
 Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
@@ -194,27 +195,27 @@ def main(argv: list[str]) -> int:
             )
             continue
         for module, version, target in requires:
-            if isinstance(target, str):
-                if not elsewhere(module) or Path(path.parent, target).resolve().is_relative_to(
-                    checkout
-                ):
-                    continue
-                failures += 1
-                print(
-                    wc.command(
-                        'error',
-                        f'{where} replaces {module}@{version} with {target}, a directory outside '
-                        f'the checkout, so nothing shows its module graph never requires {prefix} back',
-                        file=where,
-                    )
-                )
-                continue
-            if under(module, prefix) or not (elsewhere(module) or elsewhere(target[0])):
-                continue
-            checked += 1
             required = f'{module}@{version}'
-            if target != (module, version):
+            if isinstance(target, str):
+                if not elsewhere(module):
+                    continue
+                if not Path(path.parent, target).resolve().is_relative_to(checkout):
+                    failures += 1
+                    print(
+                        wc.command(
+                            'error',
+                            f'{where} replaces {required} with {target}, a directory outside the '
+                            f'checkout, so nothing shows its module graph never requires {prefix} back',
+                            file=where,
+                        )
+                    )
+                    continue
+                required += f' => {target}'
+            elif under(module, prefix) or not (elsewhere(module) or elsewhere(target[0])):
+                continue
+            elif target != (module, version):
                 required += f' => {target[0]}@{target[1]}'
+            checked += 1
             key = (module, version, replaces)
             if key not in graphs:
                 graphs[key] = read_graph(*key, deadline)

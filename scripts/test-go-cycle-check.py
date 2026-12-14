@@ -290,21 +290,6 @@ CASES = [
         {},
     ),
     (
-        'a requirement replaced by a directory inside the checkout is skipped',
-        'cplieger',
-        {
-            'a/go.mod': (
-                f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n\n'
-                f'replace {STANDALONE} => ../third_party/forgeapi\n'
-            )
-        },
-        {},
-        0,
-        [],
-        [],
-        {},
-    ),
-    (
         'a requirement replaced by a directory outside the checkout fails naming the go.mod',
         'cplieger',
         {
@@ -458,6 +443,36 @@ PROXY_CASES = [
                 f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
             )
         ],
+    ),
+    (
+        'a requirement replaced by a directory inside the checkout is checked from that directory',
+        {
+            'a/go.mod': go_mod(
+                'a',
+                f'require {STANDALONE} v3.0.0',
+                f'replace {STANDALONE} => ../third_party/forgeapi',
+            ),
+            'third_party/forgeapi/go.mod': mod(STANDALONE, f'{LEAF}@v1.0.0'),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                f'{STANDALONE}@v3.0.0 => ../third_party/forgeapi',
+                f'{STANDALONE}@v3.0.0 -> {LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        'a requirement replaced by a clean directory inside the checkout passes',
+        {
+            'a/go.mod': go_mod(
+                'a', f'require {CLEAN} v1.0.0', f'replace {CLEAN} v1.0.0 => ../staged/clean'
+            ),
+            'staged/clean/go.mod': mod(CLEAN, f'{MIDDLE}@v0.9.0'),
+        },
+        0,
+        [],
     ),
 ]
 
