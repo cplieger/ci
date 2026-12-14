@@ -115,11 +115,15 @@ EOF
 # times the suite per package and saves the profile with that record beside it,
 # and the mutation run reuses it, deriving each mutant's budget from its package.
 # Both carry the one --coverpkg, which the saved profile's fingerprint records.
+# gremlins writes the profile 0600 as the container's root
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/coverage/fingerprint.go#L139),
+# and assert_cross_package_admitted reads it from the host as the runner's user.
 emit_pass() {
   cat <<'EOF'
 set -euo pipefail
 gremlins unleash --dry-run --coverpkg ./... \
   --coverage-profile-out /src/cover.profile --output /src/inv.json .
+chmod 0644 /src/cover.profile
 gremlins unleash --workers 1 --timeout-coefficient 3 --timeout-min 60s --coverpkg ./... \
   --coverage-profile /src/cover.profile --output /src/out.json .
 EOF
@@ -200,7 +204,7 @@ assert_cross_package_admitted() {
     END {
       if (bad) { print "unparsable" } else if (admitted) { print "admitted" } else { print "absent" }
     }
-  ' "$1")
+  ' "$1" 2>/dev/null) || state=unreadable
   if [ "${state}" != admitted ]; then
     gha_annotate error 'the coverage profile of the cross-package pass is %s: it admits no mutant of lib/add.go, so gremlins %s judged nothing the verdict assertion is about' \
       "${state}" "${GREMLINS_VERSION}"

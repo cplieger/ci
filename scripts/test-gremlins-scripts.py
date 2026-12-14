@@ -15802,6 +15802,28 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     )
     if admitted is None:
         return
+
+    def run_admitted(path: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [
+                'bash',
+                '--norc',
+                '--noprofile',
+                '-c',
+                (
+                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
+                    f'CONSUMER_IMAGE=golang:1.26\n{admitted.group(0)}\n'
+                    'assert_cross_package_admitted "$1"'
+                ),
+                'bash',
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, **(env or {})},
+        )
+
     for n, (label, profile, reason) in enumerate(
         (
             ('a pass that wrote no profile at all', '', 'wrote no coverage profile'),
@@ -15824,29 +15846,23 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     ):
         path = tmp / f'profile-{n}'
         path.write_text(profile)
-        proc = subprocess.run(
-            [
-                'bash',
-                '--norc',
-                '--noprofile',
-                '-c',
-                (
-                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
-                    f'CONSUMER_IMAGE=golang:1.26\n{admitted.group(0)}\n'
-                    'assert_cross_package_admitted "$1"'
-                ),
-                'bash',
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = run_admitted(path)
         check(
             f'smoke potency: {label} is refused before any verdict is read',
             ok=proc.returncode == 1 and reason in proc.stdout,
             detail=f'rc={proc.returncode} {proc.stdout[-200:]}',
         )
+    # gremlins writes the profile 0600 as the container's root, which the runner's
+    # user cannot open; awk failing to read it stands in for that here.
+    path = tmp / 'profile-unreadable'
+    path.write_text(f'mode: set\n{lib_row}{app_row}')
+    proc = run_admitted(path, {'PATH': stub_tools(tmp / 'awk-bin', {'awk': 'exit 2'})})
+    check(
+        'smoke potency: a profile awk cannot read is refused as unreadable before any verdict '
+        'is read',
+        ok=proc.returncode == 1 and 'cross-package pass is unreadable' in proc.stdout,
+        detail=f'rc={proc.returncode} {proc.stdout[-200:]}',
+    )
 
 
 def test_merge_takes_only_the_passes_the_supervisor_ledger_records(tmp: Path) -> None:
