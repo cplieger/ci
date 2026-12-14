@@ -107,6 +107,9 @@ jobs:
               | if $sharded != [] and ($n == null or $n != ($n | floor) or $n < 2) then
                   error("shards is \($shards), not an integer of at least 2")
                 else . end
+              | if $sharded != [] and $call == "" then
+                  error("the job context carries no check_run_id to name the record artifact")
+                else . end
               | within_limit("legs"; $suite | length)
               | within_limit("sharded-legs and shards";
                   if $sharded == [] then 0 else ($sharded | length) * $n end)
@@ -250,10 +253,13 @@ jobs:
             go run ./internal/crashload record -work "$work" -out "$work/record" "${args[@]}"
           sudo tar --sparse -C "$work/record" -cf - . | zstd -3 -T0 >"$RUNNER_TEMP/$ARTIFACT"
 
-      # A re-run of this job replaces its own record.
+      # With `archive: false` the artifact takes the file's name and ignores
+      # `name`, but `overwrite` deletes the artifact `name` names, so a re-run of
+      # this job replaces its own record only when the two match.
       - name: Upload the record
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/${{ matrix.artifact }}
           archive: false
           retention-days: 1
@@ -261,9 +267,11 @@ jobs:
           if-no-files-found: error
 
   # A leg whose record failed still starts its replay jobs, which then fail at
-  # the download: GitHub reports a skipped job's check as passing, so skipping
-  # them would pass a caller's required replay checks. Another leg's failed
-  # record leaves this leg's replays running.
+  # the download when no attempt uploaded a record: GitHub reports a skipped
+  # job's check as passing, so skipping them would pass a caller's required
+  # replay checks. A re-run record that fails leaves the earlier attempt's
+  # record for them. Another leg's failed record leaves this leg's replays
+  # running.
   replay:
     name: ${{ matrix.name }}
     needs: [plan, record]

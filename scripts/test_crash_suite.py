@@ -122,13 +122,13 @@ class CrashSuite(unittest.TestCase):
 
     def run_job(
         self,
-        job: str,
+        name: str,
         inputs: dict,
         go_rc: int = 0,
         workflow: pathlib.Path = WORKFLOW,
         **contexts,
     ) -> tuple[int, dict, list[list[str]]]:
-        """Replays `job` of a call with `inputs` on module v2; its rc, result and stub calls."""
+        """Replays job `name` of a call with `inputs` on module v2; its rc, result and stub calls."""
         context = {
             'github': {'repository': 'cplieger/x', 'sha': 'f00d'},
             'inputs': {**defaults(), 'working-directory': 'v2', **inputs},
@@ -138,7 +138,7 @@ class CrashSuite(unittest.TestCase):
         (self.tmp / 'ctx.json').write_text(json.dumps(context))
         log = self.tmp / 'stub.log'
         log.unlink(missing_ok=True)
-        argv = ['--workflow', str(workflow), '--job', job]
+        argv = ['--workflow', str(workflow), '--job', name]
         argv += ['--context', str(self.tmp / 'ctx.json'), '--cwd', str(self.cwd)]
         argv += ['--out', str(self.tmp / 'out.json'), '--runner-temp', str(self.temp)]
         for step in SKIP:
@@ -316,6 +316,18 @@ class CrashSuite(unittest.TestCase):
         ),
     )
 
+    def test_a_sharded_call_with_no_check_run_id_is_refused_and_a_default_one_is_not(self):
+        rc, result, calls = self.run_job('plan', {'sharded-legs': '[[]]', 'shards': 2}, job={})
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [])
+        self.assertEqual(
+            self.step_log(result, PLAN_STEP),
+            '::error::the job context carries no check_run_id to name the record artifact\n',
+        )
+        rc, result, _ = self.run_job('plan', {}, job={})
+        self.assertEqual(rc, 0, result.get('failed'))
+        self.assertEqual(result['outputs']['record'], '[]')
+
     def test_a_bad_call_is_refused_by_the_plan_naming_what_is_wrong(self):
         for inputs, why in self.REFUSED:
             with self.subTest(inputs=inputs):
@@ -456,6 +468,7 @@ class CrashSuite(unittest.TestCase):
         self.assertEqual(
             step('record', 'Upload the record'),
             {
+                'name': entry['artifact'],
                 'path': str(self.temp / entry['artifact']),
                 'archive': 'false',
                 'retention-days': '1',

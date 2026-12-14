@@ -483,7 +483,7 @@ jobs:
       shards: 4
 ```
 
-A record job is named `record` followed by its leg's arguments, such as `record -seed 1`, and a replay job `replay` followed by them and its shard, such as `replay -seed 1 2/4`. A leg's replay jobs start once every record job has finished. When the leg's own record job failed, they fail at the download, so a leg's failure always reaches its replay checks. Rerunning a failed replay job more than a day after its record ran needs its record job rerun too, because the artifact is gone.
+A record job is named `record` followed by its leg's arguments, such as `record -seed 1`, and a replay job `replay` followed by them and its shard, such as `replay -seed 1 2/4`. A leg's replay jobs start once every record job has finished. When the leg's own record job failed and no earlier attempt of it uploaded a record, they fail at the download, so a leg whose record fails on the first run fails its replay checks. A rerun record job replaces the leg's record, but one that fails leaves the earlier attempt's record, which its rerun replay jobs then replay. Rerunning a failed replay job more than a day after its record ran needs its record job rerun too, because the artifact is gone.
 
 A caller that shards a leg moves the required checks it had on that leg's `suite` job to its `replay` jobs, one per shard.
 
