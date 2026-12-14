@@ -2,8 +2,7 @@
 """Refuse a go.mod whose module graph reaches another first-party repository that requires this one back.
 
 Reads every go.mod under ROOT (default .), testdata excepted, through `go mod graph` in its own
-directory, unpruned, with its replaces and every exclude but those of this repository's own
-modules applied. Fails when a path from the main module reaches a module under
+directory, unpruned, with its replaces applied and its excludes not. Fails when a path from the main module reaches a module under
 github.com/<GITHUB_REPOSITORY_OWNER>/ outside github.com/<GITHUB_REPOSITORY>, then a module of
 this repository; when a replacement directory lies outside the checkout; and when go cannot
 read a go.mod or a graph, or BUDGET runs out before it is read.
@@ -89,16 +88,16 @@ def module_line(directory: Path, go_mod: str, deadline: float) -> str:
 
 
 def module_graph(directory: Path, drops: list[str], deadline: float) -> str:
-    """`go mod graph` of DIRECTORY's go.mod, unpruned, without the excludes DROPS names."""
+    """`go mod graph` of DIRECTORY's go.mod, unpruned, without the excludes DROPS names (path@version)."""
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch, 'go.mod')
         # `go mod graph -go=1.16` would report the graph as go 1.16, before graph pruning, loads
         # it (`go help mod graph`), but go refuses it for a go line of 1.21 or later
         # (LoadModGraph in cmd/go/internal/modload/buildlist.go). A copy with the go line
         # lowered, read through -modfile, loads that graph; go resolves the replace directories
-        # against DIRECTORY and writes go.sum beside the copy. go drops a requirement on an
-        # excluded version, so an exclude of this repository's own module would hide a path
-        # back that the next consumer without it still builds.
+        # against DIRECTORY and writes go.sum beside the copy. go ignores a requirement on an
+        # excluded version, so any exclude would hide a requirement the standalone still
+        # publishes, and the next consumer without that exclude still builds the path back.
         copy.write_text(
             go(
                 'mod',
@@ -116,10 +115,7 @@ def module_graph(directory: Path, drops: list[str], deadline: float) -> str:
 
 
 def read_graph(directory: Path, drops: list[str], deadline: float) -> str | GoError:
-    """module_graph's answer or its GoError; OutOfTimeError, go not asked, once its two go calls'
-    GO_TIMEOUTs no longer fit before DEADLINE."""
-    if time.monotonic() + 2 * GO_TIMEOUT > deadline:
-        return OutOfTimeError()
+    """module_graph's answer, or its GoError."""
     try:
         return module_graph(directory, drops, deadline)
     except GO_ERRORS as err:
@@ -195,11 +191,7 @@ def check(path: Path, checkout: Path, first_party: str, prefix: str, deadline: f
             )
     if errors:
         return errors
-    drops = [
-        f'{exclude["Path"]}@{exclude["Version"]}'
-        for exclude in parsed.get('Exclude') or ()
-        if under(exclude['Path'], prefix)
-    ]
+    drops = [f'{exclude["Path"]}@{exclude["Version"]}' for exclude in parsed.get('Exclude') or ()]
     graph = read_graph(path.parent, drops, deadline)
     if not isinstance(graph, str):
         return [

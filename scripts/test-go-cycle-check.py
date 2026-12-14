@@ -47,6 +47,9 @@ if graph is None or graph.startswith('go: '):
     sys.exit(graph or f'go: no graph for {module}')
 if graph == 'stall':
     time.sleep(60)
+if graph.startswith('slow:'):
+    seconds, _, graph = graph.removeprefix('slow:').partition(':')
+    time.sleep(float(seconds))
 print(graph)
 """
 
@@ -227,13 +230,47 @@ CASES = [
         },
         {'github.com/cplieger/go/a': STALL, 'github.com/cplieger/go/b': ''},
         1,
-        # b's go.mod is read with 3 s of the budget left, but its graph's two go calls need 6.
+        # a's graph outlasts its 3 s, so b's go.mod is not read: 3 s no longer fit in the 5.
         [
             unread_line('a/go.mod', 'go did not answer within 3 s'),
-            unread_line('b/go.mod', "the check's 7 s time budget ran out"),
+            (
+                '::error file=b/go.mod::b/go.mod cannot be read by go, so its module graph is not '
+                "checked: the check's 5 s time budget ran out"
+            ),
         ],
         ['github.com/cplieger/go/a go=1.16'],
-        {'GO_TIMEOUT': 3, 'BUDGET': 7},
+        {'GO_TIMEOUT': 3, 'BUDGET': 5},
+    ),
+    (
+        "a replacement directory's go.mod not read before the time budget runs out fails unread",
+        'cplieger',
+        {
+            'a/go.mod': (
+                'module github.com/cplieger/go/a\n\nrequire example.com/lib v1.0.0\n\n'
+                'replace example.com/lib => ../b\n'
+            ),
+            'b/go.mod': 'module github.com/cplieger/go/b\n',
+        },
+        {
+            'github.com/cplieger/go/a': 'slow:2.5:'
+            + edges(('github.com/cplieger/go/a', 'example.com/lib@v1.0.0')),
+            'github.com/cplieger/go/b': '',
+        },
+        1,
+        # The graph answers after 2.5 s, so the 3 s module_line needs no longer fit in the 5.
+        [
+            (
+                '::error file=a/go.mod::a/go.mod replaces example.com/lib@v1.0.0 with ../b, whose '
+                'go.mod go cannot read, so nothing shows its module graph never requires '
+                "github.com/cplieger/go back: the check's 5 s time budget ran out"
+            ),
+            (
+                '::error file=b/go.mod::b/go.mod cannot be read by go, so its module graph is not '
+                "checked: the check's 5 s time budget ran out"
+            ),
+        ],
+        ['github.com/cplieger/go/a go=1.16'],
+        {'GO_TIMEOUT': 3, 'BUDGET': 5},
     ),
     (
         'a go.mod not read before the time budget runs out fails unread, go never asked',
@@ -610,10 +647,19 @@ PROXY_CASES = [
         ],
     ),
     (
-        "an exclude of another repository's module applies to the graph",
+        "an exclude of another repository's module does not hide a path back",
         {'a/go.mod': go_mod('a', f'require {STANDALONE} v3.0.0', f'exclude {MIDDLE} v1.0.0')},
-        0,
-        [],
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                STANDALONE,
+                'github.com/cplieger/go/a',
+                f'{STANDALONE}@v3.0.0',
+                f'{MIDDLE}@v1.0.0',
+                f'{LEAF}@v1.0.0',
+            )
+        ],
     ),
     (
         "a replacement under the repository's prefix passes",
