@@ -47,12 +47,12 @@ func (c *checker) npmSource(lang *language, pkg, version, file, symbol string) (
 		if why != "" {
 			return fetched{why: why}, nil
 		}
-		return c.npmResolve(lang, p, at, entry, symbol, map[string]bool{})
+		return c.npmResolve(lang, p, at, entry, symbol)
 	}
 	if _, ok := p.files[file]; !ok {
 		return fetched{gone: true, why: fmt.Sprintf("the package %s ships no %s; fix the file, which is relative to the package root", at, file)}, nil
 	}
-	u, err := c.parse(lang, at+"/"+file, p.files[file])
+	u, err := c.parseRemote(lang, at+"/"+file, p.files[file])
 	if err != nil {
 		return fetched{why: unreadable(at+"/"+file, at+"/"+file, lang, err)}, errorIfSetup(err)
 	}
@@ -75,50 +75,76 @@ func errorIfSetup(err error) error {
 }
 
 // npmResolve finds the declaration name exports in file, following
-// export { name } from and export * from inside the package; seen guards a
-// cycle.
-func (c *checker) npmResolve(lang *language, p npmResult, at, file, name string, seen map[string]bool) (fetched, error) {
+// export { name } from and export * from inside the package. When no module
+// declares it but an export * from another package might, it says so
+// instead of calling the symbol gone.
+func (c *checker) npmResolve(lang *language, p npmResult, at, file, name string) (fetched, error) {
+	f, external, err := c.npmLookup(lang, p, at, file, name, map[string]bool{})
+	if err == nil && f.gone && external != "" {
+		return fetched{why: external}, nil
+	}
+	return f, err
+}
+
+// npmLookup is npmResolve's walk; external is the first export * from
+// another package it skipped, and seen guards a cycle.
+func (c *checker) npmLookup(lang *language, p npmResult, at, file, name string, seen map[string]bool) (f fetched, external string, err error) {
 	missing := fetched{gone: true, why: fmt.Sprintf("the package %s exports no %s from its entry; fix the symbol, or name the file that declares it as %s/<file>", at, name, at)}
 	key := file + "\x00" + name
 	if seen[key] {
-		return missing, nil
+		return missing, "", nil
 	}
 	seen[key] = true
-	u, err := c.parse(lang, at+"/"+file, p.files[file])
+	u, err := c.parseRemote(lang, at+"/"+file, p.files[file])
 	if err != nil {
-		return fetched{why: unreadable(at+"/"+file, at+"/"+file, lang, err)}, errorIfSetup(err)
+		return fetched{why: unreadable(at+"/"+file, at+"/"+file, lang, err)}, "", errorIfSetup(err)
 	}
 	if _, ok := u.decls[name]; ok {
-		return fetched{u: u, name: name}, nil
+		return fetched{u: u, name: name}, "", nil
 	}
 	if from, orig, ok := namedExport(u.exports, name); ok {
 		switch {
 		case orig != name:
 			return fetched{why: fmt.Sprintf("%s/%s exports %s as a rename of %s, which a copy declaring %s never equals; name the file that declares it as %s/<file> %s",
-				at, file, name, orig, name, at, orig)}, nil
+				at, file, name, orig, name, at, orig)}, "", nil
 		case from == "":
-			return missing, nil
+			return missing, "", nil
 		}
-		return c.npmFollow(lang, p, at, file, from, name, seen)
+		next, why := npmSpecifier(p, at, file, from)
+		if why != "" {
+			return fetched{why: why}, "", nil
+		}
+		return c.npmLookup(lang, p, at, next, name, seen)
 	}
+	return c.npmStars(lang, p, u, at, file, name, seen, missing)
+}
+
+// npmStars follows file's export * statements in order until one declares
+// name.
+func (c *checker) npmStars(lang *language, p npmResult, u *unit, at, file, name string, seen map[string]bool, missing fetched) (f fetched, external string, err error) {
 	for _, ex := range u.exports {
 		if ex.Names != nil || ex.From == "" {
 			continue
 		}
-		f, err := c.npmFollow(lang, p, at, file, ex.From, name, seen)
-		if err != nil || !f.gone {
-			return f, err
+		next, why := npmSpecifier(p, at, file, ex.From)
+		switch {
+		case !relativeSpec(ex.From):
+			external = cmp.Or(external, why)
+			continue
+		case why != "":
+			return fetched{why: why}, "", nil
 		}
+		f, ext, err := c.npmLookup(lang, p, at, next, name, seen)
+		if err != nil || !f.gone {
+			return f, "", err
+		}
+		external = cmp.Or(external, ext)
 	}
-	return missing, nil
+	return missing, external, nil
 }
 
-func (c *checker) npmFollow(lang *language, p npmResult, at, file, spec, name string, seen map[string]bool) (fetched, error) {
-	next, why := npmSpecifier(p, at, file, spec)
-	if why != "" {
-		return fetched{why: why}, nil
-	}
-	return c.npmResolve(lang, p, at, next, name, seen)
+func relativeSpec(spec string) bool {
+	return strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../")
 }
 
 // namedExport finds the export { orig as name } statement naming name.
@@ -137,7 +163,7 @@ func namedExport(exports []reexport, name string) (from, orig string, ok bool) {
 // file the package ships, reading a .js specifier as its .ts source, as
 // TypeScript's own resolution does.
 func npmSpecifier(p npmResult, at, file, spec string) (next, why string) {
-	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+	if !relativeSpec(spec) {
 		return "", fmt.Sprintf("%s/%s re-exports from %q, another package this check does not follow; name the source as that package's file", at, file, spec)
 	}
 	base := path.Join(path.Dir(file), spec)
@@ -368,9 +394,14 @@ func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
 			Name    string `json:"name"`
 			Version string `json:"version"`
 		} `json:"packages"`
+		Version int `json:"lockfileVersion"`
 	}
 	if err := json.Unmarshal(data, &lf); err != nil {
 		return nil, lock, fmt.Sprintf("%s does not parse, so the pin of %s is unknown (%v); fix it", lock, pkg, err)
+	}
+	if lf.Packages == nil {
+		return nil, lock, fmt.Sprintf("%s is lockfileVersion %d, which records no packages map, so the pin of %s is unknown; regenerate it with npm 7 or later",
+			lock, lf.Version, pkg)
 	}
 	for key, e := range lf.Packages {
 		dir, ok := strings.CutPrefix(key, "node_modules/")

@@ -295,6 +295,10 @@ func TestSourceRefusals(t *testing.T) {
 		wantOne(t, check(t, "sonarr/options.go"), "sonarr/options.go", "1",
 			"the source radarr/options.go does not exist at radarr/options.go; fix the path, which is relative to the module root")
 	})
+	t.Run("path through a file", func(t *testing.T) {
+		repo(t, map[string]string{"go.mod": goMod, "sonarr/options.go": strings.Replace(sonarr, "radarr/options.go", "go.mod/x.go", 1)})
+		wantOne(t, check(t, "sonarr/options.go"), "sonarr/options.go", "1", "the source go.mod/x.go does not exist at go.mod/x.go")
+	})
 	t.Run("nested module root", func(t *testing.T) {
 		repo(t, map[string]string{"go.mod": goMod, "sub/go.mod": goMod, "radarr/options.go": radarr, "sub/sonarr/options.go": sonarr})
 		wantOne(t, check(t, "sub/sonarr/options.go"), "sub/sonarr/options.go", "1", "does not exist at sub/radarr/options.go")
@@ -483,4 +487,23 @@ func TestLister(t *testing.T) {
 			t.Errorf("checked the listed files to %q", res.String())
 		}
 	})
+}
+
+// TestRepoPathLikeRemote pins that a repository file at a path shaped like
+// a module file and that module file are parsed apart, in either order.
+func TestRepoPathLikeRemote(t *testing.T) {
+	goProxy(t, goMods)
+	const local = "example.com/lib@v1.0.0/lib.go"
+	files := map[string]string{
+		"go.mod": goMod,
+		local:    "// copy-of: a/a.go\n\npackage lib\n\nfunc Sum(a, b int) int { return a - b }\n",
+		"a/a.go": "package a\n\nfunc Sum(a, b int) int { return a - b }\n",
+		"b/b.go": "// copy-of: example.com/lib@v1.0.0/lib.go\n\npackage b\n\nfunc Sum(a, b int) int { return a + b }\n\nfunc Old() int { return 1 }\n",
+	}
+	for _, order := range [][]string{{local, "b/b.go"}, {"b/b.go", local}} {
+		t.Run(order[0], func(t *testing.T) {
+			repo(t, files)
+			wantNone(t, check(t, order...))
+		})
+	}
 }

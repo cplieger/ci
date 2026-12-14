@@ -344,6 +344,11 @@ func npmPackages() map[string]npmPkg {
 			"package.json": `{"exports": {".": {"node": "./src/node.ts", "default": "./src/index.ts"}}}`,
 			"src/index.ts": "export { gone } from \"./missing.js\";\nexport * from \"dep\";\n",
 		}},
+		"@scope/star@1.0.0": {files: map[string]string{
+			"package.json": `{"exports": "./src/index.ts"}`,
+			"src/index.ts": "export * from \"dep\";\nexport * from \"./local.js\";\n",
+			"src/local.ts": settleTS,
+		}},
 		"@scope/str@1.0.0":  {files: map[string]string{"package.json": `{"exports": "./src/i.ts"}`, "src/i.ts": "export * from \"./s/index.js\";\n", "src/s/index.ts": settleTS}},
 		"@scope/main@1.0.0": {files: map[string]string{"package.json": `{"main": "i.ts"}`, "i.ts": settleTS}},
 		"@scope/js@1.0.0":   {files: map[string]string{"package.json": `{"exports": {".": {"import": "./dist/index.js"}}}`}},
@@ -376,6 +381,7 @@ func TestTSRemote(t *testing.T) {
 		{"entry export from", "", tsCopy("copy-of: @scope/lib@1.0.0 settle", settleCopy), "", nil},
 		{"entry local export", "", tsCopy("copy-of: @scope/lib@1.0.0 local", "const local = 1;\n"), "", nil},
 		{"entry string exports", "", tsCopy("copy-of: @scope/str@1.0.0 settle", settleCopy), "", nil},
+		{"entry star after another package", "", tsCopy("copy-of: @scope/star@1.0.0 settle", settleCopy), "", nil},
 		{"entry main", "", tsCopy("copy-of: @scope/main@1.0.0 settle", settleCopy), "", nil},
 		{"at the pin", `"node_modules/@scope/lib": {"version": "1.0.0"}`, tabs, "", nil},
 		{"fork point", `"node_modules/@scope/lib": {"version": "1.1.0"}`, tsCopy("copy-of: @scope/lib@1.0.0/src/settle.ts settle", settleCopy), "", nil},
@@ -405,6 +411,10 @@ func TestTSRemote(t *testing.T) {
 		},
 		{"lockfile does not parse", "", tabs, "1", []string{"package-lock.json does not parse, so the pin of @scope/lib is unknown"}},
 		{
+			"lockfile version 1", "", tabs, "1",
+			[]string{"package-lock.json is lockfileVersion 1, which records no packages map, so the pin of @scope/lib is unknown; regenerate it with npm 7 or later"},
+		},
+		{
 			"renamed export", "", tsCopy("copy-of: @scope/lib@1.0.0 resolve", "function resolve(x: number): number { return x / 2 }\n"), "1",
 			[]string{"@scope/lib@1.0.0/src/index.ts exports resolve as a rename of settle", "@scope/lib@1.0.0/<file> settle"},
 		},
@@ -430,6 +440,8 @@ func TestTSRemote(t *testing.T) {
 			switch {
 			case tc.name == "lockfile does not parse":
 				files["package-lock.json"] = "{"
+			case tc.name == "lockfile version 1":
+				files["package-lock.json"] = `{"lockfileVersion": 1, "dependencies": {"@scope/lib": {"version": "2.0.0"}}}`
 			case tc.lock != "":
 				files["package-lock.json"] = lockFile(tc.lock)
 			}

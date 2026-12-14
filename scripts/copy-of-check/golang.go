@@ -48,12 +48,23 @@ type tok struct {
 }
 
 type decl struct {
-	name   string
-	toks   []tok
+	name string
+	toks []tok
+	// consts is what a consts copy compares for a Go constant: its own name,
+	// type and value, without the other names of its spec.
+	consts []tok
 	line   int
 	isCons bool
 	// blank marks Go's blank identifier, which declares nothing.
 	blank bool
+}
+
+// constToks returns the tokens a consts copy compares.
+func (d *decl) constToks() []tok {
+	if d.consts != nil {
+		return d.consts
+	}
+	return d.toks
 }
 
 // rawMarker is a marker comment before parsing: header when it precedes the
@@ -155,51 +166,83 @@ func (g *goFile) addDecl(u *unit, d ast.Decl) {
 		u.add(name, g.tf.Line(d.Pos()), false, g.span(d.Pos(), d.End()))
 		g.docs[d.Doc] = []string{name}
 	case *ast.GenDecl:
-		if d.Tok == token.IMPORT {
-			return
+		if d.Tok != token.IMPORT {
+			g.addGen(u, d)
 		}
-		kw := g.span(d.TokPos, d.TokPos+1)
-		var group []string
-		var rep constRep
-		for i, s := range d.Specs {
-			names := specNames(s)
-			toks := append(slices.Clip(kw), g.span(s.Pos(), s.End())...)
-			if vs, ok := s.(*ast.ValueSpec); ok && d.Tok == token.CONST {
-				toks = append(toks, rep.next(g, vs, i)...)
-			}
-			for _, n := range names {
-				u.add(n, g.tf.Line(s.Pos()), d.Tok == token.CONST, toks)
-			}
-			if doc := specDoc(s); doc != nil {
-				g.docs[doc] = names
-			}
-			group = append(group, names...)
-		}
-		g.docs[d.Doc] = group
 	}
+}
+
+func (g *goFile) addGen(u *unit, d *ast.GenDecl) {
+	kw := g.span(d.TokPos, d.TokPos+1)
+	var group []string
+	var rep constRep
+	for i, s := range d.Specs {
+		names := specNames(s)
+		toks := append(slices.Clip(kw), g.span(s.Pos(), s.End())...)
+		var own [][]tok
+		if vs, ok := s.(*ast.ValueSpec); ok && d.Tok == token.CONST {
+			var more []tok
+			more, own = rep.next(g, vs, i)
+			toks = append(toks, more...)
+		}
+		for k, n := range names {
+			u.add(n, g.tf.Line(s.Pos()), d.Tok == token.CONST, toks)
+			if own != nil {
+				c := u.decls[n]
+				c.consts = append(c.consts, append(slices.Clip(kw), own[k]...)...)
+			}
+		}
+		if doc := specDoc(s); doc != nil {
+			g.docs[doc] = names
+		}
+		group = append(group, names...)
+	}
+	g.docs[d.Doc] = group
 }
 
 // constRep tracks a const group's implicit repetition: a spec with no
 // values repeats the type and values of the last spec that has them, so
 // those tokens, and the spec's iota when they use it, are what it declares.
 type constRep struct {
+	typ  ast.Expr
 	toks []tok
+	vals []ast.Expr
 	iota bool
 }
 
-// next returns the tokens spec i of the group declares beyond its own text.
-func (r *constRep) next(g *goFile, s *ast.ValueSpec, i int) []tok {
-	var out []tok
+// next returns the tokens spec i of the group declares beyond its own text,
+// and for each of its names that name's own declaration: the name, the
+// type, the value at the name's index, and the spec's iota when that value
+// uses it.
+func (r *constRep) next(g *goFile, s *ast.ValueSpec, i int) (more []tok, own [][]tok) {
 	if len(s.Values) > 0 {
 		r.toks = g.span(s.Names[len(s.Names)-1].End(), s.End())
+		r.typ, r.vals = s.Type, s.Values
 		r.iota = slices.ContainsFunc(s.Values, usesIota)
 	} else {
-		out = slices.Clip(r.toks)
+		more = slices.Clip(r.toks)
 	}
+	place := tok{text: "(iota " + strconv.Itoa(i) + ")", line: g.tf.Line(s.Pos())}
 	if r.iota {
-		out = append(out, tok{text: "(iota " + strconv.Itoa(i) + ")", line: g.tf.Line(s.Pos())})
+		more = append(more, place)
 	}
-	return out
+	own = make([][]tok, len(s.Names))
+	for k, n := range s.Names {
+		t := g.span(n.Pos(), n.End())
+		if r.typ != nil {
+			t = append(t, g.span(r.typ.Pos(), r.typ.End())...)
+		}
+		if k < len(r.vals) {
+			v := r.vals[k]
+			t = append(t, tok{text: "=", line: g.tf.Line(v.Pos())})
+			t = append(t, g.span(v.Pos(), v.End())...)
+			if usesIota(v) {
+				t = append(t, place)
+			}
+		}
+		own[k] = t
+	}
+	return more, own
 }
 
 func usesIota(e ast.Expr) bool {

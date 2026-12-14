@@ -126,6 +126,11 @@ func TestConstsIota(t *testing.T) {
 		{"inserted upstream", "const (\n\tA = iota\n\tN\n\tB\n)\n", "const (\n\tA = iota\n\tB\n)\n", []string{`B differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 6 "(iota 2)"`}},
 		{"blank placeholder", "const (\n\tA = iota\n\tUnused\n\tB\n)\n", "const (\n\tA = iota\n\t_\n\tB\n)\n", nil},
 		{"blank placeholder and assertion", "const (\n\tA = iota\n\tUnused\n\tB\n)\n", "const (\n\tA = iota\n\t_\n\tB\n)\n\nvar _ I = (*T)(nil)\n", nil},
+		{"one name of a spec", "const A, B = 1, 2\n", "const A = 1\n", nil},
+		{"one name of a spec differs", "const A, B = 1, 2\n", "const A = 2\n", []string{`A differs from the source a/a.go: copy line 4 "2" vs source line 3 "1"`}},
+		{"one iota name of a spec", "const A, B = iota, iota\n", "const A = iota\n", nil},
+		{"one name of a repeated spec", "const (\n\tA, B = iota, 5\n\tC, D\n)\n", "const (\n\t_, _ = iota, 5\n\tC, _\n)\n", nil},
+		{"one name of a spec, typed", "const A, B int = 1, 2\n", "const B = 2\n", []string{`B differs from the source a/a.go: copy line 4 "=" vs source line 3 "int"`}},
 		{"blank shifts no place", "const (\n\tA = iota\n\tUnused\n\tB\n)\n", "const (\n\tA = iota\n\tB\n\t_\n)\n", []string{`B differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 6 "(iota 2)"`}},
 	}
 	for _, tc := range cases {

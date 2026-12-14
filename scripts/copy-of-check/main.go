@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -260,7 +261,7 @@ func (c *checker) source(copyPath string, lang *language, m *marker) (found, err
 	switch {
 	case setup:
 		return found{}, err
-	case os.IsNotExist(err):
+	case notExist(err):
 		return found{why: fmt.Sprintf("the source %s does not exist at %s; fix the path, which is relative to the module root", label, p)}, nil
 	case err != nil:
 		return found{why: unreadable(label, p, lang, err)}, nil
@@ -328,22 +329,33 @@ func (c *checker) load(lang *language, p string) (*unit, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.parse(lang, p, data)
+	return c.parse(lang, p, p, data)
 }
 
-// parse parses data as the file named name once per run; a remote file's
-// name holds its module or package and version, so it never collides with a
-// repository path.
-func (c *checker) parse(lang *language, name string, data []byte) (*unit, error) {
-	if u, ok := c.units[name]; ok {
+// parseRemote parses data as the module or package file named name once
+// per run. Its key starts with a NUL, which no repository path holds, since
+// a repository can hold a file at a path such as example.com/lib@v1.0.0/a.go.
+func (c *checker) parseRemote(lang *language, name string, data []byte) (*unit, error) {
+	return c.parse(lang, "\x00"+name, name, data)
+}
+
+func (c *checker) parse(lang *language, key, name string, data []byte) (*unit, error) {
+	if u, ok := c.units[key]; ok {
 		return u, nil
 	}
 	u, err := lang.parse(c, name, data)
 	if err != nil {
 		return nil, err
 	}
-	c.units[name] = u
+	c.units[key] = u
 	return u, nil
+}
+
+// notExist reports a path that names no file. A path running through a
+// file, such as go.mod/x.go, fails with ENOTDIR, which os.IsNotExist does
+// not match.
+func notExist(err error) bool {
+	return os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // unreadable says why the source file p, which exists, cannot be compared.

@@ -31,20 +31,24 @@ func compareUnits(cp, src *unit, label string) string {
 // compareDecl names the first token pair where a copied declaration differs
 // from its source, or returns "" when they are equal.
 func compareDecl(cd, sd *decl, label string) string {
-	for i := range max(len(cd.toks), len(sd.toks)) {
-		if i < len(cd.toks) && i < len(sd.toks) && cd.toks[i].text == sd.toks[i].text {
+	return compareToks(cd.name, cd.toks, sd.toks, label)
+}
+
+func compareToks(name string, ct, st []tok, label string) string {
+	for i := range max(len(ct), len(st)) {
+		if i < len(ct) && i < len(st) && ct[i].text == st[i].text {
 			continue
 		}
-		return fmt.Sprintf("%s differs from the source %s: copy %s vs source %s; %s", cd.name, label, tokAt(cd, i), tokAt(sd, i), fixEqual)
+		return fmt.Sprintf("%s differs from the source %s: copy %s vs source %s; %s", name, label, tokAt(name, ct, i), tokAt(name, st, i), fixEqual)
 	}
 	return ""
 }
 
-func tokAt(d *decl, i int) string {
-	if i >= len(d.toks) {
-		return fmt.Sprintf("line %d end of %s", d.toks[len(d.toks)-1].line, d.name)
+func tokAt(name string, toks []tok, i int) string {
+	if i >= len(toks) {
+		return fmt.Sprintf("line %d end of %s", toks[len(toks)-1].line, name)
 	}
-	t := d.toks[i]
+	t := toks[i]
 	return "line " + strconv.Itoa(t.line) + " " + strconv.Quote(t.text)
 }
 
@@ -63,7 +67,7 @@ func compareConsts(cp, src *unit, label string) string {
 		if !ok || !sd.isCons {
 			return fmt.Sprintf("the copy adds the constant %s (line %d), which the source %s does not declare as a constant; a ruled copy keeps only its source's constants, so delete it", n, cd.line, label)
 		}
-		if why := compareDecl(cd, sd, label); why != "" {
+		if why := compareToks(n, cd.constToks(), sd.constToks(), label); why != "" {
 			return why
 		}
 		kept++

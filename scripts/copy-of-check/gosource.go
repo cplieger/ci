@@ -50,13 +50,13 @@ func (c *checker) goSource(lang *language, mod, version, file, symbol string) (f
 func (c *checker) goLookup(lang *language, dir, label, at string, files []string, symbol string) (fetched, error) {
 	for _, f := range files {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
-		if os.IsNotExist(err) {
+		if notExist(err) {
 			return fetched{gone: true, why: fmt.Sprintf("the source %s does not exist in %s; fix the file, which is relative to the module root", label, at)}, nil
 		}
 		name := at + "/" + f
 		var u *unit
 		if err == nil {
-			u, err = c.parse(lang, name, data)
+			u, err = c.parseRemote(lang, name, data)
 		}
 		if err != nil {
 			return fetched{why: unreadable(label, name, lang, err)}, nil

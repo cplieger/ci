@@ -1,12 +1,10 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path"
 	"strings"
-	"syscall"
 )
 
 // ruledDoc is a cited document's text, or why the citation cannot use it.
@@ -57,9 +55,7 @@ func readDoc(doc string) (ruledDoc, error) {
 	const fix = "the path is relative to the root of the copy's own repository"
 	top, _, nested := strings.Cut(doc, "/")
 	st, err := os.Stat(doc)
-	// A path running through a file, such as go.mod/rules.md, fails with
-	// ENOTDIR, which os.IsNotExist does not match.
-	missing := os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR)
+	missing := notExist(err)
 	switch {
 	case err == nil && !st.Mode().IsRegular():
 		return ruledDoc{why: fmt.Sprintf("ruled: cites %s, which is not a file; cite the document that holds the ruling", doc)}, nil

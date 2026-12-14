@@ -156,7 +156,7 @@ A copy of code kept because an import is barred carries a `copy-of:` marker nami
 
 The source takes one of three forms:
 
-- `<module>@<version>` names a Go module or an npm package at an exact version. With a symbol, the declaration is looked up in the module's root package (Go) or in the package's entry (TypeScript): `exports["."]`, then `module`, then `main`, following `export { name } from` and `export * from` inside the package.
+- `<module>@<version>` names a Go module or an npm package at an exact version. With a symbol, the declaration is looked up in the module's root package (Go) or in the package's entry (TypeScript): `exports["."]`, then `module`, then `main`, following `export { name } from` and `export * from` inside the package. An `export * from` another package is not followed, and when no file of the package declares the symbol the marker fails naming that re-export.
 - `<module>@<version>/<file>` names one file of that module or package, relative to its root.
 - `<path>` names a twin in the same module, relative to the module root: the folder of the nearest `go.mod` (Go) or of the nearest `package.json` or `jsr.json` (TypeScript).
 
@@ -168,12 +168,12 @@ The version follows the repository's pin. When the nearest `go.mod` requires the
 
 A copy the user ruled carries `ruled: <doc> "<section>"`, where `<doc>` is a document in the same repository, relative to its root, for example `ruled: CONTRIBUTING.md "Kept copies"`. The job reads it from the checkout, so the ruling lives in the copy's own repository. The section is the Markdown heading whose text is `<section>`, at any level, up to the next heading of the same or a higher level. It must name the copy's path from the repository root, or a folder holding it written with a trailing `/`. Deleting the section lifts the ruling, and every marker citing it then fails.
 
-Only a ruled marker may add `consts`, which compares just the top-level constants: a Go `const` declaration, or a TypeScript `const` statement. Each constant the copy keeps must equal its namesake as written, with no folding and no resolution of names. One the copy deleted passes, and one it adds fails. A Go blank constant `_` declares nothing and is not compared, so it can hold a deleted constant's place in an `iota` group. A copy that keeps no constant fails, because the check would compare nothing.
+Only a ruled marker may add `consts`, which compares just the top-level constants: a Go `const` declaration, or a TypeScript `const` statement. Each constant the copy keeps must equal its namesake as written, with no folding and no resolution of names. A Go constant compares alone, with its type and value, so a copy may keep one name of a spec such as `const A, B = 1, 2`. One the copy deleted passes, and one it adds fails. A Go blank constant `_` declares nothing and is not compared, so it can hold a deleted constant's place in an `iota` group. A copy that keeps no constant fails, because the check would compare nothing.
 
 The job fails on each of these, with an error on the marker's file and line that names the fix:
 
 - a marker that does not parse, or sits in the wrong place;
-- a source that cannot be fetched or resolved: a missing module, package, version, file or symbol, or a registry, proxy or forge that does not answer;
+- a source that cannot be fetched or resolved: a missing module, package, version, file or symbol, or a registry or proxy that does not answer;
 - a copy that differs from its source, naming the first differing token of each, or the first name only one side declares;
 - a version that differs from the pin;
 - a source that itself carries a `copy-of:` marker;
