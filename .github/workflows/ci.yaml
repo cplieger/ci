@@ -680,7 +680,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      # The scratch modules download only go.mod files, so there is nothing to cache.
+      # The module graphs download only go.mod files, so there is nothing to cache.
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

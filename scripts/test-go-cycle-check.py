@@ -3,12 +3,13 @@
 
 Each case writes go.mod files into a scratch checkout, puts a fake `go` on PATH
 that hands `go mod edit` to the real go and answers `go mod graph` from the
-case's graphs, runs the check as CI does (in the checkout, with no argument)
-and compares its exit code, its error lines and the scratch modules go was
-asked about. The fake refuses a call without GOWORK=off. Each proxy case runs
-the real go against a GOPROXY=file:// tree instead, so what go itself loads
-(the unpruned graph, replace directives) is pinned too. No case needs the
-network.
+case's graph for the main module, runs the check as CI does (in the checkout,
+with no argument) and compares its exit code, its error lines and the main
+modules whose graph go was asked for, with the go line that graph was loaded
+at. The fake refuses a call without GOWORK=off and -mod=mod. Each proxy case
+runs the real go against a GOPROXY=file:// tree instead, so what go itself
+loads (the unpruned graph, replace directives) is pinned too. No case needs
+the network.
 
 Run: python3 scripts/test-go-cycle-check.py     (exit 0 = pass)
 """
@@ -25,24 +26,25 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / 'go-cycle-check.py'
-SCRATCH = 'go-cycle-check.invalid/scratch'
 STALL = 'stall'
 FAKE_GO = """#!/usr/bin/env python3
-import json, os, pathlib, re, sys, time
-if os.environ.get('GOWORK') != 'off':
-    sys.exit(f'unexpected call {sys.argv[1:]} with GOWORK={os.environ.get("GOWORK")}')
+import json, os, pathlib, re, shlex, sys, time
+flags = shlex.split(os.environ.get('GOFLAGS', ''))
+if os.environ.get('GOWORK') != 'off' or '-mod=mod' not in flags:
+    sys.exit(f'unexpected call {sys.argv[1:]} with GOWORK={os.environ.get("GOWORK")}, GOFLAGS={flags}')
 if sys.argv[1:3] == ['mod', 'edit']:
     os.execve(os.environ['REAL_GO'], ['go', *sys.argv[1:]], {**os.environ, 'GOTOOLCHAIN': 'local'})
 if sys.argv[1:] != ['mod', 'graph']:
     sys.exit(f'unexpected call {sys.argv[1:]}')
-text = pathlib.Path('go.mod').read_text()
+modfile = [f.removeprefix('-modfile=') for f in flags if f.startswith('-modfile=')]
+text = pathlib.Path(modfile[-1] if modfile else 'go.mod').read_text()
 go_line = re.search(r'^go (\\S+)$', text, re.M)
-module, version = re.search(r'^require (\\S+) (\\S+)$', text, re.M).groups()
+module = re.search(r'^module (\\S+)$', text, re.M)[1]
 with open(os.environ['FAKE_GO_LOG'], 'a') as log:
-    log.write(f'{module}@{version} go={go_line and go_line[1]}\\n')
-graph = json.loads(pathlib.Path(os.environ['FAKE_GO_GRAPHS']).read_text()).get(f'{module}@{version}')
-if graph is None:
-    sys.exit(f'go: {module}@{version}: unknown revision {version}')
+    log.write(f'{module} go={go_line and go_line[1]}\\n')
+graph = json.loads(pathlib.Path(os.environ['FAKE_GO_GRAPHS']).read_text()).get(module)
+if graph is None or graph.startswith('go: '):
+    sys.exit(graph or f'go: no graph for {module}')
 if graph == 'stall':
     time.sleep(60)
 print(graph)
@@ -58,47 +60,42 @@ def edges(*pairs: tuple[str, str]) -> str:
 
 def back_line(where: str, path: str) -> str:
     return (
-        f'::error file={where}::{where} requires {STANDALONE}@v3.0.0, whose module graph '
-        f'requires github.com/cplieger/go back: {path}'
+        f'::error file={where}::{where} has a module graph that requires github.com/cplieger/go '
+        f'back through {STANDALONE}: {path}'
     )
 
 
-# A quoted require path go mod edit -json accepts; written into a go.mod as text, it would
-# add a replace pointing the go repository's module at a local directory.
-SNEAK = (
-    'github.com/cplieger/sneak v1.0.0\nreplace github.com/cplieger/go/jsonx => ./z\n'
-    'require github.com/cplieger/sneak'
-)
-SNEAK_LINE = SNEAK.replace('\n', '%0A')
+def unread_line(where: str, message: str) -> str:
+    return (
+        f'::error file={where}::{where} has a module graph go cannot read, so nothing shows it '
+        f'never requires github.com/cplieger/go back: {message}'
+    )
 
-PATH_BACK = edges(
-    (SCRATCH, f'{STANDALONE}@v3.0.0'),
-    (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/go/jsonx@v1.2.0'),
-)
 
-# (name, owner, {go.mod path: text}, {module@version: graph}, exit code, error lines, go calls,
+# (name, owner, {go.mod path: text}, {main module: graph}, exit code, error lines, go calls,
 #  {constant: value} overrides)
 CASES = [
     (
-        'a graph with no path back passes, and the scratch module gets no go line',
+        'a graph with no path back passes, and go loads it at go 1.16',
         'cplieger',
         {
             'jsonx/go.mod': f'module github.com/cplieger/go/jsonx\n\ngo 1.27.5\n\nrequire {STANDALONE} v3.0.0\n'
         },
         {
-            f'{STANDALONE}@v3.0.0': edges(
-                (SCRATCH, f'{STANDALONE}@v3.0.0'),
+            'github.com/cplieger/go/jsonx': edges(
+                ('github.com/cplieger/go/jsonx', f'{STANDALONE}@v3.0.0'),
+                ('github.com/cplieger/go/jsonx', 'go@1.16'),
                 (f'{STANDALONE}@v3.0.0', 'golang.org/x/text@v0.45.0'),
                 (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/gox@v1.0.0'),
             )
         },
         0,
         [],
-        [f'{STANDALONE}@v3.0.0 go=None'],
+        ['github.com/cplieger/go/jsonx go=1.16'],
         {},
     ),
     (
-        'a graph with a path back fails naming each path',
+        'a graph with a path back fails naming each path, and an in-repository path is not one',
         'cplieger',
         {
             'sse/go.mod': (
@@ -110,8 +107,9 @@ CASES = [
             )
         },
         {
-            f'{STANDALONE}@v3.0.0': edges(
-                (SCRATCH, f'{STANDALONE}@v3.0.0'),
+            'github.com/cplieger/go/sse/v3': edges(
+                ('github.com/cplieger/go/sse/v3', 'github.com/cplieger/go/jsonx@v1.2.0'),
+                ('github.com/cplieger/go/sse/v3', f'{STANDALONE}@v3.0.0'),
                 (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/httpkit@v1.0.0'),
                 (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/go/masked@v1.1.0'),
                 ('github.com/cplieger/httpkit@v1.0.0', 'github.com/cplieger/go/jsonx@v1.2.0'),
@@ -121,41 +119,22 @@ CASES = [
         },
         1,
         [
-            back_line('sse/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/masked@v1.1.0'),
             back_line(
                 'sse/go.mod',
-                f'{STANDALONE}@v3.0.0 -> github.com/cplieger/httpkit@v1.0.0 -> '
-                'github.com/cplieger/go/jsonx@v1.2.0',
+                f'github.com/cplieger/go/sse/v3 -> {STANDALONE}@v3.0.0 -> '
+                'github.com/cplieger/go/masked@v1.1.0',
+            ),
+            back_line(
+                'sse/go.mod',
+                f'github.com/cplieger/go/sse/v3 -> {STANDALONE}@v3.0.0 -> '
+                'github.com/cplieger/httpkit@v1.0.0 -> github.com/cplieger/go/jsonx@v1.2.0',
             ),
         ],
-        [f'{STANDALONE}@v3.0.0 go=None'],
+        ['github.com/cplieger/go/sse/v3 go=1.16'],
         {},
     ),
     (
-        'a requirement is read as go parses it, an attached paren and an escaped path included',
-        'cplieger',
-        {
-            'paren/go.mod': f'module github.com/cplieger/go/paren\n\nrequire(\n\t{STANDALONE} v3.0.0\n)\n',
-            'escaped/go.mod': (
-                'module github.com/cplieger/go/escaped\n\n'
-                'require "github.com\\x2fcplieger/forgeapi/v3" v3.0.0\n'
-            ),
-        },
-        {f'{STANDALONE}@v3.0.0': PATH_BACK},
-        1,
-        [
-            back_line(
-                'escaped/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/jsonx@v1.2.0'
-            ),
-            back_line(
-                'paren/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/jsonx@v1.2.0'
-            ),
-        ],
-        [f'{STANDALONE}@v3.0.0 go=None'],
-        {},
-    ),
-    (
-        "requirements under the repository's own prefix, of other owners and in testdata are skipped",
+        "paths back through another owner's or a third-party module pass, and testdata is skipped",
         'escarcelle',
         {
             'go.mod': (
@@ -171,14 +150,25 @@ CASES = [
             'sealed/go.mod': 'module github.com/escarcelle/go/sealed\n\nrequire github.com/escarcelle/gox v1.0.0\n',
         },
         {
-            'github.com/escarcelle/gox@v1.0.0': edges(
-                (SCRATCH, 'github.com/escarcelle/gox@v1.0.0'),
+            'github.com/escarcelle/go/root': edges(
+                ('github.com/escarcelle/go/root', 'github.com/escarcelle/go/errcode@v1.0.0'),
+                ('github.com/escarcelle/go/root', 'github.com/escarcelle/go@v1.0.0'),
+                ('github.com/escarcelle/go/root', 'github.com/cplieger/forgeapi/v3@v3.0.0'),
+                ('github.com/escarcelle/go/root', 'golang.org/x/text@v0.45.0'),
+                (
+                    'github.com/cplieger/forgeapi/v3@v3.0.0',
+                    'github.com/escarcelle/go/errcode@v1.0.0',
+                ),
+                ('golang.org/x/text@v0.45.0', 'github.com/escarcelle/go@v1.0.0'),
+            ),
+            'github.com/escarcelle/go/sealed': edges(
+                ('github.com/escarcelle/go/sealed', 'github.com/escarcelle/gox@v1.0.0'),
                 ('github.com/escarcelle/gox@v1.0.0', 'github.com/escarcelle/gopher@v1.0.0'),
-            )
+            ),
         },
         0,
         [],
-        ['github.com/escarcelle/gox@v1.0.0 go=None'],
+        ['github.com/escarcelle/go/root go=1.16', 'github.com/escarcelle/go/sealed go=1.16'],
         {},
     ),
     (
@@ -191,102 +181,78 @@ CASES = [
         1,
         [
             (
-                '::error file=broken/go.mod::broken/go.mod cannot be read by go, so its requirements '
-                'are not checked: go: errors parsing broken/go.mod:%0Abroken/go.mod:5: '
-                'syntax error (unterminated block started at broken/go.mod:3:1)'
+                '::error file=broken/go.mod::broken/go.mod cannot be read by go, so its module graph '
+                'is not checked: go: errors parsing go.mod:%0Ago.mod:5: '
+                'syntax error (unterminated block started at go.mod:3:1)'
             )
         ],
         [],
         {},
     ),
     (
-        'a graph go cannot read fails naming the requirement',
+        'a graph go cannot read fails naming the go.mod',
         'cplieger',
         {
             'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.9.9\n',
             'b/go.mod': f'module github.com/cplieger/go/b\n\nrequire {STANDALONE} v3.9.9\n',
         },
-        {},
+        {
+            f'github.com/cplieger/go/{d}': f'go: {STANDALONE}@v3.9.9: unknown revision v3.9.9'
+            for d in ('a', 'b')
+        },
         1,
         [
-            f'::error file={d}/go.mod::{d}/go.mod requires {STANDALONE}@v3.9.9, whose module graph '
-            'go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
-            f'go: {STANDALONE}@v3.9.9: unknown revision v3.9.9'
+            unread_line(f'{d}/go.mod', f'go: {STANDALONE}@v3.9.9: unknown revision v3.9.9')
             for d in ('a', 'b')
         ],
-        [f'{STANDALONE}@v3.9.9 go=None'],
+        ['github.com/cplieger/go/a go=1.16', 'github.com/cplieger/go/b go=1.16'],
         {},
     ),
     (
-        'a graph go does not answer for in time fails naming the requirement',
+        'a graph go does not answer for in time fails naming the go.mod',
         'cplieger',
         {'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n'},
-        {f'{STANDALONE}@v3.0.0': STALL},
+        {'github.com/cplieger/go/a': STALL},
         1,
-        [
-            (
-                f'::error file=a/go.mod::a/go.mod requires {STANDALONE}@v3.0.0, whose module graph '
-                'go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
-                'go did not answer within 1 s'
-            )
-        ],
-        [f'{STANDALONE}@v3.0.0 go=None'],
+        [unread_line('a/go.mod', 'go did not answer within 1 s')],
+        ['github.com/cplieger/go/a go=1.16'],
         {'GO_TIMEOUT': 1},
     ),
     (
-        'graphs past the time budget fail unread, naming each requirement',
+        'graphs past the time budget fail unread, naming each go.mod',
         'cplieger',
         {
             'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n',
             'b/go.mod': 'module github.com/cplieger/go/b\n\nrequire github.com/cplieger/knell v1.0.0\n',
         },
-        {f'{STANDALONE}@v3.0.0': STALL, 'github.com/cplieger/knell@v1.0.0': ''},
+        {'github.com/cplieger/go/a': STALL, 'github.com/cplieger/go/b': ''},
         1,
         [
-            (
-                f'::error file=a/go.mod::a/go.mod requires {STANDALONE}@v3.0.0, whose module graph '
-                'go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
-                'go did not answer within 3 s'
-            ),
-            (
-                '::error file=b/go.mod::b/go.mod requires github.com/cplieger/knell@v1.0.0, whose '
-                'module graph go cannot read, so nothing shows it never requires '
-                "github.com/cplieger/go back: the check's 5 s time budget ran out"
-            ),
+            unread_line('a/go.mod', 'go did not answer within 3 s'),
+            unread_line('b/go.mod', "the check's 5 s time budget ran out"),
         ],
-        [f'{STANDALONE}@v3.0.0 go=None'],
+        ['github.com/cplieger/go/a go=1.16'],
         {'GO_TIMEOUT': 3, 'BUDGET': 5},
-    ),
-    (
-        'a required path go rejects fails naming it, so it cannot add directives to the scratch module',
-        'cplieger',
-        {
-            'sneak/go.mod': (
-                'module github.com/cplieger/go/sneak\n\n'
-                f'require "{SNEAK.replace("\n", "\\n")}" v1.0.0\n'
-            )
-        },
-        {},
-        1,
-        [
-            (
-                f'::error file=sneak/go.mod::sneak/go.mod requires {SNEAK_LINE}@v1.0.0, whose module '
-                'graph go cannot read, so nothing shows it never requires github.com/cplieger/go back: '
-                f'go: -require={SNEAK_LINE}@v1.0.0: invalid path: malformed import path '
-                f'"{SNEAK.replace("\n", "\\n")}": invalid char \' \''
-            )
-        ],
-        [],
-        {},
     ),
     (
         "a go.mod in a directory whose name starts with '-' is read",
         'cplieger',
         {'-cache/go.mod': f'module github.com/cplieger/go/cache\n\nrequire {STANDALONE} v3.0.0\n'},
-        {f'{STANDALONE}@v3.0.0': PATH_BACK},
+        {
+            'github.com/cplieger/go/cache': edges(
+                ('github.com/cplieger/go/cache', f'{STANDALONE}@v3.0.0'),
+                (f'{STANDALONE}@v3.0.0', 'github.com/cplieger/go/jsonx@v1.2.0'),
+            )
+        },
         1,
-        [back_line('-cache/go.mod', f'{STANDALONE}@v3.0.0 -> github.com/cplieger/go/jsonx@v1.2.0')],
-        [f'{STANDALONE}@v3.0.0 go=None'],
+        [
+            back_line(
+                '-cache/go.mod',
+                f'github.com/cplieger/go/cache -> {STANDALONE}@v3.0.0 -> '
+                'github.com/cplieger/go/jsonx@v1.2.0',
+            )
+        ],
+        ['github.com/cplieger/go/cache go=1.16'],
         {},
     ),
     (
@@ -311,7 +277,7 @@ CASES = [
         {},
     ),
     (
-        'a replacement directory whose go.mod go cannot read fails naming the requirement',
+        'a replacement directory whose go.mod go cannot read fails naming the go.mod',
         'cplieger',
         {
             'a/go.mod': (
@@ -320,16 +286,20 @@ CASES = [
             ),
             'empty/README': '',
         },
-        {},
+        {
+            'github.com/cplieger/go/a': edges(
+                ('github.com/cplieger/go/a', 'example.com/lib@v1.0.0'),
+            )
+        },
         1,
         [
             (
-                '::error file=a/go.mod::a/go.mod requires example.com/lib@v1.0.0 => ../empty, whose '
-                'module graph go cannot read, so nothing shows it never requires github.com/cplieger/go '
-                'back: go: open <root>/empty/go.mod: no such file or directory'
+                '::error file=a/go.mod::a/go.mod replaces example.com/lib@v1.0.0 with ../empty, whose '
+                'go.mod go cannot read, so nothing shows its module graph never requires '
+                'github.com/cplieger/go back: go: open ../empty/go.mod: no such file or directory'
             )
         ],
-        [],
+        ['github.com/cplieger/go/a go=1.16'],
         {},
     ),
 ]
@@ -337,6 +307,7 @@ CASES = [
 LEAF = 'github.com/cplieger/go/leaf'
 CLEAN = 'github.com/cplieger/clean'
 MIDDLE = 'github.com/cplieger/middle'
+OLD = 'github.com/cplieger/go/old'
 
 
 def mod(module: str, *requires: str) -> str:
@@ -354,6 +325,7 @@ PROXY = {
     f'{CLEAN}@v1.1.0': mod(CLEAN, f'{LEAF}@v1.0.0'),
     f'{CLEAN}@v1.2.0': mod(CLEAN, f'{MIDDLE}@v0.9.0'),
     f'{STANDALONE}@v3.0.0': mod(STANDALONE, f'{MIDDLE}@v1.0.0'),
+    f'{OLD}@v0.1.0': mod(OLD, f'{LEAF}@v1.0.0'),
     # A fork keeps the module line of what it forks.
     'example.com/fork@v1.0.0': mod(CLEAN, f'{LEAF}@v1.0.0'),
     'example.com/lib@v1.0.0': mod('example.com/lib'),
@@ -365,10 +337,10 @@ def go_mod(name: str, *lines: str) -> str:
     return f'module github.com/cplieger/go/{name}\n\ngo 1.22\n\n' + ''.join(f'{x}\n' for x in lines)
 
 
-def proxy_back(where: str, required: str, path: str) -> str:
+def proxy_back(where: str, through: str, *nodes: str) -> str:
     return (
-        f'::error file={where}::{where} requires {required}, whose module graph '
-        f'requires github.com/cplieger/go back: {path}'
+        f'::error file={where}::{where} has a module graph that requires github.com/cplieger/go '
+        f'back through {through}: {" -> ".join(nodes)}'
     )
 
 
@@ -381,8 +353,11 @@ PROXY_CASES = [
         [
             proxy_back(
                 'a/go.mod',
+                STANDALONE,
+                'github.com/cplieger/go/a',
                 f'{STANDALONE}@v3.0.0',
-                f'{STANDALONE}@v3.0.0 -> {MIDDLE}@v1.0.0 -> {LEAF}@v1.0.0',
+                f'{MIDDLE}@v1.0.0',
+                f'{LEAF}@v1.0.0',
             )
         ],
     ),
@@ -400,13 +375,17 @@ PROXY_CASES = [
         [
             proxy_back(
                 'a/go.mod',
-                f'{CLEAN}@v1.0.0 => {CLEAN}@v1.1.0',
-                f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
+                CLEAN,
+                'github.com/cplieger/go/a',
+                f'{CLEAN}@v1.0.0 (replaced by {CLEAN}@v1.1.0)',
+                f'{LEAF}@v1.0.0',
             )
         ],
     ),
     (
-        'a replace with a fork is checked, outside the owner or not',
+        # The build compiles a module by the replacement's path: example.com/fork is third-party
+        # whatever its go.mod's module line says.
+        'a replace with a fork is checked by the path it builds',
         {
             'a/go.mod': go_mod(
                 'a', f'require {CLEAN} v1.0.0', f'replace {CLEAN} v1.0.0 => example.com/fork v1.0.0'
@@ -420,14 +399,11 @@ PROXY_CASES = [
         1,
         [
             proxy_back(
-                'a/go.mod',
-                f'{CLEAN}@v1.0.0 => example.com/fork@v1.0.0',
-                f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
-            ),
-            proxy_back(
                 'b/go.mod',
-                'example.com/lib@v1.0.0 => github.com/cplieger/libfork@v1.0.0',
-                f'example.com/lib@v1.0.0 -> {LEAF}@v1.0.0',
+                'github.com/cplieger/libfork',
+                'github.com/cplieger/go/b',
+                'example.com/lib@v1.0.0 (replaced by github.com/cplieger/libfork@v1.0.0)',
+                f'{LEAF}@v1.0.0',
             ),
         ],
     ),
@@ -442,8 +418,11 @@ PROXY_CASES = [
         [
             proxy_back(
                 'a/go.mod',
+                CLEAN,
+                'github.com/cplieger/go/a',
                 f'{CLEAN}@v1.2.0',
-                f'{CLEAN}@v1.2.0 -> {MIDDLE}@v0.9.0 -> {LEAF}@v1.0.0',
+                f'{MIDDLE}@v0.9.0 (replaced by {MIDDLE}@v1.0.0)',
+                f'{LEAF}@v1.0.0',
             )
         ],
     ),
@@ -461,8 +440,10 @@ PROXY_CASES = [
         [
             proxy_back(
                 'a/go.mod',
-                f'{CLEAN}@v1.0.0 => {CLEAN}@v1.1.0',
-                f'{CLEAN}@v1.0.0 -> {LEAF}@v1.0.0',
+                CLEAN,
+                'github.com/cplieger/go/a',
+                f'{CLEAN}@v1.0.0 (replaced by {CLEAN}@v1.1.0)',
+                f'{LEAF}@v1.0.0',
             )
         ],
     ),
@@ -480,8 +461,10 @@ PROXY_CASES = [
         [
             proxy_back(
                 'a/go.mod',
-                f'{STANDALONE}@v3.0.0 => ../third_party/forgeapi',
-                f'{STANDALONE}@v3.0.0 -> {LEAF}@v1.0.0',
+                STANDALONE,
+                'github.com/cplieger/go/a',
+                f'{STANDALONE}@v3.0.0 (replaced by ../third_party/forgeapi)',
+                f'{LEAF}@v1.0.0',
             )
         ],
     ),
@@ -508,8 +491,10 @@ PROXY_CASES = [
         [
             proxy_back(
                 'a/go.mod',
-                'example.com/lib@v1.0.0 => ../staged/clean',
-                f'example.com/lib@v1.0.0 -> {LEAF}@v1.0.0',
+                CLEAN,
+                'github.com/cplieger/go/a',
+                'example.com/lib@v1.0.0 (replaced by ../staged/clean)',
+                f'{LEAF}@v1.0.0',
             )
         ],
     ),
@@ -523,7 +508,7 @@ PROXY_CASES = [
         1,
         [
             (
-                '::error file=a/go.mod::a/go.mod replaces example.com/lib@v1.0.0 with ../../lib, '
+                '::error file=a/go.mod::a/go.mod replaces example.com/lib with ../../lib, '
                 'a directory outside the checkout, so nothing shows its module graph never requires '
                 'github.com/cplieger/go back'
             )
@@ -541,12 +526,18 @@ PROXY_CASES = [
         [],
     ),
     (
+        # go names the replacement by the path it replaces, so clean's requirement on leaf is an
+        # edge from that node to itself.
         "a requirement under the repository's prefix replaced by another module is checked as that module",
         {'a/go.mod': go_mod('a', f'require {LEAF} v1.0.0', f'replace {LEAF} => {CLEAN} v1.1.0')},
         1,
         [
             proxy_back(
-                'a/go.mod', f'{LEAF}@v1.0.0 => {CLEAN}@v1.1.0', f'{LEAF}@v1.0.0 -> {LEAF}@v1.0.0'
+                'a/go.mod',
+                CLEAN,
+                'github.com/cplieger/go/a',
+                f'{LEAF}@v1.0.0 (replaced by {CLEAN}@v1.1.0)',
+                f'{LEAF}@v1.0.0 (replaced by {CLEAN}@v1.1.0)',
             )
         ],
     ),
@@ -569,6 +560,72 @@ PROXY_CASES = [
                 'c', 'require example.com/lib v1.0.0', f'replace example.com/lib => {LEAF} v1.0.0'
             ),
         },
+        0,
+        [],
+    ),
+    (
+        'a directory replace under testdata is graphed, whatever its module line',
+        {
+            'a/go.mod': go_mod(
+                'a',
+                'require example.com/lib v1.0.0',
+                'replace example.com/lib => ../testdata/hidden',
+            ),
+            'testdata/hidden/go.mod': mod('github.com/cplieger/go/hidden', f'{CLEAN}@v1.1.0'),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                CLEAN,
+                'github.com/cplieger/go/a',
+                'example.com/lib@v1.0.0 (replaced by ../testdata/hidden)',
+                f'{CLEAN}@v1.1.0',
+                f'{LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        "a go.mod's replace of a directory replacement's requirement applies to its graph",
+        {
+            'a/go.mod': go_mod(
+                'a',
+                'require example.com/lib v1.0.0',
+                'replace example.com/lib => ../b',
+                f'replace {CLEAN} v1.0.0 => {CLEAN} v1.1.0',
+            ),
+            'b/go.mod': go_mod('b', f'require {CLEAN} v1.0.0'),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                CLEAN,
+                'github.com/cplieger/go/a',
+                'example.com/lib@v1.0.0 (replaced by ../b)',
+                f'{CLEAN}@v1.0.0 (replaced by {CLEAN}@v1.1.0)',
+                f'{LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        'a directory replace between modules of the repository passes',
+        {
+            'chartdata/go.mod': go_mod('chartdata', f'require {LEAF} v1.0.0'),
+            'chartdata/internal/gen/go.mod': go_mod(
+                'chartdata/internal/gen',
+                'require github.com/cplieger/go/chartdata v0.0.0',
+                'replace github.com/cplieger/go/chartdata => ../..',
+            ),
+        },
+        0,
+        [],
+    ),
+    (
+        # The build compiles go/old, a module of the repository, in clean's place, so no other
+        # repository's code is on the path to leaf.
+        'a first-party requirement replaced by a module of the repository passes',
+        {'a/go.mod': go_mod('a', f'require {CLEAN} v1.0.0', f'replace {CLEAN} => {OLD} v0.1.0')},
         0,
         [],
     ),
