@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Refuse a first-party module requirement whose module graph requires this repository back.
 
-Every go.mod under ROOT (default .) is read with `go mod edit -json`. Each
-requirement outside the repository's prefix github.com/<GITHUB_REPOSITORY> that
-is, or is replaced by, a module under github.com/<owner>/ (the owner
-GITHUB_REPOSITORY_OWNER names) gets a scratch module requiring its pinned version
-under that go.mod's replace directives, and that module's `go mod graph`, run
-with GOWORK=off, must hold no module under the prefix. The scratch go.mod has no
-go line, so go loads it with go 1.16 semantics and the graph is unpruned. One
-replaced by a directory is read from that directory inside the checkout and fails
-outside it. A path back through a third-party module is out of scope: tidy lists
-a module whose packages build as // indirect, and indirect requirements are
-checked. A go.mod go cannot parse, and a graph go cannot read (a network failure,
-a version the proxy cannot serve, no answer within GO_TIMEOUT), fail the check
-with go's message, and so does each graph not yet read once less than GO_TIMEOUT
-of BUDGET remains.
+Every go.mod under ROOT (default .) is read with `go mod edit -json`, and each
+requirement is resolved through its replace directives before it is judged. A
+replaced requirement is checked when the module it builds, the replacement's path
+or the replacement directory's module line, is outside the repository's prefix
+github.com/<GITHUB_REPOSITORY>, whatever path it replaces. A requirement with no
+replace is checked when it is a module under github.com/<owner>/ (the owner
+GITHUB_REPOSITORY_OWNER names) outside that prefix. A checked requirement gets a
+scratch module requiring its pinned version under that go.mod's replace
+directives, and that module's `go mod graph`, run with GOWORK=off, must reach no
+module under the prefix past the requirement itself. The scratch go.mod has no go
+line, so go loads it with go 1.16 semantics and the graph is unpruned. A
+replacement directory outside the checkout is not read and fails. A path back
+through a third-party module is out of scope: tidy lists a module whose packages
+build as // indirect, and indirect requirements are checked. A go.mod go cannot
+parse, and a graph go cannot read (a network failure, a version the proxy cannot
+serve, no answer within GO_TIMEOUT), fail the check with go's message, and so
+does each graph not yet read once less than GO_TIMEOUT of BUDGET remains.
 
 Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
@@ -103,6 +106,12 @@ def read_go_mod(path: Path) -> tuple[list[tuple[str, str, tuple[str, str] | str]
     return requires, tuple(spelled for _, spelled in replaces)
 
 
+def directory_module(directory: Path) -> str:
+    """The module line of DIRECTORY's go.mod, '' when it has none; a GoError when go cannot read it."""
+    parsed = json.loads(go('mod', 'edit', '-json', '--', str(directory / 'go.mod')))
+    return (parsed.get('Module') or {}).get('Path', '')
+
+
 def go_mods(root: Path) -> list[Path]:
     found = []
     for directory, subdirs, files in os.walk(root):
@@ -135,14 +144,19 @@ def read_graph(
 
 
 def paths_back(graph: str, prefix: str) -> list[list[str]]:
-    """The shortest path from the scratch module to each first node under PREFIX on a branch, scratch left out."""
+    """The shortest path from the requirement to each first node under PREFIX on a branch, scratch left out.
+
+    The requirement counts only when the graph reaches it again: go names it by the path it replaces,
+    which can be under PREFIX.
+    """
     edges: dict[str, list[str]] = {}
     for line in graph.splitlines():
         ends = line.split()
         if len(ends) == 2:
             edges.setdefault(ends[0], []).append(ends[1])
+    requirements = edges.get(SCRATCH, [])
     parent: dict[str, str] = {}
-    queue = deque([SCRATCH])
+    queue = deque(requirements)
     found = []
     while queue:
         node = queue.popleft()
@@ -153,8 +167,8 @@ def paths_back(graph: str, prefix: str) -> list[list[str]]:
             if not under(target.partition('@')[0], prefix):
                 queue.append(target)
                 continue
-            path = [target]
-            while parent[path[-1]] != SCRATCH:
+            path = [target, node]
+            while path[-1] not in requirements:
                 path.append(parent[path[-1]])
             found.append(path[::-1])
     return found
@@ -196,10 +210,10 @@ def main(argv: list[str]) -> int:
             continue
         for module, version, target in requires:
             required = f'{module}@{version}'
+            graph: str | GoError | None = None
             if isinstance(target, str):
-                if not elsewhere(module):
-                    continue
-                if not Path(path.parent, target).resolve().is_relative_to(checkout):
+                directory = Path(path.parent, target).resolve()
+                if not directory.is_relative_to(checkout):
                     failures += 1
                     print(
                         wc.command(
@@ -211,15 +225,24 @@ def main(argv: list[str]) -> int:
                     )
                     continue
                 required += f' => {target}'
-            elif under(module, prefix) or not (elsewhere(module) or elsewhere(target[0])):
-                continue
+                try:
+                    built = directory_module(directory)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+                    built, graph = '', err
+                if under(built, prefix):
+                    continue
             elif target != (module, version):
+                if under(target[0], prefix):
+                    continue
                 required += f' => {target[0]}@{target[1]}'
+            elif not elsewhere(module):
+                continue
             checked += 1
-            key = (module, version, replaces)
-            if key not in graphs:
-                graphs[key] = read_graph(*key, deadline)
-            graph = graphs[key]
+            if graph is None:
+                key = (module, version, replaces)
+                if key not in graphs:
+                    graphs[key] = read_graph(*key, deadline)
+                graph = graphs[key]
             if not isinstance(graph, str):
                 failures += 1
                 print(
@@ -242,7 +265,9 @@ def main(argv: list[str]) -> int:
                         file=where,
                     )
                 )
-    wc.say(t'{checked} first-party requirement(s) outside {prefix} checked, {failures} failure(s)')
+    wc.say(
+        t'{checked} requirement(s) building a module outside {prefix} checked, {failures} failure(s)'
+    )
     return 1 if failures else 0
 
 

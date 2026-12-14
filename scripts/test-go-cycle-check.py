@@ -310,6 +310,28 @@ CASES = [
         [],
         {},
     ),
+    (
+        'a replacement directory whose go.mod go cannot read fails naming the requirement',
+        'cplieger',
+        {
+            'a/go.mod': (
+                'module github.com/cplieger/go/a\n\nrequire example.com/lib v1.0.0\n\n'
+                'replace example.com/lib => ../empty\n'
+            ),
+            'empty/README': '',
+        },
+        {},
+        1,
+        [
+            (
+                '::error file=a/go.mod::a/go.mod requires example.com/lib@v1.0.0 => ../empty, whose '
+                'module graph go cannot read, so nothing shows it never requires github.com/cplieger/go '
+                'back: go: open <root>/empty/go.mod: no such file or directory'
+            )
+        ],
+        [],
+        {},
+    ),
 ]
 
 LEAF = 'github.com/cplieger/go/leaf'
@@ -470,6 +492,82 @@ PROXY_CASES = [
                 'a', f'require {CLEAN} v1.0.0', f'replace {CLEAN} v1.0.0 => ../staged/clean'
             ),
             'staged/clean/go.mod': mod(CLEAN, f'{MIDDLE}@v0.9.0'),
+        },
+        0,
+        [],
+    ),
+    (
+        'a third-party requirement replaced by a first-party directory is checked from that directory',
+        {
+            'a/go.mod': go_mod(
+                'a', 'require example.com/lib v1.0.0', 'replace example.com/lib => ../staged/clean'
+            ),
+            'staged/clean/go.mod': mod(CLEAN, f'{LEAF}@v1.0.0'),
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                'example.com/lib@v1.0.0 => ../staged/clean',
+                f'example.com/lib@v1.0.0 -> {LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        'a third-party requirement replaced by a directory outside the checkout fails',
+        {
+            'a/go.mod': go_mod(
+                'a', 'require example.com/lib v1.0.0', 'replace example.com/lib => ../../lib'
+            ),
+        },
+        1,
+        [
+            (
+                '::error file=a/go.mod::a/go.mod replaces example.com/lib@v1.0.0 with ../../lib, '
+                'a directory outside the checkout, so nothing shows its module graph never requires '
+                'github.com/cplieger/go back'
+            )
+        ],
+    ),
+    (
+        'a third-party requirement replaced by a clean first-party directory passes',
+        {
+            'a/go.mod': go_mod(
+                'a', 'require example.com/lib v1.0.0', 'replace example.com/lib => ../staged/clean'
+            ),
+            'staged/clean/go.mod': mod(CLEAN, f'{MIDDLE}@v0.9.0'),
+        },
+        0,
+        [],
+    ),
+    (
+        "a requirement under the repository's prefix replaced by another module is checked as that module",
+        {'a/go.mod': go_mod('a', f'require {LEAF} v1.0.0', f'replace {LEAF} => {CLEAN} v1.1.0')},
+        1,
+        [
+            proxy_back(
+                'a/go.mod', f'{LEAF}@v1.0.0 => {CLEAN}@v1.1.0', f'{LEAF}@v1.0.0 -> {LEAF}@v1.0.0'
+            )
+        ],
+    ),
+    (
+        "a requirement under the repository's prefix replaced by a clean module passes",
+        {'a/go.mod': go_mod('a', f'require {LEAF} v1.0.0', f'replace {LEAF} => {CLEAN} v1.0.0')},
+        0,
+        [],
+    ),
+    (
+        "a replacement under the repository's prefix passes",
+        {
+            'a/go.mod': go_mod(
+                'a',
+                'require github.com/cplieger/go/b v1.0.0',
+                'replace github.com/cplieger/go/b => ../b',
+            ),
+            'b/go.mod': go_mod('b', f'require {LEAF} v1.0.0'),
+            'c/go.mod': go_mod(
+                'c', 'require example.com/lib v1.0.0', f'replace example.com/lib => {LEAF} v1.0.0'
+            ),
         },
         0,
         [],
