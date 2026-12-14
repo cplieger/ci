@@ -233,12 +233,11 @@ jobs:
                 ;;
             esac
           done
-          # With no go.mod at the target, deadset-go analyzes every module below
-          # it in one report, skipping the directories its `./...` skips.
+          # deadset-go loads every module below the target, the target's own
+          # included, skipping the directories its module search skips, so each
+          # one's requirements are downloaded.
           go_dirs=()
-          if [ "$go" = true ] && [ -f go.mod ]; then
-            go_dirs=(.)
-          elif [ "$go" = true ]; then
+          if [ "$go" = true ]; then
             while IFS= read -r file; do
               case "/$file" in
                 */node_modules/* | */testdata/* | */vendor/* | */.*/* | */_*/*) continue ;;
