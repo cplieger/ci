@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import release_channels
 import workflow_commands as wc
 
 if TYPE_CHECKING:
@@ -76,9 +77,10 @@ NODE_MODULES_PKG = re.compile(r'.*/node_modules/(?P<name>@[^/]+/[^/]+|[^/@][^/]*
 
 # A first-party jsr.json import of a dev build: `jsr:@cplieger/<name>@<op><X.Y.Z-dev.N>`.
 FIRST_PARTY_DEV_IMPORT = re.compile(
-    r'^jsr:(?P<name>@cplieger/[a-z0-9._-]+)@(?P<op>[\^~]?)(?P<major>\d+)\.\d+\.\d+-dev\.\d+$'
+    r'jsr:(?P<name>@cplieger/[a-z0-9._-]+)@(?P<op>[\^~]?)'
+    rf'(?P<version>{release_channels.RELEASE_VERSION}{release_channels.RELEASE_DEV})'
 )
-STABLE_VERSION = re.compile(r'^(\d+)\.(\d+)\.(\d+)$')
+STABLE_VERSION = re.compile(release_channels.RELEASE_VERSION)
 JSR_META_URL = 'https://jsr.io/{name}/meta.json'
 
 
@@ -359,7 +361,7 @@ def jsr_stable_versions(name: str) -> list[str]:
     return [
         v
         for v, info in versions.items()
-        if STABLE_VERSION.match(v) and not (isinstance(info, dict) and info.get('yanked'))
+        if STABLE_VERSION.fullmatch(v) and not (isinstance(info, dict) and info.get('yanked'))
     ]
 
 
@@ -379,10 +381,10 @@ def dev_import_swaps(
         return {}
     swaps: dict[str, tuple[str, str]] = {}
     for key, spec in imports.items():
-        match = FIRST_PARTY_DEV_IMPORT.match(spec) if isinstance(spec, str) else None
+        match = FIRST_PARTY_DEV_IMPORT.fullmatch(spec) if isinstance(spec, str) else None
         if not match:
             continue
-        name, major = match['name'], int(match['major'])
+        name, major = match['name'], int(match['version'].split('.', 1)[0])
         same_major = [
             tuple(int(p) for p in v.split('.'))
             for v in stable_versions(name)

@@ -150,11 +150,12 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/scripts/release-tag.sh"
 
-          # Latest FULL semver tag. The --match glob mirrors the dedicated
-          # config's tag_pattern: it ignores the moving vX / vX.Y tags that
-          # move-major-tag.yaml keeps co-located on the release commit.
-          LAST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || echo "")"
+          # The highest stable tag HEAD contains; the moving vX / vX.Y tags
+          # move-major-tag.yaml keeps on the release commit do not match.
+          merged=$(git tag --merged HEAD --sort=-v:refname)
+          LAST_TAG=$(grep -m1 -E -- "$(release_tag_re stable)" <<<"$merged" || true)
 
           # A non-zero exit or empty output is a hard failure, never a silent
           # skip. --unreleased anchors cliff's base at the actual latest tag:

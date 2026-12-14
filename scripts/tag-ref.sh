@@ -11,6 +11,8 @@ TAG_CLAIM_PREFIX='release/claim/'
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
 # shellcheck source=SCRIPTDIR/gh-api.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gh-api.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
 
 # tag_ref <owner/repo> <tag> <commit>: makes refs/tags/<tag> point at <commit> through gh_again,
 # reading the tag again before each create: a release run's lanes create tags in one repository at
@@ -141,13 +143,14 @@ handoff_record() {
 # branch, create a dev tag, and a lane's only from its own job.
 later_dev_tag() {
   local -A at=()
-  local name obj peeled refs revs c lane=""
+  local name obj peeled refs revs c re lane=""
   [[ $2 != */* ]] || lane=${2%/*}/
+  re=$(release_tag_re dev "${lane%/}")
   # Version order, so a commit carrying two of the lane's dev tags (a renumbered
   # build) maps to the higher one.
   refs=$(git for-each-ref --sort=v:refname refs/tags --format='%(refname:strip=2) %(objectname) %(*objectname)') || return 1
   while read -r name obj peeled; do
-    if [[ $name == "$lane"* && ${name#"$lane"} =~ ^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$ ]] && [ "$name" != "$2" ]; then
+    if [[ $name =~ $re ]] && [ "$name" != "$2" ]; then
       at[${peeled:-$obj}]=$name
     fi
   done <<<"$refs"

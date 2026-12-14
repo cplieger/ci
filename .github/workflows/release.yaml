@@ -2683,11 +2683,8 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
-          if [ "$CHANNEL" = stable ]; then
-            tags=$(git tag --points-at HEAD --list "$LANE/v[0-9]*" | grep -E "^${LANE}/v[0-9]+\.[0-9]+\.[0-9]+\$" || true)
-          else
-            tags=$(git tag --points-at HEAD --list "$LANE/v[0-9]*-dev.*")
-          fi
+          . "$CI_TOOLS/release-tag.sh"
+          tags=$(release_tags_at "$CHANNEL" "$LANE" HEAD)
           tag=$(sort -V <<<"$tags" | tail -n1)
           . "$CI_TOOLS/tag-ref.sh"
           if [ -z "$tag" ]; then
@@ -2854,12 +2851,9 @@ jobs:
           }
           # Only tags of this channel's shape: a stable and a dev lane tag can
           # sit on one commit (a promotion of the commit the dev build tagged).
+          . "$CI_TOOLS/release-tag.sh"
           lane_tags_at_head() { # <dir>
-            if [ "$CHANNEL" = "stable" ]; then
-              git tag --points-at HEAD --list "$1/v[0-9]*" | grep -E "^$1/v[0-9]+\.[0-9]+\.[0-9]+\$" || true
-            else
-              git tag --points-at HEAD --list "$1/v[0-9]*-dev.*"
-            fi
+            release_tags_at "$CHANNEL" "$1" HEAD
           }
 
           # A root job that handed its version off (tag-ref.sh root_handed_off)
@@ -2893,6 +2887,7 @@ jobs:
           if [ "$HALVES_RESULT" = "success" ]; then
             while IFS= read -r d; do
               [ -z "$d" ] && continue
+              tags=$(lane_tags_at_head "$d")
               while IFS= read -r tag; do
                 [ -z "$tag" ] && continue
                 if package_handed_off "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$tag" "$GITHUB_SHA" "$CHANNEL" "$d/web/package.json"; then
@@ -2900,7 +2895,7 @@ jobs:
                   continue
                 fi
                 probe_ts "$d/web/package.json" "${tag#"$d"/v}"
-              done < <(lane_tags_at_head "$d")
+              done <<<"$tags"
             done < <(jq -r '.[]' <<<"$HALVES_JSON")
           fi
           if [ "$root" = true ] && [ "$GO_RESULT" = "success" ]; then
@@ -2912,10 +2907,11 @@ jobs:
             # say which lanes published and at what version.
             while IFS= read -r d; do
               [ -z "$d" ] && continue
+              tags=$(lane_tags_at_head "$d")
               while IFS= read -r tag; do
                 [ -z "$tag" ] && continue
                 probe_go "$d/go.mod" "${tag#"$d"/}" || rc=1
-              done < <(lane_tags_at_head "$d")
+              done <<<"$tags"
             done < <(jq -r '.[]' <<<"$GO_LANES_JSON")
           fi
           exit "$rc"
@@ -2988,11 +2984,13 @@ jobs:
             bash "$CI_TOOLS/release-state.sh" receipt "$VERSION" "$GITHUB_SHA"
           fi
           if [ "$GO_NESTED_RESULT" = "success" ]; then
+            . "$CI_TOOLS/release-tag.sh"
             while IFS= read -r d; do
               [ -z "$d" ] && continue
+              tags=$(release_tags_at stable "$d" HEAD)
               while IFS= read -r tag; do
                 [ -z "$tag" ] && continue
                 bash "$CI_TOOLS/release-state.sh" receipt "$tag" "$(git rev-list -n1 "$tag")"
-              done < <(git tag --points-at HEAD --list "$d/v[0-9]*" | grep -E "^$d/v[0-9]+\.[0-9]+\.[0-9]+\$" || true)
+              done <<<"$tags"
             done < <(jq -r '.[]' <<<"$GO_LANES_JSON")
           fi

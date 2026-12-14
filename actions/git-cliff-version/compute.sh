@@ -14,6 +14,8 @@ set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/go-module-path.sh"
 # shellcheck source=SCRIPTDIR/../../scripts/scope-attribution.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/scope-attribution.sh"
+# shellcheck source=SCRIPTDIR/../../scripts/release-tag.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/release-tag.sh"
 
 PENDING_OF=""
 case "${1:-}" in
@@ -52,8 +54,7 @@ esac
 # invisible to the version base, or the next stable version would be computed
 # from them. The same exact regex filters the anchor tags below.
 if [ -n "$LANE" ]; then
-  esc=$(printf '%s' "$LANE" | sed -e 's/[][\.|(){}?+*^$]/\\&/g')
-  PATTERN="^${esc}/v[0-9]+\\.[0-9]+\\.[0-9]+\$"
+  PATTERN=$(release_tag_re stable "$LANE")
   PREFIX="${LANE}/"
   ARGS=(--tag-pattern "$PATTERN")
   # The synced config's initial_tag is root-shaped and would fail the pattern.
@@ -68,14 +69,14 @@ if [ -n "$LANE" ]; then
   fi
   if [ -n "$seed_entry" ]; then
     FIRST="$(git show "${SEED_AT}:${LANE}/.first-version")"
-    if ! [[ $FIRST =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if ! [[ $FIRST =~ $(release_tag_re stable) ]]; then
       gha_annotate error "%s/.first-version holds '%s', not one line vX.Y.Z" "${LANE}" "${FIRST}"
       exit 1
     fi
   fi
   export GIT_CLIFF__BUMP__INITIAL_TAG="${LANE}/${FIRST}"
 else
-  PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  PATTERN=$(release_tag_re stable)
   PREFIX=""
   ARGS=(--tag-pattern "$PATTERN")
   case "$REPO_TYPE" in
@@ -118,11 +119,10 @@ patch_bump() { # vX.Y.Z (with optional lane prefix) -> vX.Y.(Z+1)
   IFS=. read -r major minor patch <<<"$bare"
   printf '%sv%s.%s.%s' "$PREFIX" "$major" "$minor" "$((patch + 1))"
 }
-dev_version() { # base -> base-dev.<count of existing base-dev.* tags + 1>; fails when git cannot list the tags
-  local base_re n tags
-  base_re="$(printf '%s' "$1" | sed -e 's/[][\.|(){}?+*^$]/\\&/g')"
-  tags="$(git tag --list "$1-dev.*")" || return 1
-  n="$(grep -cE "^${base_re}-dev\.[0-9]+\$" <<<"$tags" || true)"
+dev_version() { # base -> base-dev.<count of existing base-dev.N tags + 1>; fails when git cannot list the tags
+  local n=0 tags
+  tags="$(release_dev_tags_of "$1")" || return 1
+  [ -z "$tags" ] || n=$(wc -l <<<"$tags")
   printf '%s-dev.%s' "$1" "$((n + 1))"
 }
 
@@ -472,7 +472,7 @@ if [ -n "$PENDING_OF" ]; then
   exit 0
 fi
 
-DEV_PATTERN="${PATTERN%\$}-dev\\.[0-9]+\$"
+DEV_PATTERN=$(release_tag_re dev "$LANE")
 # UNPROVEN (release-state.sh claims): the root's tags claimed before their
 # writes and never proven published. Such a tag anchors no range, so its
 # changes ship in the next version, and dev_version still counts it; one at
@@ -601,13 +601,10 @@ else
   BASE="$VERSION_IN_DECLARED_MAJOR"
 fi
 LATEST="$H_TAG"
-case "$BASE" in
-  "${PREFIX}"v[0-9]*) ;;
-  *)
-    gha_annotate error "computed version '%s' is not of the form %svX.Y.Z, so it is refused" "${BASE}" "${PREFIX}"
-    exit 1
-    ;;
-esac
+if ! [[ $BASE =~ $PATTERN ]]; then
+  gha_annotate error "computed version '%s' is not of the form %svX.Y.Z, so it is refused" "${BASE}" "${PREFIX}"
+  exit 1
+fi
 
 DEV_VERSION="$(dev_version "$BASE")" || {
   gha_annotate error 'git cannot list the %s-dev.* tags, so the dev counter is unknown' "${BASE}"

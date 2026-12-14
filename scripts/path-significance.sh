@@ -11,6 +11,8 @@ set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
 
 MODE="${MODE:-release}"
 case "$MODE" in
@@ -365,13 +367,10 @@ done
 # lane tags, so it predates a lane-only release. Same exact-regex nearest-tag
 # rule as compute.sh's nearest_tag, so detect and the lane job agree.
 lane_anchor() { # <dir> -> commit of the lane's channel tag nearest HEAD, or nothing; fails when git cannot list the tags or walk HEAD
-  local esc re name obj peeled commit refs revs
+  local re name obj peeled commit refs revs
   local -A tag_at=()
-  esc=$(printf '%s' "$1" | sed -e 's/[][\.|(){}?+*^$]/\\&/g')
-  re="^${esc}/v[0-9]+\\.[0-9]+\\.[0-9]+\$"
-  if [ "$CHANNEL" = dev ]; then
-    re="${re}|${re%\$}-dev\\.[0-9]+\$"
-  fi
+  re=$(release_tag_re stable "$1")
+  [ "$CHANNEL" != dev ] || re=$(release_tag_re any "$1")
   refs=$(git for-each-ref refs/tags --format='%(refname:strip=2) %(objectname) %(*objectname)') || return 1
   while read -r name obj peeled; do
     [[ $name =~ $re ]] || continue

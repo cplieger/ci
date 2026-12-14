@@ -24,6 +24,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import release_channels
 import workflow_commands
 
 ACCEPT_FILE = 'api-accept.txt'
@@ -39,7 +40,6 @@ PACKAGE_SECTIONS = {
     INCOMPATIBLE: 'incompatible',
     '## compatible changes': 'compatible',
 }
-STABLE = re.compile(r'v(\d+)\.(\d+)\.(\d+)')
 SEMVER = re.compile(r'v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?')
 
 
@@ -147,10 +147,9 @@ def parse_accept(text: str) -> list[Entry]:
 
 
 def stable(version: str) -> tuple[int, int, int]:
-    m = STABLE.fullmatch(version)
-    if not m:
+    if not release_channels.is_stable_tag(version):
         raise InputError(f'{version!r} is not a stable vMAJOR.MINOR.PATCH version')
-    return int(m[1]), int(m[2]), int(m[3])
+    return release_channels.semver_key(version)
 
 
 def semver_key(version: str) -> tuple:

@@ -77,9 +77,9 @@ if sys.version_info < (3, 15):  # noqa: UP036 - the guard IS the feature
 # Imported after the guard, so an older interpreter fails with its message.
 import ghrest
 import owner
+import release_channels
 from inventory import Repo
 
-SEMVER_TAG = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
 GITHUB_REMOTE = re.compile(
     r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?'
 )
@@ -168,14 +168,13 @@ def list_release_tags(repo: str) -> list[str]:
         if entry.get('draft'):
             print(f'  skip {tag}: draft release', file=sys.stderr)
             continue
-        m = SEMVER_TAG.match(tag)
-        if not m:
+        if not release_channels.is_stable_tag(tag):
             kind = 'prerelease' if entry.get('prerelease') else 'non-semver tag'
             print(
                 f'  skip {tag}: {kind} (its window folds into the next stable tag)', file=sys.stderr
             )
             continue
-        tags.append((int(m[1]), int(m[2]), int(m[3]), tag))
+        tags.append((*release_channels.semver_key(tag), tag))
     tags.sort()
     return [t[3] for t in tags]
 
@@ -251,7 +250,7 @@ def repair_signers(repo_dir: Path, sha: str) -> list[str]:
     for commit in walk.stdout.split():
         signers.append(commit)
         tags = run(['git', 'tag', '--points-at', commit], repo_dir).stdout.split()
-        if any(SEMVER_TAG.match(t) for t in tags):
+        if any(release_channels.is_stable_tag(t) for t in tags):
             break
     return signers
 
@@ -434,7 +433,7 @@ def load_carve_outs(path: Path, repo: str) -> dict[str, str]:
             entry.get(k) if isinstance(entry, dict) else None for k in ('repo', 'tag', 'reason')
         )
         texts = all(isinstance(v, str) and v.strip() for v in (named, tag, reason))
-        if not texts or not SEMVER_TAG.match(tag):
+        if not texts or not release_channels.is_stable_tag(tag):
             print(
                 f'error: carve-out list {path}: entry {index} needs repo, a vX.Y.Z tag and a reason',
                 file=sys.stderr,

@@ -3216,6 +3216,8 @@ git -C "$CL_REPO" tag -d v1.3.0-dev.1 >/dev/null 2>&1 || true
 # so B's run, admitted after A's, numbers the next version. The numbers guard
 # kept behaviour (detect already numbers inside the queue); claim_order is the
 # fix, and fails where the image is written before the tag.
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$ROOT/scripts/release-tag.sh"
 eval "$(sed -n '/^dev_version() {/,/^}/p' "$ROOT/actions/git-cliff-version/compute.sh")"
 declare -F dev_version >/dev/null || fail "D-CL2 compute.sh has no dev_version to number with"
 rc=$(release_at "$CL_A" "$(cd "$CL_REPO" && dev_version v1.3.0)" "$CL_B")

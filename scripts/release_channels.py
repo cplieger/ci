@@ -14,12 +14,17 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
-STABLE_TAG_RE = re.compile(r'^v\d+\.\d+\.\d+$')
-DEV_TAG_RE = re.compile(r'^v\d+\.\d+\.\d+-dev\.\d+$')
-# A nested Go module releases on its own lane, whose tags carry the module dir
-# as a prefix (`yamlenv/v1.1.0`); the dir charset is the one release.yaml admits.
-LANE_STABLE_TAG_RE = re.compile(r'^(?:(?P<lane>[A-Za-z0-9._/-]+)/)?v\d+\.\d+\.\d+$')
-LANE_DEV_TAG_RE = re.compile(r'^(?:(?P<lane>[A-Za-z0-9._/-]+)/)?v\d+\.\d+\.\d+-dev\.\d+$')
+# The release tag grammar for Python: vX.Y.Z on the stable channel, -dev.N appended on the dev
+# one, and a nested Go lane's tags carry the lane dir as a prefix (yamlenv/v1.1.0); a published
+# package version is the tag after its `v`. release-tag.sh holds the same three for shell, and
+# test_release_tag.py pins them equal. Match with fullmatch: none is anchored.
+RELEASE_VERSION = r'[0-9]+\.[0-9]+\.[0-9]+'
+RELEASE_DEV = r'-dev\.[0-9]+'
+RELEASE_LANE = r'[A-Za-z0-9._/-]+'
+STABLE_TAG_RE = re.compile(rf'v{RELEASE_VERSION}')
+DEV_TAG_RE = re.compile(rf'v{RELEASE_VERSION}{RELEASE_DEV}')
+LANE_STABLE_TAG_RE = re.compile(rf'(?:(?P<lane>{RELEASE_LANE})/)?v{RELEASE_VERSION}')
+LANE_DEV_TAG_RE = re.compile(rf'(?:(?P<lane>{RELEASE_LANE})/)?v{RELEASE_VERSION}{RELEASE_DEV}')
 
 DEPLOYED_IMAGE_REPOS = frozenset(
     {
@@ -54,7 +59,7 @@ SINGLE_MAIN_REPOS = frozenset(
 
 # Two-branch repos that publish `dev` pre-releases only. Any merge into their
 # `main` publishes a stable release, so no ci job or promotion targets it.
-DEV_ONLY_REPOS = frozenset({'devonly-app'})
+DEV_ONLY_REPOS = frozenset({'subflux'})
 
 # The branches sync-files.py opens its pull requests from.
 SYNC_HEAD_PREFIX = 'repo-sync/'
@@ -206,11 +211,11 @@ def release_is_pipeline_authored(release: dict) -> bool:
 
 
 def is_stable_tag(name: str) -> bool:
-    return bool(STABLE_TAG_RE.match(name))
+    return bool(STABLE_TAG_RE.fullmatch(name))
 
 
 def is_dev_tag(name: str) -> bool:
-    return bool(DEV_TAG_RE.match(name))
+    return bool(DEV_TAG_RE.fullmatch(name))
 
 
 def semver_key(tag: str) -> tuple[int, int, int]:
@@ -248,7 +253,7 @@ def newest_stable_tag(names: Iterable[str]) -> str:
 def tag_lane(name: str) -> str | None:
     """'' for a root stable or dev tag, the lane prefix for a lane one, None for
     any other shape."""
-    m = LANE_STABLE_TAG_RE.match(name) or LANE_DEV_TAG_RE.match(name)
+    m = LANE_STABLE_TAG_RE.fullmatch(name) or LANE_DEV_TAG_RE.fullmatch(name)
     return (m.group('lane') or '') if m else None
 
 

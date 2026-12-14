@@ -15,6 +15,8 @@ set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
 
 usage() {
   echo "usage: rebuild-gate.sh scope | compare NEW COMPARED" >&2
@@ -65,7 +67,7 @@ scope() {
   else
     tags=$(git tag --list --sort=-version:refname) \
       || publishes warning "The dev tags could not be listed, so this release publishes as usual."
-    tag=$(grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$' <<<"$tags" || true)
+    tag=$(grep -m1 -E "$(release_tag_re dev)" <<<"$tags" || true)
   fi
   [ -n "$tag" ] || result false
   tag_commit=$(git rev-parse --verify --quiet "${tag}^{commit}") \
