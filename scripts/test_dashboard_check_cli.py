@@ -466,7 +466,8 @@ class Install(unittest.TestCase):
         action = tmp / 'actions' / 'dashboard-check'
         shutil.copytree(ACTION, action, ignore=shutil.ignore_patterns('__pycache__'))
         (tmp / 'scripts').mkdir()
-        shutil.copy(ROOT / 'scripts' / 'gha-log.sh', tmp / 'scripts')
+        for script in ('gha-log.sh', 'install-tool.sh'):
+            shutil.copy(ROOT / 'scripts' / script, tmp / 'scripts')
         return action
 
     def key(self, action: pathlib.Path) -> str:
