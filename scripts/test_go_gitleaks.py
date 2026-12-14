@@ -52,6 +52,12 @@ class Declaration(unittest.TestCase):
                 self.assertIsNotNone(spec, f'{name} declares no {INPUT} input')
                 self.assertEqual((spec.get('type'), spec.get('default')), ('boolean', False))
 
+    def test_the_synced_caller_sets_it_from_the_repository_variable(self):
+        job = yaml.safe_load((ROOT / '.github' / 'workflow-templates' / 'ci.yml').read_text())
+        self.assertEqual(
+            job['jobs']['ci']['with'].get(INPUT), "${{ vars.CI_INSTALL_GITLEAKS == 'true' }}"
+        )
+
     def test_ci_forwards_it_to_every_job_that_calls_the_go_workflow(self):
         jobs = {k: j for k, j in load('ci.yaml')['jobs'].items() if j.get('uses') == GO_CALLEE}
         self.assertEqual(set(jobs), {'go', 'go-nested'})

@@ -662,6 +662,50 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  go-cycle:
+    needs: detect
+    if: ${{ github.event.repository.name == 'go' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    # Sized at go-cycle-check.py's BUDGET.
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # The check reads every go.mod in the workspace as the repository's own.
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The module graphs download only go.mod files, so there is nothing to cache.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Check that no required first-party module requires the go repository back
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          # setup-go exports GOTOOLCHAIN=local and lags each Go patch release.
+          GOTOOLCHAIN: auto
+        run: python3 "$CI_TOOLS/go-cycle-check.py"
+
   go-os:
     needs: detect
     if: ${{ needs.detect.outputs.run_go_os == 'true' }}
@@ -1322,7 +1366,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@56956e8a5e0a705d8defc073d72ca30d2b1b2fa1 # v3
+        uses: cplieger/ci/actions/comment-audit@80ed445542e85427ab5ab62d12d395de1e0963f5 # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1337,7 +1381,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@56956e8a5e0a705d8defc073d72ca30d2b1b2fa1 # v3
+        uses: cplieger/ci/actions/notice-audit@80ed445542e85427ab5ab62d12d395de1e0963f5 # v3
 
       # The dashboard check comes from this workflow's own commit, so it needs
       # no pin of its own.
@@ -1723,11 +1767,11 @@ jobs:
             fi
           ) || { echo "Probe git-cliff bump semantics" >> /tmp/_ci_failures; exit 1; }
 
-      # The license and wiregen probes build Go fixture modules; ubuntu-26.04
+      # The license, wiregen and go cycle probes run Go; ubuntu-26.04
       # keeps Go only in the tool cache, off PATH. Any Go will do, so the version
       # is the one Renovate keeps current in promql-check's go.mod.
       - name: Setup Go for the fixture probes
-        if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh') != '' }}
+        if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh', 'scripts/test-go-cycle-check.py') != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: actions/dashboard-check/promql-check/go.mod
@@ -1980,9 +2024,22 @@ jobs:
             fi
           ) || { echo "Check expected owners" >> /tmp/_ci_failures; exit 1; }
 
+      - name: Probe go cycle check
+        id: probe-go-cycle-check
+        continue-on-error: true
+        run: |
+          (
+            if [ -f scripts/test-go-cycle-check.py ]; then
+              python3 scripts/test-go-cycle-check.py
+            else
+              echo "no go cycle probe in this repo - skipping"
+            fi
+          ) || { echo "Probe go cycle check" >> /tmp/_ci_failures; exit 1; }
+
       # configs/collect-licenses.sh runs in consumers' image builds and never
       # in this repo, so its fail-closed contract is measured here or nowhere.
-      # Go is on the runner image; the fixture module needs no network.
+      # Both modes are probed without network: the Alpine mode against file://
+      # fixture mirrors, the Go mode (Go from the setup step) a fixture module.
       - name: Probe license collector
         id: probe-license-collector
         continue-on-error: true
@@ -2074,6 +2131,7 @@ jobs:
             check-port-registry ${{ steps.check-port-registry.outcome }}
             probe-expected-owners-check ${{ steps.probe-expected-owners-check.outcome }}
             check-expected-owners ${{ steps.check-expected-owners.outcome }}
+            probe-go-cycle-check ${{ steps.probe-go-cycle-check.outcome }}
             probe-license-collector ${{ steps.probe-license-collector.outcome }}
             probe-wiregen-drift ${{ steps.probe-wiregen-drift.outcome }}
             probe-self-release-tools-list ${{ steps.probe-self-release-tools-list.outcome }}
@@ -2217,7 +2275,7 @@ jobs:
   # per-type templates so existing branch-protection rules keep working
   # without per-repo updates).
   validate:
-    needs: [detect, repo, go, go-nested, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, copy-of, renovate, pr-policy, synced-paths]
+    needs: [detect, repo, go, go-nested, go-cycle, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, copy-of, renovate, pr-policy, synced-paths]
     if: always()
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 1
@@ -2237,6 +2295,7 @@ jobs:
           REPO: ${{ needs.repo.result }}
           GO: ${{ needs.go.result }}
           GO_NESTED: ${{ needs.go-nested.result }}
+          GO_CYCLE: ${{ needs.go-cycle.result }}
           GO_OS: ${{ needs.go-os.result }}
           GO_OS_CANARY: ${{ needs.go-os-canary.result }}
           TS: ${{ needs.ts.result }}
@@ -2262,6 +2321,7 @@ jobs:
             && (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
             && github.event.repository.name != 'ci' && github.event.repository.name != '.github' }}
           CI_REPO: ${{ github.repository == 'cplieger/ci' }}
+          GO_REPO: ${{ github.event.repository.name == 'go' }}
         run: |
           . "$CI_TOOLS/gha-log.sh"
           # detect must always succeed (it gates everything else)
@@ -2275,10 +2335,14 @@ jobs:
           ran=0
           skipped=0
           set -- "repo=$REPO" "go=$GO" "go-nested=$GO_NESTED" "go-os=$GO_OS" "ts=$TS" "web=$WEB" "ts-nested=$TS_NESTED" "shell=$SHELL" "deadset=$DEADSET" "perf=$PERF" "docker=$DOCKER" "docker-arm64=$DOCKER_ARM64" "markdown=$MARKDOWN" "python=$PYTHON" "scripts=$SCRIPTS" "alerts=$ALERTS" "copy-of=$COPY_OF" "renovate=$RENOVATE"
-          # pr-policy runs on two-branch repositories only, and synced-paths where
-          # the sync writes, so only there is each counted and listed.
+          # pr-policy runs on two-branch repositories only, synced-paths where the
+          # sync writes and go-cycle in the go repository, so only there is each
+          # counted and listed.
           if [ "$TWO_BRANCH" = true ]; then
             set -- "$@" "pr-policy=$PR_POLICY"
+          fi
+          if [ "$GO_REPO" = true ]; then
+            set -- "$@" "go-cycle=$GO_CYCLE"
           fi
           if [ "$SYNC_TARGET" = true ]; then
             set -- "$@" "synced-paths=$SYNCED_PATHS"
