@@ -11,7 +11,7 @@ import (
 // the same shape at a line start, so the two must change together.
 var markerPrefix = regexp.MustCompile(`^//[ \t]*copy-of:`)
 
-const grammar = `write "copy-of: <source> [<symbol>] [consts] [ruled: <doc> \"<section>\"]"`
+const grammar = `write "copy-of: <source> [<symbol>] [consts] [ruled: <doc> \"<section>\" | held: <doc> \"<section>\"]"`
 
 // source is a marker's source: a same-module path when pkg is empty,
 // otherwise a module or package at a version, with file naming one of its files.
@@ -29,13 +29,21 @@ func (s source) String() string {
 	return s.pkg + "@" + s.version + "/" + s.file
 }
 
-// citation is a ruled: citation: doc is relative to the repository root.
+// citation is a ruled: or held: citation, key naming which: doc is
+// relative to the repository root.
 type citation struct {
-	doc, section string
+	key, doc, section string
 }
+
+// The citation keywords; a marker carries at most one.
+const (
+	ruledKey = "ruled:"
+	heldKey  = "held:"
+)
 
 type marker struct {
 	ruled  *citation
+	held   *citation
 	src    source
 	symbol string
 	line   int
@@ -45,7 +53,10 @@ type marker struct {
 // parseMarker parses a marker comment's text, returning why it does not
 // parse when it does not.
 func parseMarker(text string, lang *language) (m marker, why string) {
-	head, tail, ruled := cutRuled(strings.TrimSpace(markerPrefix.ReplaceAllString(text, "")))
+	head, key, tail, why := cutCitation(strings.TrimSpace(markerPrefix.ReplaceAllString(text, "")))
+	if why != "" {
+		return m, why
+	}
 	fields := strings.Fields(head)
 	if len(fields) == 0 {
 		return m, "it names no source"
@@ -63,17 +74,19 @@ func parseMarker(text string, lang *language) (m marker, why string) {
 	if len(rest) > 0 && rest[0] == "consts" {
 		m.consts, rest = true, rest[1:]
 	}
-	if why := formWhy(&m, rest); why != "" {
-		return m, why
-	}
-	if ruled {
-		c, why := parseCitation(tail)
-		if why != "" {
+	if key != "" {
+		var c citation
+		if c, why = parseCitation(key, tail); why != "" {
 			return m, why
 		}
-		m.ruled = &c
+		if key == heldKey {
+			m.held = &c
+		} else {
+			m.ruled = &c
+		}
 	}
-	return m, ""
+	why = formWhy(&m, rest)
+	return m, why
 }
 
 // formWhy says why a marker's words after its source make no form.
@@ -85,23 +98,38 @@ func formWhy(m *marker, rest []string) string {
 		return "consts compares a whole file's constants, so it takes no symbol"
 	case m.src.pkg != "" && m.src.file == "" && m.symbol == "":
 		return fmt.Sprintf("%s names neither a file (%s/<file>) nor a symbol", m.src, m.src)
+	case m.held != nil && m.src.pkg == "":
+		return fmt.Sprintf("held: keeps a copy below the pin of its source's module, and %s is in this module, which has no version; drop held:", m.src)
 	}
 	return ""
 }
 
-// cutRuled splits text at its "ruled:" word.
-func cutRuled(text string) (head, tail string, found bool) {
-	for i := 0; ; {
-		j := strings.Index(text[i:], "ruled:")
-		if j < 0 {
-			return text, "", false
+// citeWord matches a citation keyword starting a word; cutCitation reads it
+// with quoted sections masked, so a heading may hold one.
+var citeWord = regexp.MustCompile(`(?:^|[ \t])(` + ruledKey + `|` + heldKey + `)`)
+
+// cutCitation splits text at its citation keyword, outside a quoted section;
+// why says the text names two.
+func cutCitation(text string) (head, key, tail, why string) {
+	masked := []byte(text)
+	quoted := false
+	for i, b := range masked {
+		if b == '"' {
+			quoted = !quoted
+		} else if quoted {
+			masked[i] = '_'
 		}
-		k := i + j
-		if k == 0 || text[k-1] == ' ' || text[k-1] == '\t' {
-			return text[:k], text[k+len("ruled:"):], true
-		}
-		i = k + 1
 	}
+	found := citeWord.FindAllSubmatchIndex(masked, 2)
+	switch len(found) {
+	case 0:
+		return text, "", "", ""
+	case 2:
+		return "", "", "", fmt.Sprintf("it names %s after %s; a marker carries at most one of %s and %s",
+			text[found[1][2]:found[1][3]], text[found[0][2]:found[0][3]], ruledKey, heldKey)
+	}
+	at, end := found[0][2], found[0][3]
+	return text[:at], text[at:end], text[end:], ""
 }
 
 func parseSource(s string, lang *language) (src source, why string) {
@@ -140,19 +168,19 @@ func checkFile(p string, lang *language, what string) string {
 	return ""
 }
 
-func parseCitation(tail string) (c citation, why string) {
-	const want = `write ruled: <doc> "<section>", the doc's path relative to the repository root`
+func parseCitation(key, tail string) (c citation, why string) {
+	want := "write " + key + ` <doc> "<section>", the doc's path relative to the repository root`
 	tail = strings.TrimSpace(tail)
 	doc, sec, _ := strings.Cut(tail, " ")
 	sec = strings.TrimSpace(sec)
 	switch {
 	case !localSlash(doc) || strings.HasPrefix(doc, `"`):
-		return citation{}, fmt.Sprintf("ruled: cites %q, which names no document in this repository; %s", doc, want)
+		return citation{}, fmt.Sprintf("%s cites %q, which names no document in this repository; %s", key, doc, want)
 	case len(sec) < 2 || sec[0] != '"' || sec[len(sec)-1] != '"' ||
 		strings.Contains(sec[1:len(sec)-1], `"`) || strings.TrimSpace(sec[1:len(sec)-1]) == "":
-		return citation{}, fmt.Sprintf("ruled: names its section as %q, not one quoted heading; %s", sec, want)
+		return citation{}, fmt.Sprintf("%s names its section as %q, not one quoted heading; %s", key, sec, want)
 	}
-	return citation{doc: doc, section: strings.TrimSpace(sec[1 : len(sec)-1])}, ""
+	return citation{key: key, doc: doc, section: strings.TrimSpace(sec[1 : len(sec)-1])}, ""
 }
 
 // localSlash reports whether p is a clean, relative slash path inside its root.

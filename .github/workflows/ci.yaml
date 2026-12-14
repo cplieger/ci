@@ -457,8 +457,8 @@ jobs:
           fi
 
           # Outside the gate too: a marker's verdict also depends on a pin and a
-          # registry the diff does not show, and on a ruled: section a
-          # docs-only change can edit.
+          # registry the diff does not show, and on a ruled: or held: section
+          # a docs-only change can edit.
           copy_of_files=$(set -o pipefail; bash "$CI_TOOLS/copy-of-files.sh" | tr '\0' '\n')
           if [ -n "$copy_of_files" ]; then
             run_copy_of=true

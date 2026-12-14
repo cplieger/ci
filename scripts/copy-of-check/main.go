@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"golang.org/x/mod/semver"
 )
 
 type config struct {
@@ -55,7 +57,9 @@ type language struct {
 	remote func(c *checker, lang *language, pkg, version, file, symbol string) (fetched, error)
 	// pin returns the versions the lockfile or go.mod nearest copyPath pins
 	// pkg at, with that file's path, or why it cannot be read.
-	pin    func(copyPath, pkg string) (pins []string, lock, why string)
+	pin func(copyPath, pkg string) (pins []string, lock, why string)
+	// semver returns a version in golang.org/x/mod/semver's form.
+	semver func(version string) string
 	name   string
 	exts   []string
 	roots  []string
@@ -191,8 +195,8 @@ func (c *checker) checkMarker(p string, lang *language, cp *unit, m *marker) err
 			`add ruled: <doc> "<section>", or drop consts to compare the file whole`)
 		return nil
 	}
-	if m.ruled != nil {
-		why, err := c.ruling(p, m.ruled)
+	if ct := cmp.Or(m.ruled, m.held); ct != nil {
+		why, err := c.ruling(p, ct)
 		if err != nil || why != "" {
 			if why != "" {
 				c.refuse(p, m.line, "%s", why)
@@ -277,14 +281,24 @@ func (c *checker) source(copyPath string, lang *language, m *marker) (found, err
 // remoteSource applies the pin rule, then fetches the source at the marker's
 // version: while the repo pins the source's module or package and the source
 // still exists at the pin, the marker must name the pin; once the source is
-// gone there, the marker's version is the fork point.
+// gone there, the marker's version is the fork point. A held: marker sits
+// below every pin instead.
 func (c *checker) remoteSource(copyPath string, lang *language, m *marker) (found, error) {
 	label := m.src.String()
 	pins, lock, why := lang.pin(copyPath, m.src.pkg)
 	if why != "" {
 		return found{why: why}, nil
 	}
-	if len(pins) > 0 && !slices.Contains(pins, m.src.version) {
+	below := len(pins) > 0 && !slices.ContainsFunc(pins, func(v string) bool {
+		return semver.Compare(lang.semver(m.src.version), lang.semver(v)) >= 0
+	})
+	switch {
+	case m.held != nil && len(pins) == 0:
+		return found{why: heldUnpinned(m, lock)}, nil
+	case m.held != nil && !below:
+		return found{why: fmt.Sprintf("%s pins %s at %s, and held: keeps a copy below the pin, which %s is not; drop held: and set the marker's version to the pin",
+			lock, m.src.pkg, strings.Join(pins, ", "), m.src.version)}, nil
+	case m.held == nil && len(pins) > 0 && !slices.Contains(pins, m.src.version):
 		why, err := c.pinRefusal(lang, m, pins, lock)
 		if err != nil || why != "" {
 			return found{why: why}, err
@@ -295,6 +309,15 @@ func (c *checker) remoteSource(copyPath string, lang *language, m *marker) (foun
 		return found{why: at.why}, err
 	}
 	return found{u: at.u, name: at.name, label: label}, nil
+}
+
+// heldUnpinned says why a held: marker whose source nothing pins is refused.
+func heldUnpinned(m *marker, lock string) string {
+	nothing := "nothing pins " + m.src.pkg
+	if lock != "" {
+		nothing = lock + " does not pin " + m.src.pkg
+	}
+	return fmt.Sprintf("%s, so %s is already a fork point that stays fixed, and held: keeps a copy only below a pin; drop held:", nothing, m.src.version)
 }
 
 // pinRefusal says why m must name one of pins instead of its version: the
@@ -370,15 +393,18 @@ func unreadable(label, p string, lang *language, err error) string {
 // names, stopping at the working directory.
 func moduleRoot(p string, names []string) (string, bool) {
 	for dir := path.Dir(p); ; dir = path.Dir(dir) {
-		for _, name := range names {
-			if st, err := os.Stat(path.Join(dir, name)); err == nil && st.Mode().IsRegular() {
-				return dir, true
-			}
+		if slices.ContainsFunc(names, func(name string) bool { return regular(path.Join(dir, name)) }) {
+			return dir, true
 		}
 		if dir == "." {
 			return "", false
 		}
 	}
+}
+
+func regular(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
 }
 
 // printable quotes a field holding a character a log would act on or hide,

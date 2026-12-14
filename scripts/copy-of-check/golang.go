@@ -22,6 +22,7 @@ var goLang = &language{
 	parse:  func(_ *checker, p string, data []byte) (*unit, error) { return parseGo(p, data) },
 	remote: (*checker).goSource,
 	pin:    goPin,
+	semver: func(v string) string { return v },
 	symbol: func(name string) bool {
 		recv, method, ok := strings.Cut(name, ".")
 		if !ok {

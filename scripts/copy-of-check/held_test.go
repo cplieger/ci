@@ -1,0 +1,136 @@
+package main
+
+import (
+	"maps"
+	"strings"
+	"testing"
+)
+
+// holdDoc holds every copy the held tests keep, citing it as holdCite.
+const (
+	holdDoc  = "# X\n\n## Rollback\n\nThe reader in `b/` stays until the rehearsal retires it.\n"
+	holdCite = `docs/hold.md "Rollback"`
+)
+
+func TestHeldGo(t *testing.T) {
+	cases := []struct {
+		name, require, marker, body, doc string
+		parts                            []string
+	}{
+		{"below the pin", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Old held: " + holdCite, "func Old() int { return 1 }\n", holdDoc, nil},
+		{"below the pin where the source still exists", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc, nil},
+		{"quoted keyword", "v1.1.0", `copy-of: example.com/lib@v1.0.0 Sum held: docs/hold.md "Why held: b/"`, sumBody, "## Why held: b/\n\nb/\n", nil},
+		{
+			"compared at its own version", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, "func Sum(a, b int) int { return a - b }\n", holdDoc,
+			[]string{"Sum differs from the source example.com/lib@v1.0.0"},
+		},
+		{
+			"at the pin", "v1.0.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod pins example.com/lib at v1.0.0, and held: keeps a copy below the pin, which v1.0.0 is not; drop held: and set the marker's version to the pin"},
+		},
+		{
+			"above the pin", "v1.0.0", "copy-of: example.com/lib@v1.1.0 Sum held: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod pins example.com/lib at v1.0.0, and held: keeps a copy below the pin, which v1.1.0 is not"},
+		},
+		{
+			"not pinned", "", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod does not pin example.com/lib, so v1.0.0 is already a fork point that stays fixed, and held: keeps a copy only below a pin; drop held:"},
+		},
+		{
+			"section names another path", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, "## Rollback\n\nc/\n",
+			[]string{`the section "Rollback" of docs/hold.md names neither b/b.go nor a directory holding it`},
+		},
+		{
+			"section removed", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, "## Other\n\nb/\n",
+			[]string{`docs/hold.md has no section "Rollback", so the hold it recorded was lifted or the citation is wrong`},
+		},
+		{
+			"consts", "v1.1.0", "copy-of: example.com/lib@v1.0.0/sub/opts.go consts held: " + holdCite, "", holdDoc,
+			[]string{"consts compares only the constants of a copy the user ruled, and this marker cites no ruling"},
+		},
+		{
+			"ruled below the pin", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum ruled: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod pins example.com/lib at v1.1.0, where the source example.com/lib@v1.1.0 Sum still exists, but the marker names v1.0.0"},
+		},
+		{
+			"ruled above the pin", "v1.0.0", "copy-of: example.com/lib@v1.1.0 Sum ruled: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod pins example.com/lib at v1.0.0, where the source example.com/lib@v1.0.0 Sum still exists, but the marker names v1.1.0"},
+		},
+	}
+	goProxy(t, goMods)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mod := goMod
+			if tc.require != "" {
+				mod += "\nrequire example.com/lib " + tc.require + "\n"
+			}
+			copyFile := goCopy(tc.marker, tc.body)
+			line := "3"
+			if tc.body == "" {
+				copyFile, line = "// "+tc.marker+"\npackage opts\n\nconst Hold = 150\n", "1"
+			}
+			repo(t, map[string]string{"go.mod": mod, "b/b.go": copyFile, "docs/hold.md": tc.doc})
+			got := check(t, "b/b.go")
+			if tc.parts == nil {
+				wantNone(t, got)
+				return
+			}
+			wantOne(t, got, "b/b.go", line, tc.parts...)
+		})
+	}
+	t.Run("missing doc", func(t *testing.T) {
+		repo(t, map[string]string{"go.mod": goMod + "\nrequire example.com/lib v1.1.0\n", "b/b.go": goCopy("copy-of: example.com/lib@v1.0.0 Sum held: "+holdCite, sumBody), "docs/other.md": ""})
+		wantOne(t, check(t, "b/b.go"), "b/b.go", "3", "held: cites docs/hold.md, which this repository does not hold, so the hold it recorded was lifted")
+	})
+}
+
+func TestHeldTS(t *testing.T) {
+	needTS(t)
+	cfg := testConfig
+	cfg.npmRegistry = npmRegistry(t, npmPackages())
+	tabs := strings.Replace(tick(tabsTS), "copy-of: src/strip.ts", "copy-of: @scope/lib@1.0.0/src/strip.ts", 1)
+	held := strings.Replace(tabs, "src/strip.ts", "src/strip.ts held: "+holdCite, 1)
+	pin := func(v string) string { return lockFile(`"node_modules/@scope/lib": {"version": "` + v + `"}`) }
+	cases := []struct {
+		name, copy string
+		locks      map[string]string
+		parts      []string
+	}{
+		{"held below the pin", held, map[string]string{"package-lock.json": pin("1.1.0")}, nil},
+		{
+			"held at the pin", held,
+			map[string]string{"package-lock.json": pin("1.0.0")},
+			[]string{"package-lock.json pins @scope/lib at 1.0.0, and held: keeps a copy below the pin, which 1.0.0 is not"},
+		},
+		{"held not pinned", held, nil, []string{"nothing pins @scope/lib, so 1.0.0 is already a fork point"}},
+		{
+			"shrinkwrap before package-lock", tabs,
+			map[string]string{"npm-shrinkwrap.json": pin("1.1.0"), "package-lock.json": pin("1.0.0")},
+			[]string{"npm-shrinkwrap.json pins @scope/lib at 1.1.0"},
+		},
+		{
+			"other lockfile", tabs,
+			map[string]string{"pnpm-lock.yaml": "lockfileVersion: '9.0'\n"},
+			[]string{"pnpm-lock.yaml is a lockfile this check cannot read, so the pin of @scope/lib is unknown; lock the package with npm (package-lock.json)"},
+		},
+		{"other lockfile beside package-lock", tabs, map[string]string{"pnpm-lock.yaml": "x\n", "package-lock.json": pin("1.0.0")}, nil},
+		{
+			"other lockfile nearer", tabs,
+			map[string]string{"src/bun.lock": "{}\n", "package-lock.json": pin("1.0.0")},
+			[]string{"src/bun.lock is a lockfile this check cannot read"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"package.json": pkgJSON, "src/tabs.ts": tc.copy, "docs/hold.md": "## Rollback\n\nsrc/tabs.ts\n"}
+			maps.Copy(files, tc.locks)
+			repo(t, files)
+			got := checkWith(t, cfg, "src/tabs.ts")
+			if tc.parts == nil {
+				wantNone(t, got)
+				return
+			}
+			wantOne(t, got, "src/tabs.ts", "1", tc.parts...)
+		})
+	}
+}

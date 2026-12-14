@@ -377,14 +377,26 @@ func (c *capReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// npmPin returns the versions the package-lock.json nearest copyPath
-// installs pkg at as a top-level dependency, an npm alias included.
+// npmLocks are the lockfiles npm reads, in its order of precedence;
+// otherLocks are other package managers', whose pins this check cannot read.
+var (
+	npmLocks   = []string{"npm-shrinkwrap.json", "package-lock.json"}
+	otherLocks = []string{"pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock"}
+)
+
+// npmPin returns the versions the lockfile nearest copyPath installs pkg at
+// as a top-level dependency, an npm alias included.
 func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
-	root, ok := moduleRoot(copyPath, []string{"package-lock.json"})
+	root, ok := moduleRoot(copyPath, slices.Concat(npmLocks, otherLocks))
 	if !ok {
 		return nil, "", ""
 	}
-	lock = path.Join(root, "package-lock.json")
+	i := slices.IndexFunc(npmLocks, func(name string) bool { return regular(path.Join(root, name)) })
+	if i < 0 {
+		other := path.Join(root, otherLocks[slices.IndexFunc(otherLocks, func(name string) bool { return regular(path.Join(root, name)) })])
+		return nil, other, fmt.Sprintf("%s is a lockfile this check cannot read, so the pin of %s is unknown; lock the package with npm (package-lock.json)", other, pkg)
+	}
+	lock = path.Join(root, npmLocks[i])
 	data, err := os.ReadFile(lock)
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s cannot be read to find the pin of %s (%v); fix it", lock, pkg, err)

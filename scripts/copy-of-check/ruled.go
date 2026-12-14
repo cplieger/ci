@@ -12,8 +12,9 @@ type ruledDoc struct {
 	text, why string
 }
 
-// ruling says why the citation of the copy at copyPath does not resolve:
-// the section it cites must name copyPath or a directory holding it.
+// ruling says why the ruled: or held: citation of the copy at copyPath does
+// not resolve: the section it cites must name copyPath or a directory
+// holding it.
 func (c *checker) ruling(copyPath string, ct *citation) (string, error) {
 	doc, err := c.ruledDoc(ct)
 	if err != nil || doc.why != "" {
@@ -21,8 +22,8 @@ func (c *checker) ruling(copyPath string, ct *citation) (string, error) {
 	}
 	lines, ok := section(doc.text, ct.section)
 	if !ok {
-		return fmt.Sprintf("%s has no section %q, so the ruling it held was lifted or the citation is wrong; fix the citation, or share the code and delete the copy",
-			ct.doc, ct.section), nil
+		return fmt.Sprintf("%s has no section %q, so %s was lifted or the citation is wrong; fix the citation, or share the code and delete the copy",
+			ct.doc, ct.section, lifted(ct)), nil
 	}
 	covered := []string{copyPath}
 	for d := path.Dir(copyPath); d != "." && d != "/"; d = path.Dir(d) {
@@ -39,30 +40,48 @@ func (c *checker) ruling(copyPath string, ct *citation) (string, error) {
 		ct.section, ct.doc, copyPath), nil
 }
 
-// ruledDoc reads the cited document from the checkout, once per run.
+// noun names what a citation records: the user's ruling or an owner's hold.
+func noun(ct *citation) string {
+	if ct.key == heldKey {
+		return "hold"
+	}
+	return "ruling"
+}
+
+// lifted names what a citation's missing document or section lifted.
+func lifted(ct *citation) string {
+	if ct.key == heldKey {
+		return "the hold it recorded"
+	}
+	return "the ruling it held"
+}
+
+// ruledDoc reads the cited document from the checkout, once per run and
+// keyword, since a refusal names the keyword.
 func (c *checker) ruledDoc(ct *citation) (ruledDoc, error) {
-	if d, ok := c.docs[ct.doc]; ok {
+	if d, ok := c.docs[ct.key+ct.doc]; ok {
 		return d, nil
 	}
-	d, err := readDoc(ct.doc)
+	d, err := readDoc(ct)
 	if err == nil {
-		c.docs[ct.doc] = d
+		c.docs[ct.key+ct.doc] = d
 	}
 	return d, err
 }
 
-func readDoc(doc string) (ruledDoc, error) {
+func readDoc(ct *citation) (ruledDoc, error) {
+	doc, key := ct.doc, ct.key
 	const fix = "the path is relative to the root of the copy's own repository"
 	top, _, nested := strings.Cut(doc, "/")
 	st, err := os.Stat(doc)
 	missing := notExist(err)
 	switch {
 	case err == nil && !st.Mode().IsRegular():
-		return ruledDoc{why: fmt.Sprintf("ruled: cites %s, which is not a file; cite the document that holds the ruling", doc)}, nil
+		return ruledDoc{why: fmt.Sprintf("%s cites %s, which is not a file; cite the document that holds the %s", key, doc, noun(ct))}, nil
 	case missing && nested && !exists(top):
-		return ruledDoc{why: fmt.Sprintf("ruled: cites %s, and this repository has no %s; %s, with no <repo>/ prefix", doc, top, fix)}, nil
+		return ruledDoc{why: fmt.Sprintf("%s cites %s, and this repository has no %s; %s, with no <repo>/ prefix", key, doc, top, fix)}, nil
 	case missing:
-		return ruledDoc{why: fmt.Sprintf("ruled: cites %s, which this repository does not hold, so the ruling it held was lifted or the citation is wrong; fix the citation (%s), or share the code and delete the copy", doc, fix)}, nil
+		return ruledDoc{why: fmt.Sprintf("%s cites %s, which this repository does not hold, so %s was lifted or the citation is wrong; fix the citation (%s), or share the code and delete the copy", key, doc, lifted(ct), fix)}, nil
 	case err != nil:
 		return ruledDoc{}, err
 	}

@@ -50,6 +50,7 @@ var tsLang = &language{
 	parse:  (*checker).parseTS,
 	remote: (*checker).npmSource,
 	pin:    npmPin,
+	semver: func(v string) string { return "v" + v },
 }
 
 // setupError is a failure of the check itself, which exits 2 rather than
