@@ -10,23 +10,13 @@ name: Sync shared files
 # the account: secrets SYNC_APP_ID (the App ID) and SYNC_APP_PRIVATE_KEY. Its
 # pushes and merges start the consumers' workflows, which GITHUB_TOKEN's do not.
 
+# A run writes a pull request into every repository, and each one starts that
+# repository's CI, so a run per push to main would queue one fleet-wide wave per
+# merge on the account's shared runners. Every 3 hours collects a day's merges
+# into a few waves; a fix that cannot wait is dispatched by hand.
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".golangci.yaml"
-      - ".editorconfig"
-      - ".gitattributes"
-      - "configs/**"
-      - "scripts/classify-repos.py"
-      - "scripts/fanout.py"
-      - "scripts/ghrest.py"
-      - "scripts/release_channels.py"
-      - "scripts/release_maintenance.py"
-      - "scripts/sync-files.py"
-      - ".github/workflow-templates/**"
   schedule:
-    - cron: "0 2 * * *"
+    - cron: "17 */3 * * *"
   workflow_dispatch:
 
 permissions:
