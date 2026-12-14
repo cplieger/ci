@@ -149,9 +149,14 @@ func goPin(_ *checker, copyPath, mod string) (pins []string, lock, why string) {
 func replaced(replaces []*modfile.Replace, mod string, pins []string, lock string) (used []string, why string) {
 	byOld := map[string]module.Version{}
 	for _, r := range replaces {
-		if r.Old.Path == mod {
-			byOld[r.Old.Version] = r.New
+		if r.Old.Path != mod {
+			continue
 		}
+		if prev, dup := byOld[r.Old.Version]; dup && prev != r.New {
+			return nil, fmt.Sprintf("%s replaces %s twice, with %s and %s, which the go command refuses; keep one",
+				lock, strings.TrimSpace(mod+" "+r.Old.Version), strings.TrimSpace(prev.Path+" "+prev.Version), strings.TrimSpace(r.New.Path+" "+r.New.Version))
+		}
+		byOld[r.Old.Version] = r.New
 	}
 	for _, v := range pins {
 		to, ok := byOld[v]

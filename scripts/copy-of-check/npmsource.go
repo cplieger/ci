@@ -445,7 +445,8 @@ func (lf *npmLock) pins(pkg, lock, registry string) (pins []string, why string) 
 }
 
 // fromRegistry reports whether a lock entry's resolved URL is a tarball of
-// registry, or of registry.npmjs.org, which npm writes for whichever
+// registry, as npm decides it: the same origin and, below a registry path,
+// a path under it. registry.npmjs.org is the host npm writes for whichever
 // registry is configured (docs.npmjs.com, package-lock.json "resolved").
 func fromRegistry(resolved, registry string) bool {
 	if resolved == "" {
@@ -455,6 +456,22 @@ func fromRegistry(resolved, registry string) bool {
 	if err != nil || u.Scheme != "https" && u.Scheme != "http" {
 		return false
 	}
+	if strings.EqualFold(u.Hostname(), "registry.npmjs.org") {
+		return true
+	}
 	r, err := url.Parse(registry)
-	return u.Host == "registry.npmjs.org" || err == nil && u.Host == r.Host
+	if err != nil || origin(u) != origin(r) {
+		return false
+	}
+	base := strings.TrimSuffix(r.Path, "/") + "/"
+	return base == "/" || strings.HasPrefix(u.Path, base)
+}
+
+// origin is a URL's scheme, folded host and port, the default port filled in.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }

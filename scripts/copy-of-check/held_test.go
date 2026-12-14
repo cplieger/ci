@@ -45,6 +45,11 @@ func TestHeldGo(t *testing.T) {
 			"versioned replace beats versionless in either order", "v1.1.0\nreplace example.com/lib v1.1.0 => example.com/lib v1.0.0\nreplace example.com/lib => ./lib",
 			"copy-of: example.com/lib@v1.0.0 Sum", sumBody, holdDoc, nil,
 		},
+		{
+			"conflicting replaces", "v1.0.0\nreplace example.com/lib v1.0.0 => example.com/lib v1.1.0\nreplace example.com/lib v1.0.0 => example.com/lib v1.0.0",
+			"copy-of: example.com/lib@v1.0.0 Sum", sumBody, holdDoc,
+			[]string{"go.mod replaces example.com/lib v1.0.0 twice, with example.com/lib v1.1.0 and example.com/lib v1.0.0, which the go command refuses; keep one"},
+		},
 		{"replace of an unpinned version", "v1.1.0\nreplace example.com/lib v1.0.0 => ./lib", "copy-of: example.com/lib@v1.1.0 Sum", sumBody, holdDoc, nil},
 		{"quoted keyword", "v1.1.0", `copy-of: example.com/lib@v1.0.0 Sum held: docs/hold.md "Why held: b/"`, sumBody, "## Why held: b/\n\nb/\n", nil},
 		{
@@ -196,6 +201,32 @@ func TestHeldTS(t *testing.T) {
 				return
 			}
 			wantOne(t, got, "src/tabs.ts", "1", tc.parts...)
+		})
+	}
+}
+
+func TestFromRegistry(t *testing.T) {
+	cases := []struct {
+		name, resolved, registry string
+		want                     bool
+	}{
+		{"empty", "", "https://r.example", true},
+		{"magic host", "https://Registry.npmjs.org/x/-/x-1.0.0.tgz", "http://127.0.0.1:1/npm", true},
+		{"same origin", "https://r.example/x/-/x-1.0.0.tgz", "https://r.example", true},
+		{"explicit default port and case", "https://R.example:443/x.tgz", "https://r.example/", true},
+		{"under the registry path", "http://r.example/npm/x/-/x-1.0.0.tgz", "http://r.example/npm", true},
+		{"outside the registry path", "http://r.example/other/x-1.0.0.tgz", "http://r.example/npm", false},
+		{"path sharing a prefix", "http://r.example/npmx/x.tgz", "http://r.example/npm", false},
+		{"other scheme", "https://r.example/npm/x.tgz", "http://r.example/npm", false},
+		{"other port", "https://r.example:8443/x.tgz", "https://r.example", false},
+		{"other host", "https://example.com/x.tgz", "https://r.example", false},
+		{"git", "git+https://r.example/x.git", "https://r.example", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fromRegistry(tc.resolved, tc.registry); got != tc.want {
+				t.Errorf("fromRegistry(%q, %q) = %v, want %v", tc.resolved, tc.registry, got, tc.want)
+			}
 		})
 	}
 }
