@@ -463,6 +463,7 @@ CONTEXT_READERS = {
     'scripts/community_data_refresh.py': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/dispatch_scans.py': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/ghcr_retention.py': ([], 'GITHUB_REPOSITORY_OWNER'),
+    'scripts/go-cycle-check.py': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/gremlins-prepare.sh': (['cplieger/mine'], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/inventory-corpus.sh': ([], 'GITHUB_REPOSITORY_OWNER'),
     'scripts/links-body.py': (['--report', 'r.md', '--run-url', 'u'], 'GITHUB_REPOSITORY'),
