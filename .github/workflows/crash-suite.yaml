@@ -270,9 +270,9 @@ jobs:
   # the download when no record has the leg's artifact name: GitHub reports a
   # skipped job's check as passing, so skipping them would pass a caller's
   # required replay checks. A record job re-run without plan keeps the name, so
-  # one that fails before its upload leaves the earlier record for them; the
-  # upload deletes that record before writing the new one. Another leg's failed
-  # record leaves this leg's replays running.
+  # one that fails before its upload leaves the earlier record for them, and
+  # one whose upload fails can leave none, since the upload deletes it first.
+  # Another leg's failed record leaves this leg's replays running.
   replay:
     name: ${{ matrix.name }}
     needs: [plan, record]
