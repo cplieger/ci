@@ -459,7 +459,14 @@ class ActionWriters(unittest.TestCase):
         self.assertEqual((out.returncode, out.stderr), (1, want))
 
     def test_install_tool(self):
-        out = self.sh('../scripts/install-tool.sh', str(self.tmp / 'tools'), 'shfmt', stub=HOSTILE)
+        # RUNNER_ARCH outranks uname -m, and a runner sets it.
+        out = self.sh(
+            '../scripts/install-tool.sh',
+            str(self.tmp / 'tools'),
+            'shfmt',
+            stub=HOSTILE,
+            RUNNER_ARCH=HOSTILE,
+        )
         want = f'::error::install-tool: no build for {ESCAPED} {ESCAPED}\n'
         self.assertEqual((out.returncode, out.stderr), (1, want))
 
