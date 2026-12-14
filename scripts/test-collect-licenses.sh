@@ -269,16 +269,16 @@ fi
 modes=$(find "$o" \( -type f ! -perm 644 \) -o \( -type d ! -perm 755 \))
 if [ -z "$modes" ]; then pass 'apk: files are 0644 and folders 0755 whatever the umask and tarball modes'; else fail 'apk: files are 0644 and folders 0755 whatever the umask and tarball modes' "$modes"; fi
 want=$(printf '%s\n' \
-  'alpha 1.0-r0 (MIT OR BSD-2-Clause) alpha' \
-  'alpha-libs 1.0-r0 BSD-2-Clause alpha' \
-  'bare 3.4-r0 blessing bare' \
-  'basefs 3-r2 MIT basefs' \
-  'deep 2.0-r1 OLDAP-2.8 deep' \
-  'excepted 1-r0 (GPL-2.0-only WITH Classpath-exception-2.0) OR (MIT WITH Fixture-exception) excepted' \
-  'twin 1.0-r0 MIT twin' \
-  'utils 2.41-r0 GPL-2.0-only AND Public-Domain utils' \
-  'zipped 1.0-r0 MIT zipped')
-if [ "$(cat "$o/APK-MANIFEST" 2>&1)" = "$want" ]; then pass 'apk: the APK-MANIFEST index reads name version license origin'; else fail 'apk: the APK-MANIFEST index reads name version license origin' "$(cat "$o/APK-MANIFEST" 2>&1)"; fi
+  "alpha 1.0-r0 (MIT OR BSD-2-Clause) alpha aports@$c1/main/alpha/APKBUILD" \
+  "alpha-libs 1.0-r0 BSD-2-Clause alpha aports@$c1/main/alpha/APKBUILD" \
+  "bare 3.4-r0 blessing bare aports@$c1/main/bare/APKBUILD" \
+  "basefs 3-r2 MIT basefs aports@$c1/main/basefs/APKBUILD" \
+  "deep 2.0-r1 OLDAP-2.8 deep aports@$c1/main/deep/APKBUILD" \
+  "excepted 1-r0 (GPL-2.0-only WITH Classpath-exception-2.0) OR (MIT WITH Fixture-exception) excepted aports@$c1/main/excepted/APKBUILD" \
+  "twin 1.0-r0 MIT twin aports@$c1/main/twin/APKBUILD" \
+  "utils 2.41-r0 GPL-2.0-only AND Public-Domain utils aports@$c2/community/utils/APKBUILD" \
+  "zipped 1.0-r0 MIT zipped aports@$c1/main/zipped/APKBUILD")
+if [ "$(cat "$o/APK-MANIFEST" 2>&1)" = "$want" ]; then pass 'apk: the APK-MANIFEST index reads name version license origin and source'; else fail 'apk: the APK-MANIFEST index reads name version license origin and source' "$(cat "$o/APK-MANIFEST" 2>&1)"; fi
 
 (cd "$apk" && sh "$SUBJECT" --apk "$img" --manifest "$img.manifest" --out out-rel >/dev/null 2>&1)
 rc=$?
@@ -443,6 +443,13 @@ img="$apk/img-quiet"
 image "$img" "$basefs" "$(stanza quiet 1.0-r0 MIT quiet "$c1")"
 apk_run "$img" "$apk/out-quiet"
 expect_refusal 'apk: an APKBUILD that exits 0 while sourced' 1 "quiet: cannot read the APKBUILD at $c1" "$apk/out-quiet"
+mkdir -p "$aports/$c1/main/loud"
+printf 'pkgname=loud\nprintf "%%s\\n" "the loud source is gone" >&2\nexit 4\n' >"$aports/$c1/main/loud/APKBUILD"
+img="$apk/img-loud"
+image "$img" "$basefs" "$(stanza loud 1.0-r0 MIT loud "$c1")"
+apk_run "$img" "$apk/out-loud"
+expect_refusal 'apk: an APKBUILD that fails while sourced names the shell'\''s cause' 1 "loud: cannot read the APKBUILD at $c1:
+  the loud source is gone" "$apk/out-loud"
 
 # --- Alpine: the image root must be readable ----------------------------------------
 img="$apk/img-nofield"
