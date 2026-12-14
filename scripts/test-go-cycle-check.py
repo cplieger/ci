@@ -227,12 +227,28 @@ CASES = [
         },
         {'github.com/cplieger/go/a': STALL, 'github.com/cplieger/go/b': ''},
         1,
+        # b's go.mod is read with 3 s of the budget left, but its graph's two go calls need 6.
         [
             unread_line('a/go.mod', 'go did not answer within 3 s'),
-            unread_line('b/go.mod', "the check's 5 s time budget ran out"),
+            unread_line('b/go.mod', "the check's 7 s time budget ran out"),
         ],
         ['github.com/cplieger/go/a go=1.16'],
-        {'GO_TIMEOUT': 3, 'BUDGET': 5},
+        {'GO_TIMEOUT': 3, 'BUDGET': 7},
+    ),
+    (
+        'a go.mod not read before the time budget runs out fails unread, go never asked',
+        'cplieger',
+        {'a/go.mod': f'module github.com/cplieger/go/a\n\nrequire {STANDALONE} v3.0.0\n'},
+        {'github.com/cplieger/go/a': ''},
+        1,
+        [
+            (
+                '::error file=a/go.mod::a/go.mod cannot be read by go, so its module graph is not '
+                "checked: the check's 2 s time budget ran out"
+            )
+        ],
+        [],
+        {'GO_TIMEOUT': 3, 'BUDGET': 2},
     ),
     (
         "a go.mod in a directory whose name starts with '-' is read",
@@ -308,6 +324,7 @@ LEAF = 'github.com/cplieger/go/leaf'
 CLEAN = 'github.com/cplieger/clean'
 MIDDLE = 'github.com/cplieger/middle'
 OLD = 'github.com/cplieger/go/old'
+LIBUSER = 'github.com/cplieger/libuser'
 
 
 def mod(module: str, *requires: str) -> str:
@@ -330,6 +347,7 @@ PROXY = {
     'example.com/fork@v1.0.0': mod(CLEAN, f'{LEAF}@v1.0.0'),
     'example.com/lib@v1.0.0': mod('example.com/lib'),
     'github.com/cplieger/libfork@v1.0.0': mod('example.com/lib', f'{LEAF}@v1.0.0'),
+    f'{LIBUSER}@v1.0.0': mod(LIBUSER, 'example.com/lib@v1.0.0'),
 }
 
 
@@ -544,6 +562,56 @@ PROXY_CASES = [
     (
         "a requirement under the repository's prefix replaced by a clean module passes",
         {'a/go.mod': go_mod('a', f'require {LEAF} v1.0.0', f'replace {LEAF} => {CLEAN} v1.0.0')},
+        0,
+        [],
+    ),
+    (
+        # go names the node by the path it replaces, so only the module it builds is under the
+        # prefix.
+        "a third-party requirement of another repository replaced by the repository's module fails",
+        {
+            'a/go.mod': go_mod(
+                'a', f'require {LIBUSER} v1.0.0', f'replace example.com/lib => {LEAF} v1.0.0'
+            )
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                LIBUSER,
+                'github.com/cplieger/go/a',
+                f'{LIBUSER}@v1.0.0',
+                f'example.com/lib@v1.0.0 (replaced by {LEAF}@v1.0.0)',
+            )
+        ],
+    ),
+    (
+        # go drops a requirement on an excluded version, but the next consumer without the
+        # exclude still builds the path back.
+        "an exclude of the repository's own module does not hide a path back",
+        {
+            'a/go.mod': go_mod(
+                'a',
+                f'require {STANDALONE} v3.0.0',
+                f'exclude {LEAF} v1.0.0',
+                f'exclude {CLEAN} v1.1.0',
+            )
+        },
+        1,
+        [
+            proxy_back(
+                'a/go.mod',
+                STANDALONE,
+                'github.com/cplieger/go/a',
+                f'{STANDALONE}@v3.0.0',
+                f'{MIDDLE}@v1.0.0',
+                f'{LEAF}@v1.0.0',
+            )
+        ],
+    ),
+    (
+        "an exclude of another repository's module applies to the graph",
+        {'a/go.mod': go_mod('a', f'require {STANDALONE} v3.0.0', f'exclude {MIDDLE} v1.0.0')},
         0,
         [],
     ),

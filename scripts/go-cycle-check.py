@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
 """Refuse a go.mod whose module graph reaches another first-party repository that requires this one back.
 
-Every go.mod under ROOT (default .), testdata excepted, has its unpruned module graph read
-by `go mod graph` in its own directory, with GOWORK=off and -mod=mod, so its own replace
-and exclude directives apply as they do in its build. Each node is labelled by the module
-it builds: the replacement's path for a version replace, the module line of the directory's
-go.mod for a directory replace, and its own path otherwise, the replace chosen as go chooses
-it (one for the node's version before one for every version). The check fails when a path
-from the main module reaches a node built from a module under github.com/<owner>/ (the
-owner GITHUB_REPOSITORY_OWNER names) outside the repository's prefix
-github.com/<GITHUB_REPOSITORY>, and the path then reaches a node whose path or built module
-is under the prefix. A path that never leaves the prefix, or leaves it only through
-third-party modules, passes. A replacement directory outside the checkout is not read and
-fails. A go.mod go cannot parse, a graph go cannot read (a network failure, a version the
-proxy cannot serve, no answer within GO_TIMEOUT) and a replacement directory's go.mod go
-cannot parse fail the check with go's message, and so does each graph not yet read once
-less than GO_TIMEOUT of BUDGET remains.
+Reads every go.mod under ROOT (default .), testdata excepted, through `go mod graph` in its own
+directory, unpruned, with its replaces and every exclude but those of this repository's own
+modules applied. Fails when a path from the main module reaches a module under
+github.com/<GITHUB_REPOSITORY_OWNER>/ outside github.com/<GITHUB_REPOSITORY>, then a module of
+this repository; when a replacement directory lies outside the checkout; and when go cannot
+read a go.mod or a graph, or BUDGET runs out before it is read.
 
 Exit 0 passes, 1 lists each path back and each unreadable go.mod or graph.
 """
@@ -36,8 +27,8 @@ import owner
 import workflow_commands as wc
 
 GO_TIMEOUT = 120
-# Inside the go-cycle job's timeout-minutes, so the runner never cancels the job before every
-# go.mod is named.
+# 8 minutes of the go-cycle job's 12, the other 4 left for its checkouts and setup, so the runner
+# never cancels the job before every go.mod is named. No go call starts unless GO_TIMEOUT fits.
 BUDGET = 480
 
 
@@ -46,14 +37,18 @@ class OutOfTimeError(Exception):
 
 
 GoError = subprocess.CalledProcessError | subprocess.TimeoutExpired | OutOfTimeError
+GO_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OutOfTimeError)
 
 
 def under(module: str, prefix: str) -> bool:
     return module == prefix or module.startswith(prefix + '/')
 
 
-def go(*args: str, cwd: Path, flags: str = '') -> str:
-    """`go ARGS`'s output, run with GOWORK=off and -mod=mod; a GoError when go fails or outlasts GO_TIMEOUT."""
+def go(*args: str, cwd: Path, deadline: float, flags: str = '') -> str:
+    """`go ARGS`'s output, run with GOWORK=off and -mod=mod; a GoError when go fails or outlasts
+    GO_TIMEOUT, or, go not asked, when GO_TIMEOUT no longer fits before DEADLINE."""
+    if time.monotonic() + GO_TIMEOUT > deadline:
+        raise OutOfTimeError
     return subprocess.run(
         ['go', *args],
         cwd=cwd,
@@ -87,34 +82,47 @@ def go_mods(root: Path) -> list[Path]:
     return found
 
 
-def module_line(directory: Path, go_mod: str) -> str:
+def module_line(directory: Path, go_mod: str, deadline: float) -> str:
     """The module path of GO_MOD, relative to DIRECTORY; '' when it has none."""
-    parsed = json.loads(go('mod', 'edit', '-json', '--', go_mod, cwd=directory))
+    parsed = json.loads(go('mod', 'edit', '-json', '--', go_mod, cwd=directory, deadline=deadline))
     return (parsed.get('Module') or {}).get('Path', '')
 
 
-def module_graph(directory: Path) -> str:
-    """`go mod graph` of DIRECTORY's go.mod, unpruned."""
+def module_graph(directory: Path, drops: list[str], deadline: float) -> str:
+    """`go mod graph` of DIRECTORY's go.mod, unpruned, without the excludes DROPS names."""
     with tempfile.TemporaryDirectory() as scratch:
         copy = Path(scratch, 'go.mod')
         # `go mod graph -go=1.16` would report the graph as go 1.16, before graph pruning, loads
         # it (`go help mod graph`), but go refuses it for a go line of 1.21 or later
         # (LoadModGraph in cmd/go/internal/modload/buildlist.go). A copy with the go line
         # lowered, read through -modfile, loads that graph; go resolves the replace directories
-        # against DIRECTORY and writes go.sum beside the copy.
+        # against DIRECTORY and writes go.sum beside the copy. go drops a requirement on an
+        # excluded version, so an exclude of this repository's own module would hide a path
+        # back that the next consumer without it still builds.
         copy.write_text(
-            go('mod', 'edit', '-go=1.16', '-toolchain=none', '-print', 'go.mod', cwd=directory)
+            go(
+                'mod',
+                'edit',
+                '-go=1.16',
+                '-toolchain=none',
+                *(f'-dropexclude={drop}' for drop in drops),
+                '-print',
+                'go.mod',
+                cwd=directory,
+                deadline=deadline,
+            )
         )
-        return go('mod', 'graph', cwd=directory, flags=f"'-modfile={copy}'")
+        return go('mod', 'graph', cwd=directory, deadline=deadline, flags=f"'-modfile={copy}'")
 
 
-def read_graph(directory: Path, deadline: float) -> str | GoError:
-    """module_graph's answer or its GoError; OutOfTimeError, go not asked, once GO_TIMEOUT no longer fits before DEADLINE."""
-    if time.monotonic() + GO_TIMEOUT > deadline:
+def read_graph(directory: Path, drops: list[str], deadline: float) -> str | GoError:
+    """module_graph's answer or its GoError; OutOfTimeError, go not asked, once its two go calls'
+    GO_TIMEOUTs no longer fit before DEADLINE."""
+    if time.monotonic() + 2 * GO_TIMEOUT > deadline:
         return OutOfTimeError()
     try:
-        return module_graph(directory)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+        return module_graph(directory, drops, deadline)
+    except GO_ERRORS as err:
         return err
 
 
@@ -168,8 +176,10 @@ def check(path: Path, checkout: Path, first_party: str, prefix: str, deadline: f
         return module.startswith(f'github.com/{first_party}/') and not under(module, prefix)
 
     try:
-        parsed = json.loads(go('mod', 'edit', '-json', 'go.mod', cwd=path.parent))
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+        parsed = json.loads(
+            go('mod', 'edit', '-json', 'go.mod', cwd=path.parent, deadline=deadline)
+        )
+    except GO_ERRORS as err:
         return [f'cannot be read by go, so its module graph is not checked: {go_message(err)}']
     replaces: dict[tuple[str, str], dict[str, str]] = {}
     errors = []
@@ -185,7 +195,12 @@ def check(path: Path, checkout: Path, first_party: str, prefix: str, deadline: f
             )
     if errors:
         return errors
-    graph = read_graph(path.parent, deadline)
+    drops = [
+        f'{exclude["Path"]}@{exclude["Version"]}'
+        for exclude in parsed.get('Exclude') or ()
+        if under(exclude['Path'], prefix)
+    ]
+    graph = read_graph(path.parent, drops, deadline)
     if not isinstance(graph, str):
         return [
             (
@@ -210,8 +225,8 @@ def check(path: Path, checkout: Path, first_party: str, prefix: str, deadline: f
             continue
         shown[node] = f'{node} (replaced by {new["Path"]})'
         try:
-            builds[node] = module_line(path.parent, str(Path(new['Path'], 'go.mod')))
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+            builds[node] = module_line(path.parent, str(Path(new['Path'], 'go.mod')), deadline)
+        except GO_ERRORS as err:
             errors.append(
                 f'replaces {node} with {new["Path"]}, whose go.mod go cannot read, so nothing '
                 f'shows its module graph never requires {prefix} back: {go_message(err)}'

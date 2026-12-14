@@ -654,8 +654,8 @@ jobs:
     needs: detect
     if: ${{ github.event.repository.name == 'go' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    # go-cycle-check.py's BUDGET must fit inside this.
-    timeout-minutes: 10
+    # go-cycle-check.py's 8-minute BUDGET plus 4 minutes for the checkouts and setup.
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
