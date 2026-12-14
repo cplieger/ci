@@ -12,7 +12,7 @@ import (
 
 // repo writes files under a fresh directory and makes it the working
 // directory, as the job runs the checker from the repository's root.
-func repo(t *testing.T, files map[string]string) string {
+func repo(t *testing.T, files map[string]string) {
 	t.Helper()
 	dir := t.TempDir()
 	for p, s := range files {
@@ -25,7 +25,6 @@ func repo(t *testing.T, files map[string]string) string {
 		}
 	}
 	t.Chdir(dir)
-	return dir
 }
 
 // check runs the checker over paths and returns its refusal lines.
