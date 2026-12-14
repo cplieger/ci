@@ -1211,7 +1211,7 @@ class Workflow(unittest.TestCase):
         proc, summary = self.aggregate()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('pr-policy: skipped', proc.stdout)
-        self.assertIn('of 19 dispatched jobs', summary)
+        self.assertIn('of 20 dispatched jobs', summary)
         self.assertIn('| pr-policy | skipped |\n', summary)
 
     def test_validate_fails_on_a_failed_pr_policy(self):
@@ -1222,7 +1222,7 @@ class Workflow(unittest.TestCase):
                 self.assertIn(f'::error::pr-policy job: {result}', proc.stdout)
 
     def test_a_private_or_forked_dev_default_validate_does_not_list_pr_policy(self):
-        for flags, jobs in (({'private': True}, 18), ({'fork': True}, 17)):
+        for flags, jobs in (({'private': True}, 19), ({'fork': True}, 18)):
             with self.subTest(**flags):
                 proc, summary = self.aggregate('dev', go='success', **flags)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -1277,6 +1277,7 @@ class Workflow(unittest.TestCase):
                 ('python', 'skipped'),
                 ('scripts', 'skipped'),
                 ('alerts', 'skipped'),
+                ('copy-of', 'skipped'),
                 ('renovate', 'skipped'),
                 ('synced-paths', 'success'),
             )
@@ -1284,7 +1285,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(
             summary,
             '## CI validate\n\n'
-            '**ran 4 / skipped 14** (of 18 dispatched jobs; detect: success)\n\n'
+            '**ran 4 / skipped 15** (of 19 dispatched jobs; detect: success)\n\n'
             '| Job | Result |\n|---|---|\n' + rows,
         )
 

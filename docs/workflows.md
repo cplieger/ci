@@ -4,7 +4,7 @@ This page lists what each reusable workflow and composite action in this reposit
 
 ## The CI entry point
 
-`ci.yaml` checks which files the repository has and runs one job per match. A repository with Go and a web frontend runs both jobs in parallel. The `repo` and `markdown` jobs always run, and `pr-policy` and `synced-paths` run on every pull request they apply to. `alerts` runs whenever the repository has an alert rule file, and `renovate` runs when the change touches a Renovate config. `go-cycle` runs on every event in the repository named `go`. The other jobs run only when the change touches a file other than Markdown, `LICENSE` or `.gitignore`. The `validate` job collects every result, so branch protection needs one required check, `ci / validate`.
+`ci.yaml` checks which files the repository has and runs one job per match. A repository with Go and a web frontend runs both jobs in parallel. The `repo` and `markdown` jobs always run, and `pr-policy` and `synced-paths` run on every pull request they apply to. `alerts` runs whenever the repository has an alert rule file, `copy-of` runs whenever a Go or TypeScript file carries a `copy-of:` marker, and `renovate` runs when the change touches a Renovate config. `go-cycle` runs on every event in the repository named `go`. The other jobs run only when the change touches a file other than Markdown, `LICENSE` or `.gitignore`. The `validate` job collects every result, so branch protection needs one required check, `ci / validate`.
 
 | The repository has | Job | What runs |
 | --- | --- | --- |
@@ -25,6 +25,7 @@ This page lists what each reusable workflow and composite action in this reposit
 | `*.py` files | `python` | Ruff |
 | shell scripts or workflow files, and no `go.mod`, `jsr.json` or `Dockerfile` | `scripts` | shellcheck, shfmt, `tests/shell/run.sh` when the repository has one, yamllint, a TOML check, and the probe scripts present in the repository |
 | an `alerts/*.yaml` file | `alerts` | `promtool check rules` when `alerts/promql.yaml` exists, `promtool test rules` when `alerts/promql_test.yaml` exists, a LogQL parse of a copy of `alerts/logql.yaml` when that file exists, and, when `docs/monitoring.md` exists, a check that its alert table names exactly the alerts the rule files define |
+| a tracked Go or TypeScript file outside `node_modules`, `vendor` and `testdata` with a line comment starting `copy-of:` | `copy-of` | a check of each marker against its source, [the copy-of check](#the-copy-of-check) |
 | a Renovate config: a tracked `.json` or `.json5` file outside `node_modules`, `vendor` and `testdata`, named `renovate*` or `.renovaterc*` or with Renovate's `$schema` at its top level | `renovate` | `renovate-config-validator --strict --no-global` over every Renovate config, from the `renovate` npm package at a pinned version that follows the `renovate/renovate` image docker-renovate-scheduler runs |
 | a pull request, in a repository whose default branch is `dev` | `pr-policy` | a conventional-commit check of the title, and on a pull request into `main` a check of what its head branch may change |
 | a pull request, in a cplieger or escarcelle repository other than `ci` and `.github`, the sources of the sync | `synced-paths` | a check that a head branch other than the sync's own changes no file the sync writes into the repository. When the pull request adds what makes the sync write a file, such as a first `go.mod`, the file it then writes must be absent or a byte copy of what the sync copies from cplieger/ci's default branch, and `cliff.toml`, whose copy depends on the release tier, must be absent |
@@ -145,6 +146,42 @@ Any finding at `deny` severity fails the check. So does a run that gives no answ
 Each run also writes SARIF and uploads it to code scanning, under the category `deadset`, or `deadset/<folder>` for a nested module. Each analyzer's findings stay a separate analysis inside that category. The upload needs `security-events: write`, which the synced `ci.yml` grants. It is skipped in private repositories, and a failed upload never fails the check.
 
 In `cplieger/ci` itself, a `deadset-canary` job runs the same workflow with the pinned deadset, deadset-go and deadset-ts over seven public repositories at fixed commits, and ignores their findings. A version bump that makes deadset refuse a run or give no answer fails that job before a release carries it. The job also fails when the pinned deadset is built on an older deadset-spec release than an analyzer pin, naming both versions, because deadset refuses a report value its own spec lacks.
+
+## The copy-of check
+
+A copy of code kept because an import is barred carries a `copy-of:` marker naming its source, and the `copy-of` job checks every marker in the repository against that source. The marker is a line comment in a Go file (`.go`) or a TypeScript file (`.ts`, `.tsx`, `.mts`, `.cts`). Files under `node_modules`, `vendor` and `testdata` are not checked.
+
+```text
+// copy-of: <source> [<symbol>] [consts] [ruled: <doc> "<section>"]
+```
+
+The source takes one of three forms:
+
+- `<module>@<version>` names a Go module or an npm package at an exact version. With a symbol, the declaration is looked up in the module's root package (Go) or in the package's entry (TypeScript): `exports["."]`, then `module`, then `main`, following `export { name } from` and `export * from` inside the package. An `export * from` another package is not followed, and when no file of the package declares the symbol the marker fails naming that re-export.
+- `<module>@<version>/<file>` names one file of that module or package, relative to its root.
+- `<path>` names a twin in the same module, relative to the module root: the folder of the nearest `go.mod` (Go) or of the nearest `package.json` or `jsr.json` (TypeScript).
+
+With a `<symbol>`, the marker compares one declaration and sits in the comment block directly above it. A Go method is written `Type.Method`. Without a symbol, the marker compares the whole file and sits anywhere before the package clause (Go) or the first statement (TypeScript), blank lines allowed. A whole file is equal when both files declare the same top-level names and each declaration is equal. Imports and the Go package clause are not compared. Go blank declarations, such as `var _ I = (*T)(nil)`, compare in order under the name `_`, and a TypeScript `export default` with no name, or an `export =`, under the name `default`. A Go constant written without a value compares with the type and value it repeats, and with its place in the group when that value uses `iota`.
+
+Two declarations are equal token for token, with comments and whitespace ignored. Go reads them with `go/scanner`, and TypeScript with the TypeScript compiler's parser, from the `@typescript/typescript6` package the job installs. In TypeScript the `export` keyword is ignored, function overloads count as one declaration, and so do the parts of a merged interface. A semicolon that ends a statement or member and a comma before a closing bracket are ignored too, since a formatter moves them.
+
+The version follows the repository's pin. When the nearest `go.mod` requires the module, or the nearest `package-lock.json` installs the package at the top of its `node_modules`, at a version where the source still exists, the marker's version must be that pin, so a bump re-checks the copy. When the source is gone at the pin, or nothing pins the module, the marker's version is the fork point and stays fixed. Go modules are fetched with `go mod download`, which checks them against the checksum database and follows the job's `GOPROXY`. npm packages are read from the registry's tarball, checked against its `sha512` integrity. Nothing is installed in the repository.
+
+A copy the user ruled carries `ruled: <doc> "<section>"`, where `<doc>` is a document in the same repository, relative to its root, for example `ruled: CONTRIBUTING.md "Kept copies"`. The job reads it from the checkout, so the ruling lives in the copy's own repository. The section is the Markdown heading whose text is `<section>`, at any level, up to the next heading of the same or a higher level. It must name the copy's path from the repository root, or a folder holding it written with a trailing `/`. Deleting the section lifts the ruling, and every marker citing it then fails.
+
+Only a ruled marker may add `consts`, which compares just the top-level constants: a Go `const` declaration, or a TypeScript `const` statement. Each constant the copy keeps must equal its namesake as written, with no folding and no resolution of names. A Go constant compares alone, with its type and value, so a copy may keep one name of a spec such as `const A, B = 1, 2`. One the copy deleted passes, and one it adds fails. A Go blank constant `_` declares nothing and is not compared, so it can hold a deleted constant's place in an `iota` group. A copy that keeps no constant fails, because the check would compare nothing.
+
+The job fails on each of these, with an error on the marker's file and line that names the fix:
+
+- a marker that does not parse, or sits in the wrong place;
+- a source that cannot be fetched or resolved: a missing module, package, version, file or symbol, or a registry or proxy that does not answer;
+- a copy that differs from its source, naming the first differing token of each, or the first name only one side declares;
+- a version that differs from the pin;
+- a source that itself carries a `copy-of:` marker;
+- `consts` without `ruled:`;
+- a `ruled:` citation whose document or section is missing, or whose section names neither the copy nor a folder holding it.
+
+The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins and registries the diff does not show, and on the document a `ruled:` citation names. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
 
 ## The dashboard check
 

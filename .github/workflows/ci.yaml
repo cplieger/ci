@@ -55,6 +55,7 @@ jobs:
       run_python: ${{ steps.detect.outputs.run_python }}
       run_scripts: ${{ steps.detect.outputs.run_scripts }}
       run_alerts: ${{ steps.detect.outputs.run_alerts }}
+      run_copy_of: ${{ steps.detect.outputs.run_copy_of }}
       run_perf: ${{ steps.detect.outputs.run_perf }}
       run_renovate: ${{ steps.detect.outputs.run_renovate }}
       renovate_configs: ${{ steps.detect.outputs.renovate_configs }}
@@ -126,6 +127,7 @@ jobs:
           run_python=false
           run_scripts=false
           run_alerts=false
+          run_copy_of=false
           run_perf=false
           run_renovate=false
           renovate_configs="[]"
@@ -454,6 +456,14 @@ jobs:
             run_alerts=true
           fi
 
+          # Outside the gate too: a marker's verdict also depends on a pin and a
+          # registry the diff does not show, and on a ruled: section a
+          # docs-only change can edit.
+          copy_of_files=$(set -o pipefail; bash "$CI_TOOLS/copy-of-files.sh" | tr '\0' '\n')
+          if [ -n "$copy_of_files" ]; then
+            run_copy_of=true
+          fi
+
           # A Renovate config is a tracked .json or .json5 file named renovate* or
           # .renovaterc*, or one whose top-level $schema is Renovate's; one jq cannot
           # parse (JSON5, or a syntax error) counts when it names that schema at all,
@@ -497,6 +507,7 @@ jobs:
             echo "run_python=$run_python"
             echo "run_scripts=$run_scripts"
             echo "run_alerts=$run_alerts"
+            echo "run_copy_of=$run_copy_of"
             echo "run_perf=$run_perf"
             echo "run_renovate=$run_renovate"
             echo "renovate_configs=$renovate_configs"
@@ -523,6 +534,7 @@ jobs:
             echo "| python   | $run_python | . |"
             echo "| scripts  | $run_scripts | . |"
             echo "| alerts   | $run_alerts | alerts/ |"
+            echo "| copy-of  | $run_copy_of | . |"
             echo "| perf     | $run_perf | tests/perf/plan.json |"
             echo "| renovate | $run_renovate | $renovate_configs |"
             echo "| deadset  | $code_changed | $deadset_targets |"
@@ -1104,6 +1116,76 @@ jobs:
             exit 1
           fi
           echo "All validation steps passed"
+
+  # The lister and the checker come from this workflow's own commit, as the
+  # alert checks do; docs/workflows.md "The copy-of check" is the contract.
+  copy-of:
+    needs: detect
+    if: ${{ needs.detect.outputs.run_copy_of == 'true' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .cplieger-ci/scripts/copy-of-check/go.mod
+          cache: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          # This job installs one global tool and no project packages.
+          package-manager-cache: false
+
+      # The checker reads TypeScript through this compiler's parser API, which
+      # the typescript package's 7.x line does not export as stable API.
+      # self-ci.yaml's copy-of-check job tests the checker with the same version.
+      - name: Install TypeScript
+        run: |
+          set -euo pipefail
+          # renovate: datasource=npm depName=@typescript/typescript6
+          VERSION=6.0.2
+          npm install --global --prefix "$RUNNER_TEMP" --ignore-scripts "@typescript/typescript6@${VERSION}"
+
+      # The caller's go.work and GOFLAGS describe its own modules, not the checker's.
+      - name: Build the copy-of checker
+        env:
+          GOWORK: 'off'
+          GOFLAGS: ''
+        run: |
+          set -euo pipefail
+          go build -C .cplieger-ci/scripts/copy-of-check -trimpath -o "$RUNNER_TEMP/bin/copy-of-check" .
+
+      - name: Check copy-of markers
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+        run: |
+          set -uo pipefail
+          . "$CI_TOOLS/gha-log.sh"
+          out="$RUNNER_TEMP/copy-of.tsv"
+          rc=0
+          bash "$CI_TOOLS/copy-of-files.sh" \
+            | "$RUNNER_TEMP/bin/copy-of-check" -typescript "$RUNNER_TEMP/lib/node_modules/@typescript/typescript6" \
+              > "$out" || rc=$?
+          while IFS=$'\t' read -r path line msg; do
+            gha_annotate error -p file="$path" -p line="$line" '%s' "$msg"
+          done < "$out"
+          exit "$rc"
 
   renovate:
     needs: detect
@@ -2193,7 +2275,7 @@ jobs:
   # per-type templates so existing branch-protection rules keep working
   # without per-repo updates).
   validate:
-    needs: [detect, repo, go, go-nested, go-cycle, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, renovate, pr-policy, synced-paths]
+    needs: [detect, repo, go, go-nested, go-cycle, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, copy-of, renovate, pr-policy, synced-paths]
     if: always()
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 1
@@ -2229,6 +2311,7 @@ jobs:
           PYTHON: ${{ needs.python.result }}
           SCRIPTS: ${{ needs.scripts.result }}
           ALERTS: ${{ needs.alerts.result }}
+          COPY_OF: ${{ needs.copy-of.result }}
           RENOVATE: ${{ needs.renovate.result }}
           PR_POLICY: ${{ needs.pr-policy.result }}
           SYNCED_PATHS: ${{ needs.synced-paths.result }}
@@ -2251,7 +2334,7 @@ jobs:
           # them, which exposes a blind detection that skipped everything.
           ran=0
           skipped=0
-          set -- "repo=$REPO" "go=$GO" "go-nested=$GO_NESTED" "go-os=$GO_OS" "ts=$TS" "web=$WEB" "ts-nested=$TS_NESTED" "shell=$SHELL" "deadset=$DEADSET" "perf=$PERF" "docker=$DOCKER" "docker-arm64=$DOCKER_ARM64" "markdown=$MARKDOWN" "python=$PYTHON" "scripts=$SCRIPTS" "alerts=$ALERTS" "renovate=$RENOVATE"
+          set -- "repo=$REPO" "go=$GO" "go-nested=$GO_NESTED" "go-os=$GO_OS" "ts=$TS" "web=$WEB" "ts-nested=$TS_NESTED" "shell=$SHELL" "deadset=$DEADSET" "perf=$PERF" "docker=$DOCKER" "docker-arm64=$DOCKER_ARM64" "markdown=$MARKDOWN" "python=$PYTHON" "scripts=$SCRIPTS" "alerts=$ALERTS" "copy-of=$COPY_OF" "renovate=$RENOVATE"
           # pr-policy runs on two-branch repositories only, synced-paths where the
           # sync writes and go-cycle in the go repository, so only there is each
           # counted and listed.
