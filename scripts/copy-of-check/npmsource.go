@@ -18,6 +18,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -386,7 +388,7 @@ var (
 
 // npmPin returns the versions the lockfile nearest copyPath installs pkg at
 // as a top-level dependency, an npm alias included.
-func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
+func npmPin(c *checker, copyPath, pkg string) (pins []string, lock, why string) {
 	root, name, ok := moduleRoot(copyPath, slices.Concat(npmLocks, otherLocks))
 	if !ok {
 		return nil, "", ""
@@ -407,7 +409,7 @@ func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
 		return nil, lock, fmt.Sprintf("%s is lockfileVersion %d, which records no packages map, so the pin of %s is unknown; regenerate it with npm 7 or later",
 			lock, lf.Version, pkg)
 	}
-	pins, why = lf.pins(pkg, lock)
+	pins, why = lf.pins(pkg, lock, c.cfg.npmRegistry)
 	return pins, lock, why
 }
 
@@ -422,16 +424,16 @@ type npmLock struct {
 }
 
 // pins returns the versions lf installs pkg at as a top-level dependency, or
-// why one install is not from a registry.
-func (lf *npmLock) pins(pkg, lock string) (pins []string, why string) {
+// why one install is not a release of the registry the check reads.
+func (lf *npmLock) pins(pkg, lock, registry string) (pins []string, why string) {
 	for key, e := range lf.Packages {
 		dir, ok := strings.CutPrefix(key, "node_modules/")
 		if !ok || strings.Contains(dir, "/node_modules/") || cmp.Or(e.Name, dir) != pkg {
 			continue
 		}
 		// resolved is not printed: a git URL can carry a credential.
-		if e.Link || e.Resolved != "" && !strings.HasPrefix(e.Resolved, "https://") && !strings.HasPrefix(e.Resolved, "http://") {
-			return nil, fmt.Sprintf("%s installs %s from a git, file or linked source, not a registry, so the version the build uses is not one this check can fetch; install it from the registry",
+		if e.Link || !fromRegistry(e.Resolved, registry) || e.Version != "" && !semver.IsValid("v"+e.Version) {
+			return nil, fmt.Sprintf("%s installs %s from a git, file, link or URL source, not the registry, so the version the build uses is not one this check can fetch; install it from the registry",
 				lock, pkg)
 		}
 		if e.Version != "" && !slices.Contains(pins, e.Version) {
@@ -440,4 +442,19 @@ func (lf *npmLock) pins(pkg, lock string) (pins []string, why string) {
 	}
 	slices.Sort(pins)
 	return pins, ""
+}
+
+// fromRegistry reports whether a lock entry's resolved URL is a tarball of
+// registry, or of registry.npmjs.org, which npm writes for whichever
+// registry is configured (docs.npmjs.com, package-lock.json "resolved").
+func fromRegistry(resolved, registry string) bool {
+	if resolved == "" {
+		return true
+	}
+	u, err := url.Parse(resolved)
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" {
+		return false
+	}
+	r, err := url.Parse(registry)
+	return u.Host == "registry.npmjs.org" || err == nil && u.Host == r.Host
 }

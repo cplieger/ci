@@ -33,6 +33,18 @@ func TestHeldGo(t *testing.T) {
 			"replaced by a fork", "v1.1.0\nreplace example.com/lib v1.1.0 => example.com/fork v1.4.5", "copy-of: example.com/lib@v1.1.0 Sum", sumBody, holdDoc,
 			[]string{"go.mod replaces example.com/lib with example.com/fork v1.4.5"},
 		},
+		{
+			"replace does not chain", "v1.0.0\nreplace example.com/lib v1.0.0 => example.com/lib v1.1.0\nreplace example.com/lib v1.1.0 => example.com/lib v1.9.0",
+			"copy-of: example.com/lib@v1.1.0 Sum", sumBody, holdDoc, nil,
+		},
+		{
+			"versioned replace beats versionless", "v1.1.0\nreplace example.com/lib => ./lib\nreplace example.com/lib v1.1.0 => example.com/lib v1.0.0",
+			"copy-of: example.com/lib@v1.0.0 Sum", sumBody, holdDoc, nil,
+		},
+		{
+			"versioned replace beats versionless in either order", "v1.1.0\nreplace example.com/lib v1.1.0 => example.com/lib v1.0.0\nreplace example.com/lib => ./lib",
+			"copy-of: example.com/lib@v1.0.0 Sum", sumBody, holdDoc, nil,
+		},
 		{"replace of an unpinned version", "v1.1.0\nreplace example.com/lib v1.0.0 => ./lib", "copy-of: example.com/lib@v1.1.0 Sum", sumBody, holdDoc, nil},
 		{"quoted keyword", "v1.1.0", `copy-of: example.com/lib@v1.0.0 Sum held: docs/hold.md "Why held: b/"`, sumBody, "## Why held: b/\n\nb/\n", nil},
 		{
@@ -144,13 +156,24 @@ func TestHeldTS(t *testing.T) {
 		{
 			"linked install", tabs,
 			map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"resolved": "packages/lib", "link": true}`)},
-			[]string{"package-lock.json installs @scope/lib from a git, file or linked source, not a registry, so the version the build uses is not one this check can fetch; install it from the registry"},
+			[]string{"package-lock.json installs @scope/lib from a git, file, link or URL source, not the registry, so the version the build uses is not one this check can fetch; install it from the registry"},
 		},
 		{
 			"git install", tabs,
 			map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"version": "1.0.0", "resolved": "git+ssh://git@example.com/lib.git#0123"}`)},
-			[]string{"package-lock.json installs @scope/lib from a git, file or linked source"},
+			[]string{"package-lock.json installs @scope/lib from a git, file, link or URL source"},
 		},
+		{
+			"tarball URL install", tabs,
+			map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"version": "1.0.0", "resolved": "https://example.com/lib-1.0.0.tgz"}`)},
+			[]string{"package-lock.json installs @scope/lib from a git, file, link or URL source, not the registry"},
+		},
+		{
+			"version that is no release", tabs,
+			map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"version": "file:../lib"}`)},
+			[]string{"package-lock.json installs @scope/lib from a git, file, link or URL source"},
+		},
+		{"configured registry install", tabs, nil, nil},
 		{"registry install", tabs, map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@scope/lib/-/lib-1.0.0.tgz"}`)}, nil},
 		{"other lockfile beside package-lock", tabs, map[string]string{"pnpm-lock.yaml": "x\n", "package-lock.json": pin("1.0.0")}, nil},
 		{
@@ -163,6 +186,9 @@ func TestHeldTS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"package.json": pkgJSON, "src/tabs.ts": tc.copy, "docs/hold.md": "## Rollback\n\nsrc/tabs.ts\n"}
 			maps.Copy(files, tc.locks)
+			if tc.name == "configured registry install" {
+				files["package-lock.json"] = lockFile(`"node_modules/@scope/lib": {"version": "1.0.0", "resolved": "` + cfg.npmRegistry + `/@scope/lib/-/lib-1.0.0.tgz"}`)
+			}
 			repo(t, files)
 			got := checkWith(t, cfg, "src/tabs.ts")
 			if tc.parts == nil {

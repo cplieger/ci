@@ -58,7 +58,7 @@ type language struct {
 	remote func(c *checker, lang *language, pkg, version, file, symbol string) (fetched, error)
 	// pin returns the versions the lockfile or go.mod nearest copyPath pins
 	// pkg at, with that file's path, or why it cannot be read.
-	pin func(copyPath, pkg string) (pins []string, lock, why string)
+	pin func(c *checker, copyPath, pkg string) (pins []string, lock, why string)
 	// semver returns a version in golang.org/x/mod/semver's form.
 	semver func(version string) string
 	name   string
@@ -290,7 +290,7 @@ func (c *checker) source(copyPath string, lang *language, m *marker) (found, err
 // below every pin instead.
 func (c *checker) remoteSource(copyPath string, lang *language, m *marker) (found, error) {
 	label := m.src.String()
-	pins, lock, why := lang.pin(copyPath, m.src.pkg)
+	pins, lock, why := lang.pin(c, copyPath, m.src.pkg)
 	if why != "" {
 		return found{why: why}, nil
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 // goModule is a downloaded module's directory in the module cache, or why
@@ -118,7 +119,7 @@ func goDownload(key string) (goModule, error) {
 }
 
 // goPin returns the version the go.mod nearest copyPath requires mod at.
-func goPin(copyPath, mod string) (pins []string, lock, why string) {
+func goPin(_ *checker, copyPath, mod string) (pins []string, lock, why string) {
 	root, _, ok := moduleRoot(copyPath, []string{"go.mod"})
 	if !ok {
 		return nil, "", ""
@@ -142,23 +143,33 @@ func goPin(copyPath, mod string) (pins []string, lock, why string) {
 }
 
 // replaced returns pins as the build uses them under go.mod's replaces, or
-// why a replacement is not a version of mod this check can fetch.
+// why a replacement is not a version of mod this check can fetch. As the go
+// command does, each pin takes its version-specific replace, else the
+// versionless one, and the result is not looked up again.
 func replaced(replaces []*modfile.Replace, mod string, pins []string, lock string) (used []string, why string) {
+	byOld := map[string]module.Version{}
 	for _, r := range replaces {
-		i := slices.Index(pins, r.Old.Version)
-		if r.Old.Path != mod || len(pins) == 0 || r.Old.Version != "" && i < 0 {
-			continue
+		if r.Old.Path == mod {
+			byOld[r.Old.Version] = r.New
 		}
-		if r.New.Path != mod || r.New.Version == "" {
-			return nil, fmt.Sprintf("%s replaces %s with %s, so the version the build uses is not one of %s this check can fetch; name the replacement as the source, or drop the replace",
-				lock, mod, strings.TrimSpace(r.New.Path+" "+r.New.Version), mod)
-		}
-		if i < 0 {
-			return []string{r.New.Version}, ""
-		}
-		pins[i] = r.New.Version
 	}
-	return pins, ""
+	for _, v := range pins {
+		to, ok := byOld[v]
+		if !ok {
+			to, ok = byOld[""]
+		}
+		switch {
+		case !ok:
+			to.Version = v
+		case to.Path != mod || to.Version == "":
+			return nil, fmt.Sprintf("%s replaces %s with %s, so the version the build uses is not one of %s this check can fetch; name the replacement as the source, or drop the replace",
+				lock, mod, strings.TrimSpace(to.Path+" "+to.Version), mod)
+		}
+		if !slices.Contains(used, to.Version) {
+			used = append(used, to.Version)
+		}
+	}
+	return used, ""
 }
 
 // oneLine joins a multi-line tool message so a refusal stays one line.
