@@ -149,11 +149,6 @@ env:
   # version input, so PRs stay green while releases fail.
   # renovate: datasource=github-releases depName=docker/buildx
   BUILDX_VERSION: v0.39.1
-  # A cosign MAJOR is a breaking change even when the bump looks routine
-  # (v2→v3 flipped sign-blob defaults and broke release SBOM signing) — majors
-  # are not auto-merged; read the changelog before approving.
-  # renovate: datasource=github-releases depName=sigstore/cosign
-  COSIGN_VERSION: v3.1.6
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
   # Central SBOM cataloger policy: syft's sbom-cataloger is NOT in its default
@@ -432,9 +427,12 @@ jobs:
       # An image is reused only once its build signed and attested it.
       - name: Install Cosign
         if: ${{ inputs.channel == 'stable' && steps.tags.outputs.publish == 'true' }}
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -586,9 +584,12 @@ jobs:
           version: ${{ env.BUILDX_VERSION }}
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Build the candidate image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -996,9 +997,12 @@ jobs:
           registry_login "$REGISTRY" "$REGISTRY_USERNAME"
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1241,9 +1245,12 @@ jobs:
 
       - name: Install Cosign
         if: ${{ env.PUBLISH == 'true' }}
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1581,20 +1588,13 @@ jobs:
           ${{ steps.claim.outputs.claimed == 'true'
             && (hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != ''
                 || (inputs.channel == 'stable' && contains(inputs.registries, 'dockerhub'))) }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
         run: |
           set -euo pipefail
-          # Version + tarball sha256 pinned as a pair; sha256sum -c refuses a tarball
-          # that does not match. Move both literals together: no manager bumps the
-          # sha alone.
-          # renovate: datasource=custom.oras depName=oras-project/oras
-          ORAS_VERSION=v1.3.4
-          ORAS_SHA256=f27adb935022d94df8dc77719c322dda592c78a0d57a6f7dcdd8d900b248c454
-          curl -fsSL --connect-timeout 10 --max-time 60 --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/oras.tgz" \
-            "https://github.com/oras-project/oras/releases/download/${ORAS_VERSION}/oras_${ORAS_VERSION#v}_linux_amd64.tar.gz"
-          echo "${ORAS_SHA256}  ${RUNNER_TEMP}/oras.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/oras.tgz" -C /usr/local/bin oras
-          oras version
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" oras
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/oras" version
 
       - name: Log in to Docker Hub
         if: ${{ steps.claim.outputs.claimed == 'true' && inputs.channel == 'stable' && contains(inputs.registries, 'dockerhub') }}
@@ -1791,17 +1791,8 @@ jobs:
           SECURITY_SHAS: ${{ inputs.security-shas }}
         run: |
           set -euo pipefail
-          # Version + tarball sha256 pinned as a pair; Renovate maintains both
-          # via the custom.git-cliff datasource (GitHub release-asset digest).
-          # Fail-closed: a tarball that does not match the committed pin never
-          # installs.
-          # renovate: datasource=custom.git-cliff depName=orhun/git-cliff
-          CLIFF_VERSION=v2.14.2
-          CLIFF_SHA256=24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
-          curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$RUNNER_TEMP/git-cliff.tgz" \
-            "https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}/git-cliff-${CLIFF_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${CLIFF_SHA256}  ${RUNNER_TEMP}/git-cliff.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/git-cliff.tgz" -C /usr/local/bin --strip-components=1 "git-cliff-${CLIFF_VERSION#v}/git-cliff"
+          CLIFF_BIN=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" git-cliff)
+          export CLIFF_BIN
           tr ' ' '\n' <<<"$SECURITY_SHAS" > "$RUNNER_TEMP/security-shas"
           args=(--site docker --version "$VERSION" --go-lanes "$GO_LANES_JSON" --kind-note "$KIND_NOTE"
             --repo "$GITHUB_REPOSITORY" --release-commit "$GITHUB_SHA" --security-shas "$RUNNER_TEMP/security-shas"
@@ -2146,9 +2137,12 @@ jobs:
 
       - name: Install Cosign
         if: ${{ steps.release.outputs.missing == 'true' }}
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Set up Go for the release binaries
         if: ${{ steps.release.outputs.missing == 'true' && inputs.binaries != '' }}

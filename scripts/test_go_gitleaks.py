@@ -1,8 +1,9 @@
 """The `install-gitleaks` input puts the gitleaks CLI on a Go module's PATH.
 
 A module whose tests run gitleaks skips them without one on PATH, so a caller
-asks for the binary and the job downloads the one gitleaks version this
-repository pins, the version its own working-tree secret scan runs. A caller
+asks for the binary and the job installs the one gitleaks version this
+repository pins in scripts/install-tool.sh, the version its own working-tree
+secret scan runs. A caller
 that does not ask renders the step's condition false, so the job downloads
 nothing and spends no time on it.
 
@@ -18,7 +19,6 @@ from pathlib import Path
 
 import workflow_replay
 import yaml
-from test_root_free_installs import GITLEAKS_PIN
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / '.github' / 'workflows'
@@ -27,8 +27,7 @@ INPUT = 'install-gitleaks'
 FORWARD = '${{ inputs.install-gitleaks }}'
 GO_CALLEE = './.github/workflows/go-ci.yaml'
 STEP = 'Install gitleaks'
-# A gitleaks release download, pinned or not, so one added without the pair
-# fails rather than escaping the one-version scan.
+# A gitleaks release download outside install-tool.sh, which would be a second pin.
 DOWNLOAD = re.compile(r'gitleaks/gitleaks/releases/download/')
 # The org Renovate config's gitleaks-action manager rewrites this name with a
 # bare-version extract, which would fight a v-prefixed pin of the CLI.
@@ -96,26 +95,13 @@ class InstallStep(unittest.TestCase):
     def test_it_is_a_hard_step_so_a_failed_download_fails_the_job(self):
         self.assertNotIn('continue-on-error', self.step)
 
-    def test_it_downloads_the_one_gitleaks_version_this_repository_pins(self):
-        pins = {}
+    def test_it_installs_the_one_gitleaks_version_this_repository_pins(self):
+        self.assertRegex(self.step['run'], r'install-tool\.sh" "\$RUNNER_TEMP/bin" gitleaks\n')
         for path in sorted([*WORKFLOWS.glob('*.y*ml'), *ACTIONS.rglob('action.y*ml')]):
             text = path.read_text()
-            found = GITLEAKS_PIN.findall(text)
-            downloads = len(DOWNLOAD.findall(text))
-            if not found and not downloads:
-                continue
-            rel = str(path.relative_to(ROOT))
-            with self.subTest(file=rel):
-                self.assertEqual(len(found), downloads, 'every gitleaks download pins its digest')
-                self.assertNotRegex(text, ACTION_PIN, 'a CLI pin is spelled LEAKS_VERSION')
-            pins[rel] = set(found)
-        self.assertEqual(
-            set().union(*pins.values()),
-            set(GITLEAKS_PIN.findall(self.step['run'])),
-            f'gitleaks pins differ: {pins}',
-        )
-        # The working-tree secret scan's pin is the one reused here.
-        self.assertIn('.github/workflows/ci.yaml', pins)
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                self.assertNotRegex(text, DOWNLOAD, 'gitleaks installs through install-tool.sh')
+                self.assertNotRegex(text, ACTION_PIN, 'install-tool.sh holds the CLI pin')
 
 
 if __name__ == '__main__':

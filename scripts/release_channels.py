@@ -16,10 +16,12 @@ if TYPE_CHECKING:
 
 # The release tag grammar for Python: vX.Y.Z on the stable channel, -dev.N appended on the dev
 # one, and a nested Go lane's tags carry the lane dir as a prefix (yamlenv/v1.1.0); a published
-# package version is the tag after its `v`. release-tag.sh holds the same three for shell, and
+# package version is the tag after its `v`. release-tag.sh holds the same constants for shell, and
 # test_release_tag.py pins them equal. Match with fullmatch: none is anchored.
 RELEASE_VERSION = r'[0-9]+\.[0-9]+\.[0-9]+'
-RELEASE_DEV = r'-dev\.[0-9]+'
+# The dev suffix as a literal, for splitting and testing a version.
+RELEASE_DEV_MARK = '-dev.'
+RELEASE_DEV = RELEASE_DEV_MARK.replace('.', r'\.') + '[0-9]+'
 RELEASE_LANE = r'[A-Za-z0-9._/-]+'
 STABLE_TAG_RE = re.compile(rf'v{RELEASE_VERSION}')
 DEV_TAG_RE = re.compile(rf'v{RELEASE_VERSION}{RELEASE_DEV}')
@@ -230,7 +232,7 @@ def dev_key(tag: str) -> tuple[int, int, int, int]:
     """Numeric sort key of a dev tag; raises ValueError on any other shape."""
     if not is_dev_tag(tag):
         raise ValueError(f'not a dev tag: {tag!r}')
-    base, number = tag.split('-dev.')
+    base, number = tag.split(RELEASE_DEV_MARK)
     return (*semver_key(base), int(number))
 
 

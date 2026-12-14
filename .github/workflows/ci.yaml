@@ -1208,21 +1208,13 @@ jobs:
       - name: Scan for secrets (gitleaks)
         id: scan-for-secrets-gitleaks
         continue-on-error: true
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           (
-            # Version + tarball sha256 pinned as a pair; sha256sum -c refuses a
-            # tarball that does not match, and the custom.gitleaks datasource
-            # moves both literals together.
-            # renovate: datasource=custom.gitleaks depName=gitleaks/gitleaks
-            LEAKS_VERSION=v8.30.1
-            LEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-            curl -fsSL --connect-timeout 10 --max-time 30 \
-              --retry 7 --retry-max-time 150 --retry-all-errors \
-              -o "$RUNNER_TEMP/gitleaks.tgz" \
-              "https://github.com/gitleaks/gitleaks/releases/download/${LEAKS_VERSION}/gitleaks_${LEAKS_VERSION#v}_linux_x64.tar.gz"
-            echo "${LEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
-            tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C /tmp gitleaks
-            /tmp/gitleaks dir . --no-banner --redact --exit-code 1
+            # errexit is off inside a `||` list, so each command gates the next.
+            gitleaks=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" gitleaks) \
+              && "$gitleaks" dir . --no-banner --redact --exit-code 1
           ) || { echo "Scan for secrets (gitleaks)" >> /tmp/_ci_failures; exit 1; }
 
       # A local action is available while this repository validates the commit

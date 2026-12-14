@@ -25,7 +25,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 HOME = SCRIPTS / 'release-tag.sh'
 CLIFF_CONFIGS = ('.github/cliff-ci.toml', 'configs/cliff-stable.toml', 'configs/cliff-alpha.toml')
-CONSTANT = re.compile(r"^(RELEASE_[A-Z]+)='([^']*)'$", re.MULTILINE)
+CONSTANTS = ('RELEASE_VERSION', 'RELEASE_DEV_MARK', 'RELEASE_DEV', 'RELEASE_LANE')
 # What a copy of the grammar looks like in an ERE, a Python regex or a git tag glob: a dev
 # suffix, a tag anchored at its `v`, a whole anchored X.Y.Z, a lane-prefixed tag, a tag listing
 # glob. An unanchored X.Y.Z is any semver (a Go module's, a third-party pin's), not this grammar.
@@ -38,6 +38,18 @@ SPELLINGS = re.compile(
     r'|/v(?:\[0-9\]\+|\\d\+)\\{1,2}\.'
     r"""|(?:--list|--match)\s+\S*v\[0-9\]"""
 )
+# The dev suffix as a literal (a glob, an expansion, a split, a minted tag). A digit after it is
+# a version value, N or <N> a prose placeholder and a backtick prose quoting it.
+DEV_LITERAL = re.compile(r'-dev\.(?![0-9N<`])')
+
+
+def is_copy(line: str) -> bool:
+    """Whether a line spells the grammar; comment and description lines are prose."""
+    if SPELLINGS.search(line):
+        return True
+    return not line.lstrip().startswith(('#', 'description:')) and bool(DEV_LITERAL.search(line))
+
+
 CORPUS = (
     'v1.2.3',
     'v10.0.25',
@@ -91,9 +103,9 @@ def python_matches(channel: str, lane: str, name: str) -> bool:
 
 class OneHome(unittest.TestCase):
     def test_the_shell_and_python_constants_are_equal(self):
-        shell = dict(CONSTANT.findall(HOME.read_text()))
-        python = {k: getattr(rc, k) for k in ('RELEASE_VERSION', 'RELEASE_DEV', 'RELEASE_LANE')}
-        self.assertEqual(shell, python)
+        run = bash('printf "%s\\n" ' + ' '.join(f'"${k}"' for k in CONSTANTS))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [getattr(rc, k) for k in CONSTANTS])
 
     def test_release_tag_re_answers_as_release_channels_does(self):
         for channel in ('stable', 'dev', 'any'):
@@ -220,7 +232,7 @@ class NoCopy(unittest.TestCase):
                 continue
             for n, line in enumerate(path.read_text().splitlines(), 1):
                 pinned = rel in CLIFF_CONFIGS and line.startswith('tag_pattern = ')
-                if SPELLINGS.search(line) and not pinned:
+                if is_copy(line) and not pinned:
                     hits.append(f'{rel}:{n}: {line.strip()}')
         self.assertEqual(hits, [], 'build it from scripts/release-tag.sh or release_channels.py')
 
@@ -233,17 +245,27 @@ class NoCopy(unittest.TestCase):
             'git tag --points-at HEAD --list "$LANE/v[0-9]*"',
             "git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*'",
             "STABLE_VERSION = re.compile(r'^(\\d+)\\.(\\d+)\\.(\\d+)$')",
+            '  printf \'%s-dev.%s\' "$1" "$((n + 1))"',
+            '  case "$1" in *-dev.*) printf 0 ;; esac',
+            '  [ "${1##*-dev.}" -gt "${2##*-dev.}" ]',
+            "    base, number = tag.split('-dev.')",
+            "            if first_party(r.identity) and '-dev.' in r.value",
         ):
             with self.subTest(line=line):
-                self.assertRegex(line, SPELLINGS)
+                self.assertTrue(is_copy(line))
         for line in (
             '"$base"/v[0-9]*)',
             'deadset-spec(\\/v[0-9]+)?$',
             "'@(?P<ver>v\\d+\\.\\d+\\.\\d+)'",
             '[[ ! ${gover} =~ ^[0-9]+\\.[0-9]+(\\.[0-9]+)?$ ]]',
+            "  # a dev tag's '-dev.' suffix, *-dev.* in a glob",
+            '    description: "`<base>-dev.<N>`, one more than the `<base>-dev.*` tags."',
+            '  DEADSET_VERSION: v2.0.0-dev.59',
+            '"""A first-party dependency pinned at a `-dev.` version."""',
+            "            '-dev.N counter and, for a Go lane, the change anchor'",
         ):
             with self.subTest(line=line):
-                self.assertNotRegex(line, SPELLINGS)
+                self.assertFalse(is_copy(line))
 
 
 if __name__ == '__main__':

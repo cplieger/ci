@@ -195,7 +195,7 @@ def pin_violations(repo: inventory.Repo, target: str) -> list[str]:
         found += [
             f'{path}: {r.identity} {r.value}'
             for r in records
-            if first_party(r.identity) and '-dev.' in r.value
+            if first_party(r.identity) and rc.RELEASE_DEV_MARK in r.value
         ]
     return sorted(found)
 

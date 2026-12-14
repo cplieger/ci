@@ -116,7 +116,7 @@ gates = {
     "prepare-cosign-if": step_if("prepare", "Install Cosign"),
     "promote-if": step_if("prepare", "Resolve promoted digest"),
     "prepare-cosign-order": prep.index("Install Cosign") < prep.index("Resolve promoted digest"),
-    "prepare-cosign-uses": next(s for s in jobs["prepare"]["steps"] if s.get("name") == "Install Cosign")["uses"],
+    "prepare-cosign-run": next(s for s in jobs["prepare"]["steps"] if s.get("name") == "Install Cosign")["run"],
     "build-if": " ".join(str(jobs["build"]["if"]).split()),
     "prevsbom-if": step_if("finalize", "Fetch the previous release's SBOM"),
     "prevsbom-order": max(i for i, n in enumerate(fin) if n.startswith("Generate SBOM") or n == "Read the promoted build's SBOM")
@@ -1510,19 +1510,19 @@ for job in go ts; do
 done
 
 # ── Docker release notes: what the step hands render-notes.sh ────────────────
-# The git-cliff install is stubbed out (curl, sha256sum and tar), and CI_TOOLS
-# holds a render-notes.sh that records its argv one argument per line.
+# CI_TOOLS holds an install-tool.sh that prints where git-cliff would land and a
+# render-notes.sh that records its argv one argument per line.
 NBIN="$WORK/nbin" RN_TOOLS="$WORK/rn-tools"
 mkdir -p "$NBIN" "$RN_TOOLS"
-printf '#!/bin/sh\ncat >/dev/null\nexit 0\n' >"$NBIN/sha256sum"
-printf '#!/bin/sh\nexit 0\n' >"$NBIN/tar"
+cat >"$RN_TOOLS/install-tool.sh" <<'SH'
+printf '%s/%s\n' "$1" "$2"
+SH
 cat >"$RN_TOOLS/render-notes.sh" <<'SH'
 printf '%s\n' "$@" >"$RUNNER_TEMP/rn-argv"
 SH
-chmod 755 "$NBIN/sha256sum" "$NBIN/tar"
 notes_argv() { # env-prefixed: runs the notes step; prints its render-notes argv on one line
   rm -f "$WORK/rn-argv"
-  PATH="$NBIN:$BIN:$PATH" CI_TOOLS="$RN_TOOLS" RUNNER_TEMP="$WORK" GITHUB_REPOSITORY=owner/app \
+  PATH="$BIN:$PATH" CI_TOOLS="$RN_TOOLS" RUNNER_TEMP="$WORK" GITHUB_REPOSITORY=owner/app \
     GITHUB_SHA=abc123 VERSION=v1.3.0 GO_LANES_JSON='["yamlenv"]' \
     bash "$WORK/notes.sh" >"$WORK/notes.log" 2>&1 || echo "EXIT=$?"
   [ -f "$WORK/rn-argv" ] && tr '\n' ' ' <"$WORK/rn-argv"
@@ -2105,8 +2105,8 @@ chk "D-A8 checking the Release before installing, signing and uploading" "$(gate
 chk "D-A8 Go set up as finalize sets it up" "$(gate '."ra-go-with" | tojson')" "$(gate '."binaries-go-with" | tojson')"
 chk "D-A8 and the caller's binaries input reaches the signing step" \
   "$(sed -n 's/^BINARIES=//p;s/^GOTOOLCHAIN=//p' "$WORK/rassets.sh.envmap" | tr '\n' ' ')" '${{ inputs.binaries }} auto '
-chk "D-A8 with the pinned cosign" "$(gate '."ra-cosign".uses')|$(gate '."ra-cosign".with."cosign-release"')" \
-  "$(gate '."prepare-cosign-uses"')|\${{ env.COSIGN_VERSION }}"
+chk "D-A8 with the pinned cosign, as prepare installs it" "$(gate '."ra-cosign".run')" "$(gate '."prepare-cosign-run"')"
+chk "D-A8 which is install-tool.sh's" "$(gate '."ra-cosign".run' | grep -c 'install-tool.sh" "$RUNNER_TEMP/bin" cosign$')" "1"
 chk "D-A8 uploading every file the step wrote, failing on none" \
   "$(gate '."ra-upload" | "\(.name)|\(.path)|\(."if-no-files-found")"')" '${{ steps.release.outputs.artifact }}|${{ runner.temp }}/assets/|error'
 

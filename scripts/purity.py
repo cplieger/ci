@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 import inventory
 import workflow_commands
+from release_channels import RELEASE_DEV_MARK as DEV_MARK
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -62,7 +63,7 @@ def _go_mod_violations(path: str, text: str) -> list[str]:
             if (
                 len(words) >= 2
                 and words[0].startswith('github.com/cplieger/')
-                and '-dev.' in words[1]
+                and DEV_MARK in words[1]
             ):
                 found.append(f'{path}: {words[0]} {words[1]}')
             continue
@@ -73,7 +74,7 @@ def _go_mod_violations(path: str, text: str) -> list[str]:
         if (
             len(target) >= 2
             and target[0].startswith('github.com/cplieger/')
-            and '-dev.' in target[1]
+            and DEV_MARK in target[1]
         ):
             found.append(f'{path}: replace {words[0]} => {target[0]} {target[1]}')
     return found
@@ -110,7 +111,7 @@ def _package_json_violations(path: str, text: str) -> list[str]:
         for name, spec in mapping.items():
             # An alias spec (`npm:@cplieger/x@1.0.0-dev.1`) names the package
             # in the value, so both sides are judged.
-            if first_party(f'{name} {spec}') and '-dev.' in str(spec):
+            if first_party(f'{name} {spec}') and DEV_MARK in str(spec):
                 found.append(f'{path}: {section} {name} {spec}')
     return found
 
@@ -120,7 +121,7 @@ def _jsr_json_violations(path: str, text: str) -> list[str]:
         f'{path}: imports {name} {spec}'
         for _, mapping in _json_sections(path, text, ('imports',))
         for name, spec in mapping.items()
-        if '@cplieger/' in f'{name} {spec}' and '-dev.' in str(spec)
+        if '@cplieger/' in f'{name} {spec}' and DEV_MARK in str(spec)
     ]
 
 
@@ -142,12 +143,12 @@ def _dockerfile_violations(path: str, text: str) -> list[str]:
         m = _FROM_LINE.match(raw)
         if m:
             image = m.group(1)
-            if image.startswith('ghcr.io/cplieger/') and '-dev.' in image:
+            if image.startswith('ghcr.io/cplieger/') and DEV_MARK in image:
                 found.append(f'{path}: FROM {image}')
         m = _ARG_LINE.match(raw)
         if m:
             name, value = m.group(1), m.group(2).strip('"\'')
-            if '-dev.' in value and (first_party(value) or first_party(renovate_dep)):
+            if DEV_MARK in value and (first_party(value) or first_party(renovate_dep)):
                 found.append(f'{path}: ARG {name}={value}')
         renovate_dep = ''
     return found

@@ -257,6 +257,7 @@ class Checkout(unittest.TestCase):
                 'scripts/gh-api.sh',
                 'scripts/gha-log.sh',
                 'scripts/ghrest.py',
+                'scripts/install-tool.sh',
                 'scripts/owner-repos.sh',
                 'scripts/owner.sh',
                 'scripts/workflow_commands.py',

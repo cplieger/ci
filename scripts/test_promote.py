@@ -2083,7 +2083,6 @@ class Workflow(unittest.TestCase):
             'inputs.dry_run',
             '!inputs.dry_run',
             'inputs.accept_vulnerabilities',
-            'env.COSIGN_VERSION',
             'runner.temp',
             "!cancelled() && needs.snapshot.result == 'success'",
             'needs.snapshot.outputs.repo',
@@ -2107,7 +2106,6 @@ class Workflow(unittest.TestCase):
             {
                 'secrets.PROMOTE_PAT',
                 'runner.temp',
-                'env.COSIGN_VERSION',
                 "!cancelled() && needs.apply.result == 'success' && !inputs.dry_run",
                 'needs.snapshot.outputs.repo',
                 'needs.snapshot.outputs.main',

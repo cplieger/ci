@@ -112,6 +112,8 @@ def fixture(tool: str, version: str) -> tuple[str, bytes]:
             return f'shfmt_{version}_linux_amd64', fake_tool(tool)
         case 'gitleaks':
             return f'gitleaks_{version[1:]}_linux_x64.tar.gz', tgz('gitleaks', tool)
+        case 'cosign':
+            return 'cosign-linux-amd64', fake_tool(tool)
         case 'golangci-lint':
             target = f'golangci-lint-{version[1:]}-linux-amd64'
             return f'{target}.tar.gz', tgz(f'{target}/golangci-lint', tool)
@@ -130,6 +132,9 @@ INSTALLS = (
     ('shell-ci.yaml', 'validate', 'shfmt'),
     ('go-ci.yaml', 'validate', 'golangci-lint'),
     ('go-ci.yaml', 'validate', 'gitleaks'),
+    ('security-scan.yaml', 'trivy', 'cosign'),
+    ('security-scan.yaml', 'published-image', 'cosign'),
+    ('security-scan.yaml', 'trivy-published', 'cosign'),
     ('ci.yaml', 'markdown', 'markdownlint-cli2'),
 )
 NO_DOWNLOAD = ('markdownlint-cli2',)
@@ -313,105 +318,66 @@ class InstallSteps(Replay, unittest.TestCase):
                 self.assertFalse((tmp / 'github_path').exists())
 
 
-# The jobs that install cosign, in each workflow that may run them on a pool runner.
-COSIGN_JOBS = {
-    'security-scan.yaml': ('trivy', 'published-image', 'trivy-published'),
-}
-# The block shape of the custom.cosign manager in cplieger/.github's
-# default.json, which moves COSIGN_VERSION and COSIGN_SHA256 in one pull
-# request; keep the two in sync.
-COSIGN_PIN = re.compile(
-    r'#\s*renovate:\s*datasource=custom\.cosign\s+depName=sigstore/cosign\s*\n'
-    r'\s*COSIGN_VERSION:\s*(v\S+)\s*\n'
-    r'\s*COSIGN_SHA256:\s*([a-f0-9]{64})\s*\n'
-)
+def pin(tool: str, line: str) -> str:
+    """The value of install-tool.sh's `<TOOL>_<line>` pin."""
+    text = INSTALL_TOOL.read_text()
+    return re.search(rf'^{install_tool_pin(tool)}{line}=(\S+)', text, re.MULTILINE).group(1)
+
+
+def install_steps(tool: str):
+    """Every workflow step named after installing tool, with the job it runs in."""
+    for path in sorted(WORKFLOWS.glob('*.y*ml')):
+        for job, spec in jobs(path.name).items():
+            for s in spec.get('steps', []):
+                if (s.get('name') or '').lower() == f'install {tool}':
+                    yield path.name, job, s
+
+
+# The self-ci step whose cosign verifies install-tool.sh's pinned cosign.
+VERIFIER = ('self-ci.yaml', 'release-channel-scripts')
 
 
 class CosignInstall(unittest.TestCase):
-    """Each job in COSIGN_JOBS installs the cosign release whose digest its workflow pins."""
+    """cosign comes from install-tool.sh's one pin, and an independent verifier checks it."""
 
-    def run_body(self, body: str, env: dict[str, str], fixture: bytes | None) -> tuple:
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='cosign-')))
-        stubs, fixtures, runner_temp = tmp / 'stubs', tmp / 'fixtures', tmp / 'runner'
-        for d in (stubs, fixtures, runner_temp):
-            d.mkdir()
-        for name, text in (('curl', CURL_STUB), ('sudo', SUDO_STUB)):
-            (stubs / name).write_text(text)
-            (stubs / name).chmod(0o755)
-        if fixture is not None:
-            (fixtures / 'cosign-linux-amd64').write_bytes(fixture)
-        full = {
-            'PATH': os.pathsep.join([str(stubs), '/usr/bin', '/bin']),
-            'HOME': str(tmp),
-            'RUNNER_TEMP': str(runner_temp),
-            'GITHUB_PATH': str(tmp / 'github_path'),
-            'GITHUB_OUTPUT': str(tmp / 'github_output'),
-            'FIXTURES': str(fixtures),
-            'STUB_LOG': str(tmp / 'log'),
-            'COSIGN_VERSION': 'v3.1.4',
-            **env,
-        }
-        proc = subprocess.run(
-            ['bash', '-e', '-c', body], cwd=tmp, env=full, capture_output=True, text=True
-        )
-        return proc, runner_temp / 'bin', tmp
+    def test_every_cosign_install_runs_install_tool(self):
+        steps = [(w, j, s) for w, j, s in install_steps('cosign') if (w, j) != VERIFIER]
+        self.assertGreater(len(steps), 10)
+        for workflow, job, s in steps:
+            with self.subTest(workflow=workflow, job=job):
+                self.assertNotIn('uses', s)
+                self.assertRegex(s['run'], r'install-tool\.sh"? "\$RUNNER_TEMP/bin" cosign\n')
 
-    def test_every_cosign_job_verifies_the_pinned_digest_and_skips_the_installer(self):
-        bodies = set()
-        for workflow, names in COSIGN_JOBS.items():
-            for job in names:
-                with self.subTest(workflow=workflow, job=job):
-                    s = step(workflow, job, 'Install cosign')
-                    self.assertNotIn('uses', s)
-                    self.assertNotIn('COSIGN_SHA256', s.get('env') or {})
-                    self.assertIn('--retry 7 --retry-max-time 150 --retry-all-errors', s['run'])
-                    bodies.add(s['run'])
-            with self.subTest(workflow=workflow):
-                installers = {
-                    job
-                    for job, js in jobs(workflow).items()
-                    for s in js.get('steps', [])
-                    if 'cosign' in s.get('uses', '')
-                    or s.get('name', '').lower() == 'install cosign'
-                }
-                self.assertEqual(installers, set(names))
-                self.assertNotIn('cosign-sha256', (WORKFLOWS / workflow).read_text())
-        self.assertEqual(len(bodies), 1)
-
-    def test_the_workflow_pins_the_cosign_digest_beside_its_version(self):
-        for workflow in COSIGN_JOBS:
-            with self.subTest(workflow=workflow):
-                text = (WORKFLOWS / workflow).read_text()
-                pins = COSIGN_PIN.findall(text)
-                self.assertEqual(len(pins), 1, 'one renovate, COSIGN_VERSION, COSIGN_SHA256 block')
-                env = yaml.safe_load(text)['env']
-                self.assertEqual((env['COSIGN_VERSION'], env['COSIGN_SHA256']), pins[0])
-
-    def test_self_ci_installs_cosign_before_the_signature_test_runs(self):
+    def test_self_ci_installs_the_independent_verifier_before_the_signature_test_runs(self):
         steps = jobs('self-ci.yaml')['release-channel-scripts']['steps']
         names = [s.get('name') for s in steps]
         install = steps[names.index('Install cosign')]
         self.assertTrue(install['uses'].startswith('sigstore/cosign-installer@'))
+        self.assertNotIn('with', install, 'the verifier is the installer default release')
         self.assertLess(
             names.index('Install cosign'), names.index('Probe the release-channel scripts')
         )
+        users = [
+            (w, j)
+            for path in sorted(WORKFLOWS.glob('*.y*ml'))
+            for w in [path.name]
+            for j, spec in jobs(w).items()
+            for s in spec.get('steps', [])
+            if 'cosign-installer' in s.get('uses', '')
+        ]
+        self.assertEqual(users, [VERIFIER])
 
     def test_the_pinned_digest_is_the_published_asset_s_and_its_signature_verifies(self):
         # The digest cannot catch a swapped release asset, since Renovate reads
-        # it from the same release; the keyless signature can. self-ci installs
-        # cosign before these tests.
-        pins = {
-            (env['COSIGN_VERSION'], env['COSIGN_SHA256'])
-            for env in (yaml.safe_load((WORKFLOWS / w).read_text())['env'] for w in COSIGN_JOBS)
-        }
-        self.assertEqual(len(pins), 1, f'the workflows pin different cosign releases: {pins}')
-        ((version, digest),) = pins
+        # it from the same release; the keyless signature can, checked by a
+        # cosign that does not come from this pin. self-ci installs it first.
+        version, digest = pin('cosign', 'VERSION'), pin('cosign', 'SHA256_LINUX_AMD64')
         url = f'https://github.com/sigstore/cosign/releases/download/{version}/cosign-linux-amd64'
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='cosign-pin-')))
         binary, bundle = tmp / 'cosign', tmp / 'cosign.sigstore.json'
         fetch(self, url, binary)
         got_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-        self.assertEqual(got_digest, digest, 'update COSIGN_SHA256 with the version')
+        self.assertEqual(got_digest, digest, 'move COSIGN_SHA256_LINUX_AMD64 with the version')
         fetch(self, f'{url}.sigstore.json', bundle)
         cosign = shutil.which('cosign')
         if cosign is None:
@@ -433,75 +399,34 @@ class CosignInstall(unittest.TestCase):
         )
         self.assertEqual(verified.returncode, 0, verified.stderr)
 
-    def test_a_binary_matching_the_digest_lands_in_the_job_temp_bin(self):
-        data = fake_tool('cosign')
-        body = step('security-scan.yaml', 'published-image', 'Install cosign')['run']
-        sha = hashlib.sha256(data).hexdigest()
-        proc, bindir, tmp = self.run_body(body, {'COSIGN_SHA256': sha}, data)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual((tmp / 'github_path').read_text().splitlines(), [str(bindir)])
-        self.assertEqual(sorted(p.name for p in bindir.iterdir()), ['cosign'])
-        ran = subprocess.run([str(bindir / 'cosign')], capture_output=True, text=True)
-        self.assertEqual(ran.stdout, 'cosign fake\n')
-        log = (tmp / 'log').read_text()
-        self.assertIn('/releases/download/v3.1.4/cosign-linux-amd64', log)
-        self.assertNotRegex(log, r'^- ')
 
-    def test_a_mismatched_or_missing_digest_installs_nothing(self):
-        body = step('security-scan.yaml', 'trivy-published', 'Install cosign')['run']
-        for sha in ('0' * 64, ''):
-            with self.subTest(sha=sha):
-                proc, _, tmp = self.run_body(body, {'COSIGN_SHA256': sha}, fake_tool('cosign'))
-                self.assertNotEqual(proc.returncode, 0)
-                self.assertFalse((tmp / 'github_path').exists())
-
-
-# Every step that downloads a gitleaks release, by the job it runs in.
+# Every step that runs gitleaks, by the job it runs in.
 GITLEAKS_SITES = (
     ('ci.yaml', 'repo', 'Scan for secrets (gitleaks)'),
     ('security-scan.yaml', 'gitleaks-history', 'Scan full git history (gitleaks, advisory)'),
     ('go-ci.yaml', 'validate', 'Install gitleaks'),
 )
-# The block shape of the custom.gitleaks manager in cplieger/.github's
-# default.json, which moves LEAKS_VERSION and LEAKS_SHA256 in one pull request;
-# keep the two in sync. scripts/test_go_gitleaks.py reads every site through it.
-GITLEAKS_PIN = re.compile(
-    r'#\s*renovate:\s*datasource=custom\.gitleaks\s+depName=gitleaks/gitleaks\s*\n'
-    r'\s*LEAKS_VERSION=(v\S+)\s*\n'
-    r'\s*LEAKS_SHA256=([a-f0-9]{64})\s*\n'
-)
 
 
-class GitleaksInstall(Replay, unittest.TestCase):
-    """Each gitleaks download checks the tarball against the digest it pins."""
+class GitleaksInstall(unittest.TestCase):
+    """Each gitleaks site installs install-tool.sh's one pinned release."""
 
-    def test_every_site_pins_the_pair_and_checks_the_tarball(self):
-        pins = set()
+    def test_every_site_installs_through_install_tool(self):
         for workflow, job, name in GITLEAKS_SITES:
             with self.subTest(workflow=workflow, job=job):
                 body = step(workflow, job, name)['run']
-                found = GITLEAKS_PIN.findall(body)
-                self.assertEqual(len(found), 1, 'one renovate, LEAKS_VERSION, LEAKS_SHA256 block')
-                self.assertIn('| sha256sum -c -', body)
-                pins.add(found[0])
-        self.assertEqual(len(pins), 1, f'the gitleaks sites pin different releases: {pins}')
-
-    def test_a_mismatched_tarball_installs_nothing(self):
-        proc, bindir, tmp = self.replay('go-ci.yaml', 'validate', 'gitleaks', '0' * 64)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertFalse(bindir.exists() and any(bindir.iterdir()))
-        self.assertFalse((tmp / 'github_path').exists())
+                self.assertRegex(body, r'install-tool\.sh" "\$RUNNER_TEMP/bin" gitleaks\)?\s')
 
     def test_the_pinned_digest_is_the_published_asset_s(self):
-        body = step('go-ci.yaml', 'validate', 'Install gitleaks')['run']
-        ((version, digest),) = GITLEAKS_PIN.findall(body)
+        version = pin('gitleaks', 'VERSION')
+        digest = pin('gitleaks', 'SHA256_LINUX_AMD64')
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='gitleaks-pin-')))
         asset = f'gitleaks_{version[1:]}_linux_x64.tar.gz'
         tarball = tmp / asset
         url = f'https://github.com/gitleaks/gitleaks/releases/download/{version}/{asset}'
         fetch(self, url, tarball)
         got = hashlib.sha256(tarball.read_bytes()).hexdigest()
-        self.assertEqual(got, digest, 'move LEAKS_SHA256 with LEAKS_VERSION')
+        self.assertEqual(got, digest, 'move GITLEAKS_SHA256_LINUX_AMD64 with GITLEAKS_VERSION')
 
 
 if __name__ == '__main__':

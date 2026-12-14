@@ -26,7 +26,7 @@ tag_ref() {
   TAG_CREATED=false TAG_ELSEWHERE=""
   # Every path that creates a stable tag reaches this funnel, so the dev-line ancestry gate sits
   # here and not at any one decision: none of the tags it stops came from a promotion anyone chose.
-  if [[ $2 != *-dev.* ]]; then
+  if [[ $2 != *"$RELEASE_DEV_MARK"* ]]; then
     lane=.
     [[ $2 != */* ]] || lane=${2%/*}
     cwd_is_checkout_of "$1" || return 3

@@ -12,6 +12,7 @@ import io
 import json
 import os
 import pathlib
+import platform
 import re
 import subprocess
 import sys
@@ -454,7 +455,7 @@ class ActionWriters(unittest.TestCase):
 
     def test_dashboard_check_install(self):
         out = self.sh('dashboard-check/install.sh', str(self.tmp / 'tools'), stub=HOSTILE)
-        want = f'::error::dashboard-check: no cue or Go build pinned for {ESCAPED}\n'
+        want = f'::error::dashboard-check: no Go build pinned for {ESCAPED}\n'
         self.assertEqual((out.returncode, out.stderr), (1, want))
 
     def test_install_tool(self):
@@ -788,8 +789,12 @@ class PlainWriters(unittest.TestCase):
             '[ "$#" -gt 0 ] || cat >/dev/null\necho "0  -"',
         )
         script = ACTIONS / 'dashboard-check' / 'install.sh'
-        version = re.search(r'^CUE_VERSION=(\S+)$', script.read_text(), re.MULTILINE)[1]
-        (dest / 'cue').write_text(f'#!/bin/sh\necho "cue version {version}"\n')
+        arch = os.environ.get('RUNNER_ARCH') or platform.machine()
+        arch = 'AMD64' if arch in ('X64', 'x86_64', 'amd64') else 'ARM64'
+        pins = (SCRIPTS / 'install-tool.sh').read_text()
+        digest = re.search(rf'^CUE_SHA256_LINUX_{arch}=(\S+)', pins, re.MULTILINE)[1]
+        (dest / '.cue.sha256').write_text(f'{digest}\n')
+        (dest / 'cue').write_text('#!/bin/sh\n')
         (dest / 'promql-check').write_text('#!/bin/sh\n')
         for tool in ('cue', 'promql-check'):
             (dest / tool).chmod(0o755)

@@ -17,8 +17,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL_TOOL = ROOT / 'scripts' / 'install-tool.sh'
 # The block shapes of cplieger/.github default.json's workflow + composite-action
@@ -32,8 +30,7 @@ DIGEST_PIN = re.compile(
     r'(?P<var>[A-Z_]+?)_SHA256_[A-Z0-9_]+=(?P<digest>[a-f0-9]{64})\s+#\s*(?P<ver>\S+)'
 )
 DIGEST_LINE = re.compile(r'^[A-Z_]+_SHA256_[A-Z0-9_]+=', re.MULTILINE)
-# What a download site runs before it extracts or runs the asset.
-CHECKS = ('sha256sum -c', 'cosign verify-blob')
+INSTALL_TRIVY = ROOT / 'scripts' / 'install-trivy.sh'
 
 CURL_STUB = """#!/usr/bin/env bash
 out='' url=''
@@ -114,6 +111,11 @@ class Pins(unittest.TestCase):
                 'golangci-lint',
                 'promtool',
                 'lokitool',
+                'git-cliff',
+                'gitleaks',
+                'oras',
+                'cosign',
+                'cue',
             ],
         )
         for tool, pin in arms:
@@ -135,27 +137,26 @@ class Pins(unittest.TestCase):
 
 
 class DownloadSites(unittest.TestCase):
-    def test_every_release_download_checks_a_digest_before_use(self):
-        sites = 0
-        for path in sorted(
-            [*(ROOT / '.github' / 'workflows').glob('*.y*ml'), *(ROOT / 'actions').glob('*/*.y*ml')]
-        ):
-            doc = yaml.safe_load(path.read_text()) or {}
-            steps = [s for job in (doc.get('jobs') or {}).values() for s in job.get('steps') or []]
-            steps += (doc.get('runs') or {}).get('steps') or []
-            for s in steps:
-                run = s.get('run', '')
-                if 'releases/download' in run:
-                    sites += 1
-                    with self.subTest(file=path.name, step=s.get('name')):
-                        self.assertTrue(any(c in run for c in CHECKS))
-        for path in sorted([*(ROOT / 'scripts').glob('*.sh'), *(ROOT / 'actions').rglob('*.sh')]):
-            text = path.read_text()
-            if 'releases/download' in text and path != INSTALL_TOOL:
-                sites += 1
-                with self.subTest(file=str(path.relative_to(ROOT))):
-                    self.assertTrue(any(c in text for c in CHECKS))
-        self.assertGreater(sites, 10)
+    def test_only_the_two_installers_download_a_release_asset(self):
+        tracked = subprocess.run(
+            ['git', 'ls-files', '.github', 'actions', 'scripts'],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        holders = {
+            path
+            for path in tracked
+            if not Path(path).name.startswith('test_')
+            and '/testdata/' not in path
+            and 'releases/download' in (ROOT / path).read_text(errors='replace')
+        }
+        self.assertEqual(holders, {'scripts/install-tool.sh', 'scripts/install-trivy.sh'})
+
+    def test_install_trivy_verifies_the_signature_before_it_extracts(self):
+        text = INSTALL_TRIVY.read_text()
+        self.assertLess(text.index('cosign verify-blob'), text.index('tar '))
 
 
 class WrongDigest(unittest.TestCase):

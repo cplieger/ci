@@ -62,14 +62,7 @@ $2" ;;
 if [ -n "${CLIFF_BIN:-}" ]; then
   CLIFF="$CLIFF_BIN"
 else
-  VERSION=$(grep -m1 -oE 'CLIFF_VERSION=v[0-9.]+' "$RELEASE_YAML" | cut -d= -f2)
-  SHA256=$(grep -m1 -oE 'CLIFF_SHA256=[a-f0-9]{64}' "$RELEASE_YAML" | cut -d= -f2)
-  [ -n "$VERSION" ] && [ -n "$SHA256" ] || fail "no git-cliff pin found in $RELEASE_YAML"
-  curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$WORK/git-cliff.tgz" \
-    "https://github.com/orhun/git-cliff/releases/download/${VERSION}/git-cliff-${VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-  echo "${SHA256}  ${WORK}/git-cliff.tgz" | sha256sum -c -
-  tar xzf "$WORK/git-cliff.tgz" -C "$WORK" --strip-components=1 "git-cliff-${VERSION#v}/git-cliff"
-  CLIFF="$WORK/git-cliff"
+  CLIFF=$(bash "$ROOT/scripts/install-tool.sh" "$WORK/cliff-bin" git-cliff)
 fi
 "$CLIFF" --version >/dev/null || fail "git-cliff binary unusable"
 
@@ -206,7 +199,7 @@ facts["vp-steps"] = [s.get("name") for s in jobs["verify-publish"]["steps"]]
 facts["receipts-step-ifs"] = [s.get("if", "") for s in jobs["receipts"]["steps"]]
 facts["repair-if"] = {s.get("name"): s.get("if", "") for s in jobs["repair"]["steps"]}
 facts["repair-env"] = step(jobs, "repair", "Read back and record the receipt")["env"]
-facts["repair-cosign"] = jobs["repair"].get("env", {}).get("COSIGN_VERSION")
+facts["repair-cosign"] = step(jobs, "repair", "Install Cosign")["run"]
 facts["barrier-env"] = step(jobs, "barrier", "Hold for dev")["env"]
 open(f"{out}/barrier-step.sh", "w").write(step(jobs, "barrier", "Hold for dev")["run"])
 facts["barrier-timeout"] = jobs["barrier"]["timeout-minutes"]
@@ -4731,8 +4724,8 @@ chk "W30 for the leg's lane, selecting only at a build and publishing only what 
   "\${{ matrix.lane }}|\${{ matrix.lane }}|\${{ steps.verdict.outputs.held == 'false' }}|\${{ steps.plan.outputs.dirs != '' && steps.plan.outputs.dirs != '[]' }}|dev \${{ steps.plan.outputs.version }} \${{ steps.plan.outputs.dirs }}"
 chk "W13 checking that build out and installing before it tags" \
   "$(fact '."renumber-npm-steps" | join(",")')" "Checkout,Check out the ci source,Move the ci source out of the package,Setup Python,Check out the numbered build,Setup Node.js,Install dependencies,Renumber"
-chk "W14 an image repair installs the pinned cosign" "$(fact '."repair-if"."Install Cosign"')|$(fact '."repair-cosign"')" \
-  "\${{ matrix.site == 'docker' }}|$(sed -n 's/^  COSIGN_VERSION: //p' "$ROOT/.github/workflows/docker-release.yaml")"
+chk "W14 an image repair installs the pinned cosign" "$(fact '."repair-if"."Install Cosign"')|$(fact '."repair-cosign"' | grep -c 'install-tool.sh" "$RUNNER_TEMP/bin" cosign$')" \
+  "\${{ matrix.site == 'docker' }}|1"
 chk "W14 and reads back every registry the run wrote" "$(fact '."repair-env".REGISTRIES')" '${{ needs.detect.outputs.registries }}'
 chk "W14 and asks about the ancestors whose image a tag re-tagged, as the digest walk judged them" \
   "$(fact '."repair-env".EXCLUDE_RE')|$(fact '."repair-env".SUBPACKAGES_JSON')" \

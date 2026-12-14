@@ -1,12 +1,14 @@
 # shellcheck shell=bash
 # The release tag grammar for shell: vX.Y.Z on the stable channel, -dev.N appended on the dev one,
 # and a nested lane's tags carry the lane dir as a prefix (yamlenv/v1.1.0); a published package
-# version is the tag after its `v`. release_channels.py holds the same three constants for Python,
+# version is the tag after its `v`. release_channels.py holds the same constants for Python,
 # and test_release_tag.py pins them equal, pins the copies that cannot read either (move-major-tag
 # trigger, the cliff configs' tag_pattern) and fails any other spelling. Source it; it sets no
 # shell options.
 RELEASE_VERSION='[0-9]+\.[0-9]+\.[0-9]+'
-RELEASE_DEV='-dev\.[0-9]+'
+# The dev suffix as a literal, for globs, parameter expansions and minting a tag.
+RELEASE_DEV_MARK='-dev.'
+RELEASE_DEV="${RELEASE_DEV_MARK//./\\.}[0-9]+"
 RELEASE_LANE='[A-Za-z0-9._/-]+'
 
 # release_tag_re <stable|dev|any> [lane]: the anchored ERE of the lane's tags on that channel, any

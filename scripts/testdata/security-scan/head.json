@@ -1,12 +1,27 @@
 {
   "security-scan.yaml": {
     "gitleaks-history": {
+      "runs-on": "ubuntu-26.04",
+      "timeout-minutes": 15,
       "permissions": {
         "contents": "read",
         "security-events": "write"
       },
-      "runs-on": "ubuntu-26.04",
       "steps": [
+        {
+          "name": "Check out the ci source",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "repository": "${{ job.workflow_repository }}",
+            "ref": "${{ job.workflow_sha }}",
+            "path": ".cplieger-ci",
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Move the ci source out of the workspace",
+          "run": "set -euo pipefail\nmv \"$GITHUB_WORKSPACE/.cplieger-ci\" \"$RUNNER_TEMP/cplieger-ci\"\n"
+        },
         {
           "name": "Checkout (full history)",
           "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -17,19 +32,21 @@
         },
         {
           "name": "Scan full git history (gitleaks, advisory)",
-          "run": "# Version + tarball sha256 pinned as a pair; sha256sum -c refuses a\n# tarball that does not match, and the custom.gitleaks datasource\n# moves both literals together.\n# renovate: datasource=custom.gitleaks depName=gitleaks/gitleaks\nLEAKS_VERSION=v8.30.1\nLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb\n# File first, then extract: plain `--retry` does not cover a\n# mid-transfer receive failure (curl exit 56), and the flag that does\n# (`--retry-all-errors`) is unsafe on a pipe, because curl resets a\n# partial `-o` write before retrying and cannot reset a pipe.\ncurl -fsSL --connect-timeout 10 --max-time 30 \\\n  --retry 7 --retry-max-time 150 --retry-all-errors \\\n  -o \"$RUNNER_TEMP/gitleaks.tgz\" \\\n  \"https://github.com/gitleaks/gitleaks/releases/download/${LEAKS_VERSION}/gitleaks_${LEAKS_VERSION#v}_linux_x64.tar.gz\"\necho \"${LEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz\" | sha256sum -c -\ntar -xzf \"$RUNNER_TEMP/gitleaks.tgz\" -C /tmp gitleaks\n/tmp/gitleaks git . --no-banner --redact --exit-code 0 \\\n  --report-format sarif --report-path gitleaks-history.sarif\n"
+          "env": {
+            "CI_TOOLS": "${{ runner.temp }}/cplieger-ci/scripts"
+          },
+          "run": "set -euo pipefail\ngitleaks=$(bash \"$CI_TOOLS/install-tool.sh\" \"$RUNNER_TEMP/bin\" gitleaks)\n\"$gitleaks\" git . --no-banner --redact --exit-code 0 \\\n  --report-format sarif --report-path gitleaks-history.sarif\n"
         },
         {
-          "if": "${{ always() && hashFiles('gitleaks-history.sarif') != '' && github.event.repository.private == false }}",
           "name": "Upload SARIF \u2014 gitleaks history",
-          "uses": "github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2",
+          "if": "${{ always() && hashFiles('gitleaks-history.sarif') != '' && github.event.repository.private == false }}",
+          "uses": "github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",
           "with": {
-            "category": "gitleaks-history",
-            "sarif_file": "gitleaks-history.sarif"
+            "sarif_file": "gitleaks-history.sarif",
+            "category": "gitleaks-history"
           }
         }
-      ],
-      "timeout-minutes": 15
+      ]
     },
     "jobs": [
       "gitleaks-history",

@@ -112,7 +112,7 @@ core() { # <tag> -> X.Y.Z of a stable or dev tag of any lane
   printf '%s' "${v%%-*}"
 }
 counter() { # <tag> -> N of a -dev.N tag, 0 for a stable one
-  case "$1" in *-dev.*) printf '%s' "${1##*-dev.}" ;; *) printf 0 ;; esac
+  case "$1" in *"$RELEASE_DEV_MARK"*) printf '%s' "${1##*"$RELEASE_DEV_MARK"}" ;; *) printf 0 ;; esac
 }
 vkey() { # X.Y.Z [N] -> fixed-width sortable key
   local IFS=. p

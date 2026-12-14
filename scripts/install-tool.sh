@@ -72,8 +72,45 @@ LOKITOOL_SHA256_LINUX_AMD64=7d16c5dc159b412ea5d460cba5623e50f2120152cc508e3e02a7
 # renovate: datasource=github-release-attachments depName=grafana/loki
 LOKITOOL_SHA256_LINUX_ARM64=050e3da584063eb6f61cbfb2bd75b204e0180761df3f6e2d9707cd314da51ccd # v3.7.11
 
+# renovate: datasource=github-releases depName=orhun/git-cliff
+GIT_CLIFF_VERSION=v2.14.2
+# renovate: datasource=github-release-attachments depName=orhun/git-cliff
+GIT_CLIFF_SHA256_LINUX_AMD64=24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4 # v2.14.2
+# renovate: datasource=github-release-attachments depName=orhun/git-cliff
+GIT_CLIFF_SHA256_LINUX_ARM64=69e208f6e4baef3a0f9b759d5f44223aa9336b86c691072a3d0c98d35a816e69 # v2.14.2
+
+# renovate: datasource=github-releases depName=gitleaks/gitleaks
+GITLEAKS_VERSION=v8.30.1
+# renovate: datasource=github-release-attachments depName=gitleaks/gitleaks
+GITLEAKS_SHA256_LINUX_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # v8.30.1
+# renovate: datasource=github-release-attachments depName=gitleaks/gitleaks
+GITLEAKS_SHA256_LINUX_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 # v8.30.1
+
+# renovate: datasource=github-releases depName=oras-project/oras
+ORAS_VERSION=v1.3.4
+# renovate: datasource=github-release-attachments depName=oras-project/oras
+ORAS_SHA256_LINUX_AMD64=f27adb935022d94df8dc77719c322dda592c78a0d57a6f7dcdd8d900b248c454 # v1.3.4
+# renovate: datasource=github-release-attachments depName=oras-project/oras
+ORAS_SHA256_LINUX_ARM64=15702c6e3a4a56a8bd8ac5c17efdbcab56d9bada661ccbcf017f5b10c1d89399 # v1.3.4
+
+# cosign majors change sign-blob defaults (v2 to v3 broke release SBOM
+# signing), so read the changelog before a major lands.
+# renovate: datasource=github-releases depName=sigstore/cosign
+COSIGN_VERSION=v3.1.6
+# renovate: datasource=github-release-attachments depName=sigstore/cosign
+COSIGN_SHA256_LINUX_AMD64=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 # v3.1.6
+# renovate: datasource=github-release-attachments depName=sigstore/cosign
+COSIGN_SHA256_LINUX_ARM64=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 # v3.1.6
+
+# renovate: datasource=github-releases depName=cue-lang/cue
+CUE_VERSION=v0.17.1
+# renovate: datasource=github-release-attachments depName=cue-lang/cue
+CUE_SHA256_LINUX_AMD64=a39b0c97695069d95d276d99be0f5dbabb081d801bfdc9ba49b76efaf94e2369 # v0.17.1
+# renovate: datasource=github-release-attachments depName=cue-lang/cue
+CUE_SHA256_LINUX_ARM64=0d729be30d52c952ca38fc9dcb692caa09d8463fa0b64df5781312779183fbcd # v0.17.1
+
 usage() {
-  echo "usage: install-tool.sh <dest-dir> actionlint|shellcheck|shfmt|lychee|golangci-lint|promtool|lokitool..." >&2
+  echo "usage: install-tool.sh <dest-dir> actionlint|shellcheck|shfmt|lychee|golangci-lint|promtool|lokitool|git-cliff|gitleaks|oras|cosign|cue..." >&2
   exit 2
 }
 [ "$#" -ge 2 ] || usage
@@ -99,9 +136,10 @@ if [ -z "$os" ] || [ -z "$arch" ]; then
 fi
 
 # 7 retries on curl's exponential backoff span about two minutes, enough to
-# outlast a release-asset brownout; a wrong pin takes that long to fail too,
-# since a 404 is retried. -o, never a pipe: curl resets partial output on a
-# retried mid-transfer failure (exit 56) only when it writes a file.
+# outlast a release-asset brownout. A wrong version takes that long to fail,
+# since its 404 is retried; a wrong digest fails right after the download,
+# before anything is extracted. -o, never a pipe: curl resets partial output on
+# a retried mid-transfer failure (exit 56) only when it writes a file.
 fetch() {
   curl -fsSL --connect-timeout 10 --max-time 300 \
     --retry 7 --retry-max-time 150 --retry-all-errors \
@@ -165,6 +203,33 @@ for tool in "$@"; do
       pin=LOKITOOL version=$LOKITOOL_VERSION
       url="https://github.com/grafana/loki/releases/download/${version}/lokitool-${os}-${arch}.zip"
       member="lokitool-${os}-${arch}"
+      ;;
+    git-cliff)
+      pin=GIT_CLIFF version=$GIT_CLIFF_VERSION
+      url="https://github.com/orhun/git-cliff/releases/download/${version}/git-cliff-${version#v}-${march}-unknown-${os}-gnu.tar.gz"
+      member="git-cliff-${version#v}/git-cliff"
+      ;;
+    gitleaks)
+      pin=GITLEAKS version=$GITLEAKS_VERSION
+      garch=$arch
+      [ "$arch" = amd64 ] && garch=x64
+      url="https://github.com/gitleaks/gitleaks/releases/download/${version}/gitleaks_${version#v}_${os}_${garch}.tar.gz"
+      member=gitleaks
+      ;;
+    oras)
+      pin=ORAS version=$ORAS_VERSION
+      url="https://github.com/oras-project/oras/releases/download/${version}/oras_${version#v}_${os}_${arch}.tar.gz"
+      member=oras
+      ;;
+    cosign)
+      pin=COSIGN version=$COSIGN_VERSION
+      url="https://github.com/sigstore/cosign/releases/download/${version}/cosign-${os}-${arch}"
+      member=
+      ;;
+    cue)
+      pin=CUE version=$CUE_VERSION
+      url="https://github.com/cue-lang/cue/releases/download/${version}/cue_${version}_${os}_${arch}.tar.gz"
+      member=cue
       ;;
     *) usage ;;
   esac

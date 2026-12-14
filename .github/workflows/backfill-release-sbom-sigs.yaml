@@ -37,8 +37,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # renovate: datasource=github-releases depName=sigstore/cosign
-  COSIGN_VERSION: v3.1.6
   # HISTORICAL snapshot: the docker-image repos that had already released via
   # docker-release.yaml when the backfill ran (2026-06). Deliberately frozen —
   # repos released after the sign-blob fix (e.g. github-scout, seadex-scout)
@@ -58,7 +56,7 @@ jobs:
       contents: read
       id-token: write # keyless cosign signing
     steps:
-      - name: Checkout ci (for gha-log.sh, owner.sh and ghrest.py)
+      - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository }}
@@ -69,6 +67,7 @@ jobs:
             scripts/gh-api.sh
             scripts/gha-log.sh
             scripts/ghrest.py
+            scripts/install-tool.sh
             scripts/owner-repos.sh
             scripts/owner.sh
             scripts/workflow_commands.py
@@ -80,9 +79,10 @@ jobs:
           python-version: "3.15"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        run: |
+          set -euo pipefail
+          bash _ci/scripts/install-tool.sh "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Resolved before the mint, which scopes its token to exactly these. An
       # empty list would mint for every repo of the account, so it fails here.

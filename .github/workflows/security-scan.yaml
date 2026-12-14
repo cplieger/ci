@@ -34,11 +34,6 @@ permissions:
 env:
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
-  # cosign and its cosign-linux-amd64 digest, which Renovate moves together:
-  # cosign-installer runs envsubst, which a pool runner lacks.
-  # renovate: datasource=custom.cosign depName=sigstore/cosign
-  COSIGN_VERSION: v3.1.6
-  COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
 
 jobs:
   # Whether trivy builds the Dockerfile picks its runner, and the published mode
@@ -162,15 +157,12 @@ jobs:
           cache-from: type=gha
 
       - name: Install cosign
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 300 --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$bin/cosign" "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
-          echo "${COSIGN_SHA256}  $bin/cosign" | sha256sum -c -
-          chmod +x "$bin/cosign"
-          echo "$bin" >> "$GITHUB_PATH"
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Outside the workspace, which the filesystem scans read.
       - name: Install Trivy
@@ -332,15 +324,12 @@ jobs:
 
       - name: Install cosign
         if: ${{ steps.resolve.outputs.index != '' }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
         run: |
           set -euo pipefail
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 300 --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$bin/cosign" "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
-          echo "${COSIGN_SHA256}  $bin/cosign" | sha256sum -c -
-          chmod +x "$bin/cosign"
-          echo "$bin" >> "$GITHUB_PATH"
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # The signed release SBOM is the record of what the image ships, components
       # built from source included, so the summary reads them from it.
@@ -390,15 +379,12 @@ jobs:
           mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
 
       - name: Install cosign
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
-          bin="$RUNNER_TEMP/bin"
-          mkdir -p "$bin"
-          curl -fsSL --connect-timeout 10 --max-time 300 --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$bin/cosign" "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
-          echo "${COSIGN_SHA256}  $bin/cosign" | sha256sum -c -
-          chmod +x "$bin/cosign"
-          echo "$bin" >> "$GITHUB_PATH"
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Install Trivy
         env:
@@ -588,6 +574,19 @@ jobs:
       contents: read
       security-events: write
     steps:
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Move the ci source out of the workspace
+        run: |
+          set -euo pipefail
+          mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
+
       - name: Checkout (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -597,24 +596,12 @@ jobs:
           persist-credentials: false
 
       - name: Scan full git history (gitleaks, advisory)
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
-          # Version + tarball sha256 pinned as a pair; sha256sum -c refuses a
-          # tarball that does not match, and the custom.gitleaks datasource
-          # moves both literals together.
-          # renovate: datasource=custom.gitleaks depName=gitleaks/gitleaks
-          LEAKS_VERSION=v8.30.1
-          LEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          # File first, then extract: plain `--retry` does not cover a
-          # mid-transfer receive failure (curl exit 56), and the flag that does
-          # (`--retry-all-errors`) is unsafe on a pipe, because curl resets a
-          # partial `-o` write before retrying and cannot reset a pipe.
-          curl -fsSL --connect-timeout 10 --max-time 30 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/gitleaks.tgz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/${LEAKS_VERSION}/gitleaks_${LEAKS_VERSION#v}_linux_x64.tar.gz"
-          echo "${LEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C /tmp gitleaks
-          /tmp/gitleaks git . --no-banner --redact --exit-code 0 \
+          set -euo pipefail
+          gitleaks=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" gitleaks)
+          "$gitleaks" git . --no-banner --redact --exit-code 0 \
             --report-format sarif --report-path gitleaks-history.sarif
 
       - name: Upload SARIF — gitleaks history

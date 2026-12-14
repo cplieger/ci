@@ -123,7 +123,7 @@ dev_version() { # base -> base-dev.<count of existing base-dev.N tags + 1>; fail
   local n=0 tags
   tags="$(release_dev_tags_of "$1")" || return 1
   [ -z "$tags" ] || n=$(wc -l <<<"$tags")
-  printf '%s-dev.%s' "$1" "$((n + 1))"
+  printf '%s%s%s' "$1" "$RELEASE_DEV_MARK" "$((n + 1))"
 }
 
 # ── Every version below matches PATTERN ─────────────────────────────────────
@@ -607,15 +607,16 @@ if ! [[ $BASE =~ $PATTERN ]]; then
 fi
 
 DEV_VERSION="$(dev_version "$BASE")" || {
-  gha_annotate error 'git cannot list the %s-dev.* tags, so the dev counter is unknown' "${BASE}"
+  gha_annotate error 'git cannot list the %s%s* tags, so the dev counter is unknown' "${BASE}" "${RELEASE_DEV_MARK}"
   exit 1
 }
 dev_gt() { # <a> <b>, dev tags -> status 0 when a ranks above b
-  if [ "${1%-dev.*}" != "${2%-dev.*}" ]; then
-    version_gt "${1%-dev.*}" "${2%-dev.*}"
+  local mark=$RELEASE_DEV_MARK
+  if [ "${1%"$mark"*}" != "${2%"$mark"*}" ]; then
+    version_gt "${1%"$mark"*}" "${2%"$mark"*}"
     return
   fi
-  [ "${1##*-dev.}" -gt "${2##*-dev.}" ]
+  [ "${1##*"$mark"}" -gt "${2##*"$mark"}" ]
 }
 RESUME=""
 if [ "$CHANNEL" = dev ] && [ -n "$UNPROVEN" ]; then
@@ -631,7 +632,7 @@ if [ "$CHANNEL" = dev ] && [ -n "$UNPROVEN" ]; then
 fi
 if [ -n "$RESUME" ]; then
   DEV_VERSION="$RESUME"
-  BASE="${RESUME%-dev.*}"
+  BASE="${RESUME%"$RELEASE_DEV_MARK"*}"
   gha_annotate notice '%s is claimed at HEAD and was never proven published, so this run publishes it' "${RESUME}"
 fi
 if [ "$BASE" = "$LATEST" ]; then
