@@ -49,12 +49,14 @@ func tokAt(d *decl, i int) string {
 }
 
 // compareConsts compares the top-level constants a ruled copy keeps with
-// their namesakes; a copy keeping none compares nothing and is refused.
+// their namesakes; a copy keeping none compares nothing and is refused. A Go
+// blank spec is skipped: it holds the place of a deleted iota constant, and
+// the iota token of each kept constant already pins those places.
 func compareConsts(cp, src *unit, label string) string {
 	kept := 0
 	for _, n := range cp.order {
 		cd := cp.decls[n]
-		if !cd.isCons {
+		if !cd.isCons || cd.blank {
 			continue
 		}
 		sd, ok := src.decls[n]

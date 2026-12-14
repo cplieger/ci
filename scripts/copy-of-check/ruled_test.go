@@ -31,6 +31,7 @@ func TestRuled(t *testing.T) {
 		{"second section of the name", "# A\n\n## Rules\n\nNone.\n\n# B\n\n## Rules\n\n- b/b.go\n", rulesCite, nil},
 		{"doc at the root", "", `RULES.md "Rules"`, nil},
 		{"missing file", rulesDoc, `docs/other.md "Rules"`, []string{"ruled: cites docs/other.md, which this repository does not hold, so the ruling it held was lifted or the citation is wrong; fix the citation (the path is relative to the root of the copy's own repository), or share the code and delete the copy"}},
+		{"path through a file", rulesDoc, `go.mod/rules.md "Rules"`, []string{"ruled: cites go.mod/rules.md, which this repository does not hold"}},
 		{"repository prefix", rulesDoc, `.kiro/steering/x.md "Rules"`, []string{"ruled: cites .kiro/steering/x.md, and this repository has no .kiro; the path is relative to the root of the copy's own repository, with no <repo>/ prefix"}},
 		{"doc is a directory", rulesDoc, `docs "Rules"`, []string{"ruled: cites docs, which is not a file; cite the document that holds the ruling"}},
 		{"missing section", "## Other\n\n- b/b.go\n", rulesCite, []string{`docs/rules.md has no section "Rules", so the ruling it held was lifted or the citation is wrong; fix the citation, or share the code and delete the copy`}},

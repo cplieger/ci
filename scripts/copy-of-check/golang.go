@@ -52,6 +52,8 @@ type decl struct {
 	toks   []tok
 	line   int
 	isCons bool
+	// blank marks Go's blank identifier, which declares nothing.
+	blank bool
 }
 
 // rawMarker is a marker comment before parsing: header when it precedes the
@@ -103,6 +105,9 @@ func parseGo(p string, data []byte) (*unit, error) {
 	u := &unit{path: p, decls: map[string]*decl{}}
 	for _, d := range f.Decls {
 		g.addDecl(u, d)
+	}
+	if d, ok := u.decls["_"]; ok {
+		d.blank = true
 	}
 	delete(g.docs, nil)
 	for _, cg := range f.Comments {

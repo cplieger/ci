@@ -86,6 +86,7 @@ func TestConstsTS(t *testing.T) {
 		{"kept equal, one deleted", "", "", "", nil},
 		{"text differs", `"@cplieger/ui: stale pass"`, `"legacy-ui: stale pass"`, "1", []string{`STALE differs from the source src/owner.ts: copy line 4 "\"legacy-ui: stale pass\"" vs source line 1 "\"@cplieger/ui: stale pass\""`}},
 		{"added", "function mine", "const asked = new Set<string>();\nfunction mine", "1", []string{"the copy adds the constant asked (line 6)"}},
+		{"added blank", "function mine", "const _ = 1;\nfunction mine", "1", []string{"the copy adds the constant _ (line 6)"}},
 		{"a let made constant", "let counter = 5", "const counter = 0", "1", []string{"the copy adds the constant counter (line 5)"}},
 		{"none kept", "const LIMIT = 3;\nexport const STALE = \"@cplieger/ui: stale pass\";\n", "", "1", []string{"the copy keeps none of the constants of the source src/owner.ts"}},
 		{"without ruled", ` ruled: docs/rules.md "Rules"`, "", "1", []string{"consts compares only the constants of a copy the user ruled"}},
@@ -115,10 +116,28 @@ func TestRuledWholeFile(t *testing.T) {
 }
 
 // TestConstsIota pins that a constant inserted upstream into an iota group
-// changes the value of each kept constant after it.
+// changes the value of each kept constant after it, and that a blank spec
+// holding a deleted constant's place declares nothing to compare.
 func TestConstsIota(t *testing.T) {
-	src := "package a\n\nconst (\n\tA = iota\n\tN\n\tB\n)\n"
-	cp := "// copy-of: a/a.go consts ruled: " + rulesCite + "\npackage b\n\nconst (\n\tA = iota\n\tB\n)\n"
-	repo(t, map[string]string{"go.mod": goMod, "docs/rules.md": rulesDoc, "a/a.go": src, "b/b.go": cp})
-	wantOne(t, check(t, "b/b.go"), "b/b.go", "1", `B differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 6 "(iota 2)"`)
+	cases := []struct {
+		name, src, cp string
+		parts         []string
+	}{
+		{"inserted upstream", "const (\n\tA = iota\n\tN\n\tB\n)\n", "const (\n\tA = iota\n\tB\n)\n", []string{`B differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 6 "(iota 2)"`}},
+		{"blank placeholder", "const (\n\tA = iota\n\tUnused\n\tB\n)\n", "const (\n\tA = iota\n\t_\n\tB\n)\n", nil},
+		{"blank placeholder and assertion", "const (\n\tA = iota\n\tUnused\n\tB\n)\n", "const (\n\tA = iota\n\t_\n\tB\n)\n\nvar _ I = (*T)(nil)\n", nil},
+		{"blank shifts no place", "const (\n\tA = iota\n\tUnused\n\tB\n)\n", "const (\n\tA = iota\n\tB\n\t_\n)\n", []string{`B differs from the source a/a.go: copy line 6 "(iota 1)" vs source line 6 "(iota 2)"`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := "// copy-of: a/a.go consts ruled: " + rulesCite + "\npackage b\n\n" + tc.cp
+			repo(t, map[string]string{"go.mod": goMod, "docs/rules.md": rulesDoc, "a/a.go": "package a\n\n" + tc.src, "b/b.go": cp})
+			got := check(t, "b/b.go")
+			if tc.parts == nil {
+				wantNone(t, got)
+				return
+			}
+			wantOne(t, got, "b/b.go", "1", tc.parts...)
+		})
+	}
 }
