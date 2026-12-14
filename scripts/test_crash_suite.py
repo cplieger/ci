@@ -328,6 +328,17 @@ class CrashSuite(unittest.TestCase):
         self.assertEqual(rc, 0, result.get('failed'))
         self.assertEqual(result['outputs']['record'], '[]')
 
+    def test_a_rerun_plan_names_every_record_artifact_anew(self):
+        # A whole-run rerun gives plan a new check run id, so its replays never
+        # download an earlier attempt's record.
+        rc, result, _ = self.run_job('plan', SHARDED, job={'check_run_id': CALL_ID + 1})
+        self.assertEqual(rc, 0, result.get('failed'))
+        for job in ('record', 'replay'):
+            self.assertEqual(
+                {e['artifact'] for e in json.loads(result['outputs'][job])},
+                {f'crash-record-{CALL_ID + 1}-{i}.tar.zst' for i in (0, 1)},
+            )
+
     def test_a_bad_call_is_refused_by_the_plan_naming_what_is_wrong(self):
         for inputs, why in self.REFUSED:
             with self.subTest(inputs=inputs):
