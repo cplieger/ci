@@ -124,9 +124,9 @@ In a TypeScript package with a knip configuration, `ts-ci.yaml` also runs [knip]
 
 ## The dead-code check
 
-`deadset-ci.yaml` runs [deadset](https://github.com/cplieger/deadset) at the repository root, and once in each nested Go module folder. The root run covers the Go and TypeScript that deadset finds there, with deadset-go and deadset-ts, so deadset can match an edge that crosses from one language to the other. deadset-go stops at a nested module's `go.mod`, so each nested module gets its own run for its Go. deadset-ts at the root already reads every TypeScript project below it, nested modules included, so a nested run leaves TypeScript out.
+`deadset-ci.yaml` runs [deadset](https://github.com/cplieger/deadset) at the repository root, and once in each nested Go module folder. The root run covers the Go and TypeScript that deadset finds there, with deadset-go and deadset-ts, so deadset can match an edge that crosses from one language to the other. deadset-go reports nothing from a nested module, so each nested module gets its own run for its Go, but it loads a nested module that builds against the root, so that module's references to the root count. Before each run's analysis, the workflow downloads the dependencies of every module below the run's folder, its own included. deadset-ts at the root already reads every TypeScript project below it, nested modules included, so a nested run leaves TypeScript out.
 
-In a repository with no `go.mod` at the root, the root run is the only one. deadset-go, run in a folder that no `go.mod` governs, analyzes every module below it in one report, so a reference from one module to another counts. Before the analysis, the workflow downloads each of those modules' dependencies.
+In a repository with no `go.mod` at the root, the root run is the only one. deadset-go, run in a folder that no `go.mod` governs, analyzes every module below it in one report, so a reference from one module to another counts.
 
 A run reads its settings from `deadset.json` at its root. Every key that file sets wins, except `reporters.formats`: the workflow always asks for text and SARIF. When the file leaves `target.kind` out, it is `application` if the folder has a `Dockerfile` and `library` otherwise. deadset then reports no unused export from a library's published API, because callers outside the repository may use it.
 

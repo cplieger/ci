@@ -710,7 +710,7 @@ class Census(Harness):
 
     def test_go_is_set_up_in_every_module_deadset_go_loads(self):
         run = self.ask(NESTED, census('go'))
-        self.assertEqual(run.outputs['go_dirs'], '.')
+        self.assertEqual(run.outputs['go_dirs'], '.\nweb\nyamlenv')
         rootless = {
             'alpha/go.mod': 'module a\n',
             'beta/x/go.mod': 'module b\n',
@@ -723,6 +723,8 @@ class Census(Harness):
         run = self.ask(rootless, census('go', provenance='repository: deadset.json'))
         self.assertEqual(self.installs(run), ('true', 'true', 'false'))
         self.assertEqual(run.outputs['go_dirs'], 'alpha\nbeta/x')
+        run = self.ask({**GO_ONLY, **rootless}, census('go'))
+        self.assertEqual(run.outputs['go_dirs'], 'alpha\nbeta/x\n.')
         run = self.ask({**rootless, 'package-lock.json': '{}'}, census('ts'))
         self.assertEqual(run.outputs['go_dirs'], '')
 
