@@ -12328,7 +12328,15 @@ def test_runner_classifies_an_expiry_by_the_clock(tmp: Path) -> None:
     check('expiry: the deadline block extracted from gremlins-run.sh', ok=bool(src))
     if not src:
         return
+    # seconds_left reads `date +%s`, so a stub pins the clock: a real second
+    # boundary between `now` and that read would move the bound by one.
     now = int(time.time())
+    clock = tmp / 'clock-bin'
+    clock.mkdir()
+    (clock / 'date').write_text(
+        f'#!/bin/sh\nif [ "$*" = +%s ]; then echo {now}; exit 0; fi\nexec {shutil.which("date")} "$@"\n'
+    )
+    (clock / 'date').chmod(0o755)
     for label, deadline, want in (
         ('the deadline less the kill grace, when that is the shorter bound', str(now + 600), 540),
         ('no bound at all with no deadline to read', '', 0),
@@ -12349,7 +12357,10 @@ def test_runner_classifies_an_expiry_by_the_clock(tmp: Path) -> None:
             capture_output=True,
             text=True,
             check=False,
-            env={'PATH': os.environ['PATH'], **({'RUN_DEADLINE': deadline} if deadline else {})},
+            env={
+                'PATH': f'{clock}:{os.environ["PATH"]}',
+                **({'RUN_DEADLINE': deadline} if deadline else {}),
+            },
         )
         got = proc.stdout.strip()
         if want < 0:
