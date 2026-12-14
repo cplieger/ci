@@ -42,13 +42,15 @@ const (
 )
 
 type marker struct {
-	ruled  *citation
-	held   *citation
+	cite   *citation
 	src    source
 	symbol string
 	line   int
 	consts bool
 }
+
+// holds reports whether m cites under key.
+func (m *marker) holds(key string) bool { return m.cite != nil && m.cite.key == key }
 
 // parseMarker parses a marker comment's text, returning why it does not
 // parse when it does not.
@@ -79,11 +81,7 @@ func parseMarker(text string, lang *language) (m marker, why string) {
 		if c, why = parseCitation(key, tail); why != "" {
 			return m, why
 		}
-		if key == heldKey {
-			m.held = &c
-		} else {
-			m.ruled = &c
-		}
+		m.cite = &c
 	}
 	why = formWhy(&m, rest)
 	return m, why
@@ -98,7 +96,7 @@ func formWhy(m *marker, rest []string) string {
 		return "consts compares a whole file's constants, so it takes no symbol"
 	case m.src.pkg != "" && m.src.file == "" && m.symbol == "":
 		return fmt.Sprintf("%s names neither a file (%s/<file>) nor a symbol", m.src, m.src)
-	case m.held != nil && m.src.pkg == "":
+	case m.holds(heldKey) && m.src.pkg == "":
 		return fmt.Sprintf("held: keeps a copy below the pin of its source's module, and %s is in this module, which has no version; drop held:", m.src)
 	}
 	return ""
@@ -171,8 +169,10 @@ func checkFile(p string, lang *language, what string) string {
 func parseCitation(key, tail string) (c citation, why string) {
 	want := "write " + key + ` <doc> "<section>", the doc's path relative to the repository root`
 	tail = strings.TrimSpace(tail)
-	doc, sec, _ := strings.Cut(tail, " ")
-	sec = strings.TrimSpace(sec)
+	doc, sec := tail, ""
+	if i := strings.IndexAny(tail, " \t"); i >= 0 {
+		doc, sec = tail[:i], strings.TrimSpace(tail[i+1:])
+	}
 	switch {
 	case !localSlash(doc) || strings.HasPrefix(doc, `"`):
 		return citation{}, fmt.Sprintf("%s cites %q, which names no document in this repository; %s", key, doc, want)

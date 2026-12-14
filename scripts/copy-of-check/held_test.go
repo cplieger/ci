@@ -17,8 +17,23 @@ func TestHeldGo(t *testing.T) {
 		name, require, marker, body, doc string
 		parts                            []string
 	}{
-		{"below the pin", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Old held: " + holdCite, "func Old() int { return 1 }\n", holdDoc, nil},
+		{"below the pin where the source is gone", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Old held: " + holdCite, "func Old() int { return 1 }\n", holdDoc, nil},
 		{"below the pin where the source still exists", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc, nil},
+		{"tabs", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum\theld: docs/hold.md\t\"Rollback\"", sumBody, holdDoc, nil},
+		{"replaced by its own path at the pin", "v1.1.0\nreplace example.com/lib v1.1.0 => example.com/lib v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc, nil},
+		{
+			"replaced to the marker's version", "v1.1.0\nreplace example.com/lib => example.com/lib v1.0.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod pins example.com/lib at v1.0.0, and held: keeps a copy below the pin, which v1.0.0 is not"},
+		},
+		{
+			"replaced by a path", "v1.1.0\nreplace example.com/lib => ./lib", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc,
+			[]string{"go.mod replaces example.com/lib with ./lib, so the version the build uses is not one of example.com/lib this check can fetch; name the replacement as the source, or drop the replace"},
+		},
+		{
+			"replaced by a fork", "v1.1.0\nreplace example.com/lib v1.1.0 => example.com/fork v1.4.5", "copy-of: example.com/lib@v1.1.0 Sum", sumBody, holdDoc,
+			[]string{"go.mod replaces example.com/lib with example.com/fork v1.4.5"},
+		},
+		{"replace of an unpinned version", "v1.1.0\nreplace example.com/lib v1.0.0 => ./lib", "copy-of: example.com/lib@v1.1.0 Sum", sumBody, holdDoc, nil},
 		{"quoted keyword", "v1.1.0", `copy-of: example.com/lib@v1.0.0 Sum held: docs/hold.md "Why held: b/"`, sumBody, "## Why held: b/\n\nb/\n", nil},
 		{
 			"compared at its own version", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, "func Sum(a, b int) int { return a - b }\n", holdDoc,
@@ -26,7 +41,7 @@ func TestHeldGo(t *testing.T) {
 		},
 		{
 			"at the pin", "v1.0.0", "copy-of: example.com/lib@v1.0.0 Sum held: " + holdCite, sumBody, holdDoc,
-			[]string{"go.mod pins example.com/lib at v1.0.0, and held: keeps a copy below the pin, which v1.0.0 is not; drop held: and set the marker's version to the pin"},
+			[]string{"go.mod pins example.com/lib at v1.0.0, and held: keeps a copy below the pin, which v1.0.0 is not; drop held:, and the pin rule then says whether the version must move"},
 		},
 		{
 			"above the pin", "v1.0.0", "copy-of: example.com/lib@v1.1.0 Sum held: " + holdCite, sumBody, holdDoc,
@@ -46,7 +61,7 @@ func TestHeldGo(t *testing.T) {
 		},
 		{
 			"consts", "v1.1.0", "copy-of: example.com/lib@v1.0.0/sub/opts.go consts held: " + holdCite, "", holdDoc,
-			[]string{"consts compares only the constants of a copy the user ruled, and this marker cites no ruling"},
+			[]string{"consts compares only the constants of a copy the user ruled, and held: compares the whole copy at its version; drop consts"},
 		},
 		{
 			"ruled below the pin", "v1.1.0", "copy-of: example.com/lib@v1.0.0 Sum ruled: " + holdCite, sumBody, holdDoc,
@@ -78,6 +93,19 @@ func TestHeldGo(t *testing.T) {
 			wantOne(t, got, "b/b.go", line, tc.parts...)
 		})
 	}
+	t.Run("one doc for both keywords", func(t *testing.T) {
+		repo(t, map[string]string{
+			"go.mod": goMod + "\nrequire example.com/lib v1.1.0\n", "docs/x.md": "",
+			"b/b.go": "package b\n\n// copy-of: example.com/lib@v1.0.0 Sum held: docs \"Rollback\"\n" + sumBody +
+				"\n// copy-of: example.com/lib@v1.1.0 Old ruled: docs \"Rollback\"\nfunc Old() int { return 1 }\n",
+		})
+		got := check(t, "b/b.go")
+		if len(got) != 2 ||
+			!strings.HasSuffix(got[0], "held: cites docs, which is not a file; cite the document that records the hold") ||
+			!strings.HasSuffix(got[1], "ruled: cites docs, which is not a file; cite the document that records the ruling") {
+			t.Errorf("got %q", got)
+		}
+	})
 	t.Run("missing doc", func(t *testing.T) {
 		repo(t, map[string]string{"go.mod": goMod + "\nrequire example.com/lib v1.1.0\n", "b/b.go": goCopy("copy-of: example.com/lib@v1.0.0 Sum held: "+holdCite, sumBody), "docs/other.md": ""})
 		wantOne(t, check(t, "b/b.go"), "b/b.go", "3", "held: cites docs/hold.md, which this repository does not hold, so the hold it recorded was lifted")
@@ -113,6 +141,17 @@ func TestHeldTS(t *testing.T) {
 			map[string]string{"pnpm-lock.yaml": "lockfileVersion: '9.0'\n"},
 			[]string{"pnpm-lock.yaml is a lockfile this check cannot read, so the pin of @scope/lib is unknown; lock the package with npm (package-lock.json)"},
 		},
+		{
+			"linked install", tabs,
+			map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"resolved": "packages/lib", "link": true}`)},
+			[]string{"package-lock.json installs @scope/lib from a git, file or linked source, not a registry, so the version the build uses is not one this check can fetch; install it from the registry"},
+		},
+		{
+			"git install", tabs,
+			map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"version": "1.0.0", "resolved": "git+ssh://git@example.com/lib.git#0123"}`)},
+			[]string{"package-lock.json installs @scope/lib from a git, file or linked source"},
+		},
+		{"registry install", tabs, map[string]string{"package-lock.json": lockFile(`"node_modules/@scope/lib": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@scope/lib/-/lib-1.0.0.tgz"}`)}, nil},
 		{"other lockfile beside package-lock", tabs, map[string]string{"pnpm-lock.yaml": "x\n", "package-lock.json": pin("1.0.0")}, nil},
 		{
 			"other lockfile nearer", tabs,

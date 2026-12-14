@@ -119,7 +119,7 @@ func goDownload(key string) (goModule, error) {
 
 // goPin returns the version the go.mod nearest copyPath requires mod at.
 func goPin(copyPath, mod string) (pins []string, lock, why string) {
-	root, ok := moduleRoot(copyPath, []string{"go.mod"})
+	root, _, ok := moduleRoot(copyPath, []string{"go.mod"})
 	if !ok {
 		return nil, "", ""
 	}
@@ -128,7 +128,7 @@ func goPin(copyPath, mod string) (pins []string, lock, why string) {
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s cannot be read to find the pin of %s (%v); fix it", lock, mod, err)
 	}
-	f, err := modfile.ParseLax(lock, data, nil)
+	f, err := modfile.Parse(lock, data, nil)
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s does not parse, so the pin of %s is unknown (%s); fix it", lock, mod, oneLine(err.Error()))
 	}
@@ -137,7 +137,28 @@ func goPin(copyPath, mod string) (pins []string, lock, why string) {
 			pins = append(pins, r.Mod.Version)
 		}
 	}
-	return pins, lock, ""
+	pins, why = replaced(f.Replace, mod, pins, lock)
+	return pins, lock, why
+}
+
+// replaced returns pins as the build uses them under go.mod's replaces, or
+// why a replacement is not a version of mod this check can fetch.
+func replaced(replaces []*modfile.Replace, mod string, pins []string, lock string) (used []string, why string) {
+	for _, r := range replaces {
+		i := slices.Index(pins, r.Old.Version)
+		if r.Old.Path != mod || len(pins) == 0 || r.Old.Version != "" && i < 0 {
+			continue
+		}
+		if r.New.Path != mod || r.New.Version == "" {
+			return nil, fmt.Sprintf("%s replaces %s with %s, so the version the build uses is not one of %s this check can fetch; name the replacement as the source, or drop the replace",
+				lock, mod, strings.TrimSpace(r.New.Path+" "+r.New.Version), mod)
+		}
+		if i < 0 {
+			return []string{r.New.Version}, ""
+		}
+		pins[i] = r.New.Version
+	}
+	return pins, ""
 }
 
 // oneLine joins a multi-line tool message so a refusal stays one line.

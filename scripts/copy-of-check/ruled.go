@@ -77,7 +77,7 @@ func readDoc(ct *citation) (ruledDoc, error) {
 	missing := notExist(err)
 	switch {
 	case err == nil && !st.Mode().IsRegular():
-		return ruledDoc{why: fmt.Sprintf("%s cites %s, which is not a file; cite the document that holds the %s", key, doc, noun(ct))}, nil
+		return ruledDoc{why: fmt.Sprintf("%s cites %s, which is not a file; cite the document that records the %s", key, doc, noun(ct))}, nil
 	case missing && nested && !exists(top):
 		return ruledDoc{why: fmt.Sprintf("%s cites %s, and this repository has no %s; %s, with no <repo>/ prefix", key, doc, top, fix)}, nil
 	case missing:

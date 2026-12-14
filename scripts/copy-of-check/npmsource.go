@@ -387,27 +387,19 @@ var (
 // npmPin returns the versions the lockfile nearest copyPath installs pkg at
 // as a top-level dependency, an npm alias included.
 func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
-	root, ok := moduleRoot(copyPath, slices.Concat(npmLocks, otherLocks))
+	root, name, ok := moduleRoot(copyPath, slices.Concat(npmLocks, otherLocks))
 	if !ok {
 		return nil, "", ""
 	}
-	i := slices.IndexFunc(npmLocks, func(name string) bool { return regular(path.Join(root, name)) })
-	if i < 0 {
-		other := path.Join(root, otherLocks[slices.IndexFunc(otherLocks, func(name string) bool { return regular(path.Join(root, name)) })])
-		return nil, other, fmt.Sprintf("%s is a lockfile this check cannot read, so the pin of %s is unknown; lock the package with npm (package-lock.json)", other, pkg)
+	lock = path.Join(root, name)
+	if !slices.Contains(npmLocks, name) {
+		return nil, lock, fmt.Sprintf("%s is a lockfile this check cannot read, so the pin of %s is unknown; lock the package with npm (package-lock.json)", lock, pkg)
 	}
-	lock = path.Join(root, npmLocks[i])
 	data, err := os.ReadFile(lock)
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s cannot be read to find the pin of %s (%v); fix it", lock, pkg, err)
 	}
-	var lf struct {
-		Packages map[string]struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		} `json:"packages"`
-		Version int `json:"lockfileVersion"`
-	}
+	var lf npmLock
 	if err := json.Unmarshal(data, &lf); err != nil {
 		return nil, lock, fmt.Sprintf("%s does not parse, so the pin of %s is unknown (%v); fix it", lock, pkg, err)
 	}
@@ -415,15 +407,37 @@ func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
 		return nil, lock, fmt.Sprintf("%s is lockfileVersion %d, which records no packages map, so the pin of %s is unknown; regenerate it with npm 7 or later",
 			lock, lf.Version, pkg)
 	}
+	pins, why = lf.pins(pkg, lock)
+	return pins, lock, why
+}
+
+type npmLock struct {
+	Packages map[string]struct {
+		Name     string `json:"name"`
+		Version  string `json:"version"`
+		Resolved string `json:"resolved"`
+		Link     bool   `json:"link"`
+	} `json:"packages"`
+	Version int `json:"lockfileVersion"`
+}
+
+// pins returns the versions lf installs pkg at as a top-level dependency, or
+// why one install is not from a registry.
+func (lf *npmLock) pins(pkg, lock string) (pins []string, why string) {
 	for key, e := range lf.Packages {
 		dir, ok := strings.CutPrefix(key, "node_modules/")
-		if !ok || strings.Contains(dir, "/node_modules/") || e.Version == "" {
+		if !ok || strings.Contains(dir, "/node_modules/") || cmp.Or(e.Name, dir) != pkg {
 			continue
 		}
-		if cmp.Or(e.Name, dir) == pkg && !slices.Contains(pins, e.Version) {
+		// resolved is not printed: a git URL can carry a credential.
+		if e.Link || e.Resolved != "" && !strings.HasPrefix(e.Resolved, "https://") && !strings.HasPrefix(e.Resolved, "http://") {
+			return nil, fmt.Sprintf("%s installs %s from a git, file or linked source, not a registry, so the version the build uses is not one this check can fetch; install it from the registry",
+				lock, pkg)
+		}
+		if e.Version != "" && !slices.Contains(pins, e.Version) {
 			pins = append(pins, e.Version)
 		}
 	}
 	slices.Sort(pins)
-	return pins, lock, ""
+	return pins, ""
 }
