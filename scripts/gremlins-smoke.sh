@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Run the pinned gremlins release the way the weekly runner does: built in its own
-# build image, then mounted read-only into an OLDER consumer image against a module
-# that image can build, where it must report a killed mutant and print it in the
-# line shape the cost model prices mutants from. Nothing else runs that pairing
-# until a weekly cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
+# Run the pinned gremlins release the way the weekly runner does: the release asset,
+# mounted read-only into an OLDER consumer image against a module that image can
+# build, where it must report a killed mutant and print it in the line shape the
+# cost model prices mutants from. Nothing else runs that pairing until a weekly
+# cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
 #
 # Usage (from the ci checkout root): gremlins-smoke.sh
-# Env: GREMLINS_VERSION, GREMLINS_BUILD_GO_VERSION, which the job reads out of
-# .github/workflows/mutation-gremlins-repo.yaml, so the pins stay there.
+# Env: GREMLINS_VERSION, the pin of mutation-gremlins-repo.yaml.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
@@ -17,11 +16,11 @@ set -euo pipefail
 
 # The status a container this run could not be shown to have stopped gives, and
 # the longest one of them may take: the self-ci job's own cap would otherwise end
-# the step with a build or a measured pass still running behind its killed client.
+# the step with a measured pass still running behind its killed client.
 CID_UNREAPED=123
 SMOKE_TIMEOUT=1800
 
-: "${GREMLINS_VERSION:?}" "${GREMLINS_BUILD_GO_VERSION:?}"
+: "${GREMLINS_VERSION:?}"
 
 # Read once: assert_completion_line loads gremlins-shard.py from here, and a test
 # driving that function alone names the directory itself.
@@ -47,27 +46,10 @@ src="${work}/src"
 cross="${work}/cross"
 mkdir -p "${bin}" "${src}" "${cross}"
 
-# The build half of gremlins-container.sh: the version is the whole pin, because
-# the checksum database verifies what it names. Its output is replayed through
-# gha_say, as the consumer's is: dependency and compiler text is not the script's.
-build_log="${work}/build.log"
 rc=0
-cid_launch build \
-  -v "${bin}":/out \
-  -e GOBIN=/out \
-  -e GOTOOLCHAIN=auto \
-  -e CGO_ENABLED=0 \
-  "golang:${GREMLINS_BUILD_GO_VERSION}" \
-  go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}" >"${build_log}" 2>&1 || rc=$?
-gha_say_lines <"${build_log}"
-settle build "${rc}"
-if [ "${SETTLE_RC}" -eq "${CID_UNREAPED}" ]; then
-  gha_annotate error 'the gremlins build container is not established as stopped (exit %s), so nothing else is run beside it' "${rc}"
-  exit "${CID_UNREAPED}"
-fi
+timeout -k 60 600 bash "$(dirname -- "${BASH_SOURCE[0]}")/gremlins-install.sh" "${bin}" || rc=$?
 if [ "${rc}" -ne 0 ]; then
-  gha_annotate error 'gremlins %s did not install in golang:%s (exit %s)' \
-    "${GREMLINS_VERSION}" "${GREMLINS_BUILD_GO_VERSION}" "${rc}"
+  gha_annotate error 'gremlins %s did not install (exit %s)' "${GREMLINS_VERSION}" "${rc}"
   exit 1
 fi
 
@@ -129,17 +111,29 @@ func TestOver(t *testing.T) {
 }
 EOF
 
+# emit_pass prints the consumer's two runs, in gremlins-run.sh's shape: gremlins
+# times the suite per package and saves the profile with that record beside it,
+# and the mutation run reuses it, deriving each mutant's budget from its package.
+# Both carry the one --coverpkg, which the saved profile's fingerprint records.
 emit_pass() {
   cat <<'EOF'
 set -euo pipefail
-start=$(date +%s)
-go test -count=1 -cover -coverpkg ./... -coverprofile=/src/cover.profile ./... >/dev/null
-secs=$(($(date +%s) - start))
-[ "${secs}" -gt 0 ] || secs=1
-gremlins unleash --workers 1 --timeout-coefficient 3 \
-  --coverage-profile /src/cover.profile --coverage-elapsed "${secs}s" \
-  --output /src/out.json .
+gremlins unleash --dry-run --coverpkg ./... \
+  --coverage-profile-out /src/cover.profile --output /src/inv.json .
+gremlins unleash --workers 1 --timeout-coefficient 3 --timeout-min 60s --coverpkg ./... \
+  --coverage-profile /src/cover.profile --output /src/out.json .
 EOF
+}
+
+# assert_package_timed LOG: the mutation run must have read the per-package test
+# times the dry run saved, or every mutant fell back to the whole run's timeout
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/coverage/coverage.go#L316-L327).
+assert_package_timed() {
+  if grep -q 'brings no package test times' "$1"; then
+    gha_annotate error 'gremlins %s read no per-package test times from the saved profile, so every mutant ran under the whole run timeout' \
+      "${GREMLINS_VERSION}"
+    return 1
+  fi
 }
 
 # assert_killed FILE: the result document must show this fixture's planted mutant
@@ -223,10 +217,9 @@ add_position() {
 # assert_cross_package_lived DOC FIXTURE: the pinned release reports the
 # ARITHMETIC_BASE mutant at FIXTURE's own position in lib/add.go as LIVED and kills
 # nothing, because whole-module coverage admits it while the executor runs its own
-# package alone: packages() returns a mutant's dependents only when a
-# DependentFinder was given, and --cross-package, which builds one, defaults to
-# false while this script passes no such flag
-# (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L359-L367).
+# package alone: packages() adds a mutant's dependents only under --cross-package,
+# which defaults to false while this script passes no such flag
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/engine/executor.go#L716-L724).
 # Every weekly score of a repository whose tests live beside the code rests on it.
 assert_cross_package_lived() {
   local doc at counts lived listed in_lib killed
@@ -338,9 +331,11 @@ consumer_pass() {
 }
 
 consumer_pass "${src}" "${work}/unleash.log" || exit 1
+assert_package_timed "${work}/unleash.log" || exit 1
 assert_killed "${src}/out.json" || exit 1
 assert_completion_line "${work}/unleash.log" || exit 1
 consumer_pass "${cross}" "${work}/cross.log" || exit 1
+assert_package_timed "${work}/cross.log" || exit 1
 assert_cross_package_admitted "${cross}/cover.profile" || exit 1
 assert_cross_package_lived "${cross}/out.json" "${cross}/lib/add.go" || exit 1
 gha_say 'gremlins %s killed its in-package mutant and left the cross-package one LIVED under %s' \

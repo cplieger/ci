@@ -1085,13 +1085,14 @@ def gremlins_out(efficacy: float) -> dict:
         'modules': [
             {
                 'dir': '.',
-                'timeout_policy': 'min60-coef3',
+                'timeout_policy': 'pkgmin60-coef3',
                 'mutants_total': 10,
                 'mutants_killed': 8,
                 'mutants_lived': 2,
                 'mutants_not_covered': 0,
                 'mutants_not_viable': 0,
                 'mutants_timed_out': 0,
+                'mutants_run_timed_out': 0,
                 'ledger': {'passes': 1, 'rows': [[1, 'report']], 'cover': ['covered', 'set']},
             }
         ],

@@ -70,9 +70,8 @@ jobs:
         run: bash scripts/test-discover-artifact-repos.sh
 
   # The pairing the weekly mutation runner depends on and no probe can reach
-  # without a Docker daemon: the pinned gremlins release built in its own build
-  # image and mounted read-only into an older consumer image, where it must
-  # still start and kill a mutant.
+  # without a Docker daemon: the pinned gremlins release asset mounted read-only
+  # into an older consumer image, where it must still start and kill a mutant.
   gremlins-smoke:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -85,23 +84,21 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
-      # Both pins live in the weekly runner's workflow, where Renovate bumps
-      # them; reading them here keeps this job on the version it will run.
-      - name: Read the gremlins pins
+      # The version lives in the weekly runner's workflow, where Renovate bumps
+      # it; reading it here keeps this job on the version it will run.
+      - name: Read the gremlins pin
         run: |
           set -euo pipefail
           . scripts/gha-log.sh
-          for key in GREMLINS_VERSION GREMLINS_BUILD_GO_VERSION; do
-            # errexit would end the step at the assignment on a miss, before the
-            # arm below names the key that moved.
-            value=$(grep -oP "^\s+${key}:\s*\"?\K[^\"[:space:]]+" \
-              .github/workflows/mutation-gremlins-repo.yaml | head -1) || value=''
-            [ -n "${value}" ] || {
-              gha_annotate error '%s is not pinned in the weekly gremlins runner' "${key}"
-              exit 1
-            }
-            printf '%s=%s\n' "${key}" "${value}" >>"${GITHUB_ENV}"
-          done
+          # errexit would end the step at the assignment on a miss, before the
+          # arm below names the pin that moved.
+          value=$(grep -oP '^\s+GREMLINS_VERSION:\s*"?\K[^"[:space:]]+' \
+            .github/workflows/mutation-gremlins-repo.yaml | head -1) || value=''
+          [ -n "${value}" ] || {
+            gha_annotate error 'GREMLINS_VERSION is not pinned in the weekly gremlins runner'
+            exit 1
+          }
+          printf 'GREMLINS_VERSION=%s\n' "${value}" >>"${GITHUB_ENV}"
 
       # gremlins-smoke.sh reads the pinned release's per-mutant line through
       # scripts/gremlins-shard.py, which the repository's own interpreter runs.
@@ -110,7 +107,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Smoke the built and mounted gremlins binary
+      - name: Smoke the downloaded and mounted gremlins binary
         run: bash scripts/gremlins-smoke.sh
 
   # The issue transport every scheduled writer calls (scripts/tracker_issue.py)

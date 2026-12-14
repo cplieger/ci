@@ -293,37 +293,16 @@ class Choose(unittest.TestCase):
         self.assertAlmostEqual((mc.BOUND_SECS - 1872) / 60, 126.7, places=1)
         self.assertAlmostEqual(mc.TOP_SECS / 60, 137.3, places=1)
 
-    def test_every_shard_starts_at_the_seconds_its_tool_build_takes(self):
-        """The build is on every shard, so it is each bin's starting load, not a narrower band.
-
-        Narrowing the band left the published projection and the hard bound
-        (BOUND_SECS) saying nothing about a build a job cannot avoid: a 150-minute
-        work item beside a 15-minute build then passed a check for 158 minutes.
-        """
-        mc = mutation_cost
-        items = self.items(600, 600)
-        bins = mc.pack(items, 2, {'m': 60}, 900)
-        self.assertEqual([b.load for b in bins], [1560.0, 1560.0])
-        self.assertEqual(mc.floor_secs(items, {'m': 60}, 900), 1560.0)
-        self.assertEqual(mc.measured_load(bins[0], {'m': 60}, 900), 1560.0)
-        for junk in (None, -1, 'x', float('nan'), float('inf'), True):
-            with self.subTest(junk=junk):
-                self.assertEqual(mc.build_secs_of(junk), 0.0)
-        self.assertEqual(mc.build_secs_of(600.5), 600.5)
-
-    def test_a_work_item_plus_its_build_past_the_bound_fails_the_plan(self):
-        """A 150-minute item and a 15-minute build project past the 158 minutes a job may."""
+    def test_a_measured_item_past_the_bound_fails_the_plan(self):
+        """A 150-minute item fits the 158 minutes a job may project, and a 165-minute one does not."""
         mc = mutation_cost
         item = mc.Item('m', 'x.go', 150 * 60, known=150 * 60)
         k, bins = mc.fit([item], {'m': 0}, mc.TOP_SECS)
         self.assertEqual((k, [round(b.load) for b in bins]), (1, [9000]))
         with self.assertRaises(mc.UnsafePlanError) as caught:
-            mc.fit([item], {'m': 0}, mc.TOP_SECS, build=15 * 60)
-        self.assertIn('measured build, setup and work', str(caught.exception))
+            mc.fit([mc.Item('m', 'x.go', 165 * 60, known=165 * 60)], {'m': 0}, mc.TOP_SECS)
+        self.assertIn('measured setup and work', str(caught.exception))
         self.assertIn('x.go', str(caught.exception))
-        # The projection a run publishes carries the build it charged.
-        k, bins = mc.fit([mc.Item('m', 'x.go', 60 * 60)], {'m': 0}, mc.TOP_SECS, build=15 * 60)
-        self.assertEqual((k, [round(b.load) for b in bins]), (1, [4500]))
 
     def test_a_run_past_the_top_splits_and_none_of_its_shards_passes_it(self):
         top = mutation_cost.TOP_SECS
@@ -541,7 +520,6 @@ class PriceOwner(unittest.TestCase):
             'priced_unit',
             'integration_price',
             'setup_price',
-            'build_secs_of',
             'totals',
             'prior_rows',
             'prior_error',
