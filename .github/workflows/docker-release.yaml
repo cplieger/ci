@@ -1856,7 +1856,10 @@ jobs:
           # (retryable) instead of risking a duplicate-create. The by-tag
           # endpoint returns only PUBLISHED releases, so a draft orphaned by
           # a wedged asset upload reads as absent; cleanup-drafts deletes it.
-          if immutable=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" --jq .immutable 2>/tmp/relerr); then
+          . "$CI_TOOLS/gh-api.sh"
+          rc=0
+          immutable=$(gh_api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" --jq .immutable 2>/tmp/relerr) || rc=$?
+          if [ "$rc" -eq 0 ]; then
             gha_annotate notice 'Release %s already exists, so it is not created again.' "${VERSION}"
             {
               echo "reused=true"
@@ -1864,7 +1867,7 @@ jobs:
               echo "published=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
-          elif ! grep -q 'HTTP 404' /tmp/relerr; then
+          elif [ "$rc" -ne 4 ]; then
             gha_annotate error 'could not determine whether Release %s exists:' "${VERSION}"
             cat /tmp/relerr
             exit 1
@@ -2069,13 +2072,28 @@ jobs:
     permissions:
       statuses: write
     steps:
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Record the dev receipt
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           VERSION: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+          . "$CI_TOOLS/gh-api.sh"
+          gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
             -f state=success -f context="release/tag/${VERSION}" \
             -f description="created by the dev release run" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null

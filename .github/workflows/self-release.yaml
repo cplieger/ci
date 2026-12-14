@@ -359,14 +359,17 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/scripts/gh-api.sh"
           # Only a 404 means no release yet; a rate limit or an outage fails the
           # step rather than reading as a missing release.
-          if err=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" 2>&1 >/dev/null); then
-            gha_annotate notice 'Release %s already exists, so it is not created again.' "${VERSION}"
-            exit 0
-          fi
-          case "${err}" in
-            *"(HTTP 404)"*) ;;
+          rc=0
+          err=$(gh_api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" 2>&1 >/dev/null) || rc=$?
+          case "$rc" in
+            0)
+              gha_annotate notice 'Release %s already exists, so it is not created again.' "${VERSION}"
+              exit 0
+              ;;
+            4) ;;
             *)
               gha_annotate error 'could not read release %s: %s' "${VERSION}" "${err}"
               exit 1

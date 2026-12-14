@@ -38,10 +38,19 @@ jobs:
           path: _ci
           persist-credentials: false
           sparse-checkout: |
-            scripts/go-units.sh
+            scripts/gh-api.sh
             scripts/gha-log.sh
+            scripts/ghrest.py
+            scripts/go-units.sh
+            scripts/owner-repos.sh
             scripts/owner.sh
+            scripts/workflow_commands.py
           sparse-checkout-cone-mode: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Discover Go-having repos with non-trivial source
         id: fanout
@@ -54,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
-          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner-repos.sh"
           owner_known "$OWNER" github.repository_owner
           # REST, not the GraphQL `gh repo list`: a GraphQL quota exhaustion would
           # lose every repo at once. Forks are left out (scripts/audit.py's rule):

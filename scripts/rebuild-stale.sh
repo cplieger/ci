@@ -5,8 +5,8 @@ set -euo pipefail
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$TOOLS/gha-log.sh"
-# shellcheck source=SCRIPTDIR/owner.sh
-. "$TOOLS/owner.sh"
+# shellcheck source=SCRIPTDIR/owner-repos.sh
+. "$TOOLS/owner-repos.sh"
 OWNER=$(ci_owner) || exit 2
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -42,27 +42,6 @@ ghcr_get() { # <url> <accept> <out> [bearer token] -> the HTTP status; fails whe
   curl -sSL --connect-timeout 10 --max-time 30 --retry 7 --retry-max-time 150 --retry-all-errors \
     "${auth[@]}" -H "Accept: $2" -o "$3" -w '%{http_code}' "$1"
 }
-
-# A read GitHub failed to answer (a 5xx, a dropped transfer, or a body that is not
-# the JSON asked for, as an HTML error page is) says nothing about its target, so it
-# is tried again after 2, 4 and 8 s, as ghrest.py's Client is; a 4xx is GitHub's
-# answer and returns at once. Output is held back until an attempt succeeds, because
-# a --paginate read that fails mid-listing has already printed its first pages.
-gh_read() { # <gh api arguments> -> the answer; the last attempt's stderr on failure
-  local attempt=1 delay=2 out=$WORK/read.out err=$WORK/read.err
-  until gh api "$@" >"$out" 2>"$err"; do
-    if [ "$attempt" -ge 4 ] || grep -qE 'HTTP 4[0-9]{2}\b' "$err"; then
-      cat "$err" >&2
-      return 1
-    fi
-    sleep "$delay"
-    attempt=$((attempt + 1)) delay=$((delay * 2))
-  done
-  cat "$out"
-}
-
-# owner.sh's listing reads retry as this script's other reads do.
-owner_read() { gh_read "$@"; }
 
 # Every repository argument passes here first, so no command reaches another
 # owner's repository or image.
@@ -111,17 +90,16 @@ image_created() { # <repo> <tag>
 rebuild_requested() { # <repo> <base> <since> -> the committer time of the newest rebuild request on base at or after since, or nothing; fails when a read fails
   local pages list sha date ts since_ts files
   since_ts=$(date -u -d "$3" +%s) || return 1
-  # --paginate prints one JSON array per page, which jq reads as a stream.
-  pages=$(gh_read --paginate "repos/${1}/commits?sha=${2}&since=${3}&per_page=100") || return 1
+  pages=$(gh_walk "repos/${1}/commits?sha=${2}&since=${3}") || return 1
   # shellcheck disable=SC2016 # jq program, not shell
-  list=$(jq -r --arg s "$REBUILD_SUBJECT" '.[] | (.commit.message | split("\n")[0]) as $m
+  list=$(jq -r --arg s "$REBUILD_SUBJECT" '(.commit.message | split("\n")[0]) as $m
     | select($m == $s or ($m | startswith($s + " (#") and endswith(")")))
     | "\(.sha) \(.commit.committer.date)"' <<<"$pages") || return 1
   while read -r sha date; do
     [ -n "$sha" ] || continue
     ts=$(date -u -d "$date" +%s) || return 1
     [ "$ts" -ge "$since_ts" ] || continue
-    files=$(gh_read "repos/${1}/commits/${sha}" --jq '.files | length') || return 1
+    files=$(gh_api "repos/${1}/commits/${sha}" --jq '.files | length') || return 1
     if [ "$files" = 0 ]; then
       echo "$date"
       return 0
@@ -167,10 +145,10 @@ open_pr() { # <repo> <base> <reason> [since]
   # Newest first, over REST: the App installation's GraphQL quota is shared with
   # Renovate, which runs as the same App.
   open_rebuild() { # [branch] -> the newest open rebuild pull request's URL, that branch's when given
-    local found
-    found=$(gh_read --paginate "repos/${repo}/pulls?state=open&base=${base}&sort=created&direction=desc&per_page=100" \
-      --jq ".[] | select(.head.repo.full_name == \"${repo}\" and (.head.ref | startswith(\"rebuild/${base}-\"))
-        and (\"${1:-}\" == \"\" or .head.ref == \"${1:-}\")) | .html_url") || return 1
+    local rows found
+    rows=$(gh_walk "repos/${repo}/pulls?state=open&base=${base}&sort=created&direction=desc") || return 1
+    found=$(jq -r "select(.head.repo.full_name == \"${repo}\" and (.head.ref | startswith(\"rebuild/${base}-\"))
+        and (\"${1:-}\" == \"\" or .head.ref == \"${1:-}\")) | .html_url" <<<"$rows") || return 1
     echo "${found%%$'\n'*}"
   }
   # Another writer (release-maintenance.yaml opens main's) can create the branch or
@@ -203,12 +181,12 @@ open_pr() { # <repo> <base> <reason> [since]
       return 0
     fi
   fi
-  head=$(gh_read "repos/${repo}/git/ref/heads/${base}" --jq .object.sha)
-  tree=$(gh_read "repos/${repo}/git/commits/${head}" --jq .tree.sha)
+  head=$(gh_api "repos/${repo}/git/ref/heads/${base}" --jq .object.sha)
+  tree=$(gh_api "repos/${repo}/git/commits/${head}" --jq .tree.sha)
   # An empty commit: the base's own tree with the base's head as its only parent. Its
   # subject is what makes it a significant push (path-significance.sh REBUILD_SUBJECT),
   # and PKG_REFRESH makes the build re-run its package layer.
-  commit=$(gh api -X POST "repos/${repo}/git/commits" \
+  commit=$(gh_api -X POST "repos/${repo}/git/commits" \
     -f message="$REBUILD_SUBJECT" \
     -f tree="$tree" -f 'parents[]='"$head" --jq .sha)
   branch="rebuild/${base}-$(date -u +%Y%m%d)"
@@ -216,16 +194,18 @@ open_pr() { # <repo> <base> <reason> [since]
   # is moved to this run's commit rather than opened as it is.
   move_branch() { # <why>
     gha_annotate notice '%s: %s %s, so it is moved to the new commit' "${repo}" "${branch}" "$1"
-    gh api -X PATCH "repos/${repo}/git/refs/heads/${branch}" -f sha="$commit" -F force=true >/dev/null
+    gh_api -X PATCH "repos/${repo}/git/refs/heads/${branch}" -f sha="$commit" -F force=true >/dev/null
   }
-  create_branch() { gh api -X POST "repos/${repo}/git/refs" -f ref="refs/heads/${branch}" -f sha="$commit" >/dev/null 2>"$WORK/ref.err"; }
+  create_branch() { gh_api -X POST "repos/${repo}/git/refs" -f ref="refs/heads/${branch}" -f sha="$commit" >/dev/null 2>"$WORK/ref.err"; }
   branch_state() { # -> 0 when the branch reads as present, 3 on a 404, 1 on any other answer (printed)
-    gh_read "repos/${repo}/git/ref/heads/${branch}" >/dev/null 2>"$WORK/branch.err" && return 0
-    grep -q 'HTTP 404' "$WORK/branch.err" && return 3
+    local rc=0
+    gh_api "repos/${repo}/git/ref/heads/${branch}" >/dev/null 2>"$WORK/branch.err" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -ne 4 ] || return 3
     cat "$WORK/branch.err"
     return 1
   }
-  if gh_read "repos/${repo}/git/ref/heads/${branch}" >/dev/null 2>&1; then
+  if gh_api "repos/${repo}/git/ref/heads/${branch}" >/dev/null 2>&1; then
     move_branch "already exists without an open pull request"
   elif ! create_branch; then
     cat "$WORK/ref.err"
@@ -264,7 +244,7 @@ open_pr() { # <repo> <base> <reason> [since]
     esac
   fi
   body="${reason} Merging this empty commit rebuilds it against the base packages published since then; nothing else changes."
-  if ! url=$(gh api -X POST "repos/${repo}/pulls" \
+  if ! url=$(gh_api -X POST "repos/${repo}/pulls" \
     -f title="$REBUILD_SUBJECT" \
     -f head="$branch" -f base="$base" -f body="$body" --jq .html_url 2>"$WORK/pull.err"); then
     cat "$WORK/pull.err"
@@ -353,7 +333,7 @@ fanout() {
   # The images are the app's and each runner image beside it (runner_images.py); the
   # rebuild request a stale one opens rebuilds all of a channel's images.
   two_branch_rows() { # <repo full name>
-    local r=$1 name=${1#*/} base tag interval names n rebuilt absent
+    local r=$1 name=${1#*/} base tag interval names n rebuilt absent rc
     interval="${INTERVAL_OVERRIDES[$name]:-$INTERVAL_DAYS}"
     add_channel() { # <base> <tag> <last> <age-days> <since or empty> [unreadable reason] [runner image ref]
       STALE=$(jq -c --arg n "$name" --arg r "$r" --arg base "$1" --arg tag "$2" --arg l "$3" --arg a "$4" --arg s "$5" \
@@ -372,8 +352,10 @@ fanout() {
       local base=$1 tag=$2 path=$3 pkg=$4 ptag=$5 ref=$6 label content dockerfile created rc ts age_secs age_days decision since req
       label="${ref:-:${tag}}"
       # Only a 404 means the base has no such Dockerfile; any other failed read is a row.
-      if ! content=$(gh_read "repos/${r}/contents/${path}?ref=${base}" --jq '.content' 2>"$WORK/contents.err"); then
-        if grep -q 'HTTP 404' "$WORK/contents.err"; then
+      rc=0
+      content=$(gh_api "repos/${r}/contents/${path}?ref=${base}" --jq '.content' 2>"$WORK/contents.err") || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -eq 4 ]; then
           absent=1
           return 0
         fi
@@ -451,10 +433,12 @@ fanout() {
       rebuilt="" absent=""
       image_row "$base" "$tag" Dockerfile "$r" "$tag" ""
       [ -z "$absent" ] || continue
-      if ! names=$(gh_read "repos/${r}/contents/images?ref=${base}" \
+      rc=0
+      names=$(gh_api "repos/${r}/contents/images?ref=${base}" \
         --jq 'if type == "array" then .[] | select(.type == "dir" and (.name | test("^[a-z0-9]{1,32}$"))) | .name else empty end' \
-        2>"$WORK/images.err"); then
-        grep -q 'HTTP 404' "$WORK/images.err" && continue
+        2>"$WORK/images.err") || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        [ "$rc" -ne 4 ] || continue
         unreadable_channel "$base" "$tag" "the images/ directory on ${base} could not be listed: $(head -n 1 "$WORK/images.err")"
         continue
       fi

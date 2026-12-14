@@ -92,6 +92,7 @@ jobs:
             scripts/ghrest.py
             scripts/workflow_commands.py
             scripts/gha-log.sh
+            scripts/gh-api.sh
           sparse-checkout-cone-mode: false
           path: ci
 
@@ -123,11 +124,11 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/ci/scripts/gh-api.sh"
           label='weekly-ci-failure'
           tracker="${GITHUB_WORKSPACE}/ci/scripts/tracker_issue.py"
 
-          jobs=$(gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
-            --jq '.jobs[]' | jq -s .)
+          jobs=$(gh_walk "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" --key jobs | jq -s .)
           # This job is always in its own run's list, so an empty read is a
           # failed read; acting on it would close the tracker as green.
           if [ "$(jq length <<<"$jobs")" -eq 0 ]; then
@@ -148,7 +149,7 @@ jobs:
 
           # Duration of THIS attempt, from the run's own start, so a rerun is
           # timed from when it started rather than from the first attempt.
-          started=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq '.run_started_at')
+          started=$(gh_api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq '.run_started_at')
           minutes=$(( ( $(date -u +%s) - $(date -u -d "$started" +%s) ) / 60 ))
           # GitHub has stamped run_started_at an hour past the runner's clock
           # (run 41288831230), which made a negative duration.

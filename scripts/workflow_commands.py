@@ -81,8 +81,13 @@ def say_lines(text: str, *, file: TextIO | None = None) -> None:
         _write_line(escape_line(line), file)
 
 
+def inert(text: str) -> str:
+    """TEXT, already line-escaped, with every `##[` broken (see say)."""
+    return text.replace('##[', '#%23[')
+
+
 def _write_line(text: str, file: TextIO | None) -> None:
-    print((SAY_PREFIX + text).replace('##[', '#%23['), file=file)
+    print(inert(SAY_PREFIX + text), file=file)
 
 
 def run_main(main: Callable[[], int | None]) -> int:

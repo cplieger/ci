@@ -11,8 +11,9 @@ Every outcome is read from the response `gh api -i` prints, on a non-2xx exit to
 - A paged listing ends where its `Link` header says, never on a short page; each
   page is an absolute URL on the API base, bound to the listing asked for
   (walk_pages, the one traversal; shell callers use `ghrest.py walk`).
+- Shell callers send every other `gh api` call through `ghrest.py api` (gh-api.sh).
 
-Stdlib only.
+Stdlib only, but for the CLI's error line (workflow_commands).
 """
 
 from __future__ import annotations
@@ -35,6 +36,10 @@ if TYPE_CHECKING:
 
 STATUS_LINE = re.compile(rb'HTTP/\d(?:\.\d)? (\d{3})')
 IDEMPOTENT = frozenset({'GET', 'PUT', 'PATCH', 'DELETE'})
+# A call's attempts, and the first wait after a server failure, doubling after each;
+# gh-api.sh's GH_TRIES and GH_BACKOFF are these (test_gh_api.py keeps them equal).
+TRIES = 4
+BACKOFF = 2
 # GitHub's rule when neither retry-after nor an exhausted primary limit says how
 # long: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
 SECONDARY_WAIT = 60
@@ -722,7 +727,7 @@ class Client:
         sleep=time.sleep,
         now=time.time,
         max_wait=600,
-        tries=4,
+        tries=TRIES,
         timeout=None,
         pause=None,
         deadline=None,
@@ -738,8 +743,6 @@ class Client:
         status it is handed. An absolute `path` is sent only when _on_base passes
         it on api_base(), so no caller hands gh a URL gh would reinterpret or send
         to another host."""
-        if '://' in path:
-            _on_base(path, api_base())
         args = ['api', '-i']
         if method != 'GET':
             args += ['-X', method]
@@ -750,7 +753,14 @@ class Client:
         if body is not None:
             args += ['--input', '-']
             stdin = json.dumps(body).encode()
-        waited, backoff, refusals, transmitted = 0, 2, 0, False
+        return self.call(method, path, args, stdin)
+
+    def call(self, method: str, path: str, args: list[str], stdin: bytes | None) -> Response:
+        """request() for `gh <args>` already built, `-i` among them: `method` and
+        `path` are what `args` sends, and decide its retries and its error text."""
+        if '://' in path:
+            _on_base(path, api_base())
+        waited, backoff, refusals, transmitted = 0, BACKOFF, 0, False
         for attempt in range(1, self.tries + 1):
             try:
                 return self._once(
@@ -1064,6 +1074,14 @@ get, get_or_none, pages, send = DEFAULT.get, DEFAULT.get_or_none, DEFAULT.pages,
 runs = DEFAULT.runs
 
 
+def fail(err: Exception) -> None:
+    """The CLI's one error line on stderr, behind `ghrest.py: `, so no value in it
+    (a path, GitHub's message) can end the line or open a workflow command."""
+    import workflow_commands as wc
+
+    print(wc.inert(f'ghrest.py: {wc.escape_line(str(err))}'), file=sys.stderr)
+
+
 def walk(argv: list[str], make=None) -> int:
     """`ghrest.py walk PATH [--key K | --runs] [--per-page N] [--cap N]
     [--limit N] [--deadline SECONDS] [--stop-before FIELD EPOCH]` prints each
@@ -1094,14 +1112,14 @@ def walk(argv: list[str], make=None) -> int:
         print('ghrest.py: --runs reads a whole run search, by its own cap', file=sys.stderr)
         return 2
     if args.limit is not None and args.limit < 1:
-        print(f'ghrest.py: a limit of {args.limit} reads nothing', file=sys.stderr)
+        fail(ValueError(f'a limit of {args.limit} reads nothing'))
         return 2
     floor = None
     if args.stop_before:
         try:
             floor = float(args.stop_before[1])
         except ValueError:
-            print(f'ghrest.py: {args.stop_before[1]!r} is not an epoch time', file=sys.stderr)
+            fail(ValueError(f'{args.stop_before[1]!r} is not an epoch time'))
             return 2
     clock = Deadline(args.deadline) if args.deadline is not None else None
     client = (make or (lambda deadline: Client(deadline=deadline)))(clock)
@@ -1115,7 +1133,7 @@ def walk(argv: list[str], make=None) -> int:
                 None, f'the {clock.total:g}s deadline passed before {args.path} was read whole'
             )
     except (ApiError, ValueError) as err:
-        print(f'ghrest.py: {err}', file=sys.stderr)
+        fail(err)
         return 2
     sys.stdout.write(''.join(json.dumps(item, separators=(',', ':')) + '\n' for item in items))
     return 0
@@ -1147,10 +1165,94 @@ def _time_of(url: str, item, field: str) -> float:
     return when.timestamp()
 
 
+# gh api's flags that take a value, so the endpoint is the one argument none of them
+# consumes, and those that make gh send a body, which makes its default method POST:
+# https://cli.github.com/manual/gh_api
+VALUE_FLAGS = frozenset(
+    {'-X', '--method', '-H', '--header', '-f', '--raw-field', '-F', '--field', '--input'}
+    | {'-q', '--jq', '-t', '--template', '--cache', '-p', '--preview', '--hostname'}
+)
+BODY_FLAGS = frozenset({'-f', '--raw-field', '-F', '--field', '--input'})
+
+
+def api_request(argv: list[str]) -> tuple[str, str, bool]:
+    """The (method, endpoint, whether the body is read from stdin) a `gh api`
+    argument list sends, as gh decides them.
+    ValueError for a flag this does not read: -i is added here, --silent would
+    hide the status line Client reads, and --paginate reads a listing whose end
+    only `walk` checks."""
+    method, path, body, stdin, i = None, None, False, False, 0
+    while i < len(argv):
+        name, eq, value = argv[i].partition('=') if argv[i].startswith('--') else (argv[i], '', '')
+        if name in VALUE_FLAGS:
+            if not eq:
+                i += 1
+                if i == len(argv):
+                    raise ValueError(f'{name} takes a value')
+                value = argv[i]
+            if name in {'-X', '--method'}:
+                method = value.upper()
+            body = body or name in BODY_FLAGS
+            stdin = stdin or (name == '--input' and value == '-')
+        elif name.startswith('-'):
+            raise ValueError(f'{name} is not a flag `ghrest.py api` sends')
+        elif path is None:
+            path = name
+        else:
+            raise ValueError(f'two endpoints: {path} and {name}')
+        i += 1
+    if path is None:
+        raise ValueError('no endpoint')
+    return method or ('POST' if body else 'GET'), path, stdin
+
+
+def api(argv: list[str], run=None, sleep=time.sleep, stdin=None) -> int:
+    """`ghrest.py api <gh api arguments>`: one `gh api` call under Client's policy,
+    the stance every shell caller shares. Prints what gh prints on a 2xx (its
+    --jq or --template output) and nothing for a retried DELETE a 404 confirmed.
+    Exit 0; 4 for a 404; 3 for a DELETE a rate limit deferred, its cooldown taken,
+    so the caller reads again before resending; 2 otherwise, a 2xx gh could not
+    read (--jq over a body that is not JSON) included. A failure's error goes to
+    stderr, prefixed `ghrest.py: `."""
+    try:
+        resp = _api_call(argv, run or run_process, sleep, stdin)
+    except (ApiError, ValueError) as err:
+        fail(err)
+        if isinstance(err, NotFoundError):
+            return 4
+        return 3 if isinstance(err, WriteDeferredError) else 2
+    if resp.status != 404:
+        sys.stdout.buffer.write(resp.body)
+        sys.stdout.flush()
+    return 0
+
+
+def _api_call(argv, run, sleep, stdin) -> Response:
+    """api()'s response; ApiError also for a 2xx gh failed on, since gh applies --jq
+    only to a 2xx and its failure there printed nothing the caller asked for."""
+    procs = []
+
+    def recorded(args, stdin=None, timeout=None):
+        procs.append(proc := run(args, stdin, timeout))
+        return proc
+
+    method, path, reads = api_request(argv)
+    body = (stdin or sys.stdin.buffer).read() if reads else None
+    resp = Client(run=recorded, sleep=sleep).call(method, path, ['api', '-i', *argv], body)
+    if procs[-1].returncode != 0 and resp.status != 404:
+        detail = ' '.join(_stderr(procs[-1]).split()) or f'exit {procs[-1].returncode}'
+        raise ApiError(resp.status, f'{method} {path}: HTTP {resp.status}, unread ({detail})')
+    return resp
+
+
 def main(argv: list[str], make=None) -> int:
-    """`ghrest.py walk ...`, the one command (see walk)."""
+    """`ghrest.py walk ...` (see walk) or `ghrest.py api ...` (see api)."""
+    if argv[:1] == ['api']:
+        # retry.sh's knob: tests replace every wait's length, the schedule kept.
+        fixed = os.environ.get('READBACK_SLEEP')
+        return api(argv[1:], sleep=(lambda _s: time.sleep(float(fixed))) if fixed else time.sleep)
     if argv[:1] != ['walk']:
-        print('usage: ghrest.py walk PATH [options]', file=sys.stderr)
+        print('usage: ghrest.py walk PATH [options] | ghrest.py api ARGS', file=sys.stderr)
         return 2
     return walk(argv[1:], make)
 

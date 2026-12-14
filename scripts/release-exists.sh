@@ -6,6 +6,8 @@ set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/gh-api.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/gh-api.sh"
 
 tag="${1:?usage: release-exists.sh TAG}"
 err=$(mktemp)
@@ -15,9 +17,10 @@ fail() {
   cat "$err" >&2
   exit 1
 }
-if gh api "repos/${GITHUB_REPOSITORY:?}/releases/tags/${tag}" >/dev/null 2>"$err"; then
-  echo present
-  exit 0
-fi
-grep -q 'HTTP 404' "$err" || fail
-echo absent
+rc=0
+gh_api "repos/${GITHUB_REPOSITORY:?}/releases/tags/${tag}" >/dev/null 2>"$err" || rc=$?
+case "$rc" in
+  0) echo present ;;
+  4) echo absent ;;
+  *) fail ;;
+esac

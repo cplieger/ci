@@ -41,7 +41,8 @@ def floor() -> str:
 # A call or source of a repository shell script (`bash "$CI_TOOLS/x.sh"`,
 # `. "$TOOLS/tag-ref.sh"`): its Python runs on the job's interpreter too.
 SHELL_CALL = re.compile(
-    r'(?:^|[\s;(&|`])(?:bash|sh|\.|source)\s+["\']?[^\s"\';|&)]*?([\w.-]+\.sh)\b'
+    r'(?:^|[\s;(&|`])(?:bash|sh|\.|source)\s+["\']?'
+    r'(?:\$\(dirname -- "\$\{BASH_SOURCE\[0\]\}"\)/)?[^\s"\';|&)]*?([\w.-]+\.sh)\b'
 )
 
 
@@ -188,10 +189,12 @@ class TestPythonSetup(unittest.TestCase):
             assert not runs_python({'run': run}), run
 
     def test_the_detector_follows_shell_scripts_to_their_python(self):
-        # render-notes.sh runs inventory.py; tag-ref.sh runs no Python.
+        # render-notes.sh runs inventory.py; tag-ref.sh sources gh-api.sh by its own
+        # directory; owner.sh runs no Python.
         assert runs_python({'run': 'bash "$CI_TOOLS/render-notes.sh" "${args[@]}"'})
         assert runs_python({'run': 'bash "$GITHUB_ACTION_PATH/compute.sh"'})
-        assert not runs_python({'run': '. "$CI_TOOLS/tag-ref.sh"'})
+        assert runs_python({'run': '. "$CI_TOOLS/tag-ref.sh"'})
+        assert not runs_python({'run': '. "$CI_TOOLS/owner.sh"'})
         assert not runs_python({'run': '# bash "$CI_TOOLS/render-notes.sh"'})
 
     def test_the_detector_follows_subprocess_scripts_and_skips_comments(self):

@@ -66,9 +66,12 @@ jobs:
           path: _ci
           persist-credentials: false
           sparse-checkout: |
+            scripts/gh-api.sh
             scripts/gha-log.sh
             scripts/ghrest.py
+            scripts/owner-repos.sh
             scripts/owner.sh
+            scripts/workflow_commands.py
           sparse-checkout-cone-mode: false
 
       - name: Setup Python
@@ -93,7 +96,7 @@ jobs:
         run: |
           set -euf -o pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
-          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner-repos.sh"
           owner_known "${OWNER}" github.repository_owner
           if [ "${INPUT_REPOS}" = "all" ]; then
             names="${FLEET}"
@@ -146,6 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/gh-api.sh"
           case "${INPUT_LIMIT}" in
             '' | *[!0-9]* | 0) gha_annotate error "limit must be a positive integer, got '%s'" "${INPUT_LIMIT}"; exit 1 ;;
           esac
@@ -199,7 +203,7 @@ jobs:
               d="${work}/${full}/${tag}"
               mkdir -p "${d}"
               id="$(jq -r '.assets[] | select(.name == "sbom.spdx.json") | .id' <<< "${release}")"
-              gh api -H 'Accept: application/octet-stream' \
+              gh_api -H 'Accept: application/octet-stream' \
                 "repos/${full}/releases/assets/${id}" > "${d}/sbom.spdx.json"
               if [ "${INPUT_DRY_RUN}" = "true" ]; then
                 gha_say '%s: WOULD sign + upload sbom.spdx.json.sigstore.json' "${tag}"

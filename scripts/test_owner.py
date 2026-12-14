@@ -14,6 +14,7 @@ import unittest.mock
 from pathlib import Path
 
 import behind_check
+import gh_stub
 import owner
 import owner_fixture
 import yaml
@@ -250,8 +251,7 @@ class Shell(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix='owner-sh-'))
         self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)], check=True))
         (self.tmp / 'bin').mkdir()
-        (self.tmp / 'bin' / 'gh').write_text(GH_STUB)
-        (self.tmp / 'bin' / 'gh').chmod(0o755)
+        gh_stub.install(self.tmp / 'bin', GH_STUB)
         (self.tmp / 'types.json').write_text(json.dumps(owner_fixture.ACCOUNT_TYPES))
         self.listing(owner_fixture.TWO_OWNER_LISTING)
 
@@ -259,12 +259,13 @@ class Shell(unittest.TestCase):
         (self.tmp / 'listing.json').write_text(json.dumps(rows))
 
     def sh(self, body: str, **env) -> subprocess.CompletedProcess:
-        script = f'. {SCRIPTS}/gha-log.sh\n. {SCRIPTS}/owner.sh\n{body}'
+        script = f'. {SCRIPTS}/gha-log.sh\n. {SCRIPTS}/owner-repos.sh\n{body}'
         full = {
             'PATH': f'{self.tmp / "bin"}:{os.environ["PATH"]}',
             'GH_LOG': str(self.tmp / 'gh.log'),
             'TYPES': str(self.tmp / 'types.json'),
             'LISTING': str(self.tmp / 'listing.json'),
+            'READBACK_SLEEP': '0',
             **env,
         }
         return subprocess.run(
@@ -374,8 +375,8 @@ class Shell(unittest.TestCase):
 
     def test_owner_repos_path_follows_the_account_type(self):
         for name, want in (
-            ('cplieger', 'user/repos?per_page=100&affiliation=owner'),
-            ('escarcelle', 'orgs/escarcelle/repos?per_page=100'),
+            ('cplieger', 'user/repos?affiliation=owner'),
+            ('escarcelle', 'orgs/escarcelle/repos'),
         ):
             with self.subTest(name):
                 res = self.sh(f'owner_repos_path {name}')
@@ -397,8 +398,8 @@ class Shell(unittest.TestCase):
 
     def test_two_owners_owner_repos_lists_only_its_own_owners_repository(self):
         for name, path in (
-            ('cplieger', 'user/repos?per_page=100&affiliation=owner'),
-            ('escarcelle', 'orgs/escarcelle/repos?per_page=100'),
+            ('cplieger', 'user/repos?affiliation=owner'),
+            ('escarcelle', 'orgs/escarcelle/repos'),
         ):
             with self.subTest(name):
                 (self.tmp / 'gh.log').unlink(missing_ok=True)
@@ -408,22 +409,6 @@ class Shell(unittest.TestCase):
                 )
                 self.assertEqual(self.gh_calls()[1].split()[:3], ['api', '--paginate', path])
 
-    def test_a_redefined_owner_read_makes_both_reads(self):
-        res = self.sh(
-            'owner_read() { printf "read %s\\n" "$*" >>"$GH_LOG"; gh api "$@"; }\n'
-            'owner_repos escarcelle | jq -r .full_name'
-        )
-        self.assertEqual((res.returncode, res.stdout), (0, 'escarcelle/theirs\n'))
-        self.assertEqual(
-            self.gh_calls(),
-            [
-                'read users/escarcelle --jq .type',
-                'api users/escarcelle --jq .type',
-                'read --paginate orgs/escarcelle/repos?per_page=100',
-                'api --paginate orgs/escarcelle/repos?per_page=100',
-            ],
-        )
-
     def test_owner_repos_refuses_an_unknown_owner_without_a_read(self):
         res = self.sh('owner_repos evil')
         self.assertEqual(res.returncode, 1)
@@ -431,9 +416,10 @@ class Shell(unittest.TestCase):
         self.assertEqual(self.gh_calls(), [])
 
     def test_owner_repos_stops_when_the_type_read_fails(self):
+        """A 502 is retried under ghrest.py's policy, four tries, then nothing is listed."""
         res = self.sh('owner_repos cplieger', GH_FAIL='1')
         self.assertEqual((res.returncode, res.stdout), (1, ''))
-        self.assertEqual(self.gh_calls(), ['api users/cplieger --jq .type'])
+        self.assertEqual(self.gh_calls(), ['api users/cplieger --jq .type'] * 4)
 
     def test_a_row_that_cannot_be_attributed_fails_owner_repos(self):
         good = owner_fixture.repo_row('cplieger', 'mine')
@@ -499,18 +485,18 @@ def is_test_file(path: str) -> bool:
 
 class Scope(unittest.TestCase):
     def test_no_composed_owner_path(self):
-        """Outside the tests, the only owner path is owner.py's and owner.sh's user arm."""
+        """Outside the tests, the only owner path is owner.py's and owner-repos.sh's user arm."""
         arms = set()
         for hit in git_grep(COMPOSED_OWNER_PATH, '.github', 'scripts', 'actions'):
             path, _, text = hit.split(':', 2)
             if is_test_file(path):
                 continue
             with self.subTest(hit):
-                self.assertIn(path, ('scripts/owner.py', 'scripts/owner.sh'))
+                self.assertIn(path, ('scripts/owner.py', 'scripts/owner-repos.sh'))
                 self.assertIn('affiliation=owner', text)
                 self.assertNotIn('cplieger/', text)
             arms.add(path)
-        self.assertEqual(arms, {'scripts/owner.py', 'scripts/owner.sh'})
+        self.assertEqual(arms, {'scripts/owner.py', 'scripts/owner-repos.sh'})
 
     def test_every_context_reader_is_listed(self):
         found = set()

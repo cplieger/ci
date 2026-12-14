@@ -220,10 +220,19 @@ jobs:
           path: _ci
           persist-credentials: false
           sparse-checkout: |
-            scripts/go-units.sh
+            scripts/gh-api.sh
             scripts/gha-log.sh
+            scripts/ghrest.py
+            scripts/go-units.sh
+            scripts/owner-repos.sh
             scripts/owner.sh
+            scripts/workflow_commands.py
           sparse-checkout-cone-mode: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Discover Go modules carrying benchmarks
         id: fanout
@@ -236,7 +245,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
-          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner-repos.sh"
           owner_known "$OWNER" github.repository_owner
 
           # The enrolled set, by three criteria: (1) deterministic compute in the
@@ -699,12 +708,13 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/gh-api.sh"
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           data="${DIR}/data.js"
           [ "$DIR" = . ] && data=data.js
 
-          gh api "repos/${REPO}/commits/${SHA}" > "$work/commit.json"
+          gh_api "repos/${REPO}/commits/${SHA}" > "$work/commit.json"
 
           for attempt in 1 2 3 4 5; do
             rm -rf "$work/data"

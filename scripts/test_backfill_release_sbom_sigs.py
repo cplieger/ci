@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
+import gh_stub
 import owner_fixture
 import yaml
 
@@ -26,6 +27,8 @@ API = 'https://api.github.com/'
 GH_STUB = r"""#!/usr/bin/env python3
 import json, os, sys, urllib.parse
 API = 'https://api.github.com/'
+LISTINGS = {f'{API}user/repos?affiliation=owner&per_page=100&page=1',
+            f'{API}orgs/escarcelle/repos?per_page=100&page=1'}
 args = sys.argv[1:]
 with open(os.environ['STUB_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\n')
@@ -36,10 +39,8 @@ if args[0] != 'api':
 if args[1].startswith('users/') and args[2:] == ['--jq', '.type']:
     print(json.loads(os.environ['STUB_TYPES'])[args[1].removeprefix('users/')])
     sys.exit(0)
-if args[1] == '--paginate':
-    if args[2:] not in (['user/repos?per_page=100&affiliation=owner'], ['orgs/escarcelle/repos?per_page=100']):
-        sys.exit(f'gh stub: unexpected listing {args}')
-    print(os.environ['STUB_LISTING'])
+if args[1] == '-i' and args[2] in LISTINGS:
+    sys.stdout.write('HTTP/2.0 200 R\n\r\n' + os.environ['STUB_LISTING'])
     sys.exit(0)
 releases = json.load(open(os.environ['STUB_RELEASES']))
 if args[1] == '-i':
@@ -106,16 +107,15 @@ LISTING = [
     owner_fixture.repo_row('cplieger', 'docker-x.y_z'),
     owner_fixture.repo_row('escarcelle', 'app'),
 ]
-SHELL_LISTING_PATHS = {
-    'cplieger': 'user/repos?per_page=100&affiliation=owner',
-    'escarcelle': 'orgs/escarcelle/repos?per_page=100',
+SHELL_LISTING_URLS = {
+    'cplieger': f'{API}user/repos?affiliation=owner&per_page=100&page=1',
+    'escarcelle': f'{API}orgs/escarcelle/repos?per_page=100&page=1',
 }
 
 
 def stub_env(tmp: pathlib.Path, listing) -> dict:
     """The environment that puts GH_STUB first on PATH, logging to tmp/log."""
-    (tmp / 'gh').write_text(GH_STUB)
-    (tmp / 'gh').chmod(0o755)
+    gh_stub.install(tmp, GH_STUB, walks=True)
     return {
         'PATH': f'{tmp}{os.pathsep}{os.environ["PATH"]}',
         'STUB_LOG': str(tmp / 'log'),
@@ -253,7 +253,14 @@ class Checkout(unittest.TestCase):
         (checkout,) = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
         self.assertEqual(
             checkout['with']['sparse-checkout'].split(),
-            ['scripts/gha-log.sh', 'scripts/ghrest.py', 'scripts/owner.sh'],
+            [
+                'scripts/gh-api.sh',
+                'scripts/gha-log.sh',
+                'scripts/ghrest.py',
+                'scripts/owner-repos.sh',
+                'scripts/owner.sh',
+                'scripts/workflow_commands.py',
+            ],
         )
         names = [s.get('name') for s in steps]
         setup = steps[names.index('Setup Python')]
@@ -460,7 +467,7 @@ class Owner(SignHarness):
                     calls,
                     [
                         ['api', f'users/{owner}', '--jq', '.type'],
-                        ['api', '--paginate', SHELL_LISTING_PATHS[owner]],
+                        ['api', '-i', SHELL_LISTING_URLS[owner]],
                     ],
                 )
                 self.assertIn(

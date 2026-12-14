@@ -190,6 +190,7 @@ echo "gh stub: unexpected $*" >&2
 exit 64
 SH
 chmod 755 "$BIN/sleep" "$BIN/curl" "$BIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$BIN"
 
 # ── Case plumbing ────────────────────────────────────────────────────────────
 defaults() { # every case starts fully populated; an unset var dies under set -u

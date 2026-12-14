@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+import gh_stub
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 SCRIPT = SCRIPTS / 'apply-rulesets.sh'
@@ -140,9 +142,7 @@ class ApplyRulesets(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = pathlib.Path(tmp.name)
         (self.tmp / 'bin').mkdir()
-        gh = self.tmp / 'bin' / 'gh'
-        gh.write_text(GH_STUB)
-        gh.chmod(0o755)
+        gh_stub.install(self.tmp / 'bin', GH_STUB, walks=True)
         self.log = self.tmp / 'log'
         self.fixture = self.tmp / 'fixture.json'
 
@@ -186,7 +186,14 @@ class ApplyRulesets(unittest.TestCase):
         """A copy of the script's tree whose DEV_ONLY_REPOS is {'devonly-app'}."""
         root = self.tmp / 'ci'
         (root / 'scripts').mkdir(parents=True)
-        for name in ('apply-rulesets.sh', 'ghrest.py', 'gha-log.sh', 'owner.sh'):
+        for name in (
+            'apply-rulesets.sh',
+            'gh-api.sh',
+            'ghrest.py',
+            'gha-log.sh',
+            'owner.sh',
+            'workflow_commands.py',
+        ):
             shutil.copy(SCRIPTS / name, root / 'scripts' / name)
         text, n = re.subn(
             r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',

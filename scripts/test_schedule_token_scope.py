@@ -30,6 +30,7 @@ import yaml
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import gh_stub  # noqa: E402
 import owner_fixture  # noqa: E402
 
 WORKFLOWS = SCRIPTS.parent / '.github' / 'workflows'
@@ -202,7 +203,7 @@ printf 'gh %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
   'api users/cplieger --jq .type') echo User ;;
   'api users/escarcelle --jq .type') echo Organization ;;
-  'api --paginate user/repos?per_page=100&affiliation=owner' | 'api --paginate orgs/escarcelle/repos?per_page=100')
+  'api --paginate user/repos?affiliation=owner' | 'api --paginate orgs/escarcelle/repos')
     cat "$LISTING" ;;
   */git/trees/*) echo 20000 ;;
   *) exit 1 ;;
@@ -285,9 +286,9 @@ class FanoutReplay:
         bindir, trees = tmp / 'bin', tmp / 'trees'
         bindir.mkdir()
         trees.mkdir()
-        for stub, body in (('gh', FANOUT_GH_STUB), ('git', FANOUT_GIT_STUB)):
-            (bindir / stub).write_text(body)
-            (bindir / stub).chmod(0o755)
+        gh_stub.install(bindir, FANOUT_GH_STUB)
+        (bindir / 'git').write_text(FANOUT_GIT_STUB)
+        (bindir / 'git').chmod(0o755)
         if listing is None:
             listing = LISTING + [owner_fixture.repo_row('cplieger', r) for r in extra]
         (tmp / 'listing.json').write_text(json.dumps(listing))
@@ -1538,8 +1539,8 @@ class BenchPerModule(unittest.TestCase):
         bindir = tmp / 'bin'
         bindir.mkdir()
         (bindir / 'git').write_text(MODULE_GIT_STUB)
-        (bindir / 'gh').write_text(
-            '#!/usr/bin/env bash\nprintf \'gh %s\\n\' "$*" >>"$STUB_LOG"\necho "{}"\n'
+        gh_stub.install(
+            bindir, '#!/usr/bin/env bash\nprintf \'gh %s\\n\' "$*" >>"$STUB_LOG"\necho "{}"\n'
         )
         for f in bindir.iterdir():
             f.chmod(0o755)
@@ -1556,7 +1557,8 @@ class BenchPerModule(unittest.TestCase):
         )
         (tmp / 'cwd' / '_ci' / 'scripts').mkdir(parents=True)
         (tmp / 'cwd' / '_ci' / 'scripts' / 'bench-fix-attribution.py').write_text(FIX_STUB)
-        (tmp / 'cwd' / '_ci' / 'scripts' / 'gha-log.sh').symlink_to(SCRIPTS / 'gha-log.sh')
+        for name in ('gh-api.sh', 'gha-log.sh', 'ghrest.py', 'workflow_commands.py'):
+            (tmp / 'cwd' / '_ci' / 'scripts' / name).symlink_to(SCRIPTS / name)
         slug = 'root' if dir_ == '.' else dir_
         key = 'go' if dir_ == '.' else f'go/{dir_}'
         args = [
@@ -1870,8 +1872,8 @@ class FuzzPerModule(unittest.TestCase):
 
 # The listing endpoint owner.sh reads for each known owner's account type.
 LISTING_READS = {
-    'cplieger': 'api --paginate user/repos?per_page=100&affiliation=owner',
-    'escarcelle': 'api --paginate orgs/escarcelle/repos?per_page=100',
+    'cplieger': 'api --paginate user/repos?affiliation=owner',
+    'escarcelle': 'api --paginate orgs/escarcelle/repos',
 }
 # The fanouts that list through owner.sh.
 OWNER_FANOUTS = (
@@ -1930,7 +1932,7 @@ class Owner(FanoutReplay, unittest.TestCase):
                         self.assertEqual(
                             self.gh[2:],
                             [
-                                f'api /repos/{own}/git/trees/HEAD?recursive=1 --jq '
+                                f'api repos/{own}/git/trees/HEAD?recursive=1 --jq '
                                 + self.gh[2].split(' --jq ', 1)[1]
                             ],
                         )

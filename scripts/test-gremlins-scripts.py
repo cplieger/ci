@@ -28,6 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import gh_stub  # noqa: E402
 import mutation_cost  # noqa: E402
 import workflow_commands  # noqa: E402
 
@@ -9801,7 +9802,7 @@ def test_shard_history_keeps_a_fuller_measure_over_a_short_sample(tmp: Path) -> 
 FANOUT_GH = r"""#!/bin/bash
 case "$*" in
   'api users/cplieger --jq .type') echo User ;;
-  'api --paginate user/repos?per_page=100&affiliation=owner') cat "$TREES/repos" ;;
+  'api --paginate user/repos?affiliation=owner') cat "$TREES/repos" ;;
   *) exit 1 ;;
 esac
 """
@@ -9847,8 +9848,8 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
     body = next((s.get('run', '') for s in jobs['fanout']['steps'] if s.get('id') == 'fanout'), '')
     (tmp / 'bin').mkdir()
     real_timeout = shutil.which('timeout') or '/usr/bin/timeout'
+    gh_stub.install(tmp / 'bin', FANOUT_GH)
     for name, stub in (
-        ('gh', FANOUT_GH),
         ('git', FANOUT_GIT),
         ('timeout', FANOUT_TIMEOUT.replace('REAL', real_timeout)),
     ):

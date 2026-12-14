@@ -1002,9 +1002,9 @@ security_shas_into() { # <base> <floor epoch or ''> <deadline in SECONDS>
 
 cmd_receipt() { # <tag> <commit>
   local tag="${1:?usage: receipt TAG COMMIT}" commit="${2:?usage: receipt TAG COMMIT}" repo="${GITHUB_REPOSITORY:?}"
-  gh api "repos/${repo}/releases/tags/${tag}" >/dev/null \
+  gh_api "repos/${repo}/releases/tags/${tag}" >/dev/null \
     || die "${tag} has no published Release, so its completion receipt is not recorded"
-  gh api -X POST "repos/${repo}/statuses/${commit}" -f state=success -f context="${COMPLETION_PREFIX}${tag}" \
+  gh_api -X POST "repos/${repo}/statuses/${commit}" -f state=success -f context="${COMPLETION_PREFIX}${tag}" \
     -f description="Release and registry readback verified" \
     -f target_url="${GITHUB_SERVER_URL:-https://github.com}/${repo}/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null
   gha_say 'recorded %s%s on %s' "${COMPLETION_PREFIX}" "${tag}" "${commit}"
@@ -1587,7 +1587,7 @@ poll() { # <what> <reads> <command...>: until the command prints 0 or "done" on 
 # shellcheck disable=SC2329 # invoked through poll
 run_done() {
   local s
-  s=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '.status + " " + (.conclusion // "")') || return 1
+  s=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '.status + " " + (.conclusion // "")') || return 1
   case "$s" in "completed "*) echo 'done' ;; *) echo "$s" ;; esac
 }
 run_id=0 run_conclusion="" run_head=""
@@ -1599,13 +1599,13 @@ dispatch_wait() { # <what> [input=value...]: dispatches WORKFLOW on dev, waits f
   local what=$1 kv s fields=()
   shift
   for kv in "$@"; do fields+=(-f "inputs[${kv%%=*}]=${kv#*=}"); done
-  run_id=$(gh api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+  run_id=$(gh_api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
     "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/dispatches" -f ref=dev "${fields[@]}" \
     --jq '.workflow_run_id // ""') || die "could not dispatch the ${what} run"
   [[ $run_id =~ ^[1-9][0-9]*$ ]] || die "the ${what} dispatch named no run ('${run_id}'), so the stable publish stays held"
   echo "dispatched the ${what} run ${run_id}"
   poll "${what} run ${run_id}" 1 run_done
-  s=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '(.conclusion // "") + " " + (.head_sha // "")') \
+  s=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '(.conclusion // "") + " " + (.head_sha // "")') \
     || die "could not read run ${run_id}"
   run_conclusion=${s%% *} run_head=${s#* }
 }
@@ -1670,11 +1670,11 @@ verdicts_in() { # <dir or ''> -> JSON {lane: verdict} of the verdict files there
 }
 run_held() { # <run id> <lane> -> the code that run held the lane back with, nothing when it did not; fails when GitHub cannot tell
   local id zip
-  id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=$(handoff_name held "$2")" \
+  id=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=$(handoff_name held "$2")" \
     --jq '[.artifacts[] | select(.expired | not) | .id] | max // ""') || return 1
   [ -n "$id" ] || return 0
   zip=$(mktemp)
-  gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"$zip" || return 1
+  gh_api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"$zip" || return 1
   python3 -c 'import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read("held.json").decode())' "$zip" \
     | jq -r --arg l "$2" 'if .lane == $l and (.held | type) == "boolean" then if .held then .code else "" end else error("no verdict") end'
 }
@@ -1724,7 +1724,7 @@ cmd_barrier() {
   # R's committer date precedes the main ref update, so a dev run started in
   # between would slip past it. This run exists only once main holds R, so its
   # creation time is a bound at or after the update.
-  cutoff=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at) \
+  cutoff=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at) \
     || die "could not read this run's creation time"
   [[ $cutoff =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
     || die "this run's creation time '${cutoff}' is not an RFC 3339 UTC timestamp"
@@ -2132,11 +2132,11 @@ cmd_renumber() {
   fi
   # A tag that is its own publication (not claims_proof) goes with a failed
   # receipt, which the audit would read as a hand-made tag.
-  if ! gh api -X POST "repos/${repo}/statuses/${d}" -f state=success -f context="${TAG_RECEIPT_PREFIX}${new}" \
+  if ! gh_api -X POST "repos/${repo}/statuses/${d}" -f state=success -f context="${TAG_RECEIPT_PREFIX}${new}" \
     -f description="created by the dev renumber run" \
     -f target_url="${GITHUB_SERVER_URL:-https://github.com}/${repo}/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null; then
     if ! claims_proof "$key" && [ "$TAG_CREATED" = true ]; then
-      gh api -X DELETE "repos/${repo}/git/refs/tags/${new}" >/dev/null
+      gh_api -X DELETE "repos/${repo}/git/refs/tags/${new}" >/dev/null
     fi
     die "receipt for ${new} not recorded"
   fi

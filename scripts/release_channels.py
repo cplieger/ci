@@ -54,7 +54,7 @@ SINGLE_MAIN_REPOS = frozenset(
 
 # Two-branch repos that publish `dev` pre-releases only. Any merge into their
 # `main` publishes a stable release, so no ci job or promotion targets it.
-DEV_ONLY_REPOS = frozenset({'subflux'})
+DEV_ONLY_REPOS = frozenset({'devonly-app'})
 
 # The branches sync-files.py opens its pull requests from.
 SYNC_HEAD_PREFIX = 'repo-sync/'

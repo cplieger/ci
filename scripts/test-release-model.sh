@@ -122,6 +122,7 @@ fi
 exec "$REAL_PY" "$@"
 SH
 chmod 755 "$BIN/gh" "$BIN/python3"
+python3 "$ROOT/scripts/gh_stub.py" "$BIN" --walks
 # promote.py with GitHub replaced by the bare repository: POST git/commits
 # writes the commit as GitHub would (its own committer), PATCH refs/heads/main
 # honours force=false as a fast-forward check.

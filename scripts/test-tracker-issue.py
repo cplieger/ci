@@ -26,6 +26,9 @@ import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import gh_stub  # noqa: E402
+
 TRACKER = HERE / 'tracker_issue.py'
 NOTIFY_FAILURE = HERE.parent / '.github' / 'workflows' / 'notify-failure.yaml'
 # A page is requested as an absolute URL on the API root (ghrest.walk_pages),
@@ -919,8 +922,8 @@ if not args or args[0] != 'api':
 url = next(a for a in args[1:] if not a.startswith('-'))
 jq = args[args.index('--jq') + 1] if '--jq' in args else ''
 if '/jobs' in url:
-    for job in scenario['jobs']:
-        sys.stdout.write(json.dumps(job) + '\n')
+    # The walk's one page, as `gh api -i` prints it.
+    sys.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + json.dumps({'jobs': scenario['jobs']}))
 elif jq == '.run_started_at':
     sys.stdout.write(scenario['run_started_at'] + '\n')
 else:
@@ -954,15 +957,14 @@ class GatePolicyTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         bindir = self.tmp / 'bin'
         bindir.mkdir()
-        stub = bindir / 'gh'
-        stub.write_text(GATE_STUB_GH)
-        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        gh_stub.install(bindir, GATE_STUB_GH, walks=True)
         self.bindir = bindir
         self.workspace = self.tmp / 'ws'
         tracker_dir = self.workspace / 'ci' / 'scripts'
         tracker_dir.mkdir(parents=True)
         (tracker_dir / 'tracker_issue.py').write_text(GATE_STUB_TRACKER)
-        (tracker_dir / 'gha-log.sh').symlink_to(Path(__file__).resolve().parent / 'gha-log.sh')
+        for name in ('gh-api.sh', 'gha-log.sh', 'ghrest.py', 'workflow_commands.py'):
+            (tracker_dir / name).symlink_to(Path(__file__).resolve().parent / name)
         self.runner_temp = self.tmp / 'runner-temp'
         self.runner_temp.mkdir()
         self.scenario = self.tmp / 'gate-scenario.json'

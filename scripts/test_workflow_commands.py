@@ -717,14 +717,18 @@ class PlainWriters(unittest.TestCase):
         self.git('init', '-q')
         self.git('commit', '-q', '--allow-empty', '-m', 'c')
 
+    def answer_empty(self) -> None:
+        """A gh that answers every `gh api -i` with an empty artifact listing."""
+        self.stub('gh', 'printf \'HTTP/2.0 200 OK\\r\\n\\r\\n{"artifacts": []}\'')
+
     def mutation_history(self) -> str:
-        self.stub('gh', 'exit 0')
+        self.answer_empty()
         return self.sh(
             SCRIPTS / 'mutation-history.sh', INJECT, 'dev', 'out', 'f', GITHUB_REPOSITORY='o/r'
         )
 
     def release_state(self) -> str:
-        self.stub('gh', 'exit 0')
+        self.answer_empty()
         return self.sh(
             SCRIPTS / 'release-state.sh', 'receipt', INJECT, 'c', GITHUB_REPOSITORY='o/r'
         )

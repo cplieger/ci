@@ -14,6 +14,8 @@ TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TOOLS/gha-log.sh"
 # shellcheck source=SCRIPTDIR/retry.sh
 . "$TOOLS/retry.sh"
+# shellcheck source=SCRIPTDIR/gh-api.sh
+. "$TOOLS/gh-api.sh"
 
 SBOM=sbom.spdx.json
 # A file's asset name is its basename, so no two paths here may share one, nor
@@ -157,7 +159,7 @@ cmd_check() { # <tag> <name...>
   shift
   [ "$#" -gt 0 ] || die "usage: release-assets.sh check TAG NAME..."
   # REST, not gh release view: GraphQL's secondary rate limit reads as "release not found".
-  have=$(gh api "repos/${GITHUB_REPOSITORY:?}/releases/tags/${tag}" --jq '.assets[].name') \
+  have=$(gh_api "repos/${GITHUB_REPOSITORY:?}/releases/tags/${tag}" --jq '.assets[].name') \
     || die "could not read the assets of Release ${tag}"
   for f; do
     grep -qxF "$f" <<<"$have" || die "Release ${tag} is missing asset ${f}"
@@ -168,12 +170,13 @@ cmd_check() { # <tag> <name...>
 # pkg/cmd/release/create/create.go), so an upload that died leaves a draft the
 # by-tag read does not return.
 cmd_cleanup_drafts() { # <tag>
-  local tag=$1 id
-  gh api --paginate "repos/${GITHUB_REPOSITORY:?}/releases?per_page=100" \
-    | jq -r --arg v "$tag" '.[] | select(.draft and .tag_name == $v) | .id' \
+  local tag=$1 rows id
+  rows=$(gh_walk "repos/${GITHUB_REPOSITORY:?}/releases" --cap 50) \
+    || die "could not list the releases of ${GITHUB_REPOSITORY}, so no orphaned draft of ${tag} is deleted"
+  jq -r --arg v "$tag" 'select(.draft and .tag_name == $v) | .id' <<<"$rows" \
     | while IFS= read -r id; do
       gha_annotate notice 'deleting orphaned draft release %s for %s' "${id}" "${tag}"
-      gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
+      gh_api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
     done
 }
 

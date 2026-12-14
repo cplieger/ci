@@ -659,6 +659,11 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Claim the version
         id: claim
         env:
@@ -668,7 +673,6 @@ jobs:
           CHANNEL: ${{ needs.detect.outputs.channel }}
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
 
@@ -1982,7 +1986,6 @@ jobs:
           # (tag-ref.sh claim_version); a handoff publishes nothing and posts
           # no receipt. The Release attaches to the tag (no --target). A dev
           # build gets the tag, its receipt and no Release.
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
           [ "$CLAIMED" = true ] || exit 0
@@ -1991,13 +1994,13 @@ jobs:
             # that the pipeline, not a hand, created it. A tag without it would
             # make a rerun compute release=false, so the tag this attempt
             # created is deleted with the failed POST and a rerun makes both.
-            if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            if ! gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
               -f state=success -f context="release/tag/${VERSION}" \
               -f description="created by the dev release run" \
               -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
               if [ "$TAG_CREATED" = true ]; then
                 gha_annotate error 'receipt for %s not recorded, so the tag this run created is deleted and a rerun recreates both' "${VERSION}"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
+                gh_api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
               fi
               exit 1
             fi
@@ -2084,6 +2087,11 @@ jobs:
 
       # npm keeps every version it is given, so the claim job's tag is verified
       # before the first write (tag-ref.sh claim_held).
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Verify the claim
         id: claim
         env:
@@ -2093,7 +2101,6 @@ jobs:
           CHANNEL: ${{ needs.detect.outputs.channel }}
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_held "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
 
@@ -2154,10 +2161,12 @@ jobs:
         if: ${{ steps.claim.outputs.claimed == 'true' && needs.detect.outputs.channel == 'dev' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+          . "$CI_TOOLS/gh-api.sh"
+          gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
             -f state=success -f context="release/tag/${VERSION}" \
             -f description="created by the dev release run" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
@@ -2261,6 +2270,11 @@ jobs:
 
       # A subpackage publishes at the root version, so tag-ref.sh
       # package_handed_off decides whether this run publishes it.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Hand off with the root tag
         id: handoff
         env:
@@ -2335,7 +2349,6 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-unclaim.sh"
           claim_unused "$GITHUB_REPOSITORY" "$VERSION" "$GITHUB_SHA"
 
@@ -2551,7 +2564,6 @@ jobs:
           # The root go job's claim, at the lane's slash tag (an ordinary
           # multi-segment ref). A dev lane build gets the tag, its receipt and
           # no Release.
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
           [ "$CLAIMED" = true ] || exit 0
@@ -2560,13 +2572,13 @@ jobs:
             # that the pipeline, not a hand, created it. A tag without it would
             # make a rerun compute release=false, so the tag this attempt
             # created is deleted with the failed POST and a rerun makes both.
-            if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            if ! gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
               -f state=success -f context="release/tag/${VERSION}" \
               -f description="created by the dev release run" \
               -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
               if [ "$TAG_CREATED" = true ]; then
                 gha_annotate error 'receipt for %s not recorded, so the tag this run created is deleted and a rerun recreates both' "${VERSION}"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
+                gh_api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
               fi
               exit 1
             fi
@@ -2757,6 +2769,11 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .cplieger-ci
           persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Verify published artifacts
         env:

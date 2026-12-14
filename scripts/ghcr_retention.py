@@ -9,14 +9,13 @@ GH_TOKEN with read:packages and delete:packages; `--dry-run` deletes nothing.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
-import subprocess
 import sys
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 
+import ghrest
 import owner
 import release_channels as rc
 import workflow_commands
@@ -30,18 +29,7 @@ RUNNER_SUFFIX = '-runner'
 RUNNER_TAG_RE = re.compile(r'^(?P<image>[a-z0-9]{1,32})-(?P<tag>.+)$')
 
 
-def gh(*args: str) -> str:
-    proc = subprocess.run(['gh', *args], capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or f'exit {proc.returncode}'
-        raise RuntimeError(f'gh {" ".join(args[:3])} failed: {detail}')
-    return proc.stdout
-
-
-def gh_paginate(path: str) -> list[dict]:
-    out = gh('api', '--paginate', '--slurp', path)
-    pages = json.loads(out or '[]')
-    return [item for page in pages for item in page]
+REST = ghrest.DEFAULT
 
 
 def version_tags(version: dict) -> list[str]:
@@ -98,21 +86,13 @@ def select_deletions(
     return sorted(doomed, key=created_at, reverse=True)
 
 
-class GhApi:
-    """owner.account_type's `.get` over `gh api`."""
-
-    @staticmethod
-    def get(path: str):
-        return json.loads(gh('api', path))
-
-
 def packages_root() -> str:
     """OWNER's package API root for its account type; OwnerError on an unknown type."""
-    return owner.packages_path(owner.account_type(GhApi, OWNER), OWNER)
+    return owner.packages_path(owner.account_type(REST, OWNER), OWNER)
 
 
 def list_packages(root: str) -> list[str]:
-    return sorted(p['name'] for p in gh_paginate(f'{root}?package_type=container&per_page=100'))
+    return sorted(p['name'] for p in REST.pages(f'{root}?package_type=container'))
 
 
 def package_path(root: str, name: str) -> str:
@@ -120,11 +100,11 @@ def package_path(root: str, name: str) -> str:
 
 
 def list_versions(root: str, name: str) -> list[dict]:
-    return gh_paginate(f'{package_path(root, name)}/versions?per_page=100')
+    return REST.pages(f'{package_path(root, name)}/versions')
 
 
 def delete_version(root: str, name: str, version_id: int) -> None:
-    gh('api', '-X', 'DELETE', f'{package_path(root, name)}/versions/{version_id}')
+    REST.send('DELETE', f'{package_path(root, name)}/versions/{version_id}')
 
 
 def age_days(version: dict, now: datetime) -> int:
