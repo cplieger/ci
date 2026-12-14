@@ -121,7 +121,8 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         # stage stops copying from it, and the builders' folders still pass the check
         # below, so an image with an apk database must list every installed package in
         # APK-MANIFEST. Only its first column, the package name, is read. A failed copy
-        # means no database (a distroless or scratch image), so nothing to compare.
+        # is taken as no database (a distroless or scratch image) and skips the check;
+        # the daemon's message is printed so a skip for another cause shows in the log.
         if apk_err=$(docker cp "$NAME:/lib/apk/db/installed" "$tree/apk-installed" 2>&1 >/dev/null); then
           manifest=$tree/licenses/APK-MANIFEST
           sed -n 's/^P://p' "$tree/apk-installed" | LC_ALL=C sort -u >"$tree/apk-names"

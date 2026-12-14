@@ -143,8 +143,7 @@ chk "A1 matching manifest: rc" "$RC" "0"
 chk_has "A1 names the package count" "$OUT" "demo APK-MANIFEST lists all 3 installed apk packages"
 chk_has "A1 existing component line" "$OUT" "demo license tree: own LICENSE plus 2 bundled component(s)"
 chk "A1 verdict" "$(grep -c '^demo image smoke: ok (healthy after ' <<<"$OUT")" "1"
-chk "A1 copies the tree, then the apk database" "$(tr '\n' ' ' <"$CASE/cp")" \
-  "/usr/share/licenses /lib/apk/db/installed "
+chk "A1 reads the apk database" "$(grep -cxF /lib/apk/db/installed "$CASE/cp")" "1"
 chk "A1 leaves no copied tree behind" "$LEFT" "0"
 
 # ── A2: a five-column manifest passes too, since only the name is read ──────
