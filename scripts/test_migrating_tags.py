@@ -59,7 +59,7 @@ class Harness(unittest.TestCase):
         self.assertEqual(r.returncode, 1 if errors else 0, r.stdout + r.stderr)
         for e in errors:
             self.assertIsNotNone(e, r.stdout)
-            self.assertTrue(e['message'].endswith(f'; {FIX}'), e['message'])
+            self.assertTrue(e['message'].endswith(f'. Fix: {FIX}'), e['message'])
         return [(e['file'], int(e['line'])) for e in errors]
 
     def run_script(self, base: str, cwd: Path) -> subprocess.CompletedProcess:

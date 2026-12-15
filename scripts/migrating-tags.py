@@ -164,7 +164,7 @@ def main(argv: list[str]) -> int:
         return 0
     wc.say(t'migrating tags: FAIL, {len(found)} refusal(s)')
     for path, number, why in found:
-        print(wc.command('error', f'{why}; {FIX}', file=path, line=number))
+        print(wc.command('error', f'{why}. Fix: {FIX}', file=path, line=number))
     return 1
 
 
