@@ -13,7 +13,6 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-import behind_check
 import gh_stub
 import owner
 import owner_fixture
@@ -147,9 +146,6 @@ class ContextOwner(unittest.TestCase):
         )
         with unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY_OWNER': 'escarcelle'}):
             self.assertEqual(owner.module_owner(), 'escarcelle')
-
-    def test_the_behind_check_owners_are_owner_py_s(self):
-        self.assertEqual(behind_check.OWNERS, owner.KNOWN_OWNERS)
 
 
 class Listing(unittest.TestCase):
@@ -568,9 +564,7 @@ class AccountHolder(unittest.TestCase):
             with self.subTest(path.name, what='--assignee'):
                 for value in re.findall(r'--assignee\s+(\S+)', text):
                     self.assertEqual(value, '"$ASSIGNEE"')
-        self.assertEqual(
-            sorted(found), ['behind-check.yaml', 'notify-failure.yaml', 'renovate-heartbeat.yaml']
-        )
+        self.assertEqual(sorted(found), ['notify-failure.yaml', 'renovate-heartbeat.yaml'])
 
 
 WORKFLOWS = SCRIPTS.parent / '.github' / 'workflows'
