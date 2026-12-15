@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 import owner
 import owner_fixture
@@ -209,27 +209,27 @@ class SyncOwner(unittest.TestCase):
         current = {'full_description': PAGE, 'description': ABOUT}
         argv = ['sync-hub-overviews.py', '--workspace', self.tmp.name, *args]
         with (
-            mock.patch.dict(os.environ, context, clear=True),
-            mock.patch.object(sys, 'argv', argv),
-            mock.patch.object(
+            unittest.mock.patch.dict(os.environ, context, clear=True),
+            unittest.mock.patch.object(sys, 'argv', argv),
+            unittest.mock.patch.object(
                 sync,
                 'hub_credentials',
                 side_effect=lambda: calls['credentials'].append(()) or ('user', 'secret'),
             ),
-            mock.patch.object(
+            unittest.mock.patch.object(
                 sync, 'hub_login', side_effect=lambda *a: calls['login'].append(a) or 'jwt'
             ),
-            mock.patch.object(
+            unittest.mock.patch.object(
                 sync, 'render', side_effect=lambda *a: calls['render'].append(a) or PAGE
             ),
-            mock.patch.object(
+            unittest.mock.patch.object(
                 sync, 'hub_get_repo', side_effect=lambda *a: calls['hub'].append(a) or current
             ),
-            mock.patch.object(
+            unittest.mock.patch.object(
                 sync, 'github_about', side_effect=lambda *a: calls['about'].append(a) or ABOUT
             ),
-            mock.patch.object(sync, 'hub_patch', side_effect=AssertionError('no write')),
-            mock.patch('builtins.print'),
+            unittest.mock.patch.object(sync, 'hub_patch', side_effect=AssertionError('no write')),
+            unittest.mock.patch('builtins.print'),
         ):
             try:
                 return sync.main(), calls
@@ -331,7 +331,7 @@ class SyncWorkflow(unittest.TestCase):
             'STUB_LOG': str(log),
             'LISTING': str(tmp / 'listing.json'),
         }
-        with mock.patch.dict(os.environ, env), mock.patch('sys.stderr'):
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch('sys.stderr'):
             rc = workflow_replay.main(argv)
         result = json.loads((tmp / 'out.json').read_text())
         return rc, result, log.read_text().splitlines() if log.exists() else []
