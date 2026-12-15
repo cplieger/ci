@@ -36,6 +36,7 @@ COVERED_STEPS = (
     ('.github/workflows/ci.yaml', 'scripts', 'Probe release detect state machine'),
     ('.github/workflows/ci.yaml', 'scripts', 'Probe two-branch release model end to end'),
     ('.github/workflows/ci.yaml', 'pr-policy', 'Check results'),
+    ('.github/workflows/ci.yaml', 'repo', 'Migrating tags'),
     ('.github/workflows/ci.yaml', 'docker', 'Image smoke test'),
     ('.github/workflows/ci.yaml', 'docker', 'Image test suite'),
     ('.github/workflows/self-ci.yaml', 'release-channel-scripts', 'Install PyYAML'),

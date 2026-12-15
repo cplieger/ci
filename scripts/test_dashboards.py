@@ -211,7 +211,7 @@ class CiListing(unittest.TestCase):
     def test_the_check_runs_on_the_listing_and_only_when_a_dashboard_exists(self):
         steps = self.steps()
         either = "${{ hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}"
-        self.assertEqual(steps['Check out the ci source']['if'], either)
+        self.assertNotIn('if', steps['Check out the ci source'])
         self.assertEqual(steps['List the dashboards']['if'], either)
         self.assertEqual(steps['List the dashboards']['id'], 'dashboards')
         check = steps['Dashboard check']

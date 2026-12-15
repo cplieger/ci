@@ -8,7 +8,7 @@ This page lists what each reusable workflow and composite action in this reposit
 
 | The repository has | Job | What runs |
 | --- | --- | --- |
-| any files | `repo` | actionlint, zizmor, a gitleaks scan of the working tree, the comment-ratio check, the NOTICE check, and `actions/dashboard-check` on each root `grafana-dashboard.json` and `grafana-dashboard-<suffix>.json` |
+| any files | `repo` | actionlint, zizmor, a gitleaks scan of the working tree, the comment-ratio check, the NOTICE check, on a pull request [the migrating-tags check](#the-migrating-tags-check), and `actions/dashboard-check` on each root `grafana-dashboard.json` and `grafana-dashboard-<suffix>.json` |
 | any files | `markdown` | markdownlint-cli2, lychee offline for internal links and heading anchors, and, in the cplieger docs repository, the check of the Ports table in `docs/hardening.md` against `ports.yaml` |
 | `go.mod` at the root | `go` | `go-ci.yaml` |
 | a `go.mod` in a subfolder, with tracked Go files | `go-nested` | `go-ci.yaml` once per module folder |
@@ -187,6 +187,18 @@ The job fails on each of these, with an error on the marker's file and line that
 - a pin the build takes from outside a registry: a `replace` by another module or a path, or an npm install from git, a file, a link or a URL outside the registry.
 
 The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins and registries the diff does not show, and on the document a `ruled:` or `held:` citation names. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
+
+## The migrating-tags check
+
+On a pull request, the `repo` job reads the lines the pull request adds, diffed from its base, and fails when a document names a release that is not tagged yet. A push or a dispatch has no base, so the check reads nothing and passes. It refuses three things, each with an error on the file and line:
+
+- an added Markdown heading in a `.md` file under a `docs/` folder, at any depth, whose text starts with `Upgrading to`, `From` or `Since`, in any letter case, and names a version, whether that version is tagged or not;
+- an added line in a `docs/migrating.md`, at any depth, naming a version above the highest tag of the file's lane;
+- an added file under a `docs/` folder whose name, without its extension, is such a version.
+
+A file under `<folder>/docs/` belongs to the lane `<folder>` when the repository has tags `<folder>/v*`, and to the root lane, tags `v*`, otherwise. A version written `<folder>/v1.2.0` belongs to the lane `<folder>` wherever it appears. Versions compare by semver precedence, so a prerelease sits below its release and `v2.0.0-dev.16` is above `v2.0.0-dev.14`, and a version written without the `v`, as npm writes it, counts the same. A lane with no tag has every version above it. A version at or below the lane's highest tag passes, so a document may still name a release that exists. A heading the pull request leaves untouched is not an added line and passes.
+
+The fix the error names is to title the section by its change rather than by a version: `git diff <old tag>..<new tag> -- <path>` gives the steps between any two pins. `scripts/migrating-tags.py` holds the rules.
 
 ## The dashboard check
 
