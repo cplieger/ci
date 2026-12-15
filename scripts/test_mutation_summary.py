@@ -42,7 +42,15 @@ GREMLINS_JOBS = ('setup', 'plan', 'shard', 'run', 'record', 'badge', 'aggregate'
 # Every counter gremlins-merge.py reports for a module: a fixture row carries all
 # of them, because mutation-summary.py reads one missing as a module nothing
 # reported rather than as a module that scored zero.
-GREMLINS_COUNTERS = ('killed', 'lived', 'not_covered', 'not_viable', 'timed_out', 'total')
+GREMLINS_COUNTERS = (
+    'killed',
+    'lived',
+    'not_covered',
+    'not_viable',
+    'timed_out',
+    'run_timed_out',
+    'total',
+)
 GIT_STUB = (
     '#!/bin/bash\n'
     'if [ "$1" = clone ]; then mkdir -p scan; while IFS= read -r c; do [ -n "$c" ] || continue\n'
@@ -207,7 +215,7 @@ class Calls(unittest.TestCase):
                 if isinstance(n, dict) and all(isinstance(k, str) for k in n):
                     row = dict.fromkeys(GREMLINS_COUNTERS, 0) | n
                     if 'total' not in n:
-                        row['total'] = row['killed'] + row['lived'] + row['not_viable']
+                        row['total'] = sum(v for k, v in row.items() if k != 'total')
                 else:
                     n = n if isinstance(n, int) else n.get(a)
                     if n is None:

@@ -109,23 +109,20 @@ class Bin:
     items: list[Item] = field(default_factory=list)
 
 
-def pack(items: list[Item], k: int, setup: dict[str, float], build: float = 0.0) -> list[Bin]:
-    """Greedy longest-first packing into k shards, each starting at BUILD seconds.
+def pack(items: list[Item], k: int, setup: dict[str, float]) -> list[Bin]:
+    """Greedy longest-first packing into k shards.
 
     Each item goes to the shard whose projected time it raises least, counting
     its group's setup only where that group is not yet present; ties go to a
     shard that already runs the group, then to the lower index. With one group
-    this is the classic longest-processing-time rule. BUILD is what every shard
-    spends before any work of its own (the gremlins build), so it is each bin's
-    starting load rather than a reduction of the band: a shard count cannot
-    divide it, and the projection a run publishes includes it.
+    this is the classic longest-processing-time rule.
     """
-    bins = [Bin(load=build) for _ in range(k)]
+    bins = [Bin() for _ in range(k)]
     groups = {it.group for it in items}
     # Per group, (load, index) heaps of the shards that run it and of those that
     # do not; an entry whose load or membership has since changed is skipped.
     have: dict[str, list[tuple[float, int]]] = {g: [] for g in groups}
-    lack: dict[str, list[tuple[float, int]]] = {g: [(build, i) for i in range(k)] for g in groups}
+    lack: dict[str, list[tuple[float, int]]] = {g: [(0.0, i) for i in range(k)] for g in groups}
 
     def lowest(heap: list[tuple[float, int]], g: str, *, member: bool) -> tuple[float, int] | None:
         while heap and (
@@ -194,14 +191,9 @@ def bar_faults(projected: list[float], attempts: list[list[float | None]]) -> li
     return faults
 
 
-def build_secs_of(build: object) -> float:
-    """BUILD as the seconds every shard spends before its own work; a value that is no measure costs nothing."""
-    return float(build) if nonnegative(build) else 0.0
-
-
-def floor_secs(items: list[Item], setup: dict[str, float], build: float = 0.0) -> float:
-    """The slowest one item, its setup and the build can run, which no shard count shortens."""
-    return build + max((it.work + setup[it.group] for it in items), default=0.0)
+def floor_secs(items: list[Item], setup: dict[str, float]) -> float:
+    """The slowest one item and its setup can run, which no shard count shortens."""
+    return max((it.work + setup[it.group] for it in items), default=0.0)
 
 
 def choose(
@@ -209,7 +201,6 @@ def choose(
     setup: dict[str, float],
     top: float,
     limit: int = MAX_SHARDS,
-    build: float = 0.0,
 ) -> tuple[int, list[Bin]]:
     """The shard count for a band whose top is TOP seconds (TOP_SECS), at most LIMIT, and its packing.
 
@@ -222,30 +213,28 @@ def choose(
     lowest: no count shortens an item running alone.
     """
     high, low = top, top * (1 - BAND) / (1 + BAND)
-    one = pack(items, 1, setup, build)
+    one = pack(items, 1, setup)
     if one[0].load <= high:
         return 1, one
-    floor = floor_secs(items, setup, build)
+    floor = floor_secs(items, setup)
     limit = min(limit, max(1, len(items)))
     if one[0].load <= floor or limit == 1:
         return 1, one
     total, setups = sum(it.work for it in items), sum(setup[g] for g in {it.group for it in items})
     # Every shard count below this one has a shard past both the top and the floor.
     bound = max(high, floor)
-    # The build is on every shard, so only what is left of the bound packs work.
-    room = bound - build
-    least = total / room if room > 0 else math.inf
+    least = total / bound if bound > 0 else math.inf
     start = min(limit, max(2, math.ceil(least))) if math.isfinite(least) else limit
     fit: tuple[int, list[Bin]] | None = None
     best: tuple[tuple[float, float], int, list[Bin]] = ((crowded(one), one[0].load), 1, one)
     for k in range(start, limit + 1):
-        bins = pack(items, k, setup, build)
+        bins = pack(items, k, setup)
         loads = [b.load for b in bins]
         if max(loads) <= high:
             if min(loads) >= low:
                 return k, bins
             fit = fit or (k, bins)
-            if build + total / (k + 1) + setups < low:
+            if total / (k + 1) + setups < low:
                 break
         elif fit is None and all(b.load <= high or len(b.items) == 1 for b in bins):
             return k, bins
@@ -256,25 +245,21 @@ def choose(
     return best[1], best[2]
 
 
-def measured_load(b: Bin, setup: dict[str, float], build: float = 0.0) -> float:
-    """B's projection without its estimates: the build, its setups and the work measures priced."""
-    return (
-        build
-        + sum(setup[g] for g in b.groups)
-        + sum(it.work if it.known is None else it.known for it in b.items)
+def measured_load(b: Bin, setup: dict[str, float]) -> float:
+    """B's projection without its estimates: its setups and the work measures priced."""
+    return sum(setup[g] for g in b.groups) + sum(
+        it.work if it.known is None else it.known for it in b.items
     )
 
 
-def exempt(it: Item, setup: dict[str, float], build: float = 0.0) -> bool:
+def exempt(it: Item, setup: dict[str, float]) -> bool:
     """IT holds an estimate that passes BOUND_SECS while its measured part fits, so alone in a
     shard it is the job deadline's (breaches)."""
-    alone = Bin(load=build + setup[it.group] + it.work, groups={it.group}, items=[it])
-    return alone.load > BOUND_SECS and not breaches([alone], setup, build=build)
+    alone = Bin(load=setup[it.group] + it.work, groups={it.group}, items=[it])
+    return alone.load > BOUND_SECS and not breaches([alone], setup)
 
 
-def breaches(
-    bins: list[Bin], setup: dict[str, float], *, whole: bool = False, build: float = 0.0
-) -> list[int]:
+def breaches(bins: list[Bin], setup: dict[str, float], *, whole: bool = False) -> list[int]:
     """The indices of BINS that project past BOUND_SECS, but for a shard the job's deadline bounds.
 
     That is a shard of one item alone, or with WHOLE its items as one job no
@@ -289,16 +274,14 @@ def breaches(
         and not (
             (whole or len(b.items) == 1)
             and any(it.known is not None for it in b.items)
-            and measured_load(b, setup, build) <= BOUND_SECS
+            and measured_load(b, setup) <= BOUND_SECS
         )
     ]
 
 
-def deadline_bound(
-    bins: list[Bin], setup: dict[str, float], *, whole: bool = False, build: float = 0.0
-) -> list[int]:
+def deadline_bound(bins: list[Bin], setup: dict[str, float], *, whole: bool = False) -> list[int]:
     """The indices of BINS past BOUND_SECS that breaches() leaves to the job's deadline."""
-    unsafe = set(breaches(bins, setup, whole=whole, build=build))
+    unsafe = set(breaches(bins, setup, whole=whole))
     return [i for i, b in enumerate(bins) if b.load > BOUND_SECS and i not in unsafe]
 
 
@@ -312,7 +295,6 @@ def fit(
     top: float,
     limit: int = MAX_SHARDS,
     most: int = MATRIX_LIMIT,
-    build: float = 0.0,
 ) -> tuple[int, list[Bin]]:
     """choose()'s count and packing in at most LIMIT shards when no shard breaches the bound,
     else the fewest shards up to MOST in which none does; with a MOST of 1, the items are one job.
@@ -325,7 +307,7 @@ def fit(
     over = [
         it
         for it in items
-        if build + setup[it.group] + (it.work if it.known is None else it.known) > BOUND_SECS
+        if setup[it.group] + (it.work if it.known is None else it.known) > BOUND_SECS
     ]
     if over:
         it = max(over, key=lambda x: x.work if x.known is None else x.known)
@@ -333,12 +315,12 @@ def fit(
         worst = f', its costliest measured mutant {it.worst}' if it.worst else ''
         raise UnsafePlanError(
             f'{it.unit or it.group} alone projects '
-            f'{(build + setup[it.group] + measured) / 60:.4g} min of measured build, setup and '
+            f'{(setup[it.group] + measured) / 60:.4g} min of measured setup and '
             f'work{worst}, past the {BOUND_SECS / 60:.0f} min a job may project, and no cut or '
             f'shard count shortens it'
         )
-    k, bins = choose(items, setup, top, max(1, min(limit, most)), build)
-    if not breaches(bins, setup, whole=whole, build=build):
+    k, bins = choose(items, setup, top, max(1, min(limit, most)))
+    if not breaches(bins, setup, whole=whole):
         return k, bins
     if whole:
         raise UnsafePlanError(
@@ -347,19 +329,15 @@ def fit(
         )
     # One shard per item is the most that helps: pack() then gives each item a shard of its own.
     hi = min(most, len(items))
-    alone = [it for it in items if exempt(it, setup, build)]
-    rest = [it for it in items if not exempt(it, setup, build)]
-    room = BOUND_SECS - build
-    least = len(alone) + (
-        math.ceil(
-            (sum(it.work for it in rest) + sum(setup[g] for g in {it.group for it in rest})) / room
-        )
-        if room > 0
-        else len(rest)
+    alone = [it for it in items if exempt(it, setup)]
+    rest = [it for it in items if not exempt(it, setup)]
+    least = len(alone) + math.ceil(
+        (sum(it.work for it in rest) + sum(setup[g] for g in {it.group for it in rest}))
+        / BOUND_SECS
     )
     for n in range(min(hi, max(k + 1, least)), hi + 1):
-        bins = pack(items, n, setup, build)
-        if not breaches(bins, setup, build=build):
+        bins = pack(items, n, setup)
+        if not breaches(bins, setup):
             return n, bins
     raise UnsafePlanError(
         f'no count of up to {most} shards keeps every job within the {BOUND_SECS / 60:.0f} min a '
