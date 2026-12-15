@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse a pull request whose docs name a release that is not tagged yet.
+"""Refuse a pull request whose docs title a section by a version or name an untagged one.
 
 Refused, of what `git diff BASE...HEAD` adds under a docs/ folder: a heading
 titled by a version, a docs/migrating.md `git diff` range end that is no tag,
@@ -27,7 +27,7 @@ TAG_NAME = re.compile(rf'v{CORE}(?:\+{IDS})?')
 # Not inside a word or a longer dotted number such as an address.
 NAMED = re.compile(rf'(?<!\w)(?<!\d\.)v?{CORE}(?!\w|\.\d)')
 ONLY_VERSIONS = re.compile(rf'{VERSION}(?:[ \t]*(?:(?i:to)|\.\.\.?)[ \t]*{VERSION})?')
-GIT_DIFF = re.compile(r'git[ \t]+diff(?:[ \t]+-[^\s`]*)*[ \t]+(?P<range>(?:<[^>\n]*>|[^\s`<])+)')
+GIT_DIFF = re.compile(r'git[ \t]+diff(?:[ \t]+-[^\s`]*)*[ \t]+(?P<range>(?:<[^>\n]*>|[^\s`<\]])+)')
 # A range end naming a release, lane-prefixed or not; a placeholder such as
 # <old tag> or v1.0.0-dev.<old> is a template and never matches.
 RANGE_END = re.compile(rf'(?:[\w.-]+/)*{VERSION}(?:\+{IDS})?')
@@ -169,7 +169,7 @@ def range_ends(text: str):
         ends = re.split(r'\.{2,3}', m['range'], maxsplit=1)
         if len(ends) == 2:
             for end in ends:
-                end = end.rstrip('.,;:!?)\'"')
+                end = re.sub(r'^(?:refs/)?tags/', '', end.strip('.,;:!?()[]*_\'"'))
                 if RANGE_END.fullmatch(end):
                     yield end
 

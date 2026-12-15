@@ -190,10 +190,10 @@ The job runs whatever the change touches, a Markdown-only change included, becau
 
 ## The migrating-tags check
 
-On a pull request, the `repo` job reads the lines and files the pull request adds, diffed from its base, and fails when a document names a release that is not tagged yet. A push or a dispatch has no base, so the check reads nothing and passes. It refuses three things, each with an error on the file and line:
+On a pull request, the `repo` job reads the lines and files the pull request adds, diffed from its base, and fails when a document titles a section by a version, or names a version that is not tagged yet. A push or a dispatch has no base, so the check reads nothing and passes. It refuses three things, each with an error on the file and line:
 
 - an added Markdown heading in a `.md` file under a `docs/` folder, at any depth, whose text starts with `Upgrading to`, `From` or `Since`, in any letter case, and names a version, or an added heading in a `docs/migrating.md`, at any depth, whose whole text, backticks aside, is one version or two joined by `to`, `..` or `...`, such as `## v3.3.0` or `## v3.1.0-dev.5 to v3.1.0-dev.6`. Either heading is refused whether its version is tagged or not, unless the line sits inside a fenced code block;
-- an added line in a `docs/migrating.md`, at any depth and inside a code block or not, holding a `git diff <a>..<b>` or `git diff <a>...<b>` range with an end written as a version, lane-prefixed or not, such as `v1.3.0` or `httpclient/v2.0.0-dev.16`, that is not the exact name of a tag. An end that names no version, such as `HEAD`, or that holds a placeholder, such as `<old tag>` or `jobhttp/v1.0.0-dev.<old>`, is not checked;
+- an added line in a `docs/migrating.md`, at any depth and inside a code block or not, holding a `git diff <a>..<b>` or `git diff <a>...<b>` range with an end written as a version, lane-prefixed or not, such as `v1.3.0` or `httpclient/v2.0.0-dev.16`, that is not the exact name of a tag. A `refs/tags/` or `tags/` prefix on an end, and quotes or Markdown emphasis around it, are set aside before the comparison. An end that names no version, such as `HEAD`, or that holds a placeholder, such as `<old tag>` or `jobhttp/v1.0.0-dev.<old>`, is not checked;
 - an added file under a `docs/` folder, or a file renamed into one, whose name, without its extension, is a version above the highest tag of its lane.
 
 Version numbers in body prose are never read, so a line may name a dependency's release, a coming release or a standard's clause number.

@@ -73,7 +73,7 @@ class Harness(unittest.TestCase):
 
 
 class Headings(Harness):
-    def test_an_added_upgrade_heading_is_refused_even_for_a_cut_tag(self):
+    def test_an_added_upgrade_heading_is_refused(self):
         headings = (
             '## Upgrading to v1.2.0',
             '# From 1.2.0',
@@ -175,6 +175,19 @@ class VersionHeadings(Harness):
         old = '# Migrating\n\n## v3.3.0\n\nStep one.\n'
         new = '# Migrating\n\n## v3.3.0\n\nStep one, then two.\n\n```md\n## v3.4.0\n```\n'
         self.assertEqual(self.check({path: old}, {path: new}, ('v1.0.0',)), [])
+        old = '# Migrating\n\n## v4.0.0-dev.17 to v4.0.0-dev.18\n\nStep one.\n'
+        new = '# Migrating\n\n## v4.0.0-dev.17 to v4.0.0-dev.18\n\nStep one, then two.\n'
+        self.assertEqual(self.check({path: old}, {path: new}, ('v4.0.0-dev.18',)), [])
+
+    def test_a_version_heading_is_refused_when_its_tags_exist(self):
+        cases = (
+            ('docs/guide.md', '## Upgrading to v1.2.0', ('v1.2.0',)),
+            ('docs/migrating.md', '## v1.2.0', ('v1.2.0',)),
+            ('docs/migrating.md', '## v1.2.0..v1.3.0', ('v1.2.0', 'v1.3.0')),
+        )
+        for path, heading, tags in cases:
+            with self.subTest(heading=heading):
+                self.assertEqual(self.added(path, heading, tags), [(path, 3)])
 
 
 class Ranges(Harness):
@@ -189,6 +202,12 @@ class Ranges(Harness):
             ('Run git diff <old tag>..v1.3.0 -- x', 1),
             ('Run git diff v1.1.0..v1.3.0 and git diff v1.0.0..HEAD', 3),
             ('Run git diff v1.2.0+build.2..HEAD', 1),
+            ('Run git diff refs/tags/v1.2.0..refs/tags/v1.9.0', 1),
+            ('Run git diff "v9.0.0".."v1.2.0"', 1),
+            ('Run git diff "v9.0.0..v1.2.0"', 1),
+            ("Run git diff 'v9.0.0..v1.2.0'", 1),
+            ('Run **git diff v1.2.0..v1.9.0**', 1),
+            ('Run [git diff v1.2.0..v1.9.0](https://example.com)', 1),
         )
         for line, count in cases:
             with self.subTest(line=line):
@@ -200,6 +219,9 @@ class Ranges(Harness):
         for line in (
             'Run `git diff v1.2.0..HEAD -- x`.',
             'Run git diff v1.2.0+build.1..v1.2.0.',
+            'Run git diff refs/tags/v1.2.0..tags/v1.2.0+build.1',
+            'Run `git diff <your tag>..<new tag>`.',
+            'Run git diff connect/<your tag>..connect/<new tag> -- connect/docs/migrating.md',
             'Run `git diff <old tag>..<new tag> -- docs/migrating.md`.',
             'Run git diff scheduler/<old tag>..scheduler/<new tag> -- scheduler/docs/migrating.md',
             'Run git diff jobhttp/v1.0.0-dev.<old>..jobhttp/v1.0.0-dev.<new> -- x',
