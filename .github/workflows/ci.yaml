@@ -1565,7 +1565,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
-          VERSION=6.0.4
+          VERSION=6.0.5
           pip install -q --break-system-packages "PyYAML==${VERSION}"
 
       - name: Check the ports table
@@ -1637,7 +1637,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
-          VERSION=6.0.4
+          VERSION=6.0.5
           pip install -q --break-system-packages "PyYAML==${VERSION}"
 
       - name: Install yamllint
