@@ -18,6 +18,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -377,25 +379,29 @@ func (c *capReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// npmPin returns the versions the package-lock.json nearest copyPath
-// installs pkg at as a top-level dependency, an npm alias included.
-func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
-	root, ok := moduleRoot(copyPath, []string{"package-lock.json"})
+// npmLocks are the lockfiles npm reads, in its order of precedence;
+// otherLocks are other package managers', whose pins this check cannot read.
+var (
+	npmLocks   = []string{"npm-shrinkwrap.json", "package-lock.json"}
+	otherLocks = []string{"pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock"}
+)
+
+// npmPin returns the versions the lockfile nearest copyPath installs pkg at
+// as a top-level dependency, an npm alias included.
+func npmPin(c *checker, copyPath, pkg string) (pins []string, lock, why string) {
+	root, name, ok := moduleRoot(copyPath, slices.Concat(npmLocks, otherLocks))
 	if !ok {
 		return nil, "", ""
 	}
-	lock = path.Join(root, "package-lock.json")
+	lock = path.Join(root, name)
+	if !slices.Contains(npmLocks, name) {
+		return nil, lock, fmt.Sprintf("%s is a lockfile this check cannot read, so the pin of %s is unknown; lock the package with npm (package-lock.json)", lock, pkg)
+	}
 	data, err := os.ReadFile(lock)
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s cannot be read to find the pin of %s (%v); fix it", lock, pkg, err)
 	}
-	var lf struct {
-		Packages map[string]struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		} `json:"packages"`
-		Version int `json:"lockfileVersion"`
-	}
+	var lf npmLock
 	if err := json.Unmarshal(data, &lf); err != nil {
 		return nil, lock, fmt.Sprintf("%s does not parse, so the pin of %s is unknown (%v); fix it", lock, pkg, err)
 	}
@@ -403,15 +409,69 @@ func npmPin(copyPath, pkg string) (pins []string, lock, why string) {
 		return nil, lock, fmt.Sprintf("%s is lockfileVersion %d, which records no packages map, so the pin of %s is unknown; regenerate it with npm 7 or later",
 			lock, lf.Version, pkg)
 	}
+	pins, why = lf.pins(pkg, lock, c.cfg.npmRegistry)
+	return pins, lock, why
+}
+
+type npmLock struct {
+	Packages map[string]struct {
+		Name     string `json:"name"`
+		Version  string `json:"version"`
+		Resolved string `json:"resolved"`
+		Link     bool   `json:"link"`
+	} `json:"packages"`
+	Version int `json:"lockfileVersion"`
+}
+
+// pins returns the versions lf installs pkg at as a top-level dependency, or
+// why one install is not a release of the registry the check reads.
+func (lf *npmLock) pins(pkg, lock, registry string) (pins []string, why string) {
 	for key, e := range lf.Packages {
 		dir, ok := strings.CutPrefix(key, "node_modules/")
-		if !ok || strings.Contains(dir, "/node_modules/") || e.Version == "" {
+		if !ok || strings.Contains(dir, "/node_modules/") || cmp.Or(e.Name, dir) != pkg {
 			continue
 		}
-		if cmp.Or(e.Name, dir) == pkg && !slices.Contains(pins, e.Version) {
+		// resolved is not printed: a git URL can carry a credential.
+		if e.Link || !fromRegistry(e.Resolved, registry) || e.Version != "" && !semver.IsValid("v"+e.Version) {
+			return nil, fmt.Sprintf("%s installs %s from a git, file, link or URL source, not the registry, so the version the build uses is not one this check can fetch; install it from the registry",
+				lock, pkg)
+		}
+		if e.Version != "" && !slices.Contains(pins, e.Version) {
 			pins = append(pins, e.Version)
 		}
 	}
 	slices.Sort(pins)
-	return pins, lock, ""
+	return pins, ""
+}
+
+// fromRegistry reports whether a lock entry's resolved URL is a tarball of
+// registry, as npm decides it: the same origin and, below a registry path,
+// a path under it. registry.npmjs.org is the host npm writes for whichever
+// registry is configured (docs.npmjs.com, package-lock.json "resolved").
+func fromRegistry(resolved, registry string) bool {
+	if resolved == "" {
+		return true
+	}
+	u, err := url.Parse(resolved)
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" {
+		return false
+	}
+	if strings.EqualFold(u.Hostname(), "registry.npmjs.org") {
+		return true
+	}
+	r, err := url.Parse(registry)
+	if err != nil || origin(u) != origin(r) {
+		return false
+	}
+	base := strings.TrimSuffix(r.Path, "/") + "/"
+	return base == "/" || strings.HasPrefix(u.Path, base)
+}
+
+// origin is a URL's scheme, folded host and port, the default port filled in.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }

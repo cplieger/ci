@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 // goModule is a downloaded module's directory in the module cache, or why
@@ -118,8 +119,8 @@ func goDownload(key string) (goModule, error) {
 }
 
 // goPin returns the version the go.mod nearest copyPath requires mod at.
-func goPin(copyPath, mod string) (pins []string, lock, why string) {
-	root, ok := moduleRoot(copyPath, []string{"go.mod"})
+func goPin(_ *checker, copyPath, mod string) (pins []string, lock, why string) {
+	root, _, ok := moduleRoot(copyPath, []string{"go.mod"})
 	if !ok {
 		return nil, "", ""
 	}
@@ -128,7 +129,7 @@ func goPin(copyPath, mod string) (pins []string, lock, why string) {
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s cannot be read to find the pin of %s (%v); fix it", lock, mod, err)
 	}
-	f, err := modfile.ParseLax(lock, data, nil)
+	f, err := modfile.Parse(lock, data, nil)
 	if err != nil {
 		return nil, lock, fmt.Sprintf("%s does not parse, so the pin of %s is unknown (%s); fix it", lock, mod, oneLine(err.Error()))
 	}
@@ -137,7 +138,43 @@ func goPin(copyPath, mod string) (pins []string, lock, why string) {
 			pins = append(pins, r.Mod.Version)
 		}
 	}
-	return pins, lock, ""
+	pins, why = replaced(f.Replace, mod, pins, lock)
+	return pins, lock, why
+}
+
+// replaced returns pins as the build uses them under go.mod's replaces, or
+// why a replacement is not a version of mod this check can fetch. As the go
+// command does, each pin takes its version-specific replace, else the
+// versionless one, and the result is not looked up again.
+func replaced(replaces []*modfile.Replace, mod string, pins []string, lock string) (used []string, why string) {
+	byOld := map[string]module.Version{}
+	for _, r := range replaces {
+		if r.Old.Path != mod {
+			continue
+		}
+		if prev, dup := byOld[r.Old.Version]; dup && prev != r.New {
+			return nil, fmt.Sprintf("%s replaces %s twice, with %s and %s, which the go command refuses; keep one",
+				lock, strings.TrimSpace(mod+" "+r.Old.Version), strings.TrimSpace(prev.Path+" "+prev.Version), strings.TrimSpace(r.New.Path+" "+r.New.Version))
+		}
+		byOld[r.Old.Version] = r.New
+	}
+	for _, v := range pins {
+		to, ok := byOld[v]
+		if !ok {
+			to, ok = byOld[""]
+		}
+		switch {
+		case !ok:
+			to.Version = v
+		case to.Path != mod || to.Version == "":
+			return nil, fmt.Sprintf("%s replaces %s with %s, so the version the build uses is not one of %s this check can fetch; name the replacement as the source, or drop the replace",
+				lock, mod, strings.TrimSpace(to.Path+" "+to.Version), mod)
+		}
+		if !slices.Contains(used, to.Version) {
+			used = append(used, to.Version)
+		}
+	}
+	return used, ""
 }
 
 // oneLine joins a multi-line tool message so a refusal stays one line.

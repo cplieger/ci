@@ -13,9 +13,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
@@ -261,7 +261,7 @@ class Workflow(unittest.TestCase):
         }
         argv = ['--workflow', str(WORKFLOW), '--job', 'check', '--cwd', str(cwd)]
         argv += ['--context', str(tmp / 'ctx.json'), '--out', str(tmp / 'out.json')]
-        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+        with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
             rc = workflow_replay.main(argv)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         gh = [c[1] for c in calls if c[0] == 'gh']
