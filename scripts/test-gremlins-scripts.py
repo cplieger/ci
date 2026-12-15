@@ -7399,7 +7399,9 @@ def test_install_refuses_a_wrong_digest_before_extracting(tmp: Path) -> None:
         and not list((tmp / 'container-tmp').iterdir())
         and not (tmp / 'container-release' / 'ran').exists()
         and f'not the pinned {wrong}' in proc.stdout
-        and 'did not install (exit 1), so module . ran no mutant' in proc.stdout,
+        and '::error::install-tool.sh refused or could not write gremlins (exit 1), as the line '
+        'above says, so module . ran no mutant'
+        in proc.stdout,
         detail=f'rc={proc.returncode} {docker_runs(tmp)} {proc.stdout[-300:]}',
     )
 
@@ -7662,52 +7664,49 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         ok=invoked == ['bash scripts/gremlins-smoke.sh'],
         detail=str(invoked),
     )
-    pins = [st.get('run') or '' for st in steps if INSTALL.name in (st.get('run') or '')]
     check(
-        'smoke job: the version is read out of install-tool.sh, so Renovate bumps one place',
-        ok=len(pins) == 1
-        and 'GREMLINS_VERSION' in pins[0]
-        and 'SHA256' not in pins[0]
+        'smoke job: no step restates the version, which the smoke reads out of install-tool.sh',
+        ok=not any(INSTALL.name in (st.get('run') or '') for st in steps)
         and 'GREMLINS_VERSION' not in str(job.get('env') or ''),
-        detail=str(pins),
+        detail=str(steps),
     )
-    # The guard that names the moved pin only runs if the assignment survives a
-    # miss: under the step's own errexit a bare `grep | head -1` ends the step
-    # first, so the step's real body is driven here against an installer copy.
-    pin_root = tmp / 'pins'
-    (pin_root / 'scripts').mkdir(parents=True)
-    (pin_root / 'scripts' / 'gha-log.sh').symlink_to(HERE / 'gha-log.sh')
-    installer = INSTALL.read_text()
+    curl, digest = release_fixture(tmp / 'smoke-release')
 
-    def run_pin_step(text: str, name: str) -> tuple[subprocess.CompletedProcess, str]:
-        (pin_root / 'scripts' / INSTALL.name).write_text(text)
-        exported = pin_root / f'{name}.env'
-        exported.write_text('')
-        proc = subprocess.run(
-            ['bash', '--norc', '--noprofile', '-c', pins[0]],
-            cwd=pin_root,
+    def run_smoke(scripts: Path) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ['bash', '--norc', '--noprofile', str(scripts / smoke.name)],
             capture_output=True,
             text=True,
             check=False,
-            env={'PATH': '/usr/bin:/bin', 'GITHUB_ENV': str(exported)},
+            env={
+                'PATH': stub_tools(tmp / 'smoke-bin', {'docker': 'exit 0', 'curl': curl}),
+                'TMPDIR': str(tmp),
+            },
         )
-        return proc, exported.read_text()
 
-    read, exported = run_pin_step(installer, 'pinned')
-    check(
-        'smoke job: the pin step exports the version out of install-tool.sh',
-        ok=read.returncode == 0 and exported == f'GREMLINS_VERSION={PINNED_VERSION}\n',
-        detail=f'rc={read.returncode} env={exported!r} {read.stderr[-200:]}',
+    unpinned = pinned_scripts(tmp / 'unpinned-scripts', digest)
+    installer = unpinned / INSTALL.name
+    installer.write_text(
+        re.sub(r'^GREMLINS_VERSION=.*\n', '', installer.read_text(), flags=re.MULTILINE)
     )
-    missing, _ = run_pin_step(
-        re.sub(r'^GREMLINS_VERSION=.*\n', '', installer, flags=re.MULTILINE),
-        'missing',
-    )
+    missing = run_smoke(unpinned)
     check(
-        'smoke job: an installer that pins no version fails the step with the key named',
+        'smoke script: an installer that pins no version stops the run with the key named',
         ok=missing.returncode == 1
-        and '::error::GREMLINS_VERSION is not pinned in scripts/install-tool.sh' in missing.stdout,
+        and '::error::GREMLINS_VERSION is not pinned in scripts/install-tool.sh' in missing.stdout
+        and not (tmp / 'smoke-release' / 'curl.log').exists(),
         detail=f'rc={missing.returncode} {missing.stdout[-300:]} {missing.stderr[-200:]}',
+    )
+    wrong = ('0' if digest[0] != '0' else '1') + digest[1:]
+    refused = run_smoke(pinned_scripts(tmp / 'refusing-scripts', wrong))
+    check(
+        "smoke script: install-tool.sh's own refusal is annotated as one, with the pinned version",
+        ok=refused.returncode == 1
+        and f'::error::install-tool.sh refused or could not write gremlins {PINNED_VERSION} '
+        '(exit 1), as the line above says'
+        in refused.stdout
+        and f'not the pinned {wrong}' in refused.stdout,
+        detail=f'rc={refused.returncode} {refused.stdout[-300:]}',
     )
 
     text = smoke.read_text()
@@ -7717,31 +7716,16 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         ok=fallback is not None
         and '-v "${bin}/gremlins":/usr/local/bin/gremlins:ro' in text
         and '"${CONSUMER_IMAGE}"' in text
-        and 'install-tool.sh" "${bin}" gremlins' in text,
+        and 'INSTALL_TOOL="$(dirname -- "${BASH_SOURCE[0]}")/install-tool.sh"' in text
+        and 'bash "${INSTALL_TOOL}" "${bin}" gremlins' in text,
         detail=f'fallback={fallback and fallback.group(1)}',
     )
-    curl, digest = release_fixture(tmp / 'smoke-release')
     # A floor copied into the smoke script would keep passing after a bump to the
     # fallback gremlins-prepare.sh records, proving a pairing no module runs. The
     # script resolves it from that file, so a run under a stub docker is what
     # shows the two cannot drift: it fails on the missing KILLED line, naming the
     # image it resolved.
-    smoked = subprocess.run(
-        [
-            'bash',
-            '--norc',
-            '--noprofile',
-            str(pinned_scripts(tmp / 'smoke-scripts', digest) / smoke.name),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        env={
-            'PATH': stub_tools(tmp / 'smoke-bin', {'docker': 'exit 0', 'curl': curl}),
-            'TMPDIR': str(tmp),
-            'GREMLINS_VERSION': 'v0.0.0',
-        },
-    )
+    smoked = run_smoke(pinned_scripts(tmp / 'smoke-scripts', digest))
     resolved = re.search(r'no result document under golang:([0-9.]+)', smoked.stdout)
     check(
         'smoke script: the consumer floor is read out of gremlins-prepare.sh, so bumping that '
@@ -7757,17 +7741,14 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
     fake = tmp / 'scripts'
     fake_path = stub_tools(fake, {'docker': 'exit 0', 'curl': curl})
     shutil.copy(smoke, fake / 'gremlins-smoke.sh')
+    (fake / INSTALL.name).symlink_to(INSTALL)
     (fake / 'gremlins-prepare.sh').write_text('printf "%s" "${gover}"\n')
     floorless = subprocess.run(
         ['bash', '--norc', '--noprofile', str(fake / 'gremlins-smoke.sh')],
         capture_output=True,
         text=True,
         check=False,
-        env={
-            'PATH': fake_path,
-            'TMPDIR': str(tmp),
-            'GREMLINS_VERSION': 'v0.0.0',
-        },
+        env={'PATH': fake_path, 'TMPDIR': str(tmp)},
     )
     check(
         'smoke script: a prepare script naming no fallback Go version stops the run instead of '
@@ -7779,7 +7760,7 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
     check(
         'smoke script: it installs the pinned release asset and refuses to pass without a '
         'killed mutant',
-        ok=': "${GREMLINS_VERSION:?}"\n' in text
+        ok='GREMLINS_VERSION=$(grep -oP \'^GREMLINS_VERSION=\\K\\S+\' "${INSTALL_TOOL}"' in text
         # The verdict is parsed out of the result document, never grepped from a
         # log a "KILLED: 0" line satisfies.
         and 'assert_killed "${src}/out.json" || exit 1' in text
@@ -13779,7 +13760,6 @@ def test_container_streams_are_escaped_at_the_host_boundary(tmp: Path) -> None:
                 },
             ),
             'TMPDIR': str(tmp),
-            'GREMLINS_VERSION': PINNED_VERSION,
         },
     )
     forged, raw = forged_lines(smoke.stdout + smoke.stderr)
@@ -15667,7 +15647,6 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
                 # interpreter this suite runs under rather than whatever /usr/bin holds.
                 'PATH': f'{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin',
                 'TMPDIR': str(tmp),
-                'GREMLINS_VERSION': 'v0.9.0',
                 'SMOKE_IN_PACKAGE': in_package,
                 # The in-package pass's own console line, which the format assertion
                 # reads before either cross-package assertion runs.

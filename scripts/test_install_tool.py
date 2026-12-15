@@ -149,7 +149,8 @@ class DownloadSites(unittest.TestCase):
         holders = {
             path
             for path in tracked
-            if not Path(path).name.startswith(('test_', 'test-'))
+            if not Path(path).name.startswith('test_')
+            and not (Path(path).name.startswith('test-') and path.endswith('.py'))
             and '/testdata/' not in path
             and 'releases/download' in (ROOT / path).read_text(errors='replace')
         }

@@ -3,7 +3,8 @@
 #   install-tool.sh <dest-dir> <tool>...
 # Every download is checked against its pinned sha256 before it is extracted or
 # run. A binary already installed from the pinned digest is kept, so a rerun
-# downloads nothing.
+# downloads nothing. Exits 1 when it refuses a tool (no build pinned for this
+# host, a digest mismatch) and 2 on a usage error.
 # shellcheck disable=SC2034 # the pins are read by name, through sha_var
 set -euo pipefail
 

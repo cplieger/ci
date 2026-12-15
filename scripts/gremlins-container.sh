@@ -432,7 +432,12 @@ if [ "${install_rc}" -ne 0 ]; then
     gha_annotate error 'the deadline passed installing gremlins, so module %s ran no mutant' "${m}"
     exit 124
   fi
-  gha_annotate error 'gremlins did not install (exit %s), so module %s ran no mutant' "${install_rc}" "${m}"
+  # install-tool.sh exits 1 on its refusals, which reach the log escaped, not annotated.
+  if [ "${install_rc}" -eq 1 ] && ! bound_lost 1; then
+    gha_annotate error 'install-tool.sh refused or could not write gremlins (exit 1), as the line above says, so module %s ran no mutant' "${m}"
+  else
+    gha_annotate error 'gremlins did not install (exit %s), so module %s ran no mutant' "${install_rc}" "${m}"
+  fi
   exit "$(host_rc "${install_rc}")"
 fi
 

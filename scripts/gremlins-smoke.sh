@@ -6,7 +6,6 @@
 # cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
 #
 # Usage (from the ci checkout root): gremlins-smoke.sh
-# Env: GREMLINS_VERSION, the pin of install-tool.sh.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
@@ -20,7 +19,14 @@ set -euo pipefail
 CID_UNREAPED=123
 SMOKE_TIMEOUT=1800
 
-: "${GREMLINS_VERSION:?}"
+# The version every annotation names, read out of the installer this run calls,
+# which pins it.
+INSTALL_TOOL="$(dirname -- "${BASH_SOURCE[0]}")/install-tool.sh"
+GREMLINS_VERSION=$(grep -oP '^GREMLINS_VERSION=\K\S+' "${INSTALL_TOOL}" | head -1) || GREMLINS_VERSION=''
+[ -n "${GREMLINS_VERSION}" ] || {
+  gha_annotate error 'GREMLINS_VERSION is not pinned in scripts/install-tool.sh'
+  exit 1
+}
 
 # Read once: assert_completion_line loads gremlins-shard.py from here, and a test
 # driving that function alone names the directory itself.
@@ -49,9 +55,14 @@ mkdir -p "${bin}" "${src}" "${cross}"
 rc=0
 # curl's and tar's diagnostics are text no character rule constrains, so none
 # reaches the log raw.
-timeout -k 60 600 bash "$(dirname -- "${BASH_SOURCE[0]}")/install-tool.sh" "${bin}" gremlins 2>&1 \
+timeout -k 60 600 bash "${INSTALL_TOOL}" "${bin}" gremlins 2>&1 \
   | gha_say_lines || rc=${PIPESTATUS[0]}
-if [ "${rc}" -ne 0 ]; then
+# install-tool.sh exits 1 on its refusals, which reach the log escaped, not annotated.
+if [ "${rc}" -eq 1 ]; then
+  gha_annotate error 'install-tool.sh refused or could not write gremlins %s (exit 1), as the line above says' \
+    "${GREMLINS_VERSION}"
+  exit 1
+elif [ "${rc}" -ne 0 ]; then
   gha_annotate error 'gremlins %s did not install (exit %s)' "${GREMLINS_VERSION}" "${rc}"
   exit 1
 fi

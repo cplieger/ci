@@ -84,20 +84,6 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
-      # The smoke's annotations name the version install-tool.sh installs.
-      - name: Read the gremlins pin
-        run: |
-          set -euo pipefail
-          . scripts/gha-log.sh
-          # errexit would end the step at the assignment on a miss, before the
-          # arm below names the pin that moved.
-          value=$(grep -oP '^GREMLINS_VERSION=\K[^[:space:]]+' scripts/install-tool.sh | head -1) || value=''
-          [ -n "${value}" ] || {
-            gha_annotate error 'GREMLINS_VERSION is not pinned in scripts/install-tool.sh'
-            exit 1
-          }
-          printf 'GREMLINS_VERSION=%s\n' "${value}" >>"${GITHUB_ENV}"
-
       # gremlins-smoke.sh reads the pinned release's per-mutant line through
       # scripts/gremlins-shard.py, which the repository's own interpreter runs.
       - name: Setup Python
