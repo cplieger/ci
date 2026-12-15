@@ -105,6 +105,7 @@ class Headings(Harness):
             (['```', '```sh', heading, '```', heading], [5]),
             (['```js` is code', heading], [2]),
             (['   ```', heading], []),
+            (['```', 'a\rb', '```', heading], [4]),
         )
         for lines, refused in documents:
             with self.subTest(lines=lines):
@@ -137,138 +138,153 @@ class Headings(Harness):
         self.assertEqual(refused, [])
 
 
-class LaneLines(Harness):
-    def test_a_version_above_the_lane_highest_tag_is_refused(self):
-        cases = (
-            (('v1.2.0',), 'Run the v1.3.0 codemod.'),
-            (('v1.2.0',), 'Pin v1.2.1 first.'),
-            (('v1.2.0',), 'Try v2.0.0-rc.1 early.'),
-            (('v2.0.0-rc.1',), 'Then move to v2.0.0.'),
-            (('v1.2.0', 'v1.10.0'), 'Pin v1.10.1.'),
-            (('v1.2.0',), 'Run git diff v1.2.0..v1.3.0.'),
-            (('v1.2.0',), 'Run git diff v1.2.0...v1.3.0.'),
+class VersionHeadings(Harness):
+    def test_a_migrating_heading_titled_only_by_versions_is_refused(self):
+        headings = (
+            '## v3.3.0',
+            '## 3.3.0',
+            '### `v3.3.0`',
+            '## v3.3.0 ##',
+            '## v3.3.0 ##\r',
+            '## v3.1.0-dev.5 to v3.1.0-dev.6',
+            '## v3.1.0-dev.5 TO v3.1.0-dev.6',
+            '## v1.2.0..v1.3.0',
+            '## `v1.2.0` ... `v1.3.0`',
         )
-        for tags, line in cases:
-            with self.subTest(tags=tags, line=line):
-                self.assertEqual(
-                    self.added('docs/migrating.md', line, tags), [('docs/migrating.md', 3)]
-                )
+        for path in ('docs/migrating.md', 'httpclient/docs/migrating.md'):
+            for heading in headings:
+                with self.subTest(path=path, heading=heading):
+                    tags = ('v9.0.0', 'httpclient/v9.0.0')
+                    self.assertEqual(self.added(path, heading, tags), [(path, 3)])
 
-    def test_a_version_at_or_below_the_highest_tag_passes(self):
-        for line in ('Since v1.2.0, run it.', 'v1.1.9 kept it.', 'v1.2.0-rc.1 had it.'):
-            with self.subTest(line=line):
-                self.assertEqual(self.added('docs/migrating.md', line, ('v1.2.0',)), [])
-
-    def test_a_bare_dotted_number_is_no_version_of_the_lane(self):
-        for line in ('WCAG 2.5.8 asks for 24px targets.', 'Bump cldr-json 49.0.0.', 'See 1.2.3.4.'):
-            with self.subTest(line=line):
-                self.assertEqual(self.added('docs/migrating.md', line, ('v1.3.0',)), [])
-
-    def test_a_tag_with_build_metadata_sets_its_lane(self):
-        tags = ('v1.2.3+build.1',)
-        self.assertEqual(self.added('docs/migrating.md', 'Pin v1.2.3.', tags), [])
-        self.assertEqual(
-            self.added('docs/migrating.md', 'Pin v1.2.4.', tags), [('docs/migrating.md', 3)]
-        )
-
-    def test_a_lane_with_no_tag_has_every_version_above(self):
-        self.assertEqual(
-            self.added('docs/migrating.md', 'Start at v0.1.0.', ()), [('docs/migrating.md', 3)]
-        )
-
-    def test_a_lane_prefixed_tag_sets_its_lane_highest_version(self):
-        path = 'httpclient/docs/migrating.md'
-        tags = ('v5.0.0', 'httpclient/v2.0.0-dev.14')
-        self.assertEqual(self.added(path, 'Pin v2.0.0-dev.16.', tags), [(path, 3)])
-        for line in ('Pin v2.0.0-dev.12.', 'Pin v2.0.0-dev.9.', 'Pin httpclient/v2.0.0-dev.14.'):
-            with self.subTest(line=line):
-                self.assertEqual(self.added(path, line, tags), [])
-
-    def test_a_version_outside_a_docs_migrating_page_passes(self):
+    def test_a_heading_holding_more_than_versions_or_outside_migrating_passes(self):
+        for heading in (
+            '## Changes in v3.3.0',
+            '## v3.3.0 changes',
+            '## v3.3.0, v3.4.0',
+            '## 1.2.3.4',
+        ):
+            with self.subTest(heading=heading):
+                self.assertEqual(self.added('docs/migrating.md', heading, ('v1.0.0',)), [])
         for path in ('docs/guide.md', 'docs/a/migrating.md', 'migrating.md'):
             with self.subTest(path=path):
-                self.assertEqual(self.added(path, 'Pin v9.9.9.', ('v1.0.0',)), [])
+                self.assertEqual(self.added(path, '## v3.3.0', ('v1.0.0',)), [])
 
-    def test_a_directory_without_its_own_tags_is_in_the_root_lane(self):
-        path = 'pkg/docs/migrating.md'
-        self.assertEqual(self.added(path, 'Pin v1.0.0.', ('v1.0.0',)), [])
-        self.assertEqual(self.added(path, 'Pin v1.1.0.', ('v1.0.0',)), [(path, 3)])
-
-    def test_a_version_with_another_lane_prefix_reads_that_lane(self):
+    def test_an_untouched_or_fenced_version_heading_passes(self):
         path = 'docs/migrating.md'
-        tags = ('v1.0.0', 'httpclient/v2.0.0')
+        old = '# Migrating\n\n## v3.3.0\n\nStep one.\n'
+        new = '# Migrating\n\n## v3.3.0\n\nStep one, then two.\n\n```md\n## v3.4.0\n```\n'
+        self.assertEqual(self.check({path: old}, {path: new}, ('v1.0.0',)), [])
+
+
+class Ranges(Harness):
+    def test_a_range_end_that_is_no_tag_is_refused(self):
+        path = 'docs/migrating.md'
+        cases = (
+            ('Run `git diff v1.2.0..v1.3.0 -- x`.', 1),
+            ('Run git diff v1.1.0..v1.2.0.', 1),
+            ('Run git diff v1.2.0..v1.3.0.', 1),
+            ('Run git diff v1.2.0...v1.3.0', 1),
+            ('Run git diff --stat v1.2.0..1.2.0 -- x', 1),
+            ('Run git diff <old tag>..v1.3.0 -- x', 1),
+            ('Run git diff v1.1.0..v1.3.0 and git diff v1.0.0..HEAD', 3),
+            ('Run git diff v1.2.0+build.2..HEAD', 1),
+        )
+        for line, count in cases:
+            with self.subTest(line=line):
+                found = self.added(path, line, ('v1.2.0', 'v1.2.0+build.1'))
+                self.assertEqual(found, [(path, 3)] * count)
+
+    def test_a_range_end_that_is_a_tag_or_a_placeholder_passes(self):
+        path = 'docs/migrating.md'
         for line in (
-            'Pin httpclient/v2.0.0.',
-            'See https://github.com/o/r/releases/tag/httpclient/v2.0.0.',
-            'Pin foo/httpclient/v2.0.0.',
+            'Run `git diff v1.2.0..HEAD -- x`.',
+            'Run git diff v1.2.0+build.1..v1.2.0.',
+            'Run `git diff <old tag>..<new tag> -- docs/migrating.md`.',
+            'Run git diff scheduler/<old tag>..scheduler/<new tag> -- scheduler/docs/migrating.md',
+            'Run git diff jobhttp/v1.0.0-dev.<old>..jobhttp/v1.0.0-dev.<new> -- x',
+            'Run git diff v1.3.0 -- x, or git diff -- x.',
+            'Compare v1.3.0..v1.4.0 by hand.',
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.added(path, line, ('v1.2.0', 'v1.2.0+build.1')), [])
+        self.assertEqual(self.added('docs/guide.md', 'git diff v1.2.0..v1.3.0', ('v1.2.0',)), [])
+
+    def test_a_lane_prefixed_range_end_is_read_as_its_full_tag_name(self):
+        path = 'httpclient/docs/migrating.md'
+        tags = (
+            'httpclient/v2.0.0-dev.12',
+            'httpclient/v2.0.0-dev.14',
+            'mapread/v0.3.4-dev.1',
+            'mapread/v0.4.0-dev.3',
+        )
+        for line in (
+            'git diff httpclient/v2.0.0-dev.12..httpclient/v2.0.0-dev.14',
+            'git diff mapread/v0.3.4-dev.1..mapread/v0.4.0-dev.3 -- mapread/docs/migrating.md',
         ):
             with self.subTest(line=line):
                 self.assertEqual(self.added(path, line, tags), [])
-        self.assertEqual(self.added(path, 'Pin httpclient/v2.1.0.', tags), [(path, 3)])
+        line = 'git diff httpclient/v2.0.0-dev.14..httpclient/v2.0.0-dev.16'
+        self.assertEqual(self.added(path, line, tags), [(path, 3)])
+        self.assertEqual(self.added(path, 'git diff v2.0.0-dev.12..HEAD', tags), [(path, 3)])
 
-    def test_a_version_after_a_lane_name_reads_that_lane(self):
-        path = 'jobhttp/docs/migrating.md'
-        named = (
-            'httpwire/v1.0.0-dev.56',
-            'httpserver/v3.0.0-dev.37',
-            'ssrf/v2.0.0',
-            'sse/v3.0.0-dev.1',
-            'a/v1.0.0',
-            'x/a/v2.0.0',
-        )
-        tagged = (
-            'Needs httpwire `v1.0.0-dev.56`.',
-            'Needs httpserver/v3 `v3.0.0-dev.37`.',
-            'Needs github.com/cplieger/go/ssrf@v2.0.0.',
-            'Needs sse/v3@v3.0.0-dev.1.',
-            'Needs x/a v2.0.0.',
-        )
-        untagged = (
-            'Needs httpwire `v1.0.0-dev.57`.',
-            'Needs httpserver/v3 `v3.0.0-dev.38`.',
-            'Needs github.com/cplieger/go/ssrf@v2.0.1.',
-            'Needs sse/v3@v3.0.0-dev.2.',
-            'Needs a v1.0.1.',
-        )
-        for line in tagged:
-            with self.subTest(line=line):
-                self.assertEqual(self.added(path, line, ('jobhttp/v0.1.0', *named)), [])
-        for line in untagged:
-            with self.subTest(line=line):
-                found = self.added(path, line, ('jobhttp/v9.0.0', *named))
-                self.assertEqual(found, [(path, 3)])
-        tags = ('jobhttp/v9.0.0', 'client/v1.0.0')
-        self.assertEqual(self.added(path, 'Needs httpclient v2.0.0.', tags), [])
-
-    def test_a_root_npm_version_without_v_counts_as_the_same_version(self):
+    def test_a_range_inside_a_code_fence_is_read(self):
         path = 'docs/migrating.md'
-        tags = ('v1.4.0',)
-        self.assertEqual(self.added(path, 'npm install @scope/pkg@1.5.0', tags), [(path, 3)])
-        self.assertEqual(self.added(path, 'npm install @scope/pkg@1.4.0', tags), [])
+        text = '# M\n\n```sh\ngit diff v1.2.0..v1.3.0 -- x\n```\n'
+        self.assertEqual(self.check({}, {path: text}, ('v1.2.0',)), [(path, 4)])
+
+
+class Prose(Harness):
+    def test_body_prose_is_never_read(self):
+        lines = (
+            'Requires `github.com/o/other/v2 v2.0.0`.',
+            'Move httpserver to `v3.0.0-dev.38`.',
+            'Since v9.0.0 the flag is gone.',
+            'WCAG 2.5.8',
+            'npm install @scope/pkg@1.5.0',
+        )
+        for path in ('docs/migrating.md', 'docs/guide.md'):
+            with self.subTest(path=path):
+                text = '# Migrating\n\n' + '\n'.join(lines) + '\n'
+                self.assertEqual(self.check({}, {path: text}, ('v1.0.0',)), [])
 
 
 class FileNames(Harness):
     def test_a_docs_file_named_for_an_untagged_version_is_refused(self):
-        tags = ('v1.0.0', 'httpclient/v2.0.0-dev.14')
-        for path in (
-            'docs/v1.1.0.md',
-            'docs/upgrades/2.0.0',
-            'docs/1.1.0-beta',
-            'httpclient/docs/v2.0.0-dev.16.md',
-            'httpclient/docs/v2.0.0-dev.16',
-        ):
-            with self.subTest(path=path):
+        cases = (
+            (('v1.0.0',), 'docs/v1.1.0.md'),
+            (('v1.0.0',), 'docs/upgrades/2.0.0'),
+            (('v1.0.0',), 'docs/1.1.0-beta'),
+            (('v1.4.0',), 'docs/1.5.0.md'),
+            (('v1.2.0',), 'docs/v1.2.1.md'),
+            (('v1.2.0',), 'docs/v2.0.0-rc.1.md'),
+            (('v2.0.0-rc.1',), 'docs/v2.0.0.md'),
+            (('v1.2.0', 'v1.10.0'), 'docs/v1.10.1.md'),
+            (('v1.2.3+build.1',), 'docs/v1.2.4.md'),
+            ((), 'docs/v0.1.0.md'),
+            (('v1.0.0',), 'pkg/docs/v1.1.0.md'),
+            (('v5.0.0', 'httpclient/v2.0.0-dev.14'), 'httpclient/docs/v2.0.0-dev.16.md'),
+            (('v5.0.0', 'httpclient/v2.0.0-dev.14'), 'httpclient/docs/v2.0.0-dev.16'),
+        )
+        for tags, path in cases:
+            with self.subTest(tags=tags, path=path):
                 self.assertEqual(self.check({}, {path: 'Steps.\n'}, tags), [(path, 1)])
 
     def test_a_file_named_for_a_tagged_version_or_outside_docs_passes(self):
-        tags = ('v1.0.0', 'httpclient/v2.0.0-dev.14')
-        for path in (
-            'docs/v1.0.0.md',
-            'httpclient/docs/v2.0.0-dev.12.md',
-            'httpclient/docs/v2.0.0-dev.14.md',
-            'notes/v9.0.0.md',
-        ):
-            with self.subTest(path=path):
+        cases = (
+            (('v1.0.0',), 'docs/v1.0.0.md'),
+            (('v1.4.0',), 'docs/1.4.0.md'),
+            (('v1.2.0',), 'docs/v1.1.9.md'),
+            (('v1.2.0',), 'docs/v1.2.0-rc.1.md'),
+            (('v1.2.3+build.1',), 'docs/v1.2.3.md'),
+            (('v1.0.0',), 'pkg/docs/v1.0.0.md'),
+            (('v1.0.0', 'httpclient/v2.0.0-dev.14'), 'httpclient/docs/v2.0.0-dev.12.md'),
+            (('v1.0.0', 'httpclient/v2.0.0-dev.14'), 'httpclient/docs/v2.0.0-dev.14.md'),
+            (('v1.0.0', 'httpclient/v2.0.0-dev.14'), 'httpclient/docs/v2.0.0-dev.9.md'),
+            (('v1.0.0',), 'notes/v9.0.0.md'),
+        )
+        for tags, path in cases:
+            with self.subTest(tags=tags, path=path):
                 self.assertEqual(self.check({}, {path: 'Steps.\n'}, tags), [])
 
     def test_an_existing_file_named_for_an_untagged_version_passes(self):
