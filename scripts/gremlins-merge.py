@@ -28,13 +28,11 @@ What it does
 ------------
 1. Reads exactly the mutation passes each module's manifest records, which
    scripts/gremlins-run.sh wrote beside the reports as it produced them: one
-   pass per package in per-package mode, so each mutant is bounded by its own
-   package's test time. A pass the manifest marks as having found no mutants
-   folds in as zeros, since gremlins writes no report when it finds none; a
-   manifest naming another module than the one the caller gave it, a report name
-   that is not the basename the runner writes, and a named report that is gone,
-   empty, oversized or not a regular file all exit 1, and a report in the
-   directory that no manifest names is ignored.
+   pass per module, whose mutants gremlins bounds by their own package's test
+   time. A manifest naming another module than the one the caller gave it, a
+   report name that is not the basename the runner writes, and a named report
+   that is gone, empty, oversized or not a regular file all exit 1, and a report
+   in the directory that no manifest names is ignored.
 2. Folds a module's passes into one result. A pass only executes mutants its
    `--coverage-profile` covers, so each mutant's verdict comes from the one pass
    that executed it, and two passes claiming the same mutant means their profiles
@@ -55,8 +53,8 @@ What it does
 6. Recomputes the merged counters, `test_efficacy`, `mutations_coverage` and
    `mutator_statistics` with gremlins' own formulas (see `internal/report`):
 
-       mutants_total      = killed + lived + not_viable   (TIMED OUT and SKIPPED
-                                                           are in neither)
+       mutants_total      = every mutant listed, whatever its status
+                                         (go-gremlins/gremlins#490)
        test_efficacy      = killed / (killed + lived)          [0 if killed == 0]
        mutations_coverage = (killed + lived) / (killed + lived + not_covered)
                                                     [0 if killed + lived == 0]
@@ -109,7 +107,7 @@ TYPE_TO_STAT_KEY = {
 # Statuses a mutant inside a nested module may legitimately carry in an OUTER
 # module's run that missed the scope exclusion. An uncovered mutant is never
 # executed, so it cannot come back killed, lived, timed out or not viable.
-# ERRORED stays out: v0.8.0 gives it to a mutant it tried to judge and could not,
+# ERRORED stays out: gremlins gives it to a mutant it tried to judge and could not,
 # so one in a nested module is a lost verdict to name, not a copy to drop.
 DROPPABLE_STATUSES = {'NOT_COVERED', 'SKIPPED'}
 
@@ -131,32 +129,33 @@ PCT_TOLERANCE = 0.01
 MODES = {'integration', 'per-package'}
 
 # How long a mutant was given, as scripts/gremlins-run.sh's write_manifest
-# composes it: the floor under a mutant's timeout and the coefficient over its
-# pass's measured time. `suite-product` is the policy of the runs made before
-# the manifest carried the word, which is what an absent value reads as.
-POLICY_RE = re.compile(r'^(suite-product|(suite|min[0-9]+)-coef[0-9]+(\.[0-9]+)?)$')
+# composes it: the measure a budget derives from (`pkgmin<N>`, a package's own
+# test time under an N s floor; `suite`; or a `min<N>` floor a stored record
+# still names) and the coefficient over it.
+# `suite-product` is the policy of the runs made before the manifest carried the
+# word, which is what an absent value reads as.
+POLICY_RE = re.compile(r'^(suite-product|(suite|pkgmin[0-9]+|min[0-9]+)-coef[0-9]+(\.[0-9]+)?)$')
 ABSENT_POLICY = 'suite-product'
 
 # What became of one mutation pass, as scripts/gremlins-run.sh records it: its
 # report is on disk, it exited 0 without one, or it has not run. Only `report` is
-# a measurement: gremlins v0.8.0 has no machine-readable sign of a pass with no
-# mutant, so neither of the other two may publish a zero.
+# a measurement, so neither of the other two may publish a zero.
 OUTCOMES = ('report', 'unknown', 'pending')
 
 # The times file scripts/gremlins-run.sh writes beside the manifest, whose
 # `#passes` header row is the pass count the run undertook at launch.
 TIMES_NAME = 'gremlins-out.json.times'
 
-# The document scripts/gremlins-run.sh analyses the module into before the first
-# pass runs, whose digest the supervisor channel seals.
+# The document scripts/gremlins-run.sh's coverage run analyses the module into
+# before the pass runs, whose digest the supervisor channel seals.
 INVENTORY_NAME = 'gremlins-inventory.json'
 
 # A mutant gremlins applied and ran a test process against. The other statuses
-# are reported without one (internal/engine/executor.go:245-255 at v0.8.0).
+# are reported without one (internal/engine/executor.go:405-418 at v0.9.0).
 # ERRORED stays out: that mutant reached no verdict, so counting it as executed
 # would let a pass claim more verdicts than the ledger counted test processes
 # for, and let gremlins-shard.COMPLETED price a mutant that produced no measure.
-EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED_OUT', 'NOT_VIABLE'})
+EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED_OUT', 'RUN_TIMED_OUT', 'NOT_VIABLE'})
 
 # Identities a refusal names before counting the rest: enough to find the file.
 NAMED_IDENTITIES = 3
@@ -366,9 +365,9 @@ def norm_status(status: str | None) -> str:
 def counts_from_files(files: list[dict]) -> dict:
     """Tally gremlins' counters from per-mutation statuses.
 
-    Mirrors internal/report.reportMutationStatus + fileReport: `mutants_total`
-    is killed+lived+not_viable only, so TIMED OUT, SKIPPED and ERRORED mutants
-    appear in `files[]` but in no counter.
+    Mirrors internal/report.newReport: `mutants_total` counts every mutant
+    listed (go-gremlins/gremlins#490). FLAKY, which only --confirm-kills gives,
+    is an unknown status here.
     """
     c = {
         'killed': 0,
@@ -376,6 +375,7 @@ def counts_from_files(files: list[dict]) -> dict:
         'not_covered': 0,
         'not_viable': 0,
         'timed_out': 0,
+        'run_timed_out': 0,
         'skipped': 0,
         'runnable': 0,
         'errored': 0,
@@ -390,6 +390,7 @@ def counts_from_files(files: list[dict]) -> dict:
                 'NOT_COVERED': 'not_covered',
                 'NOT_VIABLE': 'not_viable',
                 'TIMED_OUT': 'timed_out',
+                'RUN_TIMED_OUT': 'run_timed_out',
                 'SKIPPED': 'skipped',
                 'RUNNABLE': 'runnable',
                 'ERRORED': 'errored',
@@ -402,7 +403,7 @@ def counts_from_files(files: list[dict]) -> dict:
             stat_key = TYPE_TO_STAT_KEY.get((m.get('type') or '').upper())
             if stat_key:
                 stats[stat_key] = stats.get(stat_key, 0) + 1
-    c['total'] = c['killed'] + c['lived'] + c['not_viable']
+    c['total'] = sum(c.values())
     return {'counts': c, 'stats': stats}
 
 
@@ -646,9 +647,9 @@ def fold_passes(mod: Module) -> tuple[dict, list[str]]:
     suite. Every pass reports every mutant of the module, so each one is held to
     the whole inventory the run registered before its first test, and the
     verdicts are bounded by the test processes the ledger counted:
-    gremlins v0.8.0 reports a mutant whose Apply failed as ERRORED
-    (internal/engine/executor.go:272-278) and one whose test command reached no
-    verdict as ERRORED too (:321, :353 and getTestFailedStatus :527-538), so
+    gremlins v0.9.0 reports a mutant whose Apply failed as ERRORED
+    (internal/engine/executor.go:436-442) and one whose test command reached no
+    verdict as ERRORED too (:654-686 and getTestFailedStatus :880-893), so
     neither is silent and neither is a verdict. The inventory digest and the
     test-process count stay the host's own record of what ran.
     Each pass is self-checked, and named by the id the manifest gave it.
@@ -681,8 +682,8 @@ def fold_passes(mod: Module) -> tuple[dict, list[str]]:
             if norm_status(m.get('status')) in EXECUTED_STATUSES
         )
         if not any(fe.get('mutations') for fe in data.get('files') or []):
-            # gremlins writes no report for an empty mutant list
-            # (internal/report.newReport), so this document is not one it wrote.
+            # The inventory holds a mutant, and a pass reports every mutant of
+            # the module, so a report listing none answers to another module.
             problems.append(
                 f'[{dir_}] {label} reported no mutation at all, which gremlins never writes'
             )
@@ -765,6 +766,7 @@ def merge(modules: list[Module], skipped: list[str] = ()) -> dict:
                 'mutants_not_covered': c['not_covered'],
                 'mutants_not_viable': c['not_viable'],
                 'mutants_timed_out': c['timed_out'],
+                'mutants_run_timed_out': c['run_timed_out'],
                 'mutants_errored': c['errored'],
                 'dropped_nested_mutations': dropped,
                 'mode': mode,
@@ -783,7 +785,7 @@ def merge(modules: list[Module], skipped: list[str] = ()) -> dict:
         workflow_commands.say(
             t'[{dir_}] module={data.get("go_module") or "?"} killed={c["killed"]} lived={c["lived"]} '
             t'not_covered={c["not_covered"]} not_viable={c["not_viable"]} timed_out={c["timed_out"]} '
-            t'errored={c["errored"]} '
+            t'run_timed_out={c["run_timed_out"]} errored={c["errored"]} '
             t'efficacy={efficacy(c):.1f}% coverage={mutant_coverage(c):.1f}% '
             t'dropped_nested={dropped} mode={mode} timeout_policy={policy}',
             file=sys.stderr,
@@ -859,10 +861,10 @@ def result_doc(go_module: str, files: list[dict], per_module: list[dict]) -> dic
         'modules': per_module,
         'mode': module_modes.pop() if len(module_modes) == 1 else 'mixed',
         'timeout_policy': policy_identifier(per_module),
-        # gremlins counts a TIMED OUT mutant in no counter of its own schema, so
-        # the number a reader needs to see beside the score is published here.
-        # v0.8.0's ERRORED, a mutant it could not judge, is in no counter either.
+        # The mutants a test judged neither way, which a reader needs to see
+        # beside the score: gremlins_doc carries only what the score is from.
         'mutants_timed_out': counts['timed_out'],
+        'mutants_run_timed_out': counts['run_timed_out'],
         'mutants_errored': counts['errored'],
     }
 
@@ -874,6 +876,7 @@ MODULE_COUNTERS = (
     'mutants_not_covered',
     'mutants_not_viable',
     'mutants_timed_out',
+    'mutants_run_timed_out',
     'mutants_errored',
     'dropped_nested_mutations',
 )

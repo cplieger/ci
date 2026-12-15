@@ -41,9 +41,11 @@ workflow_replay = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(workflow_replay)
 
 # Jobs that run a target repository's code: the scheduled ones, and crash-suite.yaml's,
-# which runs the caller's code as root.
+# which run the caller's code as root.
 TARGET_CODE_JOBS = {
     ('crash-suite.yaml', 'suite'),
+    ('crash-suite.yaml', 'record'),
+    ('crash-suite.yaml', 'replay'),
     ('mutation-stryker-repo.yaml', 'plan'),
     ('mutation-stryker-repo.yaml', 'run'),
     ('mutation-gremlins-repo.yaml', 'plan'),
@@ -1086,13 +1088,14 @@ def gremlins_out(efficacy: float) -> dict:
         'modules': [
             {
                 'dir': '.',
-                'timeout_policy': 'min60-coef3',
+                'timeout_policy': 'pkgmin60-coef3',
                 'mutants_total': 10,
                 'mutants_killed': 8,
                 'mutants_lived': 2,
                 'mutants_not_covered': 0,
                 'mutants_not_viable': 0,
                 'mutants_timed_out': 0,
+                'mutants_run_timed_out': 0,
                 'ledger': {'passes': 1, 'rows': [[1, 'report']], 'cover': ['covered', 'set']},
             }
         ],

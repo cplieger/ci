@@ -196,12 +196,19 @@ jobs:
       # filter: Trivy maps notice/permissive/unencumbered to LOW, so dropping
       # LOW keeps forbidden, restricted, reciprocal and unknown licences
       # (https://trivy.dev/latest/docs/scanner/license/).
+      # Trivy's built-in classes leave out some OSI-approved permissive licences,
+      # so they would read UNKNOWN and pass the filter above. The list adds to
+      # Trivy's classes and replaces none of them.
+      - name: Write the license scan config
+        run: printf 'license:\n  permissive:\n    - BlueOak-1.0.0\n' >"$RUNNER_TEMP/trivy-license.yaml"
+
       - name: Trivy license scan (advisory)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           skip-setup-trivy: true
           scan-type: fs
           scanners: 'license'
+          trivy-config: ${{ runner.temp }}/trivy-license.yaml
           severity: 'UNKNOWN,MEDIUM,HIGH,CRITICAL'
           limit-severities-for-sarif: true
           exit-code: '0'
@@ -261,28 +268,28 @@ jobs:
 
       - name: Upload SARIF — filesystem
         if: ${{ always() && hashFiles('trivy-fs.sarif') != '' && github.event.repository.private == false }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-fs.sarif'
           category: 'trivy-fs'
 
       - name: Upload SARIF — license
         if: ${{ always() && hashFiles('trivy-license.sarif') != '' && github.event.repository.private == false }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-license.sarif'
           category: 'trivy-license'
 
       - name: Upload SARIF — misconfig
         if: ${{ always() && hashFiles('trivy-misconfig.sarif') != '' && github.event.repository.private == false }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-misconfig.sarif'
           category: 'trivy-misconfig'
 
       - name: Upload SARIF — image
         if: ${{ always() && needs.profile.outputs.image == 'true' && hashFiles('trivy-image.sarif') != '' && github.event.repository.private == false }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-image.sarif'
           category: 'trivy-image'
@@ -418,7 +425,7 @@ jobs:
 
       - name: Upload SARIF — published image
         if: ${{ always() && hashFiles('trivy-image.sarif') != '' && github.event.repository.private == false }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-image.sarif'
           category: 'trivy-image-published-${{ matrix.slug }}'
@@ -606,7 +613,7 @@ jobs:
 
       - name: Upload SARIF — gitleaks history
         if: ${{ always() && hashFiles('gitleaks-history.sarif') != '' && github.event.repository.private == false }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'gitleaks-history.sarif'
           category: 'gitleaks-history'

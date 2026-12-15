@@ -146,6 +146,10 @@
           }
         },
         {
+          "name": "Write the license scan config",
+          "run": "printf 'license:\\n  permissive:\\n    - BlueOak-1.0.0\\n' >\"$RUNNER_TEMP/trivy-license.yaml\""
+        },
+        {
           "name": "Trivy license scan (advisory)",
           "uses": "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25",
           "with": {
@@ -156,7 +160,8 @@
             "limit-severities-for-sarif": true,
             "exit-code": "0",
             "format": "sarif",
-            "output": "trivy-license.sarif"
+            "output": "trivy-license.sarif",
+            "trivy-config": "${{ runner.temp }}/trivy-license.yaml"
           }
         },
         {

@@ -445,6 +445,7 @@ VALIDATE_JOBS = [
     'REPO',
     'GO',
     'GO_NESTED',
+    'GO_CYCLE',
     'GO_WORK',
     'GO_OS',
     'GO_OS_CANARY',
@@ -461,6 +462,7 @@ VALIDATE_JOBS = [
     'PYTHON',
     'SCRIPTS',
     'ALERTS',
+    'COPY_OF',
     'RENOVATE',
     'PR_POLICY',
 ]
@@ -475,6 +477,7 @@ class Validate(Harness):
             'TWO_BRANCH': 'false',
             'SYNC_TARGET': 'false',
             'CI_REPO': 'false',
+            'GO_REPO': 'false',
             **env,
         }
         return self.run_body(body, self.tmp, merged)
@@ -501,6 +504,20 @@ class Validate(Harness):
         run = self.run_validate(DEADSET_CANARY='failure', CI_REPO='true')
         self.assertEqual(run.rc, 1, run.out)
         self.assertIn('::error::deadset-canary job: failure', run.out)
+
+    def test_the_go_cycle_check_runs_and_counts_in_the_go_repository_only(self):
+        jobs = load(META)['jobs']
+        self.assertEqual(jobs['go-cycle']['needs'], 'detect')
+        self.assertEqual(jobs['go-cycle']['if'], "${{ github.event.repository.name == 'go' }}")
+        self.assertIn('go-cycle', jobs['validate']['needs'])
+        env = workflow_step(META, 'Aggregate CI dispatch results', 'validate')['env']
+        self.assertEqual(env['GO_CYCLE'], '${{ needs.go-cycle.result }}')
+        self.assertEqual(env['GO_REPO'], "${{ github.event.repository.name == 'go' }}")
+        self.assertEqual(self.run_validate(GO_CYCLE='skipped').rc, 0)
+        self.assertNotIn('go-cycle', self.run_validate(GO_CYCLE='skipped').out)
+        run = self.run_validate(GO_CYCLE='failure', GO_REPO='true')
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertIn('::error::go-cycle job: failure', run.out)
 
     def test_the_go_os_canary_counts_in_cplieger_ci_only(self):
         self.assertEqual(self.run_validate(GO_OS_CANARY='failure').rc, 0)

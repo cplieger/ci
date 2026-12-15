@@ -1821,19 +1821,10 @@ class Sweep(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
-    def test_an_engine_change_reruns_the_sync(self):
-        paths = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())[True][
-            'push'
-        ]['paths']
-        for path in (
-            'scripts/classify-repos.py',
-            'scripts/sync-files.py',
-            'scripts/release_channels.py',
-            'scripts/release_maintenance.py',
-            'scripts/ghrest.py',
-            'scripts/fanout.py',
-        ):
-            self.assertIn(path, paths)
+    def test_the_sync_runs_on_a_schedule_and_by_hand_never_per_push(self):
+        on = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())[True]
+        self.assertEqual(set(on), {'schedule', 'workflow_dispatch'})
+        self.assertEqual(on['schedule'], [{'cron': '17 */3 * * *'}])
 
     def test_the_sweep_is_the_engines(self):
         body = sweep_body()

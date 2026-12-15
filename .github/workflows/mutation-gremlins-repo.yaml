@@ -56,14 +56,10 @@ permissions:
   contents: read
 
 env:
-  # scripts/gremlins-container.sh builds this release once per job and mounts it
-  # into every module's container.
+  # The gremlins release scripts/gremlins-install.sh fetches once per job, which
+  # pins the asset's sha256 for this tag and refuses any other.
   # renovate: datasource=github-releases depName=go-gremlins/gremlins
   GREMLINS_VERSION: v0.9.0
-  # The Go image that build runs in: the release above declares a newer Go than a
-  # module under measurement may, so it cannot be built in the module's own image.
-  # renovate: datasource=docker depName=golang
-  GREMLINS_BUILD_GO_VERSION: "1.27.5"
   # Per probe phase; a slower suite stays unverified rather than throttled.
   PROBE_TIMEOUT: "600"
 
@@ -152,7 +148,7 @@ jobs:
       refused: ${{ steps.prepare.outputs.refused }}
     steps:
       # The deadline is stamped before anything else runs, so checkout, setup,
-      # the clone and the gremlins build spend the job's 20-minute reserve and
+      # the clone and the gremlins download spend the job's 20-minute reserve and
       # not the measurement; GITHUB_ENV lives outside the workspace checkout cleans.
       - name: Stamp the plan deadline
         env:
@@ -236,7 +232,7 @@ jobs:
           # No module starts after PLAN_DEADLINE, and a module's concurrency
           # probe, dry run and timing runs end by it. The job's first step
           # stamped it 20 min inside the cap, for the steps before this one, the
-          # gremlins build, the package in flight (go test's default 10-min
+          # gremlins download, the package in flight (go test's default 10-min
           # -timeout) and the upload.
           # A module left unsized fails the planner after it writes the plan;
           # scripts/gremlins-shard.py assign owns how it is sharded.
@@ -418,7 +414,7 @@ jobs:
       RUN_PLAN: ${{ needs.shard.outputs.run_plan }}
     steps:
       # The deadline is stamped before anything else runs, so checkout, setup,
-      # the clone and the gremlins build spend the job's 20-minute reserve and
+      # the clone and the gremlins download spend the job's 20-minute reserve and
       # not the measurement; GITHUB_ENV lives outside the workspace checkout cleans.
       - name: Stamp the run deadline
         env:
@@ -698,16 +694,6 @@ jobs:
             COST_ARGS+=("--module=${runs[i]}=results/${slots[i]}/gremlins-out.json.times")
             COST_ARGS+=("--ledger=${runs[i]}=supervisor/${slots[i]}.ledger")
           done
-          # The one gremlins build this job paid for comes off the next run's
-          # per-shard band. gremlins-container.sh writes that figure outside every
-          # mount a container receives, so this read follows no name a container
-          # could have planted. Run with no module too: this job may have built
-          # the tool, and that build is the one cost every shard of the next run
-          # pays, whatever the modules did (gremlins-shard.py assign). A job with
-          # no build figure passes none, so history keeps the last estimate.
-          if [ -f gremlins-build-secs ]; then
-            COST_ARGS+=("--build-secs=$(cat gremlins-build-secs)")
-          fi
           if ! python3 scripts/gremlins-shard.py costs "${COST_ARGS[@]}" \
             --merged /tmp/gremlins-out.json --out /tmp/gremlins-costs.json; then
             gha_annotate warning 'no cost record for %s, so next week prices it from its probe' "${REPO}"

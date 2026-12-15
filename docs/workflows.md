@@ -4,7 +4,7 @@ This page lists what each reusable workflow and composite action in this reposit
 
 ## The CI entry point
 
-`ci.yaml` checks which files the repository has and runs one job per match. A repository with Go and a web frontend runs both jobs in parallel. The `repo` and `markdown` jobs always run, `pr-policy` and `synced-paths` run on every pull request they apply to, `alerts` runs whenever the repository has an alert rule file, and `renovate` runs when the change touches a Renovate config. The other jobs run only when the change touches a file other than Markdown, `LICENSE` or `.gitignore`. The `validate` job collects every result, so branch protection needs one required check, `ci / validate`.
+`ci.yaml` checks which files the repository has and runs one job per match. A repository with Go and a web frontend runs both jobs in parallel. The `repo` and `markdown` jobs always run, and `pr-policy` and `synced-paths` run on every pull request they apply to. `alerts` runs whenever the repository has an alert rule file, `copy-of` runs whenever a Go or TypeScript file carries a `copy-of:` marker, and `renovate` runs when the change touches a Renovate config. `go-cycle` runs on every event in the repository named `go`. The other jobs run only when the change touches a file other than Markdown, `LICENSE` or `.gitignore`. The `validate` job collects every result, so branch protection needs one required check, `ci / validate`.
 
 | The repository has | Job | What runs |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ This page lists what each reusable workflow and composite action in this reposit
 | `go.mod` at the root | `go` | `go-ci.yaml` |
 | a `go.mod` in a subfolder, with tracked Go files | `go-nested` | `go-ci.yaml` once per module folder |
 | a Go module whose `go.mod` requires another module of the repository with no `replace` for it | `go-work` | a build and `go test -race` of every module against the other modules' current code, under a `go.work` the job creates and never commits; it reports each module that fails and never fails `validate` |
+| the name `go` | `go-cycle` | `scripts/go-cycle-check.py`. It reads each `go.mod`'s module graph as `go mod graph` reports it in that module's folder, unpruned, with the `go.mod`'s `replace` directives applied, so a requirement's requirements count too. Its `exclude` directives are not applied, because an exclude applies only in the module that declares it, so it cannot keep a requirement out of the build of a module that requires this one. A `replace` applies as it does in the `go.mod`'s own build, because it changes which code go builds. Each module in the graph is judged by the module it builds: a `replace`'s replacement, or the module line of a replacement folder's `go.mod`. The check fails when a path from the `go.mod`'s module reaches a module of the owner from another repository and then a module of the `go` repository. A path that stays inside the `go` repository, or leaves it only through third-party modules, passes. The error names the `go.mod`, the other repository's module and the whole path. A replacement folder outside the checkout fails. The check also fails when go cannot read a `go.mod` or a graph, naming the file and go's message |
 | a Go module, the root's or a `go-nested` one, whose `.go-os` file declares Windows or macOS | `go-os` | `go-os-ci.yaml` on `windows-latest` for `windows` and `macos-latest` for `darwin`, once per module and declared operating system |
 | `jsr.json` at the root | `ts` | `ts-ci.yaml` |
 | a `package.json` or `jsr.json` in `static-src/`, `web/`, `internal/server/static-src/` or `internal/webui/static-src/` | `web` | `ts-ci.yaml` in the first folder found, with the CSS and HTML lints on |
@@ -24,6 +25,7 @@ This page lists what each reusable workflow and composite action in this reposit
 | `*.py` files | `python` | Ruff |
 | shell scripts or workflow files, and no `go.mod`, `jsr.json` or `Dockerfile` | `scripts` | shellcheck, shfmt, `tests/shell/run.sh` when the repository has one, yamllint, a TOML check, and the probe scripts present in the repository |
 | an `alerts/*.yaml` file | `alerts` | `promtool check rules` when `alerts/promql.yaml` exists, `promtool test rules` when `alerts/promql_test.yaml` exists, a LogQL parse of a copy of `alerts/logql.yaml` when that file exists, and, when `docs/monitoring.md` exists, a check that its alert table names exactly the alerts the rule files define |
+| a tracked Go or TypeScript file outside `node_modules`, `vendor` and `testdata` with a line comment starting `copy-of:` | `copy-of` | a check of each marker against its source, [the copy-of check](#the-copy-of-check) |
 | a Renovate config: a tracked `.json` or `.json5` file outside `node_modules`, `vendor` and `testdata`, named `renovate*` or `.renovaterc*` or with Renovate's `$schema` at its top level | `renovate` | `renovate-config-validator --strict --no-global` over every Renovate config, from the `renovate` npm package at a pinned version that follows the `renovate/renovate` image docker-renovate-scheduler runs |
 | a pull request, in a repository whose default branch is `dev` | `pr-policy` | a conventional-commit check of the title, and on a pull request into `main` a check of what its head branch may change |
 | a pull request, in a cplieger or escarcelle repository other than `ci` and `.github`, the sources of the sync | `synced-paths` | a check that a head branch other than the sync's own changes no file the sync writes into the repository. When the pull request adds what makes the sync write a file, such as a first `go.mod`, the file it then writes must be absent or a byte copy of what the sync copies from cplieger/ci's default branch, and `cliff.toml`, whose copy depends on the release tier, must be absent |
@@ -144,6 +146,42 @@ Any finding at `deny` severity fails the check. So does a run that gives no answ
 Each run also writes SARIF and uploads it to code scanning, under the category `deadset`, or `deadset/<folder>` for a nested module. Each analyzer's findings stay a separate analysis inside that category. The upload needs `security-events: write`, which the synced `ci.yml` grants. It is skipped in private repositories, and a failed upload never fails the check.
 
 In `cplieger/ci` itself, a `deadset-canary` job runs the same workflow with the pinned deadset, deadset-go and deadset-ts over seven public repositories at fixed commits, and ignores their findings. A version bump that makes deadset refuse a run or give no answer fails that job before a release carries it. The job also fails when the pinned deadset is built on an older deadset-spec release than an analyzer pin, naming both versions, because deadset refuses a report value its own spec lacks.
+
+## The copy-of check
+
+A copy of code kept because an import is barred carries a `copy-of:` marker naming its source, and the `copy-of` job checks every marker in the repository against that source. The marker is a line comment in a Go file (`.go`) or a TypeScript file (`.ts`, `.tsx`, `.mts`, `.cts`). Files under `node_modules`, `vendor` and `testdata` are not checked.
+
+```text
+// copy-of: <source> [<symbol>] [consts] [ruled: <doc> "<section>"]
+```
+
+The source takes one of three forms:
+
+- `<module>@<version>` names a Go module or an npm package at an exact version. With a symbol, the declaration is looked up in the module's root package (Go) or in the package's entry (TypeScript): `exports["."]`, then `module`, then `main`, following `export { name } from` and `export * from` inside the package. An `export * from` another package is not followed, and when no file of the package declares the symbol the marker fails naming that re-export.
+- `<module>@<version>/<file>` names one file of that module or package, relative to its root.
+- `<path>` names a twin in the same module, relative to the module root: the folder of the nearest `go.mod` (Go) or of the nearest `package.json` or `jsr.json` (TypeScript).
+
+With a `<symbol>`, the marker compares one declaration and sits in the comment block directly above it. A Go method is written `Type.Method`. Without a symbol, the marker compares the whole file and sits anywhere before the package clause (Go) or the first statement (TypeScript), blank lines allowed. A whole file is equal when both files declare the same top-level names and each declaration is equal. Imports and the Go package clause are not compared. Go blank declarations, such as `var _ I = (*T)(nil)`, compare in order under the name `_`, and a TypeScript `export default` with no name, or an `export =`, under the name `default`. A Go constant written without a value compares with the type and value it repeats, and with its place in the group when that value uses `iota`.
+
+Two declarations are equal token for token, with comments and whitespace ignored. Go reads them with `go/scanner`, and TypeScript with the TypeScript compiler's parser, from the `@typescript/typescript6` package the job installs. In TypeScript the `export` keyword is ignored, function overloads count as one declaration, and so do the parts of a merged interface. A semicolon that ends a statement or member and a comma before a closing bracket are ignored too, since a formatter moves them.
+
+The version follows the repository's pin. When the nearest `go.mod` requires the module, or the nearest `package-lock.json` installs the package at the top of its `node_modules`, at a version where the source still exists, the marker's version must be that pin, so a bump re-checks the copy. When the source is gone at the pin, or nothing pins the module, the marker's version is the fork point and stays fixed. Go modules are fetched with `go mod download`, which checks them against the checksum database and follows the job's `GOPROXY`. npm packages are read from the registry's tarball, checked against its `sha512` integrity. Nothing is installed in the repository.
+
+A copy the user ruled carries `ruled: <doc> "<section>"`, where `<doc>` is a document in the same repository, relative to its root, for example `ruled: CONTRIBUTING.md "Kept copies"`. The job reads it from the checkout, so the ruling lives in the copy's own repository. The section is the Markdown heading whose text is `<section>`, at any level, up to the next heading of the same or a higher level. It must name the copy's path from the repository root, or a folder holding it written with a trailing `/`. Deleting the section lifts the ruling, and every marker citing it then fails.
+
+Only a ruled marker may add `consts`, which compares just the top-level constants: a Go `const` declaration, or a TypeScript `const` statement. Each constant the copy keeps must equal its namesake as written, with no folding and no resolution of names. A Go constant compares alone, with its type and value, so a copy may keep one name of a spec such as `const A, B = 1, 2`. One the copy deleted passes, and one it adds fails. A Go blank constant `_` declares nothing and is not compared, so it can hold a deleted constant's place in an `iota` group. A copy that keeps no constant fails, because the check would compare nothing.
+
+The job fails on each of these, with an error on the marker's file and line that names the fix:
+
+- a marker that does not parse, or sits in the wrong place;
+- a source that cannot be fetched or resolved: a missing module, package, version, file or symbol, or a registry or proxy that does not answer;
+- a copy that differs from its source, naming the first differing token of each, or the first name only one side declares;
+- a version that differs from the pin;
+- a source that itself carries a `copy-of:` marker;
+- `consts` without `ruled:`;
+- a `ruled:` citation whose document or section is missing, or whose section names neither the copy nor a folder holding it.
+
+The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins and registries the diff does not show, and on the document a `ruled:` citation names. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
 
 ## The dashboard check
 
@@ -439,14 +477,16 @@ jobs:
       working-directory: v2
 ```
 
-It takes four inputs:
+It takes six inputs:
 
 | Input | Default | What it sets |
 | --- | --- | --- |
 | `working-directory` | `.` | The module's directory, relative to the repository root. Go is set up from its `go.mod`, and the suite runs there with `GOWORK=off`. |
-| `work-dir` | empty | The suite's working directory, absolute or relative to the module's directory. Empty uses `$RUNNER_TEMP/crash-suite`. With more than one leg, each leg appends `-<index>` to a set `work-dir`, counting from 0. |
-| `legs` | `[[]]` | A JSON array of argument arrays. Each array is one leg, a job of its own that runs in parallel with the others and passes its strings to the suite after `-work <dir>`, one argument each. The default is one leg with no extra argument. |
-| `timeout-minutes` | `60` | Each leg's time limit in minutes. |
+| `work-dir` | empty | The suite's working directory, absolute or relative to the module's directory. Empty uses `$RUNNER_TEMP/crash-suite`. With more than one leg in `legs`, each of those legs appends `-<index>` to a set `work-dir`, counting from 0, and `sharded-legs` follows the same rule with its own indexes. |
+| `legs` | `[[]]` | A JSON array of argument arrays. Each array is one leg, a job of its own that runs in parallel with the others and passes its strings to the suite after `-work <dir>`, one argument each. The default is one leg with no extra argument. `[]` runs no whole leg, for a call whose every leg is in `sharded-legs`. |
+| `sharded-legs` | `[]` | A JSON array of argument arrays, each a leg that is recorded once and replayed in `shards` parallel jobs, described below. |
+| `shards` | `0` | The number of replay jobs per sharded leg, an integer of at least 2 when `sharded-legs` is not empty. |
+| `timeout-minutes` | `60` | Each job's time limit in minutes. |
 
 A suite too long for one job splits into legs, so the run takes as long as its longest leg. This call runs two seeds and the controls in three jobs:
 
@@ -460,9 +500,34 @@ jobs:
       legs: '[["-seed","1"],["-seed","2"],["-controls-only"]]'
 ```
 
-A leg's job is named `suite` followed by its arguments, such as `suite -seed 1`, and the default leg's job is named `suite`. One leg failing does not cancel the others. Before any `sudo`, a leg fails naming its index, such as `legs[1][0] is empty`, when it is not an array or holds an argument that is not a string, is empty, or contains a newline or NUL.
+A leg's job is named `suite` followed by its arguments, such as `suite -seed 1`, and the default leg's job is named `suite`. One leg failing does not cancel the others.
 
-Each leg's job, `suite`, checks out the caller's repository at the commit that started the run and this repository's own commit into `.cplieger-ci`, leaving no token in either `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs the suite with `sudo`. The suite's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
+A leg whose replay alone is too long for one job goes in `sharded-legs`. Running the whole leg once per shard would not work, because the workload is not deterministic on a real device, so each shard would replay a log of its own. A sharded leg instead runs crashload's two other verbs, one recording and the others replaying that record:
+
+- One `record` job runs `go run ./internal/crashload record -work <dir> -out <dir>/record` followed by the leg's arguments. It writes the record into `<dir>/record` and replays nothing. The job packs that directory with `tar --sparse` and `zstd -3`, which keep the holes and modes of its sparse device files, and uploads it as one file, an artifact named `crash-record-<id>-<index>.tar.zst`, where `<id>` is a number no other call in the run shares and `<index>` is the leg's index in `sharded-legs`. The artifact is kept for one day.
+- `shards` `replay` jobs each download that file, unpack it into `<dir>/record` and run `go run ./internal/crashload replay -work <dir> -in <dir>/record -shard <i>/<n>` followed by the leg's arguments, where `<n>` is `shards` and `<i>` counts from 1 to `<n>`. Which entries of the record shard `<i>` replays is crashload's choice.
+
+This call keeps the controls whole and replays each of two seeds in four shards, in one `suite` job, two `record` jobs and eight `replay` jobs:
+
+```yaml
+jobs:
+  crash-suite:
+    permissions:
+      contents: read
+    uses: cplieger/ci/.github/workflows/crash-suite.yaml@<40-hex-sha> # v3
+    with:
+      legs: '[["-controls-only"]]'
+      sharded-legs: '[["-seed","1"],["-seed","2"]]'
+      shards: 4
+```
+
+A record job is named `record` followed by its leg's arguments, such as `record -seed 1`, and a replay job `replay` followed by them and its shard, such as `replay -seed 1 2/4`. A leg's replay jobs start once every record job has finished, and they fail at the download when no record under the leg's artifact name exists, so a leg whose record fails on the first run fails its replay checks. Rerunning all jobs runs `plan` again, which gives every leg a new artifact name, so a record that fails in that rerun fails its replay checks too. A record job rerun without `plan`, on its own or among the run's failed jobs, keeps the leg's artifact name. One that succeeds replaces the leg's record, and one that fails before its upload leaves the earlier attempt's record, which its rerun replay jobs then replay. The upload deletes the earlier record before it writes the new one, so a rerun whose upload fails can leave no record, and its replay jobs then fail at the download. Rerunning a failed replay job more than a day after its record ran needs its record job rerun too, because the artifact is gone.
+
+A caller that shards a leg moves the required checks it had on that leg's `suite` job to its `replay` jobs, one per shard.
+
+A `plan` job checks the inputs and builds each job's matrix before any job checks out the caller's repository. It fails naming what is wrong, such as `legs[1][0] is empty` or `sharded-legs[0][2] holds a newline or NUL`, when either input is not JSON or not an array of arrays of strings, when an argument is empty or contains a newline or NUL, when `legs` and `sharded-legs` are both empty, when `shards` is not an integer of at least 2 while `sharded-legs` is not empty, when `sharded-legs` is not empty and the job context carries no check run id to name the record artifacts, or when `legs`, or `sharded-legs` times `shards`, makes more than the 256 jobs a GitHub matrix runs. A failed `plan` skips every other job, and GitHub reports a skipped job's check as passing, so a caller that requires the suite's checks requires `plan` too.
+
+Each job that runs the suite, `suite`, `record` or `replay`, checks out the caller's repository at the commit that started the run, leaving no token in its `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs crashload with `sudo`, handing it the leg's arguments one each. crashload's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
 
 ## The security workflows
 
