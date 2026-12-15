@@ -51,22 +51,15 @@ CENTRAL = HERE.parent / 'configs' / 'gremlins.yaml'
 
 FAILURES: list[str] = []
 
-INSTALL = HERE / 'gremlins-install.sh'
-DIGEST_LINE = re.compile(r'^[A-Z_]+_SHA256_[A-Z0-9_]+=', re.MULTILINE)
-# The pin shape cplieger/.github default.json's github-release-attachments
-# manager matches (its matchStrings); keep the two in sync.
-DIGEST_PIN = re.compile(
-    r'#\s*renovate:\s*datasource=github-release-attachments\s+depName=(?P<dep>\S+)\s*\n'
-    r'(?P<var>[A-Z_]+_SHA256_[A-Z0-9_]+)=(?P<digest>[a-f0-9]{64})\s+#\s*(?P<ver>\S+)'
-)
-_PIN = DIGEST_PIN.search(INSTALL.read_text())
-# The release tag gremlins-install.sh pins a digest for, which the workflow's
-# GREMLINS_VERSION equals (the gremlins pin check).
-PINNED_VERSION = _PIN.group('ver') if _PIN else 'unpinned'
+INSTALL = HERE / 'install-tool.sh'
+_PIN = re.search(r'^GREMLINS_VERSION=(\S+)$', INSTALL.read_text(), re.MULTILINE)
+PINNED_VERSION = _PIN.group(1) if _PIN else 'unpinned'
+# The arch suffix of the digest install-tool.sh checks on this host.
+HOST_ARCH = {'x86_64': 'AMD64', 'aarch64': 'ARM64'}.get(os.uname().machine, '')
 
 
 def pinned_scripts(d: Path, digest: str) -> Path:
-    """A scripts directory D whose gremlins-install.sh pins DIGEST.
+    """A scripts directory D whose install-tool.sh pins DIGEST for both linux gremlins builds.
 
     Every other entry links to the real one, so a script run out of D sources,
     mounts and installs what HERE does, under a test release's digest.
@@ -77,15 +70,26 @@ def pinned_scripts(d: Path, digest: str) -> Path:
         if entry.name not in (INSTALL.name, '__pycache__'):
             (d / entry.name).symlink_to(entry)
     text, n = re.subn(
-        r'^GREMLINS_SHA256_LINUX_AMD64=.*$',
-        f'GREMLINS_SHA256_LINUX_AMD64={digest}',
+        r'^(GREMLINS_SHA256_LINUX_(?:AMD64|ARM64))=\S+',
+        rf'\g<1>={digest}',
         INSTALL.read_text(),
-        count=1,
         flags=re.MULTILINE,
     )
-    assert n == 1, 'gremlins-install.sh pins no GREMLINS_SHA256_LINUX_AMD64'
+    assert n == 2, 'install-tool.sh pins no linux GREMLINS_SHA256 pair'
     (d / INSTALL.name).write_text(text)
     return d
+
+
+def published_gremlins(bin_dir: Path) -> None:
+    """An executable BIN_DIR/gremlins that install-tool.sh keeps: its stamp is the pinned digest."""
+    pinned = re.search(
+        rf'^GREMLINS_SHA256_LINUX_{HOST_ARCH}=([a-f0-9]{{64}})', INSTALL.read_text(), re.MULTILINE
+    )
+    assert pinned, f'install-tool.sh pins no gremlins digest for {HOST_ARCH or "this host"}'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / 'gremlins').write_text('')
+    (bin_dir / 'gremlins').chmod(0o755)
+    (bin_dir / '.gremlins.sha256').write_text(f'{pinned.group(1)}\n')
 
 
 def check(name: str, *, ok: bool, detail: str = '') -> None:
@@ -2089,11 +2093,10 @@ def unread_keys(config: object, layout: dict, prefix: str = '') -> list[str]:
 
 
 def test_central_config_keys_are_read(tmp: Path) -> None:
-    pinned = re.search(r'^\s*GREMLINS_VERSION: (\S+)$', REPO_WORKFLOW.read_text(), re.MULTILINE)
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=bool(pinned) and pinned.group(1) == 'v0.9.0',
-        detail=f'workflow pins {pinned and pinned.group(1)}: re-check GREMLINS_LAYOUT and '
+        ok=PINNED_VERSION == 'v0.9.0',
+        detail=f'install-tool.sh pins {PINNED_VERSION}: re-check GREMLINS_LAYOUT and '
         'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
     )
     config = gremlins_aggregate.load_config(CENTRAL.read_text())
@@ -3370,62 +3373,25 @@ def test_retired_patch_machinery_is_gone(tmp: Path) -> None:
     )
     check(
         'retired build: nothing builds gremlins, times its passes or pins its digest in the env',
-        ok=not leftovers and len(scanned) > 12,
+        ok=not leftovers and len(scanned) > 11,
         detail=str(leftovers),
     )
     check(
         'retired build: the pinned release asset is installed once and mounted into each container',
-        ok='gremlins-install.sh" "${gremlins_bin}"' in container
+        ok='install-tool.sh" "${gremlins_bin}" gremlins' in container
         and '-v "${gremlins_bin}/gremlins":/usr/local/bin/gremlins:ro' in container
-        and ': "${GREMLINS_VERSION:?}" "${PROBE_TIMEOUT:?}"' in container,
+        and 'GREMLINS_VERSION' not in container,
         detail=container[-500:],
     )
-    workflow = REPO_WORKFLOW.read_text()
-    install = INSTALL.read_text()
-    # cplieger/.github default.json's workflow + composite-action tool-pin manager.
-    version_pin = re.compile(
-        r'#\s*renovate:\s*datasource=(?P<datasource>[a-z-]+)\s+depName=(?P<depName>[^\s]+)'
-        r'(\s+versioning=(?P<versioning>[a-z-]+))?\s*\n\s*[A-Z_]*VERSION[=:]\s*[\'"]?'
-        r'(?P<currentValue>[^\'"\s]+)'
-    )
-    versions = [
-        m.groupdict()
-        for m in version_pin.finditer(workflow)
-        if m.group('depName') == 'go-gremlins/gremlins'
+    restated = [
+        path.name
+        for path in (HERE.parent / '.github' / 'workflows').glob('*gremlins*.yaml')
+        if 'GREMLINS_VERSION' in path.read_text()
     ]
     check(
-        'gremlins pin: the workflow pins the release under the github-releases tool-pin marker',
-        ok=len(versions) == 1
-        and versions[0]['datasource'] == 'github-releases'
-        and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', versions[0]['currentValue']) is not None
-        and 'asset="gremlins_${GREMLINS_VERSION#v}_linux_amd64.tar.gz"' in install,
-        detail=str(versions),
-    )
-
-    # The digest moves in the version's pull request only while its depName is the
-    # version's and its trailer names the same tag (default.json's attachments manager).
-    def pinned_for(text: str) -> bool:
-        digests = [m.groupdict() for m in DIGEST_PIN.finditer(text)]
-        return (
-            len(digests) == 1
-            and len(DIGEST_LINE.findall(text)) == 1
-            and digests[0]['var'] == 'GREMLINS_SHA256_LINUX_AMD64'
-            and digests[0]['dep'] == 'go-gremlins/gremlins'
-            and len(versions) == 1
-            and digests[0]['ver'] == versions[0]['currentValue']
-        )
-
-    check(
-        'gremlins pin: install pins one linux_amd64 digest under the attachments marker, for '
-        "the workflow's version and depName",
-        ok=pinned_for(install),
-        detail=f'{[m.groupdict() for m in DIGEST_PIN.finditer(install)]} {versions}',
-    )
-    moved = DIGEST_PIN.sub(lambda m: m.group(0).replace(f'# {m.group("ver")}', '# v0.0.1'), install)
-    check(
-        'gremlins pin: a trailer naming another tag than the version is what this check fails',
-        ok=[m.group('ver') for m in DIGEST_PIN.finditer(moved)] == ['v0.0.1']
-        and not pinned_for(moved),
+        'gremlins pin: install-tool.sh owns the version, which no gremlins workflow restates',
+        ok=PINNED_VERSION != 'unpinned' and not restated,
+        detail=str(restated),
     )
     unleash = re.findall(r'gremlins unleash[^\n]*', runner.replace('\\\n', ' '))
     check(
@@ -6864,18 +6830,19 @@ def release_fixture(d: Path) -> tuple[str, str]:
     D/curl.log and copies the archive to its -o path, exiting CURL_EXIT instead
     when that is set, after CURL_SLEEP seconds, or killing itself under
     CURL_SELF_KILL. The archive's gremlins touches D/ran when it is executed, so
-    a test tells an installed binary from one that ran.
+    a test tells an installed binary from one that ran. Every call for one D
+    builds the same bytes, so a second install under that digest keeps the first.
     """
+    import gzip
     import tarfile
 
     d.mkdir(parents=True, exist_ok=True)
-    member = d / 'gremlins'
-    member.write_text(f'#!/bin/sh\n: >"{d / "ran"}"\n')
-    member.chmod(0o755)
+    data = f'#!/bin/sh\n: >"{d / "ran"}"\n'.encode()
+    info = tarfile.TarInfo('gremlins')
+    info.size, info.mode = len(data), 0o755
     archive = d / 'release.tar.gz'
-    with tarfile.open(archive, 'w:gz') as tar:
-        tar.add(member, arcname='gremlins')
-    member.unlink()
+    with gzip.GzipFile(archive, 'wb', mtime=0) as gz, tarfile.open(fileobj=gz, mode='w') as tar:
+        tar.addfile(info, io.BytesIO(data))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     body = (
         f'printf "%s\\n" "$*" >>"{d / "curl.log"}"\n'
@@ -7301,12 +7268,14 @@ def run_container(
     `docker run` to container/docker-runs.log behind a `--- end` line; the stub
     curl serves release_fixture's archive from container-release/, logging each
     call to its curl.log, and the install pins that archive's digest unless PIN
-    gives another. fail_install makes curl exit 22, as -f does on an HTTP error.
+    gives another, staging it under container-tmp/. fail_install makes curl exit
+    22, as -f does on an HTTP error.
     """
     work = tmp / 'container'
     sha = container_layout(work, module, slot)
     args = work / 'docker-run.args'
     args.unlink(missing_ok=True)
+    (tmp / 'container-tmp').mkdir(exist_ok=True)
     curl, digest = release_fixture(tmp / 'container-release')
     path = stub_tools(
         tmp / 'container-bin',
@@ -7335,7 +7304,7 @@ def run_container(
         check=False,
         env={
             'PATH': path,
-            'GREMLINS_VERSION': 'v1.2.3',
+            'TMPDIR': str(tmp / 'container-tmp'),
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': sha,
@@ -7378,11 +7347,12 @@ def test_container_downloads_the_pinned_release_once_and_mounts_it(tmp: Path) ->
         ok=proc.returncode == 0
         and len(fetched) == 1
         and fetched[0].endswith(
-            ' https://github.com/go-gremlins/gremlins/releases/download/v1.2.3/'
-            'gremlins_1.2.3_linux_amd64.tar.gz'
+            f' https://github.com/go-gremlins/gremlins/releases/download/{PINNED_VERSION}/'
+            f'gremlins_{PINNED_VERSION[1:]}_linux_{HOST_ARCH.lower()}.tar.gz'
         )
         and os.access(bin_path / 'gremlins', os.X_OK)
-        and not list((tmp / 'container').glob('gremlins-bin.tmp-*'))
+        and sorted(p.name for p in bin_path.iterdir()) == ['.gremlins.sha256', 'gremlins']
+        and not list((tmp / 'container-tmp').iterdir())
         and not (tmp / 'container-release' / 'ran').exists(),
         detail=f'rc={proc.returncode} {fetched} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
@@ -7414,84 +7384,21 @@ def test_install_refuses_a_wrong_digest_before_extracting(tmp: Path) -> None:
     the digest, not the version, fixes what the lane executes, and the check has to
     come before tar reads the archive.
     """
-    curl, digest = release_fixture(tmp / 'release')
-    tar_log = tmp / 'tar.log'
-    path = stub_tools(
-        tmp / 'bin',
-        {
-            'curl': curl,
-            'tar': f'printf "%s\\n" "$*" >>"{tar_log}"\nexec /usr/bin/tar "$@"',
-        },
-    )
-    curl_log = tmp / 'release' / 'curl.log'
-    ran = tmp / 'release' / 'ran'
-
-    def install_into(dest: Path, sha: str) -> subprocess.CompletedProcess:
-        install = pinned_scripts(tmp / 'pin-scripts', sha) / INSTALL.name
-        return subprocess.run(
-            ['bash', '--norc', '--noprofile', str(install), str(dest)],
-            capture_output=True,
-            text=True,
-            check=False,
-            env={'PATH': path, 'GREMLINS_VERSION': 'v1.2.3'},
-        )
-
+    _, digest = release_fixture(tmp / 'container-release')
     wrong = ('0' if digest[0] != '0' else '1') + digest[1:]
-    dest = tmp / 'wrong' / 'gremlins-bin'
-    proc = install_into(dest, wrong)
-    check(
-        'install digest: a wrong sha256 fails after the download and before any extraction, '
-        'leaving neither the binary nor a staging directory',
-        ok=proc.returncode == 1
-        and curl_log.exists()
-        and not tar_log.exists()
-        and not ran.exists()
-        and not dest.exists()
-        and not list(dest.parent.glob('gremlins-bin.tmp-*'))
-        and f'does not match the pinned sha256 {wrong}, so it is neither extracted nor run'
-        in proc.stdout,
-        detail=f'rc={proc.returncode} tar={tar_log.exists()} {proc.stdout[-300:]}',
-    )
-    for bad in ('A' * 64, digest[:63]):
-        tar_log.unlink(missing_ok=True)
-        dest = tmp / 'malformed' / 'gremlins-bin'
-        proc = install_into(dest, bad)
-        check(
-            f'install digest: a malformed pin {bad[:8]!r}... fails the sha256 check before any '
-            'extraction',
-            ok=proc.returncode == 1
-            and not tar_log.exists()
-            and not dest.exists()
-            and 'so it is neither extracted nor run' in proc.stdout,
-            detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
-        )
-    curl_log.unlink(missing_ok=True)
-    dest = tmp / 'right' / 'gremlins-bin'
-    proc = install_into(dest, digest)
-    check(
-        'install digest: the pinned sha256 installs an executable gremlins without running it',
-        ok=proc.returncode == 0
-        and os.access(dest / 'gremlins', os.X_OK)
-        and sorted(p.name for p in dest.iterdir()) == ['gremlins']
-        and tar_log.exists()
-        and not ran.exists(),
-        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
-    )
-    curl_log.unlink(missing_ok=True)
-    proc = install_into(dest, digest)
-    check(
-        'install digest: an installed binary is kept and nothing is downloaded again',
-        ok=proc.returncode == 0 and not curl_log.exists(),
-        detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
-    )
     (tmp / 'container' / 'docker-runs.log').unlink(missing_ok=True)
     shutil.rmtree(tmp / 'container' / 'gremlins-bin', ignore_errors=True)
     proc, args = run_container(tmp, {'READBACK_SLEEP': '0'}, pin=wrong)
     check(
-        'install digest: a module whose pinned digest the asset fails runs no container',
+        'install digest: a module whose pinned digest the asset fails runs no container and '
+        'leaves neither a binary nor a staging directory',
         ok=proc.returncode == 1
         and args == []
         and docker_runs(tmp) == []
+        and not (tmp / 'container' / 'gremlins-bin' / 'gremlins').exists()
+        and not list((tmp / 'container-tmp').iterdir())
+        and not (tmp / 'container-release' / 'ran').exists()
+        and f'not the pinned {wrong}' in proc.stdout
         and 'did not install (exit 1), so module . ran no mutant' in proc.stdout,
         detail=f'rc={proc.returncode} {docker_runs(tmp)} {proc.stdout[-300:]}',
     )
@@ -7513,15 +7420,16 @@ def test_container_annotates_a_failed_install(tmp: Path) -> None:
     )
     check(
         'container install: the failure annotates with the version and the exit it ended on',
-        ok='::error::gremlins v1.2.3 did not install (exit 22), so module . ran no mutant' in out,
+        ok='::error::gremlins did not install (exit 22), so module . ran no mutant' in out,
         detail=out[-400:],
     )
-    install = (HERE / 'gremlins-install.sh').read_text()
+    install = INSTALL.read_text()
     check(
         'container install: the download retries a transient failure itself, inside a bound of '
         'its own',
         ok='--retry 7 --retry-max-time 150 --retry-all-errors' in install
-        and '--max-time 120' in install,
+        and '--max-time 300' in install
+        and 'INSTALL_TIMEOUT=600 ' in CONTAINER.read_text(),
         detail=install[-400:],
     )
 
@@ -7754,30 +7662,25 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         ok=invoked == ['bash scripts/gremlins-smoke.sh'],
         detail=str(invoked),
     )
-    pins = [
-        st.get('run') or ''
-        for st in steps
-        if 'mutation-gremlins-repo.yaml' in (st.get('run') or '')
-    ]
+    pins = [st.get('run') or '' for st in steps if INSTALL.name in (st.get('run') or '')]
     check(
-        'smoke job: the version is read out of the weekly runner, so Renovate bumps one place',
+        'smoke job: the version is read out of install-tool.sh, so Renovate bumps one place',
         ok=len(pins) == 1
         and 'GREMLINS_VERSION' in pins[0]
         and 'SHA256' not in pins[0]
-        and 'GREMLINS_VERSION:' not in str(job.get('env') or ''),
+        and 'GREMLINS_VERSION' not in str(job.get('env') or ''),
         detail=str(pins),
     )
     # The guard that names the moved pin only runs if the assignment survives a
     # miss: under the step's own errexit a bare `grep | head -1` ends the step
-    # first, so the step's real body is driven here against a runner copy.
+    # first, so the step's real body is driven here against an installer copy.
     pin_root = tmp / 'pins'
-    (pin_root / '.github' / 'workflows').mkdir(parents=True)
-    (pin_root / 'scripts').mkdir()
+    (pin_root / 'scripts').mkdir(parents=True)
     (pin_root / 'scripts' / 'gha-log.sh').symlink_to(HERE / 'gha-log.sh')
-    runner = REPO_WORKFLOW.read_text()
+    installer = INSTALL.read_text()
 
     def run_pin_step(text: str, name: str) -> tuple[subprocess.CompletedProcess, str]:
-        (pin_root / '.github' / 'workflows' / REPO_WORKFLOW.name).write_text(text)
+        (pin_root / 'scripts' / INSTALL.name).write_text(text)
         exported = pin_root / f'{name}.env'
         exported.write_text('')
         proc = subprocess.run(
@@ -7790,21 +7693,20 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         )
         return proc, exported.read_text()
 
-    read, exported = run_pin_step(runner, 'pinned')
+    read, exported = run_pin_step(installer, 'pinned')
     check(
-        'smoke job: the pin step exports the version out of the weekly runner',
+        'smoke job: the pin step exports the version out of install-tool.sh',
         ok=read.returncode == 0 and exported == f'GREMLINS_VERSION={PINNED_VERSION}\n',
         detail=f'rc={read.returncode} env={exported!r} {read.stderr[-200:]}',
     )
     missing, _ = run_pin_step(
-        re.sub(r'^ +GREMLINS_VERSION:.*\n', '', runner, flags=re.MULTILINE),
+        re.sub(r'^GREMLINS_VERSION=.*\n', '', installer, flags=re.MULTILINE),
         'missing',
     )
     check(
-        'smoke job: a runner that pins no version fails the step with the key named',
+        'smoke job: an installer that pins no version fails the step with the key named',
         ok=missing.returncode == 1
-        and '::error::GREMLINS_VERSION is not pinned in the weekly gremlins runner'
-        in missing.stdout,
+        and '::error::GREMLINS_VERSION is not pinned in scripts/install-tool.sh' in missing.stdout,
         detail=f'rc={missing.returncode} {missing.stdout[-300:]} {missing.stderr[-200:]}',
     )
 
@@ -7815,7 +7717,7 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         ok=fallback is not None
         and '-v "${bin}/gremlins":/usr/local/bin/gremlins:ro' in text
         and '"${CONSUMER_IMAGE}"' in text
-        and 'gremlins-install.sh" "${bin}"' in text,
+        and 'install-tool.sh" "${bin}" gremlins' in text,
         detail=f'fallback={fallback and fallback.group(1)}',
     )
     curl, digest = release_fixture(tmp / 'smoke-release')
@@ -12298,9 +12200,11 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
         },
     )
     container = pinned_scripts(tmp / 'bound-scripts', digest) / CONTAINER.name
+    staging = tmp / 'bound-tmp'
+    staging.mkdir(exist_ok=True)
     env = {
         'PATH': path,
-        'GREMLINS_VERSION': 'v1.2.3',
+        'TMPDIR': str(staging),
         'PROBE_TIMEOUT': '600',
         'JOB_TIMEOUT_MINUTES': '350',
         'PLANNED_SHA': sha,
@@ -12436,8 +12340,7 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
     check(
         'host lifecycle: a killed download leaves nothing at the published path, and no '
         'staging directory behind',
-        ok=not (work / 'gremlins-bin' / 'gremlins').exists()
-        and not list(work.glob('gremlins-bin.tmp-*')),
+        ok=not (work / 'gremlins-bin' / 'gremlins').exists() and not list(staging.iterdir()),
         detail=f'{sorted(p.name for p in work.iterdir())}',
     )
     proc, took = run({'RUN_DEADLINE': str(int(time.time()) + 64), 'CURL_SLEEP': '30'})
@@ -12445,10 +12348,10 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
         'host bound: a download the deadline stops exits 124, the status its bound ended it with, '
         'and names the deadline',
         ok=proc.returncode == 124
-        and 'the deadline passed installing gremlins v1.2.3' in proc.stdout
+        and 'the deadline passed installing gremlins, so module . ran no mutant' in proc.stdout
         and took < 30
         and not (work / 'gremlins-bin' / 'gremlins').exists()
-        and not list(work.glob('gremlins-bin.tmp-*')),
+        and not list(staging.iterdir()),
         detail=f'rc={proc.returncode} {took:.1f}s {proc.stdout[-300:]}',
     )
     proc, _ = run(
@@ -12984,7 +12887,6 @@ def test_boundary_intervening_directory_symlink(tmp: Path) -> None:
         check=False,
         env={
             'PATH': stub_tools(tmp / 'link-bin', {'docker': f'printf "%s\\n" "$*" >>"{calls}"'}),
-            'GREMLINS_VERSION': PINNED_VERSION,
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': planned,
@@ -13013,9 +12915,7 @@ def test_boundary_fifo_go_mod(tmp: Path) -> None:
         (tree / 'm').mkdir(parents=True)
         os.mkfifo(tree / 'm' / 'go.mod')
     # A docker stub builds nothing, so the job's binary is already in place.
-    (work / 'gremlins-bin').mkdir(exist_ok=True)
-    (work / 'gremlins-bin' / 'gremlins').write_text('')
-    (work / 'gremlins-bin' / 'gremlins').chmod(0o755)
+    published_gremlins(work / 'gremlins-bin')
     child = subprocess.Popen(
         ['bash', str(CONTAINER), 'm', '0', 'run'],
         cwd=work,
@@ -13025,7 +12925,6 @@ def test_boundary_fifo_go_mod(tmp: Path) -> None:
         start_new_session=True,
         env={
             'PATH': stub_tools(tmp / 'fifo-bin', {'docker': 'exit 0'}),
-            'GREMLINS_VERSION': PINNED_VERSION,
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': planned,
@@ -13140,10 +13039,7 @@ def test_boundary_archive_copies_the_pinned_commit_whole(tmp: Path) -> None:
     listing = tmp / 'tree-files.txt'
     copied = tmp / 'tree-copy'
     copied.mkdir()
-    binary = tmp / 'gremlins-bin' / 'gremlins'
-    binary.parent.mkdir(exist_ok=True)
-    binary.write_text('')
-    binary.chmod(0o755)
+    published_gremlins(tmp / 'gremlins-bin')
     path = stub_tools(
         tmp / 'archive-bin',
         {
@@ -13164,7 +13060,6 @@ def test_boundary_archive_copies_the_pinned_commit_whole(tmp: Path) -> None:
         check=False,
         env={
             'PATH': path,
-            'GREMLINS_VERSION': PINNED_VERSION,
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': outputs.get('sha', ''),
@@ -13811,7 +13706,6 @@ def container_streams(tmp: Path, run_rc: int, install_rc: int = 0) -> subprocess
         check=False,
         env={
             'PATH': path,
-            'GREMLINS_VERSION': 'v1.2.3',
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': sha,
@@ -14228,9 +14122,7 @@ def host_slot_fixture(
     work = tmp / name
     sha = container_layout(work, module, slot)
     (work / 'scripts').mkdir(parents=True, exist_ok=True)
-    (work / 'gremlins-bin').mkdir(parents=True, exist_ok=True)
-    (work / 'gremlins-bin' / 'gremlins').write_text('')
-    (work / 'gremlins-bin' / 'gremlins').chmod(0o755)
+    published_gremlins(work / 'gremlins-bin')
     calls = work / 'docker.log'
     stub = (
         f'printf "%s\\n" "$*" >>"{calls}"\n'
@@ -14264,7 +14156,6 @@ def host_slot_fixture(
     path = stub_tools(tmp / f'{name}-bin', {'docker': stub, 'nproc': 'echo 4', **(tools or {})})
     env = {
         'PATH': f'{path.split(":")[0]}:{os.environ["PATH"]}',
-        'GREMLINS_VERSION': PINNED_VERSION,
         'PROBE_TIMEOUT': '600',
         'JOB_TIMEOUT_MINUTES': '350',
         'PLANNED_SHA': sha,
@@ -17277,7 +17168,6 @@ def cid_host(tmp: Path, name: str) -> tuple[Path, dict[str, str], Path]:
     env = {
         'PATH': path,
         'DOCKER_LOG': str(log),
-        'GREMLINS_VERSION': PINNED_VERSION,
         'PROBE_TIMEOUT': '600',
         'JOB_TIMEOUT_MINUTES': '350',
         'PLANNED_SHA': sha,
@@ -17293,10 +17183,7 @@ def cid_run(
     calls it made."""
     log.unlink(missing_ok=True)
     (work / 'ran.marker').unlink(missing_ok=True)
-    binary = work / 'gremlins-bin' / 'gremlins'
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_text('')
-    binary.chmod(0o755)
+    published_gremlins(work / 'gremlins-bin')
     for stale in work.glob('gremlins-*.cid'):
         stale.unlink()
     proc = subprocess.run(

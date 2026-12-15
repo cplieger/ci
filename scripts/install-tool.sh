@@ -109,8 +109,15 @@ CUE_SHA256_LINUX_AMD64=a39b0c97695069d95d276d99be0f5dbabb081d801bfdc9ba49b76efaf
 # renovate: datasource=github-release-attachments depName=cue-lang/cue
 CUE_SHA256_LINUX_ARM64=0d729be30d52c952ca38fc9dcb692caa09d8463fa0b64df5781312779183fbcd # v0.17.1
 
+# renovate: datasource=github-releases depName=go-gremlins/gremlins
+GREMLINS_VERSION=v0.9.0
+# renovate: datasource=github-release-attachments depName=go-gremlins/gremlins
+GREMLINS_SHA256_LINUX_AMD64=c5004325455c346d154167a3b5c0a8f107e5cae417616147f8564d13416f0f88 # v0.9.0
+# renovate: datasource=github-release-attachments depName=go-gremlins/gremlins
+GREMLINS_SHA256_LINUX_ARM64=096a0744521d5390f717043c303a240af1cee2f5b46f7d9592f253a51645a750 # v0.9.0
+
 usage() {
-  echo "usage: install-tool.sh <dest-dir> actionlint|shellcheck|shfmt|lychee|golangci-lint|promtool|lokitool|git-cliff|gitleaks|oras|cosign|cue..." >&2
+  echo "usage: install-tool.sh <dest-dir> actionlint|shellcheck|shfmt|lychee|golangci-lint|promtool|lokitool|git-cliff|gitleaks|oras|cosign|cue|gremlins..." >&2
   exit 2
 }
 [ "$#" -ge 2 ] || usage
@@ -230,6 +237,11 @@ for tool in "$@"; do
       pin=CUE version=$CUE_VERSION
       url="https://github.com/cue-lang/cue/releases/download/${version}/cue_${version}_${os}_${arch}.tar.gz"
       member=cue
+      ;;
+    gremlins)
+      pin=GREMLINS version=$GREMLINS_VERSION
+      url="https://github.com/go-gremlins/gremlins/releases/download/${version}/gremlins_${version#v}_${os}_${arch}.tar.gz"
+      member=gremlins
       ;;
     *) usage ;;
   esac

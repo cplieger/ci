@@ -6,7 +6,7 @@
 # cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
 #
 # Usage (from the ci checkout root): gremlins-smoke.sh
-# Env: GREMLINS_VERSION, the pin of mutation-gremlins-repo.yaml.
+# Env: GREMLINS_VERSION, the pin of install-tool.sh.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
@@ -47,7 +47,10 @@ cross="${work}/cross"
 mkdir -p "${bin}" "${src}" "${cross}"
 
 rc=0
-timeout -k 60 600 bash "$(dirname -- "${BASH_SOURCE[0]}")/gremlins-install.sh" "${bin}" || rc=$?
+# curl's and tar's diagnostics are text no character rule constrains, so none
+# reaches the log raw.
+timeout -k 60 600 bash "$(dirname -- "${BASH_SOURCE[0]}")/install-tool.sh" "${bin}" gremlins 2>&1 \
+  | gha_say_lines || rc=${PIPESTATUS[0]}
 if [ "${rc}" -ne 0 ]; then
   gha_annotate error 'gremlins %s did not install (exit %s)' "${GREMLINS_VERSION}" "${rc}"
   exit 1

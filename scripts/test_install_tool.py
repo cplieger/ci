@@ -116,6 +116,7 @@ class Pins(unittest.TestCase):
                 'oras',
                 'cosign',
                 'cue',
+                'gremlins',
             ],
         )
         for tool, pin in arms:
@@ -148,7 +149,7 @@ class DownloadSites(unittest.TestCase):
         holders = {
             path
             for path in tracked
-            if not Path(path).name.startswith('test_')
+            if not Path(path).name.startswith(('test_', 'test-'))
             and '/testdata/' not in path
             and 'releases/download' in (ROOT / path).read_text(errors='replace')
         }
