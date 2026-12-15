@@ -89,11 +89,11 @@ GITLEAKS_SHA256_LINUX_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7
 GITLEAKS_SHA256_LINUX_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 # v8.30.1
 
 # renovate: datasource=github-releases depName=oras-project/oras
-ORAS_VERSION=v1.3.4
+ORAS_VERSION=v1.4.0
 # renovate: datasource=github-release-attachments depName=oras-project/oras
-ORAS_SHA256_LINUX_AMD64=f27adb935022d94df8dc77719c322dda592c78a0d57a6f7dcdd8d900b248c454 # v1.3.4
+ORAS_SHA256_LINUX_AMD64=d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1 # v1.4.0
 # renovate: datasource=github-release-attachments depName=oras-project/oras
-ORAS_SHA256_LINUX_ARM64=15702c6e3a4a56a8bd8ac5c17efdbcab56d9bada661ccbcf017f5b10c1d89399 # v1.3.4
+ORAS_SHA256_LINUX_ARM64=0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4 # v1.4.0
 
 # cosign majors change sign-blob defaults (v2 to v3 broke release SBOM
 # signing), so read the changelog before a major lands.
