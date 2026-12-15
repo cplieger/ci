@@ -837,7 +837,7 @@ class PlainWriters(unittest.TestCase):
         mod = merge.Module(
             dir=INJECT,
             mode='per-package',
-            policy='min60-coef3',
+            policy='pkgmin60-coef3',
             passes=passes,
             led={
                 'passes': 1,
@@ -846,7 +846,7 @@ class PlainWriters(unittest.TestCase):
                 'cover': ['covered', 'set'],
                 'workers': '2',
                 'launch': '1',
-                'policy': 'min60-coef3',
+                'policy': 'pkgmin60-coef3',
                 'inventory': '0' * 64,
                 'tests': 1,
             },

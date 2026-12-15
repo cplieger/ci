@@ -16,12 +16,14 @@ permissions:
   contents: read
 
 env:
-  # The one place the analysis's ignore glob lives: language detection below
-  # drops a language whose every tracked file sits under it, and the analysis
-  # is configured with it. Fixture trees are inputs a test reads, not code that
-  # runs, and a dead-code analyzer's fixtures are dead or unreachable by
-  # construction; the shared eslint config skips the same glob.
-  CODEQL_PATHS_IGNORE: '**/fixtures/**'
+  # The one place the analysis's ignore globs live, one per line: language
+  # detection below drops a language whose every tracked file sits under them,
+  # and the analysis is configured with them. Fixture trees are inputs a test
+  # reads, not code that runs: `fixtures` is the shared eslint config's name for
+  # them and `testdata` the go tool's, which builds nothing below it.
+  CODEQL_PATHS_IGNORE: |-
+    **/fixtures/**
+    **/testdata/**
 
 jobs:
   detect:
@@ -57,10 +59,12 @@ jobs:
           . "$CI_TOOLS/gha-log.sh"
           if [ -n "${EXPLICIT}" ]; then langs=$(printf '%s' "${EXPLICIT}" | jq -cR 'split(",")|map(gsub("^ +| +$";""))|unique'); else
             langs=$(gh api "repos/${GITHUB_REPOSITORY}/languages" --jq '[ keys[] | {Go:"go",JavaScript:"javascript-typescript",TypeScript:"javascript-typescript",Python:"python",Ruby:"ruby"}[.] // empty ] + ["actions"] | unique')
-            # A language whose every tracked file sits under the ignore glob
+            # A language whose every tracked file sits under the ignore globs
             # has nothing left to analyze, and CodeQL fails a database that
             # holds no code, so it is dropped here.
-            present=$(git ls-files -z -- . ":(exclude,glob)${CODEQL_PATHS_IGNORE}" | tr '\0' '\n' \
+            excludes=()
+            while IFS= read -r glob; do excludes+=(":(exclude,glob)${glob}"); done <<<"${CODEQL_PATHS_IGNORE}"
+            present=$(git ls-files -z -- . "${excludes[@]}" | tr '\0' '\n' \
               | jq -cRn '[inputs | (capture("\\.(?<x>[^./]+)$") | .x)? | {go:"go",js:"javascript-typescript",mjs:"javascript-typescript",cjs:"javascript-typescript",jsx:"javascript-typescript",ts:"javascript-typescript",tsx:"javascript-typescript",mts:"javascript-typescript",cts:"javascript-typescript",py:"python",rb:"ruby"}[.] // empty] + ["actions"] | unique')
             langs=$(jq -cn --argjson a "${langs}" --argjson p "${present}" '$a - ($a - $p)')
           fi
@@ -88,15 +92,23 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
+      - name: Write the CodeQL config
+        id: config
+        run: |
+          set -euo pipefail
+          {
+            echo 'config<<CODEQL_CONFIG_END'
+            jq -Rn '{"paths-ignore": [inputs | select(length > 0)]}' <<<"${CODEQL_PATHS_IGNORE}"
+            echo 'CODEQL_CONFIG_END'
+          } >>"$GITHUB_OUTPUT"
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.language == 'go' && 'autobuild' || 'none' }}
           queries: ${{ inputs.queries }}
-          config: |
-            paths-ignore:
-              - '${{ env.CODEQL_PATHS_IGNORE }}'
+          config: ${{ steps.config.outputs.config }}
 
       - name: Analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

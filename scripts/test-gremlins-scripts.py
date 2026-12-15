@@ -50,6 +50,42 @@ CENTRAL = HERE.parent / 'configs' / 'gremlins.yaml'
 
 FAILURES: list[str] = []
 
+INSTALL = HERE / 'gremlins-install.sh'
+DIGEST_LINE = re.compile(r'^[A-Z_]+_SHA256_[A-Z0-9_]+=', re.MULTILINE)
+# The pin shape cplieger/.github default.json's github-release-attachments
+# manager matches (its matchStrings); keep the two in sync.
+DIGEST_PIN = re.compile(
+    r'#\s*renovate:\s*datasource=github-release-attachments\s+depName=(?P<dep>\S+)\s*\n'
+    r'(?P<var>[A-Z_]+_SHA256_[A-Z0-9_]+)=(?P<digest>[a-f0-9]{64})\s+#\s*(?P<ver>\S+)'
+)
+_PIN = DIGEST_PIN.search(INSTALL.read_text())
+# The release tag gremlins-install.sh pins a digest for, which the workflow's
+# GREMLINS_VERSION equals (the gremlins pin check).
+PINNED_VERSION = _PIN.group('ver') if _PIN else 'unpinned'
+
+
+def pinned_scripts(d: Path, digest: str) -> Path:
+    """A scripts directory D whose gremlins-install.sh pins DIGEST.
+
+    Every other entry links to the real one, so a script run out of D sources,
+    mounts and installs what HERE does, under a test release's digest.
+    """
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    for entry in HERE.iterdir():
+        if entry.name not in (INSTALL.name, '__pycache__'):
+            (d / entry.name).symlink_to(entry)
+    text, n = re.subn(
+        r'^GREMLINS_SHA256_LINUX_AMD64=.*$',
+        f'GREMLINS_SHA256_LINUX_AMD64={digest}',
+        INSTALL.read_text(),
+        count=1,
+        flags=re.MULTILINE,
+    )
+    assert n == 1, 'gremlins-install.sh pins no GREMLINS_SHA256_LINUX_AMD64'
+    (d / INSTALL.name).write_text(text)
+    return d
+
 
 def check(name: str, *, ok: bool, detail: str = '') -> None:
     if ok:
@@ -66,13 +102,13 @@ def check(name: str, *, ok: bool, detail: str = '') -> None:
 
 
 def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
-    """Build a gremlins v0.6.0 --output document with self-consistent totals.
+    """Build a gremlins v0.9.0 --output document with self-consistent totals.
 
     files: [(file_name, [(status, mutator_type), ...]), ...]
 
-    The counters and percentages follow internal/report: mutants_total is
-    killed+lived+not_viable (TIMED OUT / SKIPPED / ERRORED are in no counter),
-    efficacy is killed/(killed+lived) and 0 when nothing was killed, coverage is
+    The counters and percentages follow internal/report: mutants_total counts
+    every mutant listed (go-gremlins/gremlins#490), efficacy is
+    killed/(killed+lived) and 0 when nothing was killed, coverage is
     (killed+lived)/(killed+lived+not_covered).
     """
     counts = {
@@ -81,6 +117,7 @@ def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
         'NOT COVERED': 0,
         'NOT VIABLE': 0,
         'TIMED OUT': 0,
+        'RUN TIMED OUT': 0,
         'SKIPPED': 0,
         'ERRORED': 0,
     }
@@ -107,7 +144,7 @@ def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
         'mutations_coverage': ((killed + lived) / (killed + lived + nc) * 100)
         if killed + lived
         else 0.0,
-        'mutants_total': killed + lived + nv,
+        'mutants_total': sum(counts.values()),
         'mutants_killed': killed,
         'mutants_lived': lived,
         'mutants_not_viable': nv,
@@ -118,7 +155,7 @@ def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
     }
 
 
-EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED OUT', 'NOT VIABLE'})
+EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED OUT', 'RUN TIMED OUT', 'NOT VIABLE'})
 
 
 def inventory_doc(docs: list[dict | None], extra: tuple = ()) -> dict:
@@ -160,7 +197,7 @@ def ledger_text(
     outcomes: list[tuple[int, str, str | None]],
     *,
     cover: tuple[str, str] | None = ('covered', 'set'),
-    policy: str | None = 'min60-coef3',
+    policy: str | None = 'pkgmin60-coef3',
     inventory: str | None = None,
     tests: int = 0,
 ) -> str:
@@ -210,7 +247,7 @@ def recount(doc: dict, files: list[dict]) -> dict:
         'mutations_coverage': ((killed + lived) / (killed + lived + nc) * 100)
         if killed + lived
         else 0.0,
-        'mutants_total': killed + lived + nv,
+        'mutants_total': sum(counts.values()),
         'mutants_killed': killed,
         'mutants_lived': lived,
         'mutants_not_viable': nv,
@@ -331,7 +368,7 @@ def history_record(art: Path, expected: str = '.', refused: str = '[]') -> list[
 def cost_argv(
     pairs: list[tuple[str, Path]],
     *,
-    policy: str = 'min60-coef3',
+    policy: str = 'pkgmin60-coef3',
     workers: int = 2,
     launch: str = '1',
     passes: int = 1,
@@ -408,7 +445,7 @@ def host_ledger(
     docs: list[dict | None],
     *,
     reports: dict[int, Path] | None = None,
-    policy: str = 'min60-coef3',
+    policy: str = 'pkgmin60-coef3',
 ) -> None:
     """The inventory a run registered and the ledger the host captured off its stderr.
 
@@ -455,7 +492,7 @@ def manifest(
     mode: str | None = 'per-package',
     ids: list[str] | None = None,
     names: list[str] | None = None,
-    policy: str | None = 'min60-coef3',
+    policy: str | None = 'pkgmin60-coef3',
     outcomes: list[str] | None = None,
     launch: int | None = None,
     starts: int | None = None,
@@ -575,7 +612,7 @@ def run_merge(
     args = [arg for d in skip for arg in ('--skip-module', d)]
     for dir_, data in modules:
         mode = (modes or {}).get(dir_, 'per-package')
-        policy = (policies or {}).get(dir_, 'min60-coef3')
+        policy = (policies or {}).get(dir_, 'pkgmin60-coef3')
         args += manifest(
             tmp,
             dir_,
@@ -700,7 +737,9 @@ def name_modules(art: Path, dirs: tuple[str, ...] = ('.',)) -> None:
         staged_states(out.parent, dirs)
 
 
-def merged_rows(dirs: tuple[str, ...], counters: dict, policy: str = 'min60-coef3') -> list[dict]:
+def merged_rows(
+    dirs: tuple[str, ...], counters: dict, policy: str = 'pkgmin60-coef3'
+) -> list[dict]:
     """The module rows gremlins-merge.py writes into a result, one per directory of DIRS.
 
     Each carries every counter it reports and the supervisor ledger the host
@@ -712,7 +751,15 @@ def merged_rows(dirs: tuple[str, ...], counters: dict, policy: str = 'min60-coef
             'timeout_policy': policy,
             **{
                 f'mutants_{k}': counters.get(f'mutants_{k}', 0)
-                for k in ('total', 'killed', 'lived', 'not_covered', 'not_viable', 'timed_out')
+                for k in (
+                    'total',
+                    'killed',
+                    'lived',
+                    'not_covered',
+                    'not_viable',
+                    'timed_out',
+                    'run_timed_out',
+                )
             },
             'ledger': {'passes': 1, 'rows': [[1, 'report']], 'cover': ['covered', 'set']},
         }
@@ -782,74 +829,210 @@ def attempt_dir(art: Path, repo: str, attempt: int) -> Path:
 def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     """The recompute must reproduce a REAL gremlins document, not just ours.
 
-    Values are gremlins v0.6.0's own internal/report/testdata/normal_output.json:
+    The document is gremlins v0.9.0's own internal/report/testdata/normal_output.json:
     4 killed, 3 lived, 2 not viable, 3 not covered -> 57.142857% efficacy, 70%
-    coverage. If gremlins ever changes how it counts, this fails here rather
-    than publishing a number nobody checked.
+    coverage, and 12 mutants in total, since #490 counts every mutant listed. If
+    gremlins ever changes how it counts, this fails here rather than publishing a
+    number nobody checked.
     """
-    upstream = {
-        'go_module': 'example.com/go/module',
-        'test_efficacy': 57.14285714285714,
-        'mutations_coverage': 70,
-        'mutants_total': 9,
-        'mutants_killed': 4,
-        'mutants_lived': 3,
-        'mutants_not_viable': 2,
-        'mutants_not_covered': 3,
-        'elapsed_time': 142.123,
-        'mutator_statistics': {'arithmetic_base': 1, 'conditionals_boundary': 1},
-        'files': [
-            {
-                'file_name': 'file1.go',
-                'mutations': [
-                    {'type': 'ARITHMETIC_BASE', 'status': 'KILLED', 'line': 1, 'column': 1},
-                    {'type': 'CONDITIONALS_BOUNDARY', 'status': 'KILLED', 'line': 2, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'LIVED', 'line': 3, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'NOT COVERED', 'line': 4, 'column': 1},
-                ],
-            },
-            {
-                'file_name': 'file2.go',
-                'mutations': [
-                    {'type': 'ARITHMETIC_BASE', 'status': 'KILLED', 'line': 1, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'KILLED', 'line': 2, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'LIVED', 'line': 3, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'LIVED', 'line': 4, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'NOT COVERED', 'line': 5, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'NOT VIABLE', 'line': 6, 'column': 1},
-                ],
-            },
-            {
-                'file_name': 'file3.go',
-                'mutations': [
-                    {'type': 'ARITHMETIC_BASE', 'status': 'NOT COVERED', 'line': 1, 'column': 1},
-                    {'type': 'ARITHMETIC_BASE', 'status': 'NOT VIABLE', 'line': 2, 'column': 1},
-                ],
-            },
-        ],
-    }
-    # mutator_statistics is asserted separately by the self-check; strip it so
-    # this case pins the counters and percentages only.
-    del upstream['mutator_statistics']
-    proc, merged = run_merge(tmp, [('.', upstream)], out_name='upstream.json')
+    upstream = json.loads(UPSTREAM_V090_REPORT)
+    proc, merged = run_merge(tmp / 'v090', [('.', upstream)], out_name='upstream.json')
     check('upstream fixture: merge succeeds', ok=proc.returncode == 0, detail=proc.stderr)
-    if merged is None:
-        return
+    if merged is not None:
+        check(
+            'upstream fixture: efficacy 57.14%',
+            ok=abs(merged['test_efficacy'] - 57.14285714285714) < 0.001,
+            detail=str(merged['test_efficacy']),
+        )
+        check(
+            'upstream fixture: coverage 70%',
+            ok=abs(merged['mutations_coverage'] - 70) < 0.001,
+            detail=str(merged['mutations_coverage']),
+        )
+        check(
+            'upstream fixture: total 12, every mutant listed',
+            ok=merged['mutants_total'] == 12,
+            detail=str(merged['mutants_total']),
+        )
+    # A total that leaves the unjudged mutants out is a document v0.9.0 never
+    # writes, so the self-check refuses it rather than folding a wrong count.
+    stale = {**upstream, 'mutants_total': 9}
+    proc, merged = run_merge(tmp / 'stale', [('.', stale)], out_name='upstream.json')
     check(
-        'upstream fixture: efficacy 57.14%',
-        ok=abs(merged['test_efficacy'] - 57.14285714285714) < 0.001,
-        detail=str(merged['test_efficacy']),
+        'upstream fixture: a total of killed, lived and not viable alone is refused',
+        ok=proc.returncode != 0
+        and merged is None
+        and 'mutants_total: file says 9, files[] tally says 12' in proc.stderr,
+        detail=proc.stderr,
     )
-    check(
-        'upstream fixture: coverage 70%',
-        ok=abs(merged['mutations_coverage'] - 70) < 0.001,
-        detail=str(merged['mutations_coverage']),
-    )
-    check(
-        'upstream fixture: total 9',
-        ok=merged['mutants_total'] == 9,
-        detail=str(merged['mutants_total']),
-    )
+
+
+# gremlins v0.9.0's internal/report/testdata/normal_output.json, verbatim.
+UPSTREAM_V090_REPORT = r"""
+{
+    "schema_version": 1,
+    "verdict": {
+        "pass": true,
+        "tested": 9,
+        "matched_files": 3
+    },
+    "go_module": "example.com/go/module",
+    "test_efficacy": 57.14285714285714,
+    "mutations_coverage": 70,
+    "mutants_total": 12,
+    "mutants_killed": 4,
+    "mutants_lived": 3,
+    "mutants_not_viable": 2,
+    "mutants_not_covered": 3,
+    "mutants_timed_out": 0,
+    "mutants_run_timed_out": 0,
+    "mutants_errored": 0,
+    "mutants_flaky": 0,
+    "mutants_skipped": 0,
+    "mutants_runnable": 0,
+    "elapsed_time": 142.123,
+    "baseline_verified": true,
+    "mutator_statistics": {
+        "arithmetic_base": 1,
+        "conditionals_negation": 1,
+        "conditionals_boundary": 1,
+        "increment_decrement": 2,
+        "invert_assignments": 1,
+        "invert_bitwise": 1,
+        "invert_bitwise_assignments": 1,
+        "invert_logical": 1,
+        "invert_loop_ctrl": 1,
+        "invert_negatives": 1,
+        "remove_self_assignments": 1
+    },
+    "files": [
+        {
+            "file_name": "file1.go",
+            "mutations": [
+                {
+                    "id": "file1.go:f:CONDITIONALS_NEGATION#1",
+                    "package": "example.com/go/module",
+                    "function": "f",
+                    "original": "\tif a == b {",
+                    "mutated": "\tif a != b {",
+                    "tests_run": [
+                        "example.com/go/module.TestF"
+                    ],
+                    "killed_by": [
+                        "example.com/go/module.TestF"
+                    ],
+                    "line": 10,
+                    "column": 3,
+                    "end_line": 10,
+                    "end_column": 4,
+                    "type": "CONDITIONALS_NEGATION",
+                    "status": "KILLED",
+                    "retried": true
+                },
+                {
+                    "line": 20,
+                    "column": 8,
+                    "end_line": 20,
+                    "end_column": 9,
+                    "type": "ARITHMETIC_BASE",
+                    "status": "LIVED"
+                },
+                {
+                    "line": 40,
+                    "column": 7,
+                    "end_line": 40,
+                    "end_column": 8,
+                    "type": "INCREMENT_DECREMENT",
+                    "status": "NOT COVERED",
+                    "coverage_reason": "outside a function body"
+                },
+                {
+                    "line": 10,
+                    "column": 8,
+                    "end_line": 10,
+                    "end_column": 9,
+                    "type": "INVERT_ASSIGNMENTS",
+                    "status": "NOT VIABLE"
+                }
+            ]
+        },
+        {
+            "file_name": "file2.go",
+            "mutations": [
+                {
+                    "line": 20,
+                    "column": 3,
+                    "end_line": 20,
+                    "end_column": 4,
+                    "type": "INVERT_LOOPCTRL",
+                    "status": "NOT COVERED"
+                },
+                {
+                    "line": 44,
+                    "column": 17,
+                    "end_line": 44,
+                    "end_column": 18,
+                    "type": "INCREMENT_DECREMENT",
+                    "status": "KILLED"
+                },
+                {
+                    "line": 500,
+                    "column": 3,
+                    "end_line": 500,
+                    "end_column": 4,
+                    "type": "CONDITIONALS_BOUNDARY",
+                    "status": "NOT COVERED"
+                },
+                {
+                    "line": 100,
+                    "column": 3,
+                    "end_line": 100,
+                    "end_column": 4,
+                    "type": "INVERT_BITWISE",
+                    "status": "LIVED"
+                },
+                {
+                    "line": 10,
+                    "column": 4,
+                    "end_line": 10,
+                    "end_column": 5,
+                    "type": "INVERT_BWASSIGN",
+                    "status": "KILLED"
+                },
+                {
+                    "line": 11,
+                    "column": 4,
+                    "end_line": 11,
+                    "end_column": 5,
+                    "type": "INVERT_LOGICAL",
+                    "status": "LIVED"
+                }
+            ]
+        },
+        {
+            "file_name": "file3.go",
+            "mutations": [
+                {
+                    "line": 200,
+                    "column": 4,
+                    "end_line": 200,
+                    "end_column": 5,
+                    "type": "INVERT_NEGATIVES",
+                    "status": "NOT VIABLE"
+                },
+                {
+                    "line": 100,
+                    "column": 4,
+                    "end_line": 100,
+                    "end_column": 5,
+                    "type": "REMOVE_SELF_ASSIGNMENTS",
+                    "status": "KILLED"
+                }
+            ]
+        }
+    ]
+}
+"""
 
 
 def test_nested_module_is_measured_not_counted_uncovered(tmp: Path) -> None:
@@ -1839,16 +2022,16 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
-# The keys gremlins v0.8.0 lets a config file set: internal/configuration/
+# The keys gremlins v0.9.0 lets a config file set: internal/configuration/
 # unknownkeys.go knownKeys, which is configuration.go's key constants less
 # UnleashMutantKey, plus MutantTypeEnabledKey per mutator.Types. unleash.mutant is
 # a flag only, so a config file setting it is refused and it stays out of this
-# table. v0.8.0 refuses a config file with an unknown key itself (Init ->
-# checkConfigFile) and its published schema sets additionalProperties false, so
-# this table is no longer the only gate, only the one that fails in CI rather than
-# in a weekly run.
+# table. gremlins refuses a config file with an unknown key itself (Init ->
+# checkConfigFile), so this table is not the only gate, only the one that fails
+# in CI rather than in a weekly run.
 GREMLINS_LAYOUT = {
     'silent': None,
+    'cache-dir': None,
     'unleash': {
         'dry-run': None,
         'output-statuses': None,
@@ -1873,7 +2056,18 @@ GREMLINS_LAYOUT = {
         'test-memory-limit': None,
         'test-selection': None,
         'timeout-max': None,
-        'threshold': {'efficacy': None, 'mutant-coverage': None},
+        'compile-allowance': None,
+        'retry-timed-out': None,
+        'confirm-kills': None,
+        'cache-dir': None,
+        'cache-salt': None,
+        'cache-env-ignore': None,
+        'threshold': {
+            'efficacy': None,
+            'mutant-coverage': None,
+            'min-mutants': None,
+            'packages': None,
+        },
     },
     'mutants': {name: {'enabled': None} for name in gremlins_aggregate.GREMLINS_MUTATORS},
 }
@@ -1897,7 +2091,7 @@ def test_central_config_keys_are_read(tmp: Path) -> None:
     pinned = re.search(r'^\s*GREMLINS_VERSION: (\S+)$', REPO_WORKFLOW.read_text(), re.MULTILINE)
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=bool(pinned) and pinned.group(1) == 'v0.8.0',
+        ok=bool(pinned) and pinned.group(1) == 'v0.9.0',
         detail=f'workflow pins {pinned and pinned.group(1)}: re-check GREMLINS_LAYOUT and '
         'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
     )
@@ -3131,11 +3325,11 @@ def test_runner_mode_selection(tmp: Path) -> None:
 
 
 def test_retired_patch_machinery_is_gone(tmp: Path) -> None:
-    """The pinned release carries both fixes the patches held, so the build is retired.
+    """The pinned release asset is what runs: no patch, no source build, no pass timing.
 
-    Unused is not gone: a patch file, the env that listed one, the clone it was
-    applied to or the self-ci job that ran its tests would each come back to life
-    at the next version bump, and the bump is what this suite has to survive.
+    Unused is not gone: a patch file, a build step or a timing flag would each come
+    back to life at the next version bump, and the bump is what this suite has to
+    survive.
     """
     runner = RUNNER.read_text()
     container = CONTAINER.read_text()
@@ -3147,51 +3341,97 @@ def test_retired_patch_machinery_is_gone(tmp: Path) -> None:
         and 'gremlins-patches' not in self_ci,
         detail=str([p.name for p in HERE.glob('gremlins-*.patch')]),
     )
-    leftovers = [
-        word
-        for word in ('GREMLINS_PATCHES', 'git apply', 'clone_gremlins', 'gremlins-src', '.patch')
-        if word in runner or word in container
-    ]
+    scanned = {
+        str(path.relative_to(HERE.parent)): path.read_text()
+        for path in [
+            *HERE.glob('gremlins-*.sh'),
+            *HERE.glob('gremlins-*.py'),
+            *(HERE.parent / '.github' / 'workflows').glob('*gremlins*.yaml'),
+            HERE.parent / '.github' / 'workflows' / 'self-ci.yaml',
+        ]
+    }
+    words = (
+        'GREMLINS_PATCHES',
+        'git apply',
+        'clone_gremlins',
+        'gremlins-src',
+        'go install',
+        'GREMLINS_BUILD_GO_VERSION',
+        'build-secs',
+        '--coverage-elapsed',
+        'custom.gremlins',
+        'GREMLINS_SHA256:',
+        '${GREMLINS_SHA256}',
+        '${GREMLINS_SHA256:',
+    )
+    leftovers = sorted(
+        f'{name}: {word}' for name, text in scanned.items() for word in words if word in text
+    )
     check(
-        'retired patches: nothing clones, patches or builds gremlins from a source tree',
-        ok=not leftovers,
+        'retired build: nothing builds gremlins, times its passes or pins its digest in the env',
+        ok=not leftovers and len(scanned) > 12,
         detail=str(leftovers),
     )
     check(
-        'retired patches: the pinned release is installed by version and mounted into each container',
-        ok='go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"'
-        in container
+        'retired build: the pinned release asset is installed once and mounted into each container',
+        ok='gremlins-install.sh" "${gremlins_bin}"' in container
         and '-v "${gremlins_bin}/gremlins":/usr/local/bin/gremlins:ro' in container
-        and '"golang:${GREMLINS_BUILD_GO_VERSION}"' in container,
+        and ': "${GREMLINS_VERSION:?}" "${PROBE_TIMEOUT:?}"' in container,
         detail=container[-500:],
     )
-    # The matchString of cplieger/.github default.json's "Workflow + composite-action tool
-    # version pins" manager, verbatim: a marked key it cannot match is a pin nothing bumps,
-    # and only a key ending in VERSION matches.
-    fleet_manager = re.compile(
+    workflow = REPO_WORKFLOW.read_text()
+    install = INSTALL.read_text()
+    # cplieger/.github default.json's workflow + composite-action tool-pin manager.
+    version_pin = re.compile(
         r'#\s*renovate:\s*datasource=(?P<datasource>[a-z-]+)\s+depName=(?P<depName>[^\s]+)'
         r'(\s+versioning=(?P<versioning>[a-z-]+))?\s*\n\s*[A-Z_]*VERSION[=:]\s*[\'"]?'
         r'(?P<currentValue>[^\'"\s]+)'
     )
-    workflow = REPO_WORKFLOW.read_text()
-    tracked = {
-        re.search(r'([A-Z_]*VERSION)[=:]', m.group(0)).group(1)
-        for m in fleet_manager.finditer(workflow)
-    }
-    frozen = [
-        workflow[start:].splitlines()[1].strip()
-        for start in (m.start() for m in re.finditer(r'#\s*renovate:', workflow))
-        if not fleet_manager.match(workflow, start)
+    versions = [
+        m.groupdict()
+        for m in version_pin.finditer(workflow)
+        if m.group('depName') == 'go-gremlins/gremlins'
     ]
     check(
-        "retired patches: the build image is its own pin, because the release's Go floor is "
-        "not the measured module's",
-        ok={'GREMLINS_VERSION', 'GREMLINS_BUILD_GO_VERSION'} <= tracked and not frozen,
-        detail=f'tracked={sorted(tracked)} frozen={frozen}',
+        'gremlins pin: the workflow pins the release under the github-releases tool-pin marker',
+        ok=len(versions) == 1
+        and versions[0]['datasource'] == 'github-releases'
+        and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', versions[0]['currentValue']) is not None
+        and 'asset="gremlins_${GREMLINS_VERSION#v}_linux_amd64.tar.gz"' in install,
+        detail=str(versions),
     )
+
+    # The digest moves in the version's pull request only while its depName is the
+    # version's and its trailer names the same tag (default.json's attachments manager).
+    def pinned_for(text: str) -> bool:
+        digests = [m.groupdict() for m in DIGEST_PIN.finditer(text)]
+        return (
+            len(digests) == 1
+            and len(DIGEST_LINE.findall(text)) == 1
+            and digests[0]['var'] == 'GREMLINS_SHA256_LINUX_AMD64'
+            and digests[0]['dep'] == 'go-gremlins/gremlins'
+            and len(versions) == 1
+            and digests[0]['ver'] == versions[0]['currentValue']
+        )
+
     check(
-        'retired patches: the build image pin is read where the release pin is',
-        ok=': "${GREMLINS_VERSION:?}" "${GREMLINS_BUILD_GO_VERSION:?}"' in container,
+        'gremlins pin: install pins one linux_amd64 digest under the attachments marker, for '
+        "the workflow's version and depName",
+        ok=pinned_for(install),
+        detail=f'{[m.groupdict() for m in DIGEST_PIN.finditer(install)]} {versions}',
+    )
+    moved = DIGEST_PIN.sub(lambda m: m.group(0).replace(f'# {m.group("ver")}', '# v0.0.1'), install)
+    check(
+        'gremlins pin: a trailer naming another tag than the version is what this check fails',
+        ok=[m.group('ver') for m in DIGEST_PIN.finditer(moved)] == ['v0.0.1']
+        and not pinned_for(moved),
+    )
+    unleash = re.findall(r'gremlins unleash[^\n]*', runner.replace('\\\n', ' '))
+    check(
+        'retired timing: one coverage run, which gremlins times per package itself',
+        ok=sum('--coverage-profile-out' in u for u in unleash) == 1
+        and sum('--coverage-profile "${passes[n]}"' in u for u in unleash) == 1,
+        detail=str(unleash),
     )
 
 
@@ -3260,6 +3500,7 @@ def test_merge_records_the_mode(tmp: Path) -> None:
                     ('KILLED', 'ARITHMETIC_BASE'),
                     ('TIMED OUT', 'INVERT_LOGICAL'),
                     ('TIMED OUT', 'INVERT_BITWISE'),
+                    ('RUN TIMED OUT', 'CONDITIONALS_BOUNDARY'),
                 ],
             )
         ],
@@ -3267,25 +3508,31 @@ def test_merge_records_the_mode(tmp: Path) -> None:
     _, merged = run_merge(tmp, [('.', slow)], out_name='p1.json', policies={'.': 'suite-coef3\n'})
     check(
         'merge policy: the module and the attempt carry the timeout policy its manifest names, '
-        'with the timed-out mutants beside the score',
+        'with the timed-out mutants beside the score, a run timeout counted apart, and every '
+        'mutant in the total',
         ok=merged is not None
         and merged['timeout_policy'] == 'suite-coef3'
         and [m['timeout_policy'] for m in merged['modules']] == ['suite-coef3']
         and merged['mutants_timed_out'] == 2
-        and merged['mutants_total'] == 1,
-        detail=str(merged and (merged.get('timeout_policy'), merged.get('mutants_timed_out'))),
+        and merged['mutants_run_timed_out'] == 1
+        and [m['mutants_run_timed_out'] for m in merged['modules']] == [1]
+        and merged['mutants_total'] == 4,
+        detail=str(
+            merged
+            and {k: merged.get(k) for k in ('timeout_policy', 'mutants_timed_out', 'mutants_total')}
+        ),
     )
     _, merged = run_merge(
         tmp,
         [('.', root), ('yamlenv', nested)],
         out_name='p2.json',
-        policies={'.': 'suite-coef3', 'yamlenv': 'min60-coef3'},
+        policies={'.': 'suite-coef3', 'yamlenv': 'pkgmin60-coef3'},
     )
     check(
         'merge policy: modules bounded differently carry the mapping itself, so two weeks that '
         'exchange budgets between modules cannot read as one policy',
         ok=merged is not None
-        and merged['timeout_policy'] == 'mixed[.=suite-coef3;yamlenv=min60-coef3]',
+        and merged['timeout_policy'] == 'mixed[.=suite-coef3;yamlenv=pkgmin60-coef3]',
         detail=str(merged and merged.get('timeout_policy')),
     )
     _, merged = run_merge(tmp, [('.', root)], out_name='p3.json', policies={'.': None})
@@ -3571,7 +3818,7 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     )
 
     proc, flag = aggregate_week(
-        tmp, 'p-switch', 'per-package', week, POLICY_HISTORY, '4', policy='min60-coef3'
+        tmp, 'p-switch', 'per-package', week, POLICY_HISTORY, '4', policy='pkgmin60-coef3'
     )
     check(
         'timeout policy: the first week under the new budget exits 0',
@@ -3580,7 +3827,7 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     )
     check(
         'timeout policy: the row marks the switch and counts the mutants it could not judge',
-        ok='| per-package | all | min60-coef3 (switched from suite-product; score shift expected) '
+        ok='| per-package | all | pkgmin60-coef3 (switched from suite-product; score shift expected) '
         '| 3 | 0 | <!-- run:4 -->' in proc.stdout,
         detail=proc.stdout[:1200],
     )
@@ -3591,16 +3838,16 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     )
     check(
         'timeout policy: the header says why',
-        ok='Timeout policy switched from suite-product to min60-coef3' in proc.stdout,
+        ok='Timeout policy switched from suite-product to pkgmin60-coef3' in proc.stdout,
         detail=proc.stdout[:1200],
     )
 
     rerun, flag = aggregate_week(
-        tmp, 'p-rerun', 'per-package', week, proc.stdout, '4', policy='min60-coef3'
+        tmp, 'p-rerun', 'per-package', week, proc.stdout, '4', policy='pkgmin60-coef3'
     )
     check(
         'timeout policy: a re-aggregate of the switch run keeps the mark',
-        ok='min60-coef3 (switched from suite-product; score shift expected) | 3 | 0 | <!-- run:4 -->'
+        ok='pkgmin60-coef3 (switched from suite-product; score shift expected) | 3 | 0 | <!-- run:4 -->'
         in rerun.stdout
         and rerun.stdout.count('<!-- run:4 -->') == 1
         and flag == 'false',
@@ -3611,11 +3858,11 @@ def test_aggregate_starts_a_baseline_when_the_timeout_policy_changes(tmp: Path) 
     # jump-to-100% caution reads for LAST week.
     flawless = [('a.go', [('KILLED', 'ARITHMETIC_BASE')] * 7)]
     after, flag = aggregate_week(
-        tmp, 'p-after', 'per-package', flawless, proc.stdout, '5', policy='min60-coef3'
+        tmp, 'p-after', 'per-package', flawless, proc.stdout, '5', policy='pkgmin60-coef3'
     )
     check(
         'timeout policy: the next week under the new budget is unmarked and keeps the new baseline',
-        ok='| per-package | all | min60-coef3 | 0 | 0 | <!-- run:5 -->' in after.stdout
+        ok='| per-package | all | pkgmin60-coef3 | 0 | 0 | <!-- run:5 -->' in after.stdout
         and flag == 'false',
         detail=f'{flag} {after.stdout[:1200]}',
     )
@@ -3691,7 +3938,7 @@ def test_enabled_mutators_follows_gremlins(tmp: Path) -> None:
             {'mutants': {'arithmetic-base': {'enabled': False}}},
             default - {'arithmetic-base'},
         ),
-        'a string is not true': ({'mutants': {'invert-logical': {'enabled': 'true'}}}, default),
+        'a string is not true': ({'mutants': {'invert-bitwise': {'enabled': 'true'}}}, default),
         'a non-bool turns a default type off': (
             {'mutants': {'arithmetic-base': {'enabled': 'yes'}}},
             default - {'arithmetic-base'},
@@ -3701,23 +3948,23 @@ def test_enabled_mutators_follows_gremlins(tmp: Path) -> None:
             default,
         ),
         'an entry without enabled keeps the default': (
-            {'mutants': {'invert-logical': True, 'arithmetic-base': {}}},
+            {'mutants': {'invert-bitwise': True, 'arithmetic-base': {}}},
             default,
         ),
         'a top-level entry turns a type on': (
-            {'mutants': {'invert-logical': {'enabled': True}}},
-            default | {'invert-logical'},
+            {'mutants': {'invert-bitwise': {'enabled': True}}},
+            default | {'invert-bitwise'},
         ),
     }
     for name, (config, want) in cases.items():
         check(f'enabled mutators: {name}', ok=em(config) == want, detail=str(sorted(em(config))))
     for word in ('yes', 'on', 'y', 'True'):
-        doc = gremlins_aggregate.load_config(f'mutants:\n  invert-logical:\n    enabled: {word}\n')
-        value = doc['mutants']['invert-logical']['enabled']
+        doc = gremlins_aggregate.load_config(f'mutants:\n  invert-bitwise:\n    enabled: {word}\n')
+        value = doc['mutants']['invert-bitwise']['enabled']
         on = word == 'True'
         check(
             f'enabled mutators: YAML 1.2 reads enabled: {word} as gremlins does',
-            ok=isinstance(value, bool) == on and ('invert-logical' in em(doc)) == on,
+            ok=isinstance(value, bool) == on and ('invert-bitwise' in em(doc)) == on,
             detail=repr(value),
         )
     label = gremlins_aggregate.mutators_label
@@ -4494,9 +4741,9 @@ def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
             '-c',
             (
                 f'set -euo pipefail\n{GHA_LOG}{deadline_src()}{"".join(srcs)}\n{RUN_PATHS}'
-                'workers=2 coefficient=3 mode=per-package MUTANT_TIMEOUT_MIN=60s MODULE_REL=.\n'
-                'timeout_policy_base=min60\nPOLICY=min60-coef3\nunleash_flags=(--coverpkg ./...)\n'
-                "mode_flags=()\ntimeout_flags=()\npasses=($'/tmp/1.profile\\t1s')\n"
+                'workers=2 coefficient=3 mode=per-package MODULE_REL=.\n'
+                'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\nunleash_flags=(--coverpkg ./...)\n'
+                'mode_flags=()\npasses=(/tmp/1.profile)\n'
                 'unleash_mutants'
             ),
         ],
@@ -4709,7 +4956,7 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
         out.with_name('manifest.json').unlink(missing_ok=True)
         for stale in tmp.glob('out-pass-*.json'):
             stale.unlink()
-        listed = ' '.join(f"$'/tmp/{n}.profile\\t1s'" for n in range(1, passes + 1))
+        listed = ' '.join(f'/tmp/{n}.profile' for n in range(1, passes + 1))
         started = time.monotonic()
         proc = subprocess.run(
             [
@@ -4719,9 +4966,9 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
                 '-c',
                 (
                     f'set -euo pipefail\n{GHA_LOG}{deadline_src()}{"".join(srcs)}\n{RUN_PATHS}'
-                    'workers=2 coefficient=3 mode=per-package MUTANT_TIMEOUT_MIN=60s MODULE_REL=.\n'
-                    'timeout_policy_base=min60\nPOLICY=min60-coef3\n'
-                    'unleash_flags=(--coverpkg ./...)\ntimeout_flags=()\n'
+                    'workers=2 coefficient=3 mode=per-package MODULE_REL=.\n'
+                    'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\n'
+                    'unleash_flags=(--coverpkg ./...)\n'
                     f'mode_flags=()\npasses=({listed})\nunleash_mutants'
                 ),
             ],
@@ -4786,7 +5033,7 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
         == {
             'module': '.',
             'mode': 'per-package',
-            'timeout_policy': 'min60-coef3',
+            'timeout_policy': 'pkgmin60-coef3',
             'passes': [
                 {'id': f'pass {n}', 'report': f'out-pass-{n}.json', 'outcome': 'report'}
                 for n in (1, 2, 3)
@@ -5015,7 +5262,7 @@ def test_shard_costs_read_the_stamped_record(tmp: Path) -> None:
                 'pkg/b.go': {'5:6 INVERT_LOGICAL': [40.0], '7:8 INVERT_LOGICAL': [2.0]},
             },
             # The budget the supervisor ledger recorded for the run.
-            'timeout_policy': 'min60-coef3',
+            'timeout_policy': 'pkgmin60-coef3',
         },
         detail=f'{doc} {proc.stderr[-300:]}',
     )
@@ -5027,17 +5274,15 @@ def test_shard_costs_read_the_stamped_record(tmp: Path) -> None:
     rec.write_text('#start\t1100.0\n')
     proc = run_shard('costs', *cost_argv([('.', rec)], workers=0), '--out', str(out))
     check(
-        'shard costs: a ledger with no worker count is no record, and a job that measured no '
-        'build records its build as unknown, never as 0 s',
-        ok=proc.returncode == 0
-        and json.loads(out.read_text()) == {'job': {'build_secs': None}, 'modules': {}},
+        'shard costs: a ledger with no worker count is no record',
+        ok=proc.returncode == 0 and json.loads(out.read_text()) == {'modules': {}},
         detail=proc.stderr[-300:],
     )
     proc = run_shard('costs', *cost_argv([('.', rec)], ledgers=False), '--out', str(out))
     check(
         'shard costs: a module whose supervisor ledger was not passed is priced by nothing',
         ok=proc.returncode == 0
-        and json.loads(out.read_text()) == {'job': {'build_secs': None}, 'modules': {}}
+        and json.loads(out.read_text()) == {'modules': {}}
         and 'module .: no cost record' in proc.stderr,
         detail=proc.stderr[-300:],
     )
@@ -5084,7 +5329,7 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
                 'a.go': {'3:4 ARITHMETIC_BASE': [1.0], '5:6 ARITHMETIC_BASE': [4.0]},
                 'b.go': {'7:8 INVERT_LOGICAL': [10.0]},
             },
-            'timeout_policy': 'min60-coef3',
+            'timeout_policy': 'pkgmin60-coef3',
         },
         detail=f'{doc} {proc.stderr[-300:]}',
     )
@@ -5119,7 +5364,7 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
         "the job's setup, and the mutant behind it keeps its own second",
         ok=rec.get('files') == {'slow.go': {'3:4 INVERT_LOGICAL': [1.0]}}
         and rec.get('setup_secs') == 0.0
-        and rec.get('timeout_policy') == 'min60-coef3',
+        and rec.get('timeout_policy') == 'pkgmin60-coef3',
         detail=f'{doc} {proc.stderr[-300:]}',
     )
     # v0.8.0 prints an ERRORED line for a mutant it tried to judge and could not,
@@ -5198,7 +5443,7 @@ def test_shard_costs_read_a_legacy_record(tmp: Path) -> None:
         == {
             'setup_secs': 10.0 + 6.0,
             'files': {'a.go': {'3:4 ARITHMETIC_BASE': [1.0], '5:6 ARITHMETIC_BASE': [4.0]}},
-            'timeout_policy': 'min60-coef3',
+            'timeout_policy': 'pkgmin60-coef3',
         }
         and doc.get('modules') == json.loads(other.read_text()).get('modules'),
         detail=f'{doc} {proc.stderr[-300:]}',
@@ -5701,7 +5946,7 @@ def hostile_history(variant: int) -> str:
         {
             'repo': 'r',
             'modules': {'.': {'files': rows, 'setup_secs': price}},
-            'build_secs': price,
+            'slowdown': price,
         }
     )
 
@@ -6581,8 +6826,8 @@ def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
                     f'set -euo pipefail\n{GHA_LOG}{src}\n{RUN_PATHS}'
                     'workers=4 coefficient=12 mode=integration MODULE_REL=.\n'
                     'timeout_policy_base=suite\nPOLICY=suite-coef12\n'
-                    'unleash_flags=(--coverpkg ./...)\ntimeout_flags=()\nmode_flags=(--integration)\n'
-                    "passes=($'/cov/1.profile\\t1s')\nunleash_mutants"
+                    'unleash_flags=(--coverpkg ./...)\nmode_flags=(--integration)\n'
+                    'passes=(/cov/1.profile)\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -6609,6 +6854,38 @@ def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
             ok=proc.returncode == 124 and bool(named) == bool(want),
             detail=f'rc={proc.returncode} {calls} {proc.stdout[-500:]}',
         )
+
+
+def release_fixture(d: Path) -> tuple[str, str]:
+    """A gremlins release archive in D, and the body of a stub curl serving it.
+
+    Returns (curl body, the archive's sha256). The stub appends its argv to
+    D/curl.log and copies the archive to its -o path, exiting CURL_EXIT instead
+    when that is set, after CURL_SLEEP seconds, or killing itself under
+    CURL_SELF_KILL. The archive's gremlins touches D/ran when it is executed, so
+    a test tells an installed binary from one that ran.
+    """
+    import tarfile
+
+    d.mkdir(parents=True, exist_ok=True)
+    member = d / 'gremlins'
+    member.write_text(f'#!/bin/sh\n: >"{d / "ran"}"\n')
+    member.chmod(0o755)
+    archive = d / 'release.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        tar.add(member, arcname='gremlins')
+    member.unlink()
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    body = (
+        f'printf "%s\\n" "$*" >>"{d / "curl.log"}"\n'
+        'sleep "${CURL_SLEEP:-0}"\n'
+        '[ -z "${CURL_SELF_KILL:-}" ] || kill -9 $$\n'
+        '[ -z "${CURL_EXIT:-}" ] || exit "${CURL_EXIT}"\n'
+        'out=; prev=\n'
+        'for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done\n'
+        f'cp "{archive}" "$out"\n'
+    )
+    return body, digest
 
 
 def stub_tools(d: Path, tools: dict[str, str]) -> str:
@@ -6644,7 +6921,6 @@ PROBE_FUNCS = (
     'copy_tree',
     'fresh_tree',
     'limit_to_deadline',
-    'deadline_go',
     'probe_bound',
     'mark_phase',
     'probe_phase',
@@ -7016,54 +7292,42 @@ def run_container(
     slot: str = '0',
     module: str = '.',
     role: str = 'run',
+    pin: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
-    """Run gremlins-container.sh for MODULE at SLOT in ROLE with a stub docker.
+    """Run gremlins-container.sh for MODULE at SLOT in ROLE with a stub docker and curl.
 
-    Returns the process and the module run's args. The stub appends every
-    `docker run` to container/docker-runs.log behind a `--- end` line, names the
-    process that launched the build and that one's own parent in
-    container/install-parent.log, and writes
-    the binary into the mount the build was given, the way the real build does,
-    so a second call finds it there. fail_install makes that build exit 1
-    instead; a BUILD_SLEEP in EXTRA holds it that many seconds first.
+    Returns the process and the module run's args. The stub docker appends every
+    `docker run` to container/docker-runs.log behind a `--- end` line; the stub
+    curl serves release_fixture's archive from container-release/, logging each
+    call to its curl.log, and the install pins that archive's digest unless PIN
+    gives another. fail_install makes curl exit 22, as -f does on an HTTP error.
     """
     work = tmp / 'container'
     sha = container_layout(work, module, slot)
     args = work / 'docker-run.args'
     args.unlink(missing_ok=True)
-    install = (
-        '    exit 1\n'
-        if fail_install
-        else (
-            '    sleep "${BUILD_SLEEP:-0}"\n'
-            '    for a in "$@"; do\n'
-            '      case "$a" in *:/out) d="${a%:/out}"; mkdir -p "$d"; : >"$d/gremlins"; '
-            'chmod 0755 "$d/gremlins" ;; esac\n'
-            '    done\n'
-        )
-    )
+    curl, digest = release_fixture(tmp / 'container-release')
     path = stub_tools(
         tmp / 'container-bin',
         {
             'docker': (
                 '[ "$1" = run ] || exit 0\nshift\n'
                 f'{{ printf "%s\\n" "$@"; printf -- "--- end\\n"; }} >>"{work / "docker-runs.log"}"\n'
-                'case " $* " in\n'
-                '  *" go install "*)\n'
-                "    gp=$(awk '{print $4}' /proc/$PPID/stat)\n"
-                f'    printf "%s/%s\\n" "$(cat /proc/$PPID/comm)" "$(cat /proc/$gp/comm)" '
-                f'>>"{work / "install-parent.log"}"\n'
-                f'{install}'
-                '    ;;\n'
-                f'  *) printf "%s\\n" "$@" >"{args}"\n'
-                '    for a in "$@"; do case "$a" in *:/work) '
-                f'ls -A "${{a%:/work}}" >"{work / "work-listing.txt"}" ;; esac; done ;;\n'
-                'esac'
+                f'printf "%s\\n" "$@" >"{args}"\n'
+                'for a in "$@"; do case "$a" in *:/work) '
+                f'ls -A "${{a%:/work}}" >"{work / "work-listing.txt"}" ;; esac; done'
             ),
+            'curl': ('exit 22' if fail_install else curl),
         },
     )
     proc = subprocess.run(
-        ['bash', str(CONTAINER), module, slot, role],
+        [
+            'bash',
+            str(pinned_scripts(tmp / 'container-scripts', pin or digest) / CONTAINER.name),
+            module,
+            slot,
+            role,
+        ],
         cwd=work,
         capture_output=True,
         text=True,
@@ -7071,7 +7335,6 @@ def run_container(
         env={
             'PATH': path,
             'GREMLINS_VERSION': 'v1.2.3',
-            'GREMLINS_BUILD_GO_VERSION': '1.27.4',
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': sha,
@@ -7095,80 +7358,170 @@ def docker_runs(tmp: Path) -> list[list[str]]:
     return [r for r in runs if r]
 
 
-def test_container_builds_the_pinned_gremlins_once_and_mounts_it(tmp: Path) -> None:
-    """The binary comes from `go install <version>` in a Go image of its own.
+def test_container_downloads_the_pinned_release_once_and_mounts_it(tmp: Path) -> None:
+    """The binary is the release asset the pins name, installed once per job.
 
-    gremlins declares a newer Go than a module under measurement may, so it
-    cannot be built in that module's image, and it is built once per job: a
-    second module finds the binary the first left behind.
+    It is mounted into each module's container rather than installed in it, so it
+    runs under whichever image the module's own go.mod selects, and a second
+    module finds the binary the first left behind.
     """
     (tmp / 'container' / 'docker-runs.log').unlink(missing_ok=True)
+    shutil.rmtree(tmp / 'container' / 'gremlins-bin', ignore_errors=True)
     proc, args = run_container(tmp, {})
-    runs = docker_runs(tmp)
-    build = next((r for r in runs if 'install' in r), [])
+    curl_log = tmp / 'container-release' / 'curl.log'
+    fetched = curl_log.read_text().splitlines() if curl_log.exists() else []
     bin_path = tmp / 'container' / 'gremlins-bin'
-    staged = next((a for a in build if a.endswith(':/out')), '')
     check(
-        'container build: the pinned release is installed in the pinned Go image, into a '
-        'staging mount of its own, and published at the binary path once it completed',
+        'container install: the pinned release asset is fetched once, verified and published '
+        'at the binary path, with no staging directory left',
         ok=proc.returncode == 0
-        and build[:3] == ['--rm', '--cidfile', f'{tmp / "container"}/gremlins-build-run-0.cid']
-        and staged.startswith(f'{bin_path}.tmp-')
-        and not Path(staged.removesuffix(':/out')).exists()
-        and (bin_path / 'gremlins').is_file()
-        and 'golang:1.27.4' in build
-        and build[-3:] == ['go', 'install', 'github.com/go-gremlins/gremlins/cmd/gremlins@v1.2.3']
-        and 'GOBIN=/out' in build
-        and 'GOTOOLCHAIN=auto' in build,
-        detail=f'rc={proc.returncode} {build} {proc.stderr[-300:]}',
+        and len(fetched) == 1
+        and fetched[0].endswith(
+            ' https://github.com/go-gremlins/gremlins/releases/download/v1.2.3/'
+            'gremlins_1.2.3_linux_amd64.tar.gz'
+        )
+        and os.access(bin_path / 'gremlins', os.X_OK)
+        and not list((tmp / 'container').glob('gremlins-bin.tmp-*'))
+        and not (tmp / 'container-release' / 'ran').exists(),
+        detail=f'rc={proc.returncode} {fetched} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
     check(
-        'container build: the module container gets that binary read-only and no patch mount',
-        ok=f'{bin_path}/gremlins:/usr/local/bin/gremlins:ro' in args
+        'container install: no container runs but the measured one, which gets the binary '
+        'read-only and no patch mount',
+        ok=len(docker_runs(tmp)) == 1
+        and f'{bin_path}/gremlins:/usr/local/bin/gremlins:ro' in args
         and not any('patch' in a for a in args)
         and not any(a.startswith(('GREMLINS_PATCHES', 'GREMLINS_VERSION')) for a in args),
-        detail=str(args),
+        detail=f'{docker_runs(tmp)} {args}',
     )
     proc, args = run_container(tmp, {})
-    builds = [r for r in docker_runs(tmp) if 'install' in r]
+    fetched = curl_log.read_text().splitlines() if curl_log.exists() else []
     check(
-        'container build: a second module of the same job reuses the binary instead of rebuilding',
+        'container install: a second module of the same job reuses the binary instead of '
+        'downloading it again',
         ok=proc.returncode == 0
-        and len(builds) == 1
+        and len(fetched) == 1
         and f'{bin_path}/gremlins:/usr/local/bin/gremlins:ro' in args,
-        detail=f'rc={proc.returncode} builds={len(builds)}',
+        detail=f'rc={proc.returncode} fetched={len(fetched)}',
     )
 
 
-def test_container_retries_a_bounded_build_and_annotates_its_failure(tmp: Path) -> None:
-    """A proxy or registry flake costs a retry, not a module's measurement.
+def test_install_refuses_a_wrong_digest_before_extracting(tmp: Path) -> None:
+    """A release asset whose bytes differ from the pinned sha256 is never unpacked or run.
 
-    The source build this replaced retried its clone and download with backoff
-    and bounded each; an exit with no `::error::` line leaves the next reader
-    the diagnosis.
+    A release tag can move (https://github.com/go-gremlins/gremlins/issues/326), so
+    the digest, not the version, fixes what the lane executes, and the check has to
+    come before tar reads the archive.
+    """
+    curl, digest = release_fixture(tmp / 'release')
+    tar_log = tmp / 'tar.log'
+    path = stub_tools(
+        tmp / 'bin',
+        {
+            'curl': curl,
+            'tar': f'printf "%s\\n" "$*" >>"{tar_log}"\nexec /usr/bin/tar "$@"',
+        },
+    )
+    curl_log = tmp / 'release' / 'curl.log'
+    ran = tmp / 'release' / 'ran'
+
+    def install_into(dest: Path, sha: str) -> subprocess.CompletedProcess:
+        install = pinned_scripts(tmp / 'pin-scripts', sha) / INSTALL.name
+        return subprocess.run(
+            ['bash', '--norc', '--noprofile', str(install), str(dest)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={'PATH': path, 'GREMLINS_VERSION': 'v1.2.3'},
+        )
+
+    wrong = ('0' if digest[0] != '0' else '1') + digest[1:]
+    dest = tmp / 'wrong' / 'gremlins-bin'
+    proc = install_into(dest, wrong)
+    check(
+        'install digest: a wrong sha256 fails after the download and before any extraction, '
+        'leaving neither the binary nor a staging directory',
+        ok=proc.returncode == 1
+        and curl_log.exists()
+        and not tar_log.exists()
+        and not ran.exists()
+        and not dest.exists()
+        and not list(dest.parent.glob('gremlins-bin.tmp-*'))
+        and f'does not match the pinned sha256 {wrong}, so it is neither extracted nor run'
+        in proc.stdout,
+        detail=f'rc={proc.returncode} tar={tar_log.exists()} {proc.stdout[-300:]}',
+    )
+    for bad in ('A' * 64, digest[:63]):
+        tar_log.unlink(missing_ok=True)
+        dest = tmp / 'malformed' / 'gremlins-bin'
+        proc = install_into(dest, bad)
+        check(
+            f'install digest: a malformed pin {bad[:8]!r}... fails the sha256 check before any '
+            'extraction',
+            ok=proc.returncode == 1
+            and not tar_log.exists()
+            and not dest.exists()
+            and 'so it is neither extracted nor run' in proc.stdout,
+            detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
+        )
+    curl_log.unlink(missing_ok=True)
+    dest = tmp / 'right' / 'gremlins-bin'
+    proc = install_into(dest, digest)
+    check(
+        'install digest: the pinned sha256 installs an executable gremlins without running it',
+        ok=proc.returncode == 0
+        and os.access(dest / 'gremlins', os.X_OK)
+        and sorted(p.name for p in dest.iterdir()) == ['gremlins']
+        and tar_log.exists()
+        and not ran.exists(),
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+    )
+    curl_log.unlink(missing_ok=True)
+    proc = install_into(dest, digest)
+    check(
+        'install digest: an installed binary is kept and nothing is downloaded again',
+        ok=proc.returncode == 0 and not curl_log.exists(),
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
+    )
+    (tmp / 'container' / 'docker-runs.log').unlink(missing_ok=True)
+    shutil.rmtree(tmp / 'container' / 'gremlins-bin', ignore_errors=True)
+    proc, args = run_container(tmp, {'READBACK_SLEEP': '0'}, pin=wrong)
+    check(
+        'install digest: a module whose pinned digest the asset fails runs no container',
+        ok=proc.returncode == 1
+        and args == []
+        and docker_runs(tmp) == []
+        and 'did not install (exit 1), so module . ran no mutant' in proc.stdout,
+        detail=f'rc={proc.returncode} {docker_runs(tmp)} {proc.stdout[-300:]}',
+    )
+
+
+def test_container_annotates_a_failed_install(tmp: Path) -> None:
+    """A download that fails after curl's own retries costs the module, and says why.
+
+    An exit with no `::error::` line would leave the next reader the diagnosis.
     """
     (tmp / 'container' / 'docker-runs.log').unlink(missing_ok=True)
-    (tmp / 'container' / 'install-parent.log').unlink(missing_ok=True)
     shutil.rmtree(tmp / 'container' / 'gremlins-bin', ignore_errors=True)
     proc, args = run_container(tmp, {'READBACK_SLEEP': '0'}, fail_install=True)
-    builds = [r for r in docker_runs(tmp) if 'install' in r]
-    parents = (tmp / 'container' / 'install-parent.log').read_text().split()
     out = proc.stdout + proc.stderr
     check(
-        'container build: a failing install is retried before the module is given up',
-        ok=proc.returncode != 0 and args == [] and len(builds) == 5,
-        detail=f'rc={proc.returncode} builds={len(builds)} args={args} {out[-300:]!r}',
+        'container install: a failed download runs no container and exits with its status',
+        ok=proc.returncode == 22 and args == [] and docker_runs(tmp) == [],
+        detail=f'rc={proc.returncode} args={args} {out[-300:]!r}',
     )
     check(
-        'container build: every attempt runs under a timeout, like the source build it replaced, '
-        "with the bound's own recorder between them",
-        ok=len(parents) == 5 and all(p.endswith('/timeout') for p in parents),
-        detail=str(parents),
-    )
-    check(
-        'container build: the failure annotates with the version and the image it could not build',
-        ok='::error::gremlins v1.2.3 did not install in golang:1.27.4' in out,
+        'container install: the failure annotates with the version and the exit it ended on',
+        ok='::error::gremlins v1.2.3 did not install (exit 22), so module . ran no mutant' in out,
         detail=out[-400:],
+    )
+    install = (HERE / 'gremlins-install.sh').read_text()
+    check(
+        'container install: the download retries a transient failure itself, inside a bound of '
+        'its own',
+        ok='--retry 7 --retry-max-time 150 --retry-all-errors' in install
+        and '--max-time 120' in install,
+        detail=install[-400:],
     )
 
 
@@ -7201,137 +7554,6 @@ def test_container_passes_the_plans_workers(tmp: Path) -> None:
             and 'GREMLINS_WORKERS' in proc.stderr + proc.stdout,
             detail=f'rc={proc.returncode} {args} {proc.stdout[-200:]} {proc.stderr[-200:]}',
         )
-
-
-def test_container_counts_its_build_once_into_the_job_cost(tmp: Path) -> None:
-    """The gremlins build is the job's cost, not a module's.
-
-    One job builds the binary once and mounts it into every module's container,
-    so a record per module would charge a two-module shard two builds, and next
-    week's band would hold none of the one it pays.
-    """
-    (tmp / 'container' / 'docker-runs.log').unlink(missing_ok=True)
-    shutil.rmtree(tmp / 'container' / 'gremlins-bin', ignore_errors=True)
-    secs = tmp / 'container' / 'gremlins-build-secs'
-    secs.unlink(missing_ok=True)
-    first, _ = run_container(tmp, {'BUILD_SLEEP': '2'})
-    measured = secs.read_text().strip() if secs.exists() else ''
-    second, _ = run_container(tmp, {'BUILD_SLEEP': '2'})
-    builds = [r for r in docker_runs(tmp) if 'install' in r]
-    check(
-        'container build: the job records the seconds its one build took, and the module that '
-        'finds the binary already built leaves the figure alone',
-        ok=first.returncode == 0
-        and second.returncode == 0
-        and len(builds) == 1
-        and measured.isdigit()
-        and int(measured) >= 2
-        and secs.read_text().strip() == measured,
-        detail=f'rc={first.returncode}/{second.returncode} builds={len(builds)} {measured!r}',
-    )
-    mounts = [
-        a.split(':')[0] for r in docker_runs(tmp) for a in r if a.startswith('/') and ':' in a
-    ]
-    check(
-        'host paths: the build figure the cost record reads lies outside every mount a container '
-        'receives, so no container can plant the file that read follows',
-        ok=measured.isdigit()
-        and bool(mounts)
-        and not (tmp / 'container' / 'gremlins-bin' / 'build-secs').exists()
-        and not any(secs == Path(m) or secs.is_relative_to(m) for m in mounts),
-        detail=f'{secs} {measured!r} mounts={mounts}',
-    )
-    if not measured.isdigit():
-        return
-    records = []
-    for m, name in (('.', 'a.go'), ('nested', 'b.go')):
-        rec = tmp / f'{name}.times'
-        rec.write_text(
-            '#start\t1010.0\n'
-            f'1012.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", name, "1:2")}\n'
-            f'1014.0\t{mutant_line("KILLED", "ARITHMETIC_BASE", name, "3:4")}\n#end\t1015.0\n'
-        )
-        records.append((m, rec))
-    out = tmp / 'job-costs.json'
-    proc = run_shard(
-        'costs', *cost_argv(records, launch='1000.0'), '--build-secs', measured, '--out', str(out)
-    )
-    doc = json.loads(out.read_text()) if proc.returncode == 0 else {}
-    check(
-        "shard costs: the build is recorded once as the job's own cost, beside one cost record "
-        'per module of the shard',
-        ok=doc.get('job') == {'build_secs': float(measured)}
-        and sorted(doc.get('modules', {})) == ['.', 'nested']
-        and [sorted(r['files']) for _, r in sorted(doc['modules'].items())] == [['a.go'], ['b.go']],
-        detail=f'{str(doc)[:300]} {proc.stderr[-200:]}',
-    )
-    art = tmp / 'job-artifacts'
-    for attempt, build in (('1', 300), ('2', 500)):
-        a = art / f'gremlins-r-{attempt}'
-        a.mkdir(parents=True)
-        (a / 'meta.json').write_text(
-            json.dumps({'repo': 'r', 'attempt': attempt, 'shard': '1', 'shards': '1'})
-        )
-        (a / 'gremlins-costs.json').write_text(
-            json.dumps({'job': {'build_secs': build}, 'modules': doc['modules']})
-        )
-    hist = tmp / 'job-history.json'
-    proc = run_shard(
-        'history', '--repo', 'r', '--artifacts-dir', str(art), *history_record(art), '--out',
-        str(hist),
-    )  # fmt: skip
-    history = json.loads(hist.read_text()) if hist.exists() else {}
-    shard = load_script('gremlins_shard', SHARD)
-    check(
-        'shard history: the build keeps its mean over the jobs that built it, as a measure the '
-        'history holds or refuses',
-        ok=proc.returncode == 0
-        and history.get('build_secs') == 400.0
-        and shard.history_fault(history, 'r') == ''
-        and 'build_secs' in shard.history_fault({**history, 'build_secs': -1}, 'r'),
-        detail=f'rc={proc.returncode} {history.get("build_secs")} {proc.stderr[-200:]}',
-    )
-    sizing = {
-        'repo': 'r',
-        'sha': FIXTURE_SHA,
-        'modules': {
-            '.': {
-                'mode': 'per-package',
-                'workers': 1,
-                'setup_secs': 60.0,
-                'packages': {},
-                'files': {f'p{i}/x.go': {'runnable': 1, 'prior_secs': 400.0} for i in range(6)},
-            }
-        },
-    }
-    plans = []
-    for build in (None, 1200):
-        text = json.dumps(
-            {'repo': 'r', 'modules': {}, **({} if build is None else {'build_secs': build})}
-        )
-        _, _, plan = call_matrix(tmp, 'r', sizing, text, attempts=1)
-        plans.append(plan)
-    plain, narrowed = plans
-    check(
-        'shard plan: the build this job measured is charged into every shard, so the work splits '
-        'instead of filling a job the build has to fit in too, and each published projection '
-        'carries it',
-        ok=plain is not None
-        and narrowed is not None
-        # The band's top is the whole job either way; what the build changes is
-        # every shard's starting load, so the projection names it.
-        and narrowed['top_minutes'] == plain['top_minutes']
-        and (plain['shards'], narrowed['shards']) == (1, 2)
-        and all(m >= 1200 / 60 for m in narrowed['projected_minutes'])
-        and max(narrowed['projected_minutes']) < max(plain['projected_minutes'])
-        and max(plain['projected_minutes']) < mutation_cost.TOP_SECS / 60,
-        detail=str(
-            [
-                None if p is None else (p['shards'], p['top_minutes'], p['projected_minutes'])
-                for p in plans
-            ]
-        ),
-    )
 
 
 def time_mutants(
@@ -7483,12 +7705,13 @@ def stamped_deadline(job: str, minutes: str, path: Path = REPO_WORKFLOW) -> dict
 
 
 def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
-    """The build-and-mount pairing has no probe without a Docker daemon, so CI owns it.
+    """The download-and-mount pairing has no probe without a Docker daemon, so CI owns it.
 
-    scripts/gremlins-container.sh builds the release in its own image and mounts
-    the binary into the module's, which may be several Go releases older. Nothing
-    in this suite can start a container, so the self-ci job is the check, and the
-    assertions here are on its shape and the script's.
+    scripts/gremlins-container.sh installs the release asset on the host and mounts
+    the binary into the module's image, which may be several Go releases older than
+    the one the release was built with. Nothing in this suite can start a
+    container, so the self-ci job is the check, and the assertions here are on its
+    shape and the script's.
     """
     self_ci = HERE.parent / '.github' / 'workflows' / 'self-ci.yaml'
     smoke = HERE / 'gremlins-smoke.sh'
@@ -7536,10 +7759,10 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         if 'mutation-gremlins-repo.yaml' in (st.get('run') or '')
     ]
     check(
-        'smoke job: both pins are read out of the weekly runner, so Renovate bumps one place',
+        'smoke job: the version is read out of the weekly runner, so Renovate bumps one place',
         ok=len(pins) == 1
         and 'GREMLINS_VERSION' in pins[0]
-        and 'GREMLINS_BUILD_GO_VERSION' in pins[0]
+        and 'SHA256' not in pins[0]
         and 'GREMLINS_VERSION:' not in str(job.get('env') or ''),
         detail=str(pins),
     )
@@ -7566,55 +7789,54 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         )
         return proc, exported.read_text()
 
-    read, exported = run_pin_step(runner, 'both')
+    read, exported = run_pin_step(runner, 'pinned')
     check(
-        'smoke job: the pin step exports both pins out of the weekly runner',
-        ok=read.returncode == 0
-        and re.search(r'^GREMLINS_VERSION=v[0-9]', exported, re.MULTILINE) is not None
-        and re.search(r'^GREMLINS_BUILD_GO_VERSION=[0-9]', exported, re.MULTILINE) is not None,
+        'smoke job: the pin step exports the version out of the weekly runner',
+        ok=read.returncode == 0 and exported == f'GREMLINS_VERSION={PINNED_VERSION}\n',
         detail=f'rc={read.returncode} env={exported!r} {read.stderr[-200:]}',
     )
     missing, _ = run_pin_step(
-        re.sub(r'^ +GREMLINS_BUILD_GO_VERSION:.*\n', '', runner, flags=re.MULTILINE),
+        re.sub(r'^ +GREMLINS_VERSION:.*\n', '', runner, flags=re.MULTILINE),
         'missing',
     )
     check(
-        'smoke job: a runner that pins no build image fails the step with the key named',
+        'smoke job: a runner that pins no version fails the step with the key named',
         ok=missing.returncode == 1
-        and '::error::GREMLINS_BUILD_GO_VERSION is not pinned in the weekly gremlins runner'
+        and '::error::GREMLINS_VERSION is not pinned in the weekly gremlins runner'
         in missing.stdout,
         detail=f'rc={missing.returncode} {missing.stdout[-300:]} {missing.stderr[-200:]}',
     )
 
     text = smoke.read_text()
     fallback = re.search(r'"\$\{gover:-([0-9.]+)\}"', PREPARE.read_text())
-    build = re.search(r'GREMLINS_BUILD_GO_VERSION: "([0-9.]+)"', REPO_WORKFLOW.read_text())
     check(
-        'smoke script: the binary is mounted read-only into a consumer image older than the '
-        'image it was built in',
+        'smoke script: the installed binary is mounted read-only into the consumer image',
         ok=fallback is not None
-        and build is not None
-        and tuple(int(n) for n in fallback.group(1).split('.'))
-        < tuple(int(n) for n in build.group(1).split('.'))[: len(fallback.group(1).split('.'))]
         and '-v "${bin}/gremlins":/usr/local/bin/gremlins:ro' in text
-        and '"${CONSUMER_IMAGE}"' in text,
-        detail=f'fallback={fallback and fallback.group(1)} build={build and build.group(1)}',
+        and '"${CONSUMER_IMAGE}"' in text
+        and 'gremlins-install.sh" "${bin}"' in text,
+        detail=f'fallback={fallback and fallback.group(1)}',
     )
+    curl, digest = release_fixture(tmp / 'smoke-release')
     # A floor copied into the smoke script would keep passing after a bump to the
     # fallback gremlins-prepare.sh records, proving a pairing no module runs. The
     # script resolves it from that file, so a run under a stub docker is what
     # shows the two cannot drift: it fails on the missing KILLED line, naming the
     # image it resolved.
     smoked = subprocess.run(
-        ['bash', '--norc', '--noprofile', str(smoke)],
+        [
+            'bash',
+            '--norc',
+            '--noprofile',
+            str(pinned_scripts(tmp / 'smoke-scripts', digest) / smoke.name),
+        ],
         capture_output=True,
         text=True,
         check=False,
         env={
-            'PATH': stub_tools(tmp / 'smoke-bin', {'docker': 'exit 0'}),
+            'PATH': stub_tools(tmp / 'smoke-bin', {'docker': 'exit 0', 'curl': curl}),
             'TMPDIR': str(tmp),
             'GREMLINS_VERSION': 'v0.0.0',
-            'GREMLINS_BUILD_GO_VERSION': '1.99',
         },
     )
     resolved = re.search(r'no result document under golang:([0-9.]+)', smoked.stdout)
@@ -7630,7 +7852,7 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
     # The floor is the whole point of the run, so an unreadable fallback stops it
     # rather than falling back to a tag of its own.
     fake = tmp / 'scripts'
-    fake_path = stub_tools(fake, {'docker': 'exit 0'})
+    fake_path = stub_tools(fake, {'docker': 'exit 0', 'curl': curl})
     shutil.copy(smoke, fake / 'gremlins-smoke.sh')
     (fake / 'gremlins-prepare.sh').write_text('printf "%s" "${gover}"\n')
     floorless = subprocess.run(
@@ -7642,7 +7864,6 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
             'PATH': fake_path,
             'TMPDIR': str(tmp),
             'GREMLINS_VERSION': 'v0.0.0',
-            'GREMLINS_BUILD_GO_VERSION': '1.99',
         },
     )
     check(
@@ -7653,10 +7874,9 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         detail=f'rc={floorless.returncode} {floorless.stdout[-200:]} {floorless.stderr[-200:]}',
     )
     check(
-        'smoke script: it installs the pinned release by version and refuses to pass without a '
+        'smoke script: it installs the pinned release asset and refuses to pass without a '
         'killed mutant',
-        ok='go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"' in text
-        and ': "${GREMLINS_VERSION:?}" "${GREMLINS_BUILD_GO_VERSION:?}"' in text
+        ok=': "${GREMLINS_VERSION:?}"\n' in text
         # The verdict is parsed out of the result document, never grepped from a
         # log a "KILLED: 0" line satisfies.
         and 'assert_killed "${src}/out.json" || exit 1' in text
@@ -7991,7 +8211,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
         # Each module the host saw complete, with the ledger its measures are
         # priced from, and the merged result whose verdicts are the completions a
         # measure may be kept for: the reader, not a shell test, decides what
-        # absence is, and no build figure where this job measured none.
+        # absence is.
         want_args = ''.join(
             f'--module={m}/gremlins-out.json.times --ledger={m.split("=")[0]}='
             f'supervisor/{m.rsplit("/", 1)[1]}.ledger '
@@ -8009,7 +8229,6 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
         (ran / name).unlink(missing_ok=True)
     (ran / 'results' / '1').mkdir(parents=True)
     (ran / 'results' / '1' / 'gremlins-out.json.times').write_text('#workers\t1\n')
-    (ran / 'gremlins-build-secs').write_text('412\n')
     body = render(gremlins_step, {'repo': 'x', 'attempt': 1}).replace(
         '/tmp/gremlins-out.json', str(ran / 'out.json')
     )
@@ -8034,7 +8253,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
     asked = (ran / 'shard.args').read_text().splitlines() if (ran / 'shard.args').exists() else []
     check(
         'workflow shards: each module that ran is handed to the cost record, a stamped one and '
-        'an unstamped one alike, with the seconds this job spent building gremlins',
+        'an unstamped one alike',
         ok=proc.returncode == 0
         and asked
         == [
@@ -8043,12 +8262,11 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
                 '--ledger=.=supervisor/0.ledger '
                 '--module=tools=results/1/gremlins-out.json.times '
                 '--ledger=tools=supervisor/1.ledger '
-                f'--build-secs=412 --merged {ran / "out.json"} --out /tmp/gremlins-costs.json'
+                f'--merged {ran / "out.json"} --out /tmp/gremlins-costs.json'
             )
         ],
         detail=f'{asked} {proc.stdout[-200:]}',
     )
-    (ran / 'gremlins-build-secs').unlink()
 
     upload = next(
         s for s in jobs['run']['steps'] if s.get('uses', '').startswith('actions/upload-artifact')
@@ -8721,7 +8939,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
                 {
                     'module': module,
                     'mode': 'per-package',
-                    'timeout_policy': 'min60-coef3',
+                    'timeout_policy': 'pkgmin60-coef3',
                     'passes': [{'id': 'pass 1', 'report': report, 'outcome': 'report'}],
                 }
             )
@@ -8855,7 +9073,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
                 {
                     'module': '.',
                     'mode': 'per-package',
-                    'timeout_policy': 'min60-coef3',
+                    'timeout_policy': 'pkgmin60-coef3',
                     'passes': [{'id': 'pass 1', 'report': report_name, 'outcome': 'report'}],
                 }
             )
@@ -9039,7 +9257,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
     shard = load_script('gremlins_shard', SHARD)
     check(
         'host paths: the phase reader allows exactly the phases the runner writes',
-        ok=len(written) == 7 and written == set(shard.PHASES),
+        ok=len(written) == 6 and written == set(shard.PHASES),
         detail=f'{sorted(written)} vs {sorted(shard.PHASES)}',
     )
 
@@ -9289,10 +9507,7 @@ def test_shard_prices_a_probe_under_its_tick_as_unknown(tmp: Path) -> None:
         if want == 'measured':
             check(
                 f'tick: {label}: measured history wins over the unknown probe',
-                ok=cost == 'measured'
-                and work is not None
-                and work > 0
-                and not [w for w in texts if 'gremlins build' not in w],
+                ok=cost == 'measured' and work is not None and work > 0 and texts == [],
                 detail=f'{cost} {work} {texts}',
             )
             continue
@@ -10156,54 +10371,36 @@ def test_workflow_artifact_names_are_distinct_per_job(tmp: Path) -> None:
     )
 
 
-# One module-wide `go test ./...`: an `ok` row and a covered block per package of
-# PKGS, timed by the package's name. A `/elsewhere` package owns a covered block
-# with no `ok` row of its own, the way a package whose tests live in another one
-# comes back, and `/notests` owns neither.
-STUB_GO = """#!/bin/sh
-case "$1" in
-  list) printf '%s\\n' ${PKGS}; exit 0 ;;
-  mod) exit 0 ;;
-esac
+# The coverage run gremlins-run.sh starts, as a stub `gremlins`: it logs its argv
+# and GOFLAGS to GREMLINS_LOG, prints COVER_SAY, sleeps COVER_SLEEP, writes
+# COVER_PROFILE to its --coverage-profile-out and COVER_INVENTORY to its --output
+# (neither file when the value is `-`) and exits COVER_EXIT.
+STUB_COVER = """#!/bin/sh
+printf 'argv=%s\\n' "$*" >>"${GREMLINS_LOG}"
+printf 'GOFLAGS=%s\\n' "${GOFLAGS}" >>"${GREMLINS_LOG}"
+prof=; out=; prev=
 for a in "$@"; do
-  case "$a" in -coverprofile=*) prof="${a#-coverprofile=}" ;; esac
+  [ "$prev" = --coverage-profile-out ] && prof="$a"
+  [ "$prev" = --output ] && out="$a"
+  prev="$a"
 done
-printf '%s\\n' "$*" >>"${GO_LOG}"
-printf 'mode: set\\n' >"${prof}"
-rc=0
-for p in ${PKGS}; do
-  case "$p" in */hang) sleep 20 ;; esac
-  case "$p" in
-    */red) printf 'FAIL\\t%s\\t0.100s\\n' "$p"; rc=1; continue ;;
-    */notests) printf '?   \\t%s\\t[no test files]\\n' "$p"; continue ;;
-    */uncovered) printf '%s/x.go:1.1,2.2 1 0\\n' "$p" >>"${prof}"; continue ;;
-  esac
-  printf '%s/x.go:1.1,2.2 1 1\\n' "$p" >>"${prof}"
-  case "$p" in */elsewhere) continue ;; esac
-  case "$p" in
-    */slow) secs=12.500 ;;
-    */instant) secs=0.000 ;;
-    */hang) secs=0.100 ;;
-    *) secs=0.500 ;;
-  esac
-  printf 'ok  \\t%s\\t%ss\\tcoverage: 50.0%% of statements\\n' "$p" "${secs}"
-done
-exit "${rc}"
+[ -z "${COVER_SAY}" ] || printf '%s\\n' "${COVER_SAY}"
+sleep "${COVER_SLEEP:-0}"
+[ "${COVER_PROFILE}" = - ] || printf '%s' "${COVER_PROFILE}" >"${prof}"
+[ "${COVER_INVENTORY}" = - ] || printf '%s' "${COVER_INVENTORY}" >"${out}"
+exit "${COVER_EXIT:-0}"
 """
 
-# A `go` that logs its argv and runs the real toolchain, for a fixture that must
-# compile: what the run builds is the point of the tags it resolves.
-GO_WRAPPER = '#!/bin/sh\nprintf \'%s\\n\' "$*" >>"${GO_LOG}"\nexec '
+COVERED_PROFILE = 'mode: set\nexample.com/m/x.go:1.1,2.2 1 1\n'
+INVENTORY_DOC = '{"files":[{"file_name":"x.go","mutations":[]}]}\n'
 
 COVER_FUNCS = (
     'limit_to_deadline',
-    'deadline_go',
     'mark_phase',
     'ledger',
-    'elapsed_since',
-    'partition_passes',
+    'sha256_of',
     'cover_state',
-    'cover_passes',
+    'cover_and_inventory',
 )
 
 
@@ -10222,280 +10419,154 @@ def tag_resolver() -> str:
     return m.group(0) if m else ''
 
 
-def cover_passes_body(cover_dir: Path, mode: str, rows: Path) -> str:
-    """The shell that runs gremlins-run.sh's own cover_passes, resolving tags as the run does."""
-    return (
-        f'set -euo pipefail\n{GHA_LOG}{deadline_src()}'
-        f'COVER_DIR={shlex.quote(str(cover_dir))}\nmode={mode}\n'
-        f'{tag_resolver()}\n' + '\n'.join(shell_function(fn) for fn in COVER_FUNCS) + '\n'
-        f'cover_passes {shlex.quote(str(rows))}'
-    )
+def run_cover(
+    tmp: Path, mode: str, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess, list[str], list[str]]:
+    """Run gremlins-run.sh's own cover_and_inventory in MODE under STUB_COVER.
 
-
-def run_cover_passes(
-    tmp: Path, pkgs: str, mode: str, env: dict[str, str] | None = None, go: str = STUB_GO
-) -> tuple[subprocess.CompletedProcess, list[str]]:
-    """Run gremlins-run.sh's own cover_passes over PKGS; returns it and the pass rows.
-
-    The stub `go` answers `list` from PKGS and times each package's test run by its
-    name, so a row's elapsed can only come from that package's own run.
+    Returns the process, the passes it set and the stub's log lines; ENV overrides
+    the stub's defaults, a covered profile and an inventory.
     """
     bin_dir = tmp / 'bin'
     bin_dir.mkdir(parents=True, exist_ok=True)
-    (bin_dir / 'go').write_text(go)
-    (bin_dir / 'go').chmod(0o755)
-    rows = tmp / 'passes.tsv'
-    rows.unlink(missing_ok=True)
+    (bin_dir / 'gremlins').write_text(STUB_COVER)
+    (bin_dir / 'gremlins').chmod(0o755)
+    log = tmp / 'gremlins.log'
+    log.unlink(missing_ok=True)
+    body = (
+        f'set -euo pipefail\n{GHA_LOG}{deadline_src()}'
+        f'COVER_DIR={shlex.quote(str(tmp / "cov"))}\nmode={mode}\nMODULE_REL=.\n'
+        f'INVENTORY={shlex.quote(str(tmp / "gremlins-inventory.json"))}\n'
+        f'{tag_resolver()}\n{mode_flag_block()}\n'
+        + ''.join(shell_function(fn) for fn in COVER_FUNCS)
+        + 'cover_and_inventory\nprintf "pass=%s\\n" "${passes[@]}"\n'
+    )
     proc = subprocess.run(
-        ['bash', '--norc', '--noprofile', '-c', cover_passes_body(tmp / 'cov', mode, rows)],
+        ['bash', '--norc', '--noprofile', '-c', body],
         capture_output=True,
         text=True,
         check=False,
         cwd=tmp,
         env={
             'PATH': f'{bin_dir}:/usr/bin:/bin',
-            'PKGS': pkgs,
-            'GO_LOG': str(tmp / 'go.log'),
+            'GREMLINS_LOG': str(log),
             'OUT': str(tmp / 'out.json'),
+            'GOFLAGS': '-mod=mod',
+            'COVER_SAY': '',
+            'COVER_PROFILE': COVERED_PROFILE,
+            'COVER_INVENTORY': INVENTORY_DOC,
             **(env or {}),
         },
     )
-    return proc, rows.read_text().splitlines() if rows.exists() else []
-
-
-def cover_real_module(
-    tmp: Path, mod: Path, mode: str = 'per-package', env: dict[str, str] | None = None
-) -> tuple[subprocess.CompletedProcess, list[str], list[str]]:
-    """cover_passes over the real module in mod; returns it, the pass rows and the `go` argvs."""
-    bin_dir = tmp / 'bin'
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    (bin_dir / 'go').write_text(f'{GO_WRAPPER}{shutil.which("go")} "$@"\n')
-    (bin_dir / 'go').chmod(0o755)
-    rows = tmp / 'passes.tsv'
-    rows.unlink(missing_ok=True)
-    log = tmp / 'go.log'
-    proc = subprocess.run(
-        ['bash', '--norc', '--noprofile', '-c', cover_passes_body(tmp / 'cov', mode, rows)],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=mod,
-        env={
-            **os.environ,
-            'PATH': f'{bin_dir}:{os.environ["PATH"]}',
-            'GO_LOG': str(log),
-            'OUT': str(tmp / 'out.json'),
-            'GOFLAGS': '',
-            'GOTOOLCHAIN': 'local',
-            'GOCACHE': str(tmp / 'gocache'),
-            **(env or {}),
-        },
-    )
-    argvs = log.read_text().splitlines() if log.exists() else []
-    return proc, (rows.read_text().splitlines() if rows.exists() else []), argvs
-
-
-def covered_blocks(rows: list[str]) -> set[str]:
-    """Every covered position across the profiles the pass rows name."""
-    out = set()
-    for row in rows:
-        for line in Path(row.split('\t')[0]).read_text().splitlines():
-            if line != 'mode: set' and line.split()[-1] != '0':
-                out.add(line.split()[0])
-    return out
+    passes = [line[5:] for line in proc.stdout.splitlines() if line.startswith('pass=')]
+    return proc, passes, log.read_text().splitlines() if log.exists() else []
 
 
 def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
-    """One pass per covered package, each carrying its own profile and test time.
+    """One coverage run, which gremlins itself times per package, and one pass over it.
 
-    gremlins bounds every mutant of a pass at that pass's test time, so a fast
-    package's mutants must not be handed the slowest package's suite.
+    gremlins records each package's own test time beside the profile it saves and
+    budgets a mutant by its package when the pass reuses that profile, so the
+    coverage run is gremlins' dry run and the runner times nothing itself.
     """
-    pkgs = (
-        'example.com/m example.com/m/fast example.com/m/slow '
-        'example.com/m/notests example.com/m/instant'
-    )
-    proc, rows = run_cover_passes(tmp / 'per-package', pkgs, 'per-package')
-    got = [row.split('\t') for row in rows]
     check(
-        'per-package coverage: one pass per covered package, timed by its own test run',
+        'per-package coverage: cover_and_inventory, the selection read and the mode flags '
+        'extracted from gremlins-run.sh',
+        ok=all(shell_function(fn) for fn in COVER_FUNCS)
+        and bool(tag_resolver())
+        and bool(mode_flag_block()),
+    )
+    run = tmp / 'per-package'
+    proc, passes, calls = run_cover(run, 'per-package')
+    profile = run / 'cov' / 'all.profile'
+    inventory = run / 'gremlins-inventory.json'
+    digest = hashlib.sha256(INVENTORY_DOC.encode()).hexdigest()
+    check(
+        'per-package coverage: one gremlins dry run saves the profile and the inventory, and '
+        'its profile is the one pass',
         ok=proc.returncode == 0
-        and [r[1] for r in got] == ['0.500s', '0.500s', '12.500s', '0.001s']
-        and len({r[0] for r in got}) == 4
-        and [Path(r[0]).read_text().splitlines()[1].split('/x.go')[0] for r in got]
+        and passes == [str(profile)]
+        and calls
         == [
-            'example.com/m',
-            'example.com/m/fast',
-            'example.com/m/slow',
-            'example.com/m/instant',
-        ]
-        and all(Path(r[0]).read_text().startswith('mode: set\n') for r in got)
-        and all(len(Path(r[0]).read_text().splitlines()) == 2 for r in got),
-        detail=f'rc={proc.returncode} {got} {proc.stdout[-300:]} {proc.stderr[-300:]}',
-    )
-    calls = (tmp / 'per-package' / 'go.log').read_text().splitlines()
-    tests = [c for c in calls if c.startswith('test')]
-    check(
-        'per-package coverage: the module is covered by one uncontended run, whose profile is '
-        'split per package',
-        ok=len(tests) == 1
-        and tests[0].split()[1:]
-        == [
-            '-p',
-            '1',
-            '-count=1',
-            '-cover',
-            '-coverpkg',
-            './...',
-            f'-coverprofile={tmp / "per-package" / "cov" / "all.profile"}',
-            './...',
+            (
+                f'argv=unleash --dry-run --coverpkg ./... --tags  --coverage-profile-out {profile} '
+                f'--output {inventory} .'
+            ),
+            'GOFLAGS=-mod=mod -p=1',
         ],
-        detail=str(calls),
+        detail=f'rc={proc.returncode} {passes} {calls} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
-    proc, rows = run_cover_passes(tmp / 'red', 'example.com/m/red', 'per-package')
+    check(
+        'per-package coverage: the supervisor channel seals the profile state and the '
+        "inventory's digest",
+        ok='#cover\tcovered\tset' in proc.stderr.splitlines()
+        and f'#inventory\t{digest}' in proc.stderr.splitlines(),
+        detail=proc.stderr[-300:],
+    )
+    proc, passes, _ = run_cover(
+        tmp / 'red',
+        'per-package',
+        env={'COVER_SAY': 'FAIL\texample.com/m/red\t0.100s', 'COVER_EXIT': '1'},
+    )
     check(
         'per-package coverage: a suite that does not pass stops the run, quoting what it said',
-        ok=proc.returncode != 0
-        and rows == []
+        ok=proc.returncode == 1
+        and passes == []
         and 'the test suite does not pass' in proc.stdout
-        and '- FAIL\texample.com/m/red' in proc.stdout,
-        detail=f'rc={proc.returncode} {rows} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+        and '- FAIL\texample.com/m/red\t0.100s' in proc.stdout,
+        detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
-    proc, rows = run_cover_passes(tmp / 'integration', pkgs, 'integration')
-    got = [row.split('\t') for row in rows]
-    calls = (tmp / 'integration' / 'go.log').read_text().splitlines()
+    run = tmp / 'integration'
+    proc, passes, calls = run_cover(run, 'integration')
     check(
-        'per-package coverage: integration mode covers the whole module once with --coverpkg, '
-        'timed end to end',
+        "integration coverage: the dry run covers the module whole at go's own parallelism",
         ok=proc.returncode == 0
-        and len(got) == 1
-        and re.fullmatch(r'\d+\.\d{3}s', got[0][1]) is not None
-        and [c for c in calls if c.startswith('test')]
-        == [f'test -count=1 -cover -coverpkg ./... -coverprofile={got[0][0]} ./...'],
-        detail=f'rc={proc.returncode} {got} {calls}',
+        and passes == [str(run / 'cov' / 'all.profile')]
+        and calls
+        == [
+            '--'.join(
+                (
+                    'argv=unleash ',
+                    'dry-run ',
+                    'coverpkg ./... ',
+                    'tags  ',
+                    'integration ',
+                    f'coverage-profile-out {run / "cov" / "all.profile"} ',
+                    f'output {run / "gremlins-inventory.json"} .',
+                )
+            ),
+            'GOFLAGS=-mod=mod',
+        ],
+        detail=f'rc={proc.returncode} {passes} {calls}',
     )
 
 
 def test_runner_covers_a_package_whose_tests_live_elsewhere(tmp: Path) -> None:
-    """A package tested only through another one has its executed blocks admitted.
+    """The coverage run is handed the coverage selection, which credits a package
+    tested only through another one.
 
-    One `go test -cover` per package credits a block to the package whose own tests
-    executed it, so a package with no test file of its own had no covered block in
-    any pass, however well another package's tests exercise it. This checks
-    covered-block admission from the profiles alone: it enumerates neither
-    gremlins' mutant identities nor their final verdicts, which the pinned binary
-    on this fixture in CI gives.
+    gremlins passes --coverpkg to its own `go test`, and ./... credits lib's blocks
+    to app's tests. That the pinned binary admits such a block is the smoke's
+    assert_cross_package_admitted, run on a real module in CI.
     """
-    mod = tmp / 'mod'
-    spaced_module(mod)
+    proc, _, calls = run_cover(tmp / 'default', 'per-package')
     check(
-        'tests elsewhere: the tag resolution extracted from gremlins-run.sh',
-        ok=bool(tag_resolver()),
+        'tests elsewhere: with no selection of its own the coverage run covers ./...',
+        ok=proc.returncode == 0 and bool(calls) and ' --coverpkg ./... ' in calls[0],
+        detail=f'rc={proc.returncode} {calls} {proc.stderr[-300:]}',
     )
-    proc, rows, argvs = cover_real_module(tmp / 'run', mod)
-    tests = [a for a in argvs if a.startswith('test')]
-    check(
-        'tests elsewhere: the module is covered by one uncontended run over every package',
-        ok=proc.returncode == 0
-        and len(tests) == 1
-        and '-p 1' in tests[0]
-        and tests[0].endswith('./...'),
-        detail=f'rc={proc.returncode} {argvs} {proc.stdout[-300:]} {proc.stderr[-300:]}',
-    )
-    # gremlins executes a mutant whose position one pass's own --coverage-profile
-    # covers with a non-zero count (internal/coverage/coverage.go), so admits()
-    # answers that containment per covered block's start; a position is a block,
-    # not a mutant. Mutant identity and KILLED, LIVED or TIMED OUT need the binary
-    # running the suite, so they are CI's.
-    whole = [f'{tmp / "run" / "cov" / "all.profile"}\t1s']
-    positions = [
-        (name, start)
-        for name, start, _end, count in profile_blocks(Path(whole[0].split('\t')[0]))
-        if count
-    ]
-
-    def admits(profiles: list[str], where: tuple[str, tuple[int, int]]) -> str:
-        name, (line, col) = where
-        for row in profiles:
-            for file, start, end, count in profile_blocks(Path(row.split('\t')[0])):
-                if count and file == name and start <= (line, col) <= end:
-                    return 'EXECUTED'
-        return 'NOT COVERED'
-
-    partitioned = {p: admits(rows, p) for p in positions}
-    unpartitioned = {p: admits(whole, p) for p in positions}
-    lib_spaced = [p for p in positions if p[0].endswith('lib/rate table.go')]
-    check(
-        'tests elsewhere: every covered block is admitted exactly as the whole profile '
-        "admits it once the passes are folded, the spaced filename's two blocks included",
-        ok=bool(positions)
-        and partitioned == unpartitioned
-        and all(v == 'EXECUTED' for v in partitioned.values())
-        and len(lib_spaced) == 2,
-        detail=f'{sorted(k for k, v in partitioned.items() if v != unpartitioned.get(k))} '
-        f'spaced={lib_spaced} rows={rows}',
+    proc, _, calls = run_cover(
+        tmp / 'resolved', 'per-package', env={'GREMLINS_COVERPKG': './internal/...'}
     )
     check(
-        "tests elsewhere: lib's own covered blocks are admitted by the folded profiles, which "
-        'one run per package could not give them',
-        ok=any(
-            v == 'EXECUTED' for p, v in partitioned.items() if p[0].startswith('example.com/m/lib/')
-        ),
-        detail=str(sorted(partitioned.items())),
+        'tests elsewhere: a resolved selection reaches the coverage run',
+        ok=proc.returncode == 0 and bool(calls) and ' --coverpkg ./internal/... ' in calls[0],
+        detail=f'rc={proc.returncode} {calls} {proc.stderr[-300:]}',
     )
-    owned = {}
-    for row in rows:
-        lines = Path(row.split('\t')[0]).read_text().splitlines()
-        if len(lines) > 1:
-            owned[lines[1].split('/')[2]] = row.split('\t')[1]
-    log = tmp / 'run' / 'cov' / 'all.log'
-    ok_secs = {
-        line.split()[1].split('/')[-1]: line.split()[2]
-        for line in (log.read_text().splitlines() if log.exists() else [])
-        if line.startswith('ok')
-    }
+    smoke = (HERE / 'gremlins-smoke.sh').read_text()
     check(
-        'tests elsewhere: a package with an `ok` row of its own is timed by it, one without by '
-        "the module's run",
-        ok=owned.get('app') == ok_secs.get('app')
-        and 'lib' in owned
-        and owned['lib'] != ok_secs.get('app')
-        and float(owned['lib'][:-1]) >= float(ok_secs.get('app', '0s')[:-1]),
-        detail=f'passes={owned} ok={ok_secs}',
-    )
-    baseline = tmp / 'baseline'
-    baseline.mkdir()
-    for n, pkg in enumerate(('example.com/m/lib', 'example.com/m/app'), start=1):
-        subprocess.run(
-            [
-                'go',
-                'test',
-                '-count=1',
-                '-cover',
-                f'-coverprofile={baseline / f"{n}.profile"}',
-                pkg,
-            ],
-            cwd=mod,
-            capture_output=True,
-            text=True,
-            check=False,
-            env={
-                **os.environ,
-                'GOFLAGS': '',
-                'GOTOOLCHAIN': 'local',
-                'GOCACHE': str(tmp / 'run' / 'gocache'),
-            },
-        )
-    one_each = [f'{baseline / f"{n}.profile"}\t1s' for n in (1, 2)]
-    check(
-        'tests elsewhere: one run per package, the shape this replaces, admits no covered '
-        'block of lib',
-        ok=all(
-            admits(one_each, p) == 'NOT COVERED'
-            for p in positions
-            if p[0].startswith('example.com/m/lib/')
-        ),
-        detail=str({p: admits(one_each, p) for p in positions}),
+        "tests elsewhere: the smoke asserts the pinned binary's own profile admits the block",
+        ok='assert_cross_package_admitted "${cross}/cover.profile" || exit 1' in smoke,
     )
 
 
@@ -10506,85 +10577,48 @@ def test_runner_covers_the_tagged_build_it_mutates(tmp: Path) -> None:
     a file the mutation run never compiles, and leaves every block of the file it
     does compile NOT COVERED.
     """
-    mod = tmp / 'mod'
-    write_module(
-        mod,
-        {
-            'go.mod': 'module example.com/m\n\ngo 1.21\n',
-            # The config a measured suite could rewrite; the run is given the
-            # selection scripts/gremlins-scope.py resolved on the host instead.
-            '.gremlins.yaml': 'silent: false\n\nunleash: # weekly settings\n  tags: enterprise\n'
-            '  threshold:\n    efficacy: 0\n',
-            'impl_default.go': '//go:build !enterprise\n\npackage m\n\n'
-            'func Limit() int { return 10 }\n',
-            'impl_enterprise.go': '//go:build enterprise\n\npackage m\n\n'
-            'func Limit() int { return 99 * 2 }\n',
-            'm_test.go': 'package m\n\nimport "testing"\n\n'
-            'func TestLimit(t *testing.T) {\n\tif Limit() <= 0 {\n\t\tt.Fatal("bad")\n\t}\n}\n',
-        },
-    )
-    proc, rows, argvs = cover_real_module(tmp / 'run', mod, env={'GREMLINS_TAGS': 'enterprise'})
+    proc, _, calls = run_cover(tmp / 'run', 'per-package', env={'GREMLINS_TAGS': 'enterprise'})
     check(
-        'tagged coverage: every go call carries the tags the module is mutated under',
-        ok=proc.returncode == 0
-        and bool(argvs)
-        and all('-tags enterprise' in a for a in argvs if a.startswith('test')),
-        detail=f'rc={proc.returncode} {argvs} {proc.stdout[-300:]} {proc.stderr[-300:]}',
-    )
-    blocks = covered_blocks(rows)
-    check(
-        'tagged coverage: the tagged file is covered and the default build it replaces is absent',
-        ok=any(b.startswith('example.com/m/impl_enterprise.go:') for b in blocks)
-        and not any(b.startswith('example.com/m/impl_default.go:') for b in blocks),
-        detail=f'{rows} {sorted(blocks)}',
+        'tagged coverage: the coverage run carries the tags the module is mutated under',
+        ok=proc.returncode == 0 and bool(calls) and ' --tags enterprise ' in calls[0],
+        detail=f'rc={proc.returncode} {calls} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
 
 
 def test_runner_quotes_a_failing_suites_output(tmp: Path) -> None:
-    """A red suite's own output, and the download's, cannot write a workflow command.
+    """A suite's own output cannot write a workflow command, red or green.
 
     The lines replayed here are the target repository's, so an annotation-shaped
     one would otherwise reach the runner as this job's annotation.
     """
-    go = (
-        '#!/bin/sh\ncase "$1" in list | mod) exit 0 ;; esac\n'
-        'printf \'%s\\n\' "$*" >>"${GO_LOG}"\n'
-        "printf '::error::pwned\\n##[warning]x\\n'\nexit 1\n"
-    )
     for mode in ('per-package', 'integration'):
-        proc, rows = run_cover_passes(tmp / mode, 'example.com/m', mode, go=go)
-        out = proc.stdout + proc.stderr
-        lines = out.splitlines()
+        proc, passes, _ = run_cover(
+            tmp / mode, mode, env={'COVER_SAY': '::error::pwned\n##[warning]x', 'COVER_EXIT': '1'}
+        )
+        lines = (proc.stdout + proc.stderr).splitlines()
         check(
             f'quoted suite output ({mode}): the suite says nothing the runner reads as a command',
             ok=proc.returncode == 1
-            and rows == []
+            and passes == []
             and '- ::error::pwned' in lines
             and '- #%23[warning]x' in lines
             and not any(line.startswith('##[') or line == '::error::pwned' for line in lines)
-            and any(line.startswith('::error::the test suite does not pass') for line in lines),
-            detail=f'rc={proc.returncode} {rows} {lines}',
+            and any(line.startswith('::error::the coverage run failed (exit 1)') for line in lines),
+            detail=f'rc={proc.returncode} {passes} {lines}',
         )
-    # The download prints the target's module paths and the proxy's wording into the
-    # same step log, so its own lines are the measured repository's too.
-    proc, rows = run_cover_passes(
-        tmp / 'download',
-        'example.com/m/fast',
-        'per-package',
-        go=STUB_GO.replace(
-            '  mod) exit 0 ;;',
-            "  mod) printf '::error::pwned\\n##[warning]x\\n'; exit 0 ;;",
-        ),
+    # A passing run's log carries the download and the measured module's paths too.
+    proc, passes, _ = run_cover(
+        tmp / 'green', 'per-package', env={'COVER_SAY': '::error::pwned\n##[warning]x'}
     )
     lines = (proc.stdout + proc.stderr).splitlines()
     check(
-        'quoted download output: go mod download says nothing the runner reads as a command',
+        'quoted coverage output: a passing run says nothing the runner reads as a command',
         ok=proc.returncode == 0
-        and len(rows) == 1
+        and len(passes) == 1
         and '- ::error::pwned' in lines
         and '- #%23[warning]x' in lines
         and not any(line.startswith('##[') or line == '::error::pwned' for line in lines),
-        detail=f'rc={proc.returncode} {rows} {lines}',
+        detail=f'rc={proc.returncode} {passes} {lines}',
     )
 
 
@@ -10833,104 +10867,46 @@ def test_runner_probe_stops_at_the_run_deadline(tmp: Path) -> None:
 
 
 def test_runner_stops_covering_at_the_run_deadline(tmp: Path) -> None:
-    """The coverage phase is bounded by RUN_DEADLINE, as the mutation passes are.
+    """The coverage phase is bounded by RUN_DEADLINE, as the mutation pass is.
 
     A phase the job's own cap kills takes the step down before the error marker,
     the annotation and the cost record are written, losing the modules queued
     behind it with no trace. Each deadline below is 64 s out, which is the kill
     grace the bound leaves inside the deadline plus the 4 s the phase then gets.
     """
-    started = time.monotonic()
-    proc, rows = run_cover_passes(
-        tmp / 'late',
-        'example.com/m/hang example.com/m/fast',
-        'per-package',
-        env={'RUN_DEADLINE': str(int(time.time()) + 64)},
+    for name, mode in (('late', 'per-package'), ('integration-late', 'integration')):
+        started = time.monotonic()
+        proc, passes, _ = run_cover(
+            tmp / name,
+            mode,
+            env={'RUN_DEADLINE': str(int(time.time()) + 64), 'COVER_SLEEP': '20'},
+        )
+        took = time.monotonic() - started
+        check(
+            f'coverage deadline ({mode}): a module still being covered at the deadline stops '
+            'the phase at 124',
+            ok=proc.returncode == 124
+            and took < 30
+            and 'run deadline passed during the coverage run' in proc.stdout
+            and passes == [],
+            detail=f'rc={proc.returncode} {took:.1f}s {passes} {proc.stdout[-300:]}',
+        )
+    proc, passes, calls = run_cover(
+        tmp / 'passed', 'per-package', env={'RUN_DEADLINE': str(int(time.time()) - 1)}
     )
-    took = time.monotonic() - started
     check(
-        'coverage deadline: a module still being covered at the deadline stops the phase at 124',
+        'coverage deadline: a deadline already passed starts no coverage run and exits 124',
         ok=proc.returncode == 124
-        and took < 30
-        and 'run deadline passed during the coverage run' in proc.stdout
-        and rows == [],
-        detail=f'rc={proc.returncode} {took:.1f}s {rows} {proc.stdout[-300:]}',
+        and passes == []
+        and calls == []
+        and 'run deadline passed before the coverage run' in proc.stdout,
+        detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
-    proc, rows = run_cover_passes(
-        tmp / 'passed',
-        'example.com/m/fast',
-        'per-package',
-        env={'RUN_DEADLINE': str(int(time.time()) - 1)},
-    )
+    proc, passes, _ = run_cover(tmp / 'unbounded', 'per-package')
     check(
-        'coverage deadline: a deadline already passed covers nothing and exits 124',
-        ok=proc.returncode == 124
-        and rows == []
-        and 'does not pass' not in proc.stdout + proc.stderr,
-        detail=f'rc={proc.returncode} {rows} {proc.stdout[-300:]} {proc.stderr[-300:]}',
-    )
-    started = time.monotonic()
-    proc, rows = run_cover_passes(
-        tmp / 'integration-late',
-        'example.com/m/hang',
-        'integration',
-        env={'RUN_DEADLINE': str(int(time.time()) + 64)},
-    )
-    took = time.monotonic() - started
-    check(
-        'coverage deadline: integration mode is bounded by the same deadline',
-        ok=proc.returncode == 124
-        and took < 30
-        and rows == []
-        and 'run deadline passed during the coverage run' in proc.stdout,
-        detail=f'rc={proc.returncode} {took:.1f}s {rows} {proc.stdout[-300:]}',
-    )
-    proc, rows = run_cover_passes(tmp / 'unbounded', 'example.com/m/fast', 'per-package')
-    check(
-        'coverage deadline: with no deadline every package is covered to its end',
-        ok=proc.returncode == 0 and [r.split('\t')[1] for r in rows] == ['0.500s'],
-        detail=f'rc={proc.returncode} {rows} {proc.stderr[-300:]}',
-    )
-    started = time.monotonic()
-    proc, rows = run_cover_passes(
-        tmp / 'download',
-        'example.com/m/fast',
-        'per-package',
-        env={'RUN_DEADLINE': str(int(time.time()) + 64)},
-        go=STUB_GO.replace('  mod) exit 0 ;;', '  mod) sleep 20; exit 0 ;;'),
-    )
-    took = time.monotonic() - started
-    check(
-        'coverage deadline: a download still running at the deadline stops the module at 124, '
-        'not with a warning and an unbounded run behind it',
-        ok=proc.returncode == 124
-        and took < 30
-        and '::error::the run deadline passed during go mod download' in proc.stdout
-        and '::warning::go mod download failed' not in proc.stdout
-        and rows == [],
-        detail=f'rc={proc.returncode} {took:.1f}s {rows} {proc.stdout[-300:]}',
-    )
-    started = time.monotonic()
-    listing = tmp / 'listing'
-    proc, rows = run_cover_passes(
-        listing,
-        'example.com/m/fast',
-        'per-package',
-        env={'RUN_DEADLINE': str(int(time.time()) + 64)},
-        go=STUB_GO.replace(
-            '  list) printf', '  list) printf \'%s\\n\' "$*" >>"${GO_LOG}"; sleep 20; printf'
-        ),
-    )
-    took = time.monotonic() - started
-    argv = (listing / 'go.log').read_text().splitlines() if (listing / 'go.log').exists() else []
-    check(
-        'coverage deadline: the coverage phase lists no package of its own, so no listing can '
-        'spend the deadline before the bounded run',
-        ok=proc.returncode == 0
-        and took < 15
-        and [r.split('\t')[1] for r in rows] == ['0.500s']
-        and not any(a.startswith('list') for a in argv),
-        detail=f'rc={proc.returncode} {took:.1f}s {rows} {argv} {proc.stdout[-300:]}',
+        'coverage deadline: with no deadline the module is covered to its end',
+        ok=proc.returncode == 0 and passes == [str(tmp / 'unbounded' / 'cov' / 'all.profile')],
+        detail=f'rc={proc.returncode} {passes} {proc.stderr[-300:]}',
     )
     phase = tmp / 'late' / 'out.phase'
     check(
@@ -10944,16 +10920,17 @@ def test_runner_stops_covering_at_the_run_deadline(tmp: Path) -> None:
         'coverage deadline: the run carries the phase status out, which the run step reads as '
         'the deadline',
         ok=re.search(r'^set -euo pipefail$', text, re.MULTILINE) is not None
-        and re.search(r'^cover_passes "\$\{COVER_DIR\}/passes\.tsv"$', text, re.MULTILINE)
-        is not None
+        and re.search(r'^cover_and_inventory$', text, re.MULTILINE) is not None
         and 'if [ "$rc" -eq 124 ]; then' in REPO_WORKFLOW.read_text(),
     )
 
 
 def mode_flag_block() -> str:
-    """gremlins-run.sh's own mode and timeout flag assembly, which the mode decides."""
-    m = re.search(r'^mode_flags=\(\)\n(?:.*\n)*?^fi$', RUNNER.read_text(), re.MULTILINE)
-    return m.group(0) if m else ''
+    """gremlins-run.sh's own floor and its mode and timeout flag assembly, which the mode decides."""
+    text = RUNNER.read_text()
+    floor = re.search(r'^MUTANT_TIMEOUT_MIN=\S+$', text, re.MULTILINE)
+    m = re.search(r'^mode_flags=\(\)\n(?:.*\n)*?^fi$', text, re.MULTILINE)
+    return f'{floor.group(0)}\n{m.group(0)}' if floor and m else ''
 
 
 # What gremlins-run.sh's top level gives the mutation phase: its private scratch
@@ -10972,7 +10949,6 @@ UNLEASH_FUNCS = (
     'write_manifest',
     'ledger',
     'sha256_of',
-    'register_inventory',
     'witness_shim',
     'test_witness',
     'capacity_error',
@@ -10981,7 +10957,7 @@ UNLEASH_FUNCS = (
 
 
 def unleash_argv(
-    tmp: Path, mode: str, passes: str, floor: str, env: dict[str, str] | None = None
+    tmp: Path, mode: str, passes: str, env: dict[str, str] | None = None
 ) -> tuple[list[str], str, Path]:
     """Run unleash_mutants over PASSES in MODE; returns the argv per pass, the run and OUT."""
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
@@ -10999,7 +10975,7 @@ def unleash_argv(
     out = tmp / 'out.json'
     body = (
         f'set -euo pipefail\n{GHA_LOG}{deadline_src()}{"".join(srcs)}\n{RUN_PATHS}'
-        f'workers=3 coefficient=9 mode={mode} MUTANT_TIMEOUT_MIN={floor} MODULE_REL=tools\n'
+        f'workers=3 coefficient=9 mode={mode} MODULE_REL=tools\n'
         f'{tag_resolver()}\n'
         f'{mode_flag_block()}\n'
         'POLICY="${timeout_policy_base}-coef${coefficient}"\n'
@@ -11017,8 +10993,13 @@ def unleash_argv(
     return calls, f'rc={proc.returncode} {proc.stdout[-200:]} {proc.stderr[-300:]}', out
 
 
-def test_runner_hands_each_pass_its_own_profile_and_elapsed(tmp: Path) -> None:
-    """What reaches gremlins: the pass's own profile, its own elapsed time and the floor."""
+def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
+    """What reaches gremlins: the saved profile and nothing that stands in for its times.
+
+    A --coverage-elapsed would replace the per-package test times the profile's
+    fingerprint carries, and every mutant would then take the whole run's timeout
+    (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/coverage/coverage.go#L314-L328).
+    """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check(
         'pass flags: unleash_mutants, write_manifest, the deadline block, the selection read '
@@ -11027,71 +11008,54 @@ def test_runner_hands_each_pass_its_own_profile_and_elapsed(tmp: Path) -> None:
     )
     if not all(srcs) or not mode_flag_block() or not deadline_src() or not tag_resolver():
         return
-    floor = re.search(r'^MUTANT_TIMEOUT_MIN=(\S+)$', RUNNER.read_text(), re.MULTILINE)
+    calls, ran, out = unleash_argv(tmp / 'per-package', 'per-package', '/cov/all.profile')
     check(
-        'pass flags: the floor under a mutant is the time it needs to build and link',
-        ok=floor is not None and floor.group(1) == '60s',
-        detail=str(floor and floor.group(1)),
-    )
-    two = "$'/cov/1.profile\\t0.500s' $'/cov/2.profile\\t12.500s'"
-    calls, ran, out = unleash_argv(tmp / 'per-package', 'per-package', two, floor.group(1))
-    want = [
-        (
-            'unleash --workers 3 --timeout-coefficient 9 --timeout-min 60s --coverpkg ./... --tags  '
-            f'--coverage-profile /cov/{n}.profile --coverage-elapsed {secs} '
-            f'--output {out.with_name(f"out-pass-{n}.json")} .'
-        )
-        for n, secs in ((1, '0.500s'), (2, '12.500s'))
-    ]
-    check(
-        "pass flags: each pass carries its own package's profile and measured time, under the "
-        'same coefficient and floor',
-        ok=calls == want,
+        'pass flags: a per-package pass reuses the saved profile with no elapsed time, under '
+        'the coefficient and the 60 s floor',
+        ok=calls
+        == [
+            (
+                'unleash --workers 3 --timeout-coefficient 9 --timeout-min 60s --coverpkg ./... '
+                f'--tags  --coverage-profile /cov/all.profile --output {out.with_name("out-pass-1.json")} .'
+            )
+        ],
         detail=f'{ran} {calls}',
     )
     rows = (out.with_name('out.json.times')).read_text().splitlines()
     check(
-        'pass flags: a start and an end row bound every pass of the record, after the pool, the '
-        'launch, the timeout policy its mutants ran under and the pass count undertaken',
-        ok=[r.split('\t')[0] for r in rows if r.startswith('#')]
-        == ['#passes', '#start', '#end', '#start', '#end']
-        and rows[0].split('\t')[1] == '2',
+        'pass flags: a start and an end row bound the pass in the record, after the pass count '
+        'undertaken',
+        ok=[r.split('\t')[0] for r in rows if r.startswith('#')] == ['#passes', '#start', '#end']
+        and rows[0].split('\t')[1] == '1',
         detail=str(rows[:6]),
     )
     recorded = json.loads(out.with_name('manifest.json').read_text())
     check(
-        'pass flags: the manifest names the module, its mode, its timeout policy and every pass '
-        'this run produced with its own report',
+        'pass flags: the manifest names the module, its mode, its timeout policy and the pass '
+        'with its own report',
         ok=recorded
         == {
             'module': 'tools',
             'mode': 'per-package',
-            'timeout_policy': 'min60-coef9',
-            'passes': [
-                {'id': 'pass 1', 'report': 'out-pass-1.json', 'outcome': 'report'},
-                {'id': 'pass 2', 'report': 'out-pass-2.json', 'outcome': 'report'},
-            ],
+            'timeout_policy': 'pkgmin60-coef9',
+            'passes': [{'id': 'pass 1', 'report': 'out-pass-1.json', 'outcome': 'report'}],
         },
         detail=str(recorded),
     )
-    # A whole-suite pass measured under the floor is the case the floor would
-    # distort: gremlins' own product of 2s x the coefficient is the budget a
-    # mutant of it needs, and 60s is 30 times that.
-    calls, ran, out = unleash_argv(
-        tmp / 'integration', 'integration', "$'/cov/1.profile\\t2s'", floor.group(1)
-    )
+    calls, ran, out = unleash_argv(tmp / 'integration', 'integration', '/cov/all.profile')
+    recorded = json.loads(out.with_name('manifest.json').read_text())
     check(
-        'pass flags: an integration mutant keeps the whole suite own product, with no floor '
-        'over it',
+        "pass flags: an integration mutant keeps the whole suite's own product, with no floor",
         ok=calls
         == [
             (
                 'unleash --workers 3 --timeout-coefficient 9 --coverpkg ./... --tags  '
-                '--coverage-profile /cov/1.profile --coverage-elapsed 2s --integration '
+                '--coverage-profile /cov/all.profile --integration '
                 f'--output {out.with_name("out-pass-1.json")} .'
             )
-        ],
-        detail=f'{ran} {calls}',
+        ]
+        and recorded.get('timeout_policy') == 'suite-coef9',
+        detail=f'{ran} {calls} {recorded}',
     )
 
 
@@ -11165,12 +11129,12 @@ def test_merge_folds_a_modules_passes(tmp: Path) -> None:
     proc, merged = merge_passes(tmp, manifest(tmp, '.', [skipped, second]), out_name='skipped.json')
     check(
         'fold passes: a mutant no pass executed keeps SKIPPED over NOT COVERED, counting in '
-        'neither',
+        'neither side of the score and in the total of every mutant',
         ok=proc.returncode == 0
         and merged is not None
         and (merged['mutants_killed'], merged['mutants_not_covered']) == (1, 0)
-        and merged['mutants_total'] == 2,
-        detail=f'rc={proc.returncode} {merged and merged["mutants_not_covered"]} {proc.stderr[-300:]}',
+        and merged['mutants_total'] == 3,
+        detail=f'rc={proc.returncode} {merged and (merged["mutants_not_covered"], merged["mutants_total"])} {proc.stderr[-300:]}',
     )
     both = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
     proc, _ = merge_passes(tmp, manifest(tmp, '.', [both, both]), out_name='overlap.json')
@@ -11329,117 +11293,6 @@ def test_merge_takes_only_the_reports_the_run_recorded(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def profile_blocks(path: Path) -> list[tuple[str, tuple[int, int], tuple[int, int], int]]:
-    """Every block of a Go coverage profile: its file, its start, its end and its count.
-
-    Read from the right: the count and the statement count are the last two
-    fields and the coordinates follow the last ':' of what is left, so a filename
-    holding spaces keeps its blocks here too.
-    """
-    out = []
-    for line in path.read_text().splitlines():
-        if not line.strip() or line.startswith('mode:'):
-            continue
-        rest, _, count = line.rpartition(' ')
-        rest, _, _statements = rest.rpartition(' ')
-        name, _, span = rest.rpartition(':')
-        start, _, end = span.partition(',')
-        sl, _, sc = start.partition('.')
-        el, _, ec = end.partition('.')
-        out.append((name, (int(sl), int(sc)), (int(el), int(ec)), int(count)))
-    return out
-
-
-def spaced_module(mod: Path) -> None:
-    """A module whose library holds a file with a space in its name, exercised only from app.
-
-    `lib/rate table.go` has two covered blocks whose text up to the first space is
-    the same, which is the pair a partition keyed on the first whitespace field
-    collapses into one.
-    """
-    write_module(
-        mod,
-        {
-            'go.mod': 'module example.com/m\n\ngo 1.21\n',
-            'lib/lib.go': 'package lib\n\nfunc Add(a, b int) int { return a + b }\n',
-            'lib/rate table.go': 'package lib\n\nfunc Rate(n int) int {\n\tif n > 3 {\n'
-            '\t\treturn n * 2\n\t}\n\treturn n\n}\n',
-            'app/app.go': 'package app\n\nimport "example.com/m/lib"\n\n'
-            'func Sum(n int) int { return lib.Add(n, 1) + lib.Rate(n) }\n',
-            'app/app_test.go': 'package app\n\nimport "testing"\n\n'
-            'func TestSum(t *testing.T) {\n\tif Sum(1) != 3 {\n\t\tt.Fatal("bad")\n\t}\n}\n',
-        },
-    )
-
-
-def test_runner_partitions_a_filename_that_holds_a_space(tmp: Path) -> None:
-    """Every covered block reaches a pass, whatever the filename holds.
-
-    A partition keyed on the first whitespace-separated field gives two blocks of
-    `lib/rate table.go` the same key, drops the second as a duplicate, and a
-    mutant in it then comes back NOT COVERED from every pass while its code is
-    covered. The owner is the full filename's package for the same reason: keyed
-    on the short field it has no `ok` row and every mutant takes the fallback time.
-    """
-    cov = tmp / 'cov'
-    cov.mkdir()
-    profile = tmp / 'all.profile'
-    profile.write_text(
-        'mode: set\n'
-        'example.com/m/app/app.go:5.23,5.59 1 1\n'
-        'example.com/m/lib/rate table.go:4.2,4.11 1 1\n'
-        'example.com/m/lib/rate table.go:5.3,6.1 1 0\n'
-        'example.com/m/lib/rate table.go:7.2,7.10 1 1\n'
-        'example.com/m/lib/lib.go:3.26,3.40 1 1\n'
-    )
-    log = tmp / 'all.log'
-    log.write_text(
-        'ok  \texample.com/m/app\t0.300s\tcoverage: 80.0% of statements\n'
-        'ok  \texample.com/m/lib\t2.500s\tcoverage: 90.0% of statements\n'
-    )
-    src, proc = call_shell(
-        'partition_passes',
-        str(profile),
-        str(log),
-        '9.5',
-        prelude=f'COVER_DIR={shlex.quote(str(cov))}\n',
-    )
-    check('spaced partition: partition_passes extracted from gremlins-run.sh', ok=bool(src))
-    if not src:
-        return
-    rows = proc.stdout.splitlines()
-    union = {
-        f'{name}:{s[0]}.{s[1]},{e[0]}.{e[1]}'
-        for row in rows
-        for name, s, e, count in profile_blocks(Path(row.split('\t')[0]))
-        if count
-    }
-    want = {
-        f'{name}:{s[0]}.{s[1]},{e[0]}.{e[1]}'
-        for name, s, e, count in profile_blocks(profile)
-        if count
-    }
-    check(
-        'spaced partition: the passes hold every covered block of the module, the second block of '
-        'the spaced filename included',
-        ok=proc.returncode == 0 and union == want and len(union) == 4,
-        detail=f'rc={proc.returncode} missing={sorted(want - union)} extra={sorted(union - want)}',
-    )
-    owners = {}
-    for row in rows:
-        path, _, secs = row.partition('\t')
-        names = {name for name, *_ in profile_blocks(Path(path))}
-        owners[frozenset(names)] = secs
-    check(
-        'spaced partition: the owning package comes off the whole filename, so the spaced file '
-        "is timed by its own package's `ok` row and not by the fallback",
-        ok=owners.get(frozenset({'example.com/m/lib/rate table.go', 'example.com/m/lib/lib.go'}))
-        == '2.500s'
-        and owners.get(frozenset({'example.com/m/app/app.go'})) == '0.300s',
-        detail=str(sorted((sorted(k), v) for k, v in owners.items())),
-    )
-
-
 def test_shard_costs_price_a_mutant_of_a_spaced_filename(tmp: Path) -> None:
     """The cost record's own reader keeps a completion whose file holds a space.
 
@@ -11448,7 +11301,7 @@ def test_shard_costs_price_a_mutant_of_a_spaced_filename(tmp: Path) -> None:
     """
     rec = tmp / 'spaced.times'
     rec.write_text(
-        '#workers\t2\n#launch\t1000.0\n#policy\tmin60-coef6\n#start\t1010.0\n'
+        '#workers\t2\n#launch\t1000.0\n#policy\tpkgmin60-coef6\n#start\t1010.0\n'
         '1010.0\tReusing coverage profile /tmp/gremlins-cov/1.profile (test run took 1s)\n'
         f'1011.0\t{mutant_line("NOT COVERED", "ARITHMETIC_BASE", "lib/rate table.go", "1:1")}\n'
         f'1013.0\t{mutant_line("KILLED", "CONDITIONALS_BOUNDARY", "lib/rate table.go", "4:9")}\n'
@@ -11554,8 +11407,7 @@ def test_scope_resolves_the_build_selection_with_a_yaml_parser(tmp: Path) -> Non
     calls, ran, _ = unleash_argv(
         tmp / 'argv',
         'per-package',
-        "$'/cov/1.profile\\t1s'",
-        '60s',
+        '/cov/all.profile',
         env={'GREMLINS_TAGS': 'enterprise', 'GREMLINS_COVERPKG': './internal/...'},
     )
     check(
@@ -11613,9 +11465,9 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
                 (
                     f'set -euo pipefail\n{GHA_LOG}{deadline_src()}{"".join(srcs)}\n{RUN_PATHS}'
                     'workers=1 coefficient=3 mode=per-package MODULE_REL=.\n'
-                    'timeout_policy_base=min60\nPOLICY=min60-coef3\n'
-                    'unleash_flags=(--coverpkg ./...)\ntimeout_flags=()\nmode_flags=()\n'
-                    "passes=($'/cov/1.profile\\t1s')\nunleash_mutants"
+                    'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\n'
+                    'unleash_flags=(--coverpkg ./...)\nmode_flags=()\n'
+                    'passes=(/cov/1.profile)\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -11808,15 +11660,23 @@ def test_merge_holds_the_pass_list_to_ordinals_and_the_launch_count(tmp: Path) -
 def test_shard_prices_only_a_measure_under_the_same_timeout_policy(tmp: Path) -> None:
     """A mutant's seconds belong to the budget it ran under.
 
-    An unchanged blob carried samples taken under another floor or coefficient
+    An unchanged blob carried samples taken under another measure or coefficient
     into a run that bounds its mutants differently, so a file that timed out under
     one policy was priced as if it had not.
     """
     shard = load_script('gremlins_shard', SHARD)
     for mode, workers in (('per-package', 1), ('per-package', 4), ('integration', 2)):
-        floor = re.search(r'^MUTANT_TIMEOUT_MIN=(\S+)$', RUNNER.read_text(), re.MULTILINE)
         _, coef = call_shell('timeout_coefficient', str(workers))
-        base = 'suite' if mode == 'integration' else f'min{floor.group(1).rstrip("s")}'
+        base = subprocess.run(
+            [
+                'bash',
+                '-c',
+                f'mode={mode}\n{mode_flag_block()}\nprintf %s "${{timeout_policy_base}}"',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
         check(
             f'policy history: policy_of({mode}, {workers}) is the word the runner composes',
             ok=shard.policy_of(mode, workers) == f'{base}-coef{coef.stdout.strip()}',
@@ -11953,26 +11813,26 @@ def test_merge_names_a_policy_mixture_by_its_mapping(tmp: Path) -> None:
     merge = load_script('gremlins_merge_shards', MERGE)
     aggregate = gremlins_aggregate
     one = [
-        {'dir': '.', 'timeout_policy': 'min60-coef3', 'mode': 'per-package'},
-        {'dir': 'tools', 'timeout_policy': 'min60-coef12', 'mode': 'per-package'},
+        {'dir': '.', 'timeout_policy': 'pkgmin60-coef3', 'mode': 'per-package'},
+        {'dir': 'tools', 'timeout_policy': 'pkgmin60-coef12', 'mode': 'per-package'},
     ]
     two = [
-        {'dir': '.', 'timeout_policy': 'min60-coef12', 'mode': 'per-package'},
-        {'dir': 'tools', 'timeout_policy': 'min60-coef3', 'mode': 'per-package'},
+        {'dir': '.', 'timeout_policy': 'pkgmin60-coef12', 'mode': 'per-package'},
+        {'dir': 'tools', 'timeout_policy': 'pkgmin60-coef3', 'mode': 'per-package'},
     ]
     first, second = merge.policy_identifier(one), merge.policy_identifier(two)
     check(
         'policy identifier: two weeks whose modules swapped coefficients carry different '
         'identifiers, each naming its own mapping',
         ok=first != second
-        and first == 'mixed[.=min60-coef3;tools=min60-coef12]'
-        and second == 'mixed[.=min60-coef12;tools=min60-coef3]',
+        and first == 'mixed[.=pkgmin60-coef3;tools=pkgmin60-coef12]'
+        and second == 'mixed[.=pkgmin60-coef12;tools=pkgmin60-coef3]',
         detail=f'{first!r} {second!r}',
     )
     check(
         'policy identifier: one policy over every module is still that one word',
-        ok=merge.policy_identifier([{'dir': '.', 'timeout_policy': 'min60-coef3'}])
-        == 'min60-coef3',
+        ok=merge.policy_identifier([{'dir': '.', 'timeout_policy': 'pkgmin60-coef3'}])
+        == 'pkgmin60-coef3',
     )
     weeks = []
     for rows in (one, two):
@@ -11994,83 +11854,29 @@ def test_merge_names_a_policy_mixture_by_its_mapping(tmp: Path) -> None:
     )
 
 
-def test_shard_records_a_build_only_cost_record(tmp: Path) -> None:
-    """A job that built the tool and measured nothing still knows what the build cost.
+def test_shard_history_refuses_a_build_cost_field(tmp: Path) -> None:
+    """A cost history holds module measures only: the tool is a download, not a cost.
 
-    Every shard of the next run pays that build, so a run whose modules all
-    stopped before their `.times` must not drop it, and a run that measured no
-    build keeps the last estimate.
+    A history still carrying the build figure is not this script's own document,
+    so it is refused whole, like any other unknown key.
     """
-    out = tmp / 'costs.json'
-    proc = run_shard('costs', '--build-secs', '930', '--out', str(out))
-    doc = json.loads(out.read_text()) if proc.returncode == 0 else {}
-    check(
-        'build-only costs: a job with no module measured records the build it paid for',
-        ok=proc.returncode == 0 and doc == {'job': {'build_secs': 930.0}, 'modules': {}},
-        detail=f'rc={proc.returncode} {doc} {proc.stderr[-200:]}',
-    )
-    art = tmp / 'artifacts' / 'gremlins-r-1-shard1'
-    art.mkdir(parents=True)
-    (art / 'meta.json').write_text(
-        json.dumps({'repo': 'r', 'attempt': '1', 'shard': '1', 'shards': '1'})
-    )
-    (art / 'gremlins-costs.json').write_text(json.dumps(doc))
     shard = load_script('gremlins_shard', SHARD)
-    built = shard.history('r', tmp / 'artifacts', None, None, **history_args(tmp / 'artifacts'))
+    doc = {'repo': 'r', 'modules': {}, 'slowdown': None, 'prior_error': None}
     check(
-        'build-only costs: the history a build-only run leaves is still a history, carrying that '
-        'measure for the next plan',
-        ok=built is not None and built['build_secs'] == 930.0,
-        detail=str(built),
+        'cost history: the four keys of a history are accepted, and a build_secs key is refused',
+        ok=shard.history_fault(doc, 'r') == ''
+        and 'is not' in shard.history_fault({**doc, 'build_secs': 840.0}, 'r'),
+        detail=shard.history_fault({**doc, 'build_secs': 840.0}, 'r'),
     )
-    previous = tmp / 'previous.json'
-    previous.write_text(
-        json.dumps({'repo': 'r', 'modules': {}, 'build_secs': 840.0, 'slowdown': None})
-    )
-    (art / 'gremlins-costs.json').write_text(json.dumps({'modules': {}}))
-    kept = shard.history('r', tmp / 'artifacts', previous, None, **history_args(tmp / 'artifacts'))
+    out = tmp / 'costs.json'
+    proc = run_shard('costs', '--out', str(out))
     check(
-        'build-only costs: a run that measured no build keeps the last estimate rather than '
-        'planning as if the build were free',
-        ok=kept is not None and kept['build_secs'] == 840.0,
-        detail=str(kept),
-    )
-    plan = tmp / 'plan.json'
-    plan.write_text(
-        json.dumps(
-            {
-                'repo': 'r',
-                'modules': {
-                    '.': {
-                        'mode': 'per-package',
-                        'files': {'a.go': {'runnable': 1}},
-                        'blobs': {'a.go': 'a' * 40},
-                    }
-                },
-            }
-        )
-    )
-    (art / 'gremlins-costs.json').write_text(
-        json.dumps(
-            {
-                'modules': {
-                    '.': {
-                        'setup_secs': 100.0,
-                        'files': {'a.go': {'1:1 X': [10.0]}},
-                        'timeout_policy': under('per-package', 1),
-                    }
-                }
-            }
-        )
-    )
-    priced = shard.history(
-        'r', tmp / 'artifacts', previous, plan, **history_args(tmp / 'artifacts')
-    )
-    check(
-        'build-only costs: a run whose plan names a module with blobs keeps that estimate too, '
-        'which is the week the next run has a build to charge each shard',
-        ok=priced is not None and priced['build_secs'] == 840.0,
-        detail=str(priced),
+        'cost history: a job that measured no module records an empty module set, and the '
+        'command takes no build figure',
+        ok=proc.returncode == 0
+        and json.loads(out.read_text()) == {'modules': {}}
+        and run_shard('costs', '--build-secs', '930', '--out', str(out)).returncode != 0,
+        detail=f'rc={proc.returncode} {proc.stderr[-200:]}',
     )
 
 
@@ -12429,10 +12235,9 @@ def test_runner_classifies_an_expiry_by_the_clock(tmp: Path) -> None:
 def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: Path) -> None:
     """Every docker operation of the host script ends inside the deadline.
 
-    A module admitted with seconds left could start an unbounded image pull, and a
-    cold install could spend five 900-second attempts plus backoff: the job's own
-    cap then killed the host before it recorded the module's stop and the costs of
-    the modules before it. `docker run` without a terminal also leaves its
+    A module admitted with seconds left could start an unbounded image pull or
+    download: the job's own cap then killed the host before it recorded the
+    module's stop and the costs of the modules before it. `docker run` without a terminal also leaves its
     container to the daemon when the client is killed, so the container it
     launched is recorded and killed by id.
     """
@@ -12463,17 +12268,6 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
         '    for a in "$@"; do [ "$prev" = --cidfile ] && cid="$a"; prev="$a"; done\n'
         # docker refuses a cidfile that already exists, as the real client does.
         '    if [ -n "$cid" ] && [ -e "$cid" ]; then echo "Container ID file found" >&2; exit 125; fi\n'
-        '    case " $* " in *" go install "*)\n'
-        '      [ -z "$cid" ] || printf "b0b0b0b0b0b0\n" >"$cid"\n'
-        '      n=$(cat build.count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >build.count\n'
-        '      for a in "$@"; do case "$a" in *:/out) d="${a%:/out}" ;; esac; done\n'
-        '      [ -z "${BUILD_PARTIAL:-}" ] || { printf partial >"$d/gremlins"; chmod 0755 "$d/gremlins"; }\n'
-        '      [ "$n" -gt "${BUILD_KILLED_ATTEMPTS:-0}" ] || kill -9 $$\n'
-        '      sleep "${BUILD_SLEEP:-0}" </dev/null >/dev/null 2>&1\n'
-        '      [ "${BUILD_EXIT:-0}" = 0 ] || exit "${BUILD_EXIT}"\n'
-        '      : >"$d/gremlins"; chmod 0755 "$d/gremlins"\n'
-        '      exit 0 ;;\n'
-        '    esac\n'
         '    [ -z "$cid" ] || printf "deadbeefcafe\n" >"$cid"\n'
         # A container that ignores the TERM sleeps on in one-second steps, so
         # only the step the signal lands in ends and the status is the exit
@@ -12490,20 +12284,22 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
         'esac\n'
         'exit 0\n'
     )
+    curl, digest = release_fixture(tmp / 'bound-release')
     path = stub_tools(
         tmp / 'bound-bin',
         {
             'docker': stub,
+            'curl': curl,
             'nproc': 'echo 4',
             # A host directory or a tree extraction slow enough to outlive the deadline.
             'rm': '[ "$1" != -rf ] || sleep "${RM_SLEEP:-0}"\nexec /usr/bin/rm "$@"',
             'tar': 'sleep "${TAR_SLEEP:-0}"\nexec /usr/bin/tar "$@"',
         },
     )
+    container = pinned_scripts(tmp / 'bound-scripts', digest) / CONTAINER.name
     env = {
         'PATH': path,
         'GREMLINS_VERSION': 'v1.2.3',
-        'GREMLINS_BUILD_GO_VERSION': '1.27.4',
         'PROBE_TIMEOUT': '600',
         'JOB_TIMEOUT_MINUTES': '350',
         'PLANNED_SHA': sha,
@@ -12511,10 +12307,9 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
 
     def run(extra: dict[str, str]) -> tuple[subprocess.CompletedProcess, float]:
         calls.unlink(missing_ok=True)
-        (work / 'build.count').unlink(missing_ok=True)
         started = time.monotonic()
         proc = subprocess.run(
-            ['bash', str(CONTAINER), '.', '0', 'run'],
+            ['bash', str(container), '.', '0', 'run'],
             cwd=work,
             capture_output=True,
             text=True,
@@ -12626,43 +12421,34 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
         detail=f'rc={esc.returncode} {rows} {err_path.read_text()[-200:]!r} {took:.1f}s',
     )
     shutil.rmtree(work / 'gremlins-bin', ignore_errors=True)
-    proc, _ = run({'BUILD_KILLED_ATTEMPTS': '5', 'BUILD_PARTIAL': '1', 'READBACK_SLEEP': '0'})
+    proc, _ = run({'CURL_SELF_KILL': '1', 'READBACK_SLEEP': '0'})
     check(
-        'host bound: an install whose every attempt is KILLed from outside exits with that 137 '
-        'after its retries are exhausted, rather than a flat 1',
-        ok=proc.returncode == 137 and '(exhausted, last exit 137)' in proc.stdout,
+        'host bound: a download KILLed from outside with no deadline near keeps its 137, '
+        'rather than a flat 1, and runs no container',
+        ok=proc.returncode == 137
+        and 'did not install (exit 137)' in proc.stdout
+        and not any(
+            r.startswith('run ') for r in (calls.read_text().splitlines() if calls.exists() else [])
+        ),
         detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
     )
     check(
-        'host lifecycle: a build attempt killed after writing part of the binary leaves nothing at '
-        'the published path, and no staging directory behind',
+        'host lifecycle: a killed download leaves nothing at the published path, and no '
+        'staging directory behind',
         ok=not (work / 'gremlins-bin' / 'gremlins').exists()
         and not list(work.glob('gremlins-bin.tmp-*')),
         detail=f'{sorted(p.name for p in work.iterdir())}',
     )
-    shutil.rmtree(work / 'gremlins-bin', ignore_errors=True)
-    (work / 'gremlins-build-run-0.cid').unlink(missing_ok=True)
-    proc, took = run({'RUN_DEADLINE': str(int(time.time()) + 64), 'BUILD_SLEEP': '30'})
+    proc, took = run({'RUN_DEADLINE': str(int(time.time()) + 64), 'CURL_SLEEP': '30'})
     check(
-        'host bound: an install the deadline stops exits 124, the status its bound ended it with, '
-        'rather than a flat 1',
-        ok=proc.returncode == 124 and '(no-time-left, last exit 124)' in proc.stdout and took < 30,
+        'host bound: a download the deadline stops exits 124, the status its bound ended it with, '
+        'and names the deadline',
+        ok=proc.returncode == 124
+        and 'the deadline passed installing gremlins v1.2.3' in proc.stdout
+        and took < 30
+        and not (work / 'gremlins-bin' / 'gremlins').exists()
+        and not list(work.glob('gremlins-bin.tmp-*')),
         detail=f'rc={proc.returncode} {took:.1f}s {proc.stdout[-300:]}',
-    )
-    shutil.rmtree(work / 'gremlins-bin', ignore_errors=True)
-    (work / 'gremlins-build-run-0.cid').unlink(missing_ok=True)
-    proc, _ = run({'BUILD_KILLED_ATTEMPTS': '1', 'READBACK_SLEEP': '0'})
-    rows = calls.read_text().splitlines() if calls.exists() else []
-    order = [r.split(' ')[0] for r in rows if r.startswith(('kill', 'run'))]
-    check(
-        'host lifecycle: a killed install is retried only after its build container is killed by '
-        'the id its cidfile holds, and the retry publishes the binary',
-        ok=proc.returncode == 0
-        and order[:3] == ['run', 'kill', 'run']
-        and 'kill b0b0b0b0b0b0' in rows
-        and (work / 'gremlins-bin' / 'gremlins').is_file()
-        and not (work / 'gremlins-build-run-0.cid').exists(),
-        detail=f'rc={proc.returncode} {rows} {proc.stdout[-300:]}',
     )
     proc, _ = run(
         {
@@ -12699,21 +12485,12 @@ def test_container_bounds_its_whole_invocation_and_kills_what_it_launched(tmp: P
             detail=f'rc={proc.returncode} {took:.1f}s {proc.stdout[-300:]}',
         )
     shutil.rmtree(work / 'gremlins-bin', ignore_errors=True)
-    proc, _ = run({'BUILD_EXIT': '1'})
+    proc, _ = run({'CURL_EXIT': '22'})
     check(
         'host bound: an install failure in a run with no deadline is its own failure, there being '
         'no deadline to attribute it to',
-        ok=proc.returncode == 1 and 'did not install' in proc.stdout,
+        ok=proc.returncode == 22 and 'did not install (exit 22)' in proc.stdout,
         detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
-    )
-    retry_src = (HERE / 'retry.sh').read_text()
-    check(
-        'host bound: retry stops once no bounded attempt could run, instead of spending five '
-        'attempts and its backoff past the deadline',
-        ok='RETRY_WHILE' in retry_src
-        and 'RETRY_WHILE=host_can_retry' in CONTAINER.read_text()
-        and 'no time left to retry it' in retry_src,
-        detail=retry_src[:200],
     )
 
 
@@ -13206,8 +12983,7 @@ def test_boundary_intervening_directory_symlink(tmp: Path) -> None:
         check=False,
         env={
             'PATH': stub_tools(tmp / 'link-bin', {'docker': f'printf "%s\\n" "$*" >>"{calls}"'}),
-            'GREMLINS_VERSION': 'v1.2.3',
-            'GREMLINS_BUILD_GO_VERSION': '1.27.4',
+            'GREMLINS_VERSION': PINNED_VERSION,
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': planned,
@@ -13248,8 +13024,7 @@ def test_boundary_fifo_go_mod(tmp: Path) -> None:
         start_new_session=True,
         env={
             'PATH': stub_tools(tmp / 'fifo-bin', {'docker': 'exit 0'}),
-            'GREMLINS_VERSION': 'v1.2.3',
-            'GREMLINS_BUILD_GO_VERSION': '1.27.4',
+            'GREMLINS_VERSION': PINNED_VERSION,
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': planned,
@@ -13388,8 +13163,7 @@ def test_boundary_archive_copies_the_pinned_commit_whole(tmp: Path) -> None:
         check=False,
         env={
             'PATH': path,
-            'GREMLINS_VERSION': 'v1.2.3',
-            'GREMLINS_BUILD_GO_VERSION': '1.27.4',
+            'GREMLINS_VERSION': PINNED_VERSION,
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': outputs.get('sha', ''),
@@ -13632,7 +13406,6 @@ def test_shard_history_refuses_an_attempt_that_measured_another_commit(tmp: Path
         (art / 'gremlins-costs.json').write_text(
             json.dumps(
                 {
-                    'job': {'build_secs': secs},
                     'modules': {
                         '.': {
                             'setup_secs': secs,
@@ -13669,10 +13442,8 @@ def test_shard_history_refuses_an_attempt_that_measured_another_commit(tmp: Path
     # the attempt at the right commit measured a third of the week, not a week.
     check(
         'history refuses a week whose attempt measured another commit: no module is priced from '
-        'it, each leg is named with both commits, and the build it paid for stays',
-        ok=got is not None
-        and got['modules'] == {}
-        and got['build_secs'] == 470.0
+        'it, and each leg is named with both commits',
+        ok=got is None
         and f'attempt 2 shard 1 of 1 records commit {other}' in log
         and f'not the {FIXTURE_SHA} the plan job prepared' in log
         and 'attempt 3 shard 1 of 1 records commit None' in log,
@@ -13788,68 +13559,8 @@ def test_shard_partial_policy_switch_keeps_no_old_sample(tmp: Path) -> None:
     )
 
 
-def test_shard_failed_pulls_keep_the_build_estimate(tmp: Path) -> None:
-    """A week of jobs that measured no build leaves the last estimate where it was."""
-    shard = load_script('gremlins_shard', SHARD)
-    art = tmp / 'artifacts'
-    rec = tmp / 'm.times'
-    rec.write_text('#start\t1100.0\n')
-    for attempt, job in (('1', True), ('2', True), ('3', False)):
-        a = art / f'gremlins-r-{attempt}'
-        a.mkdir(parents=True)
-        (a / 'meta.json').write_text(json.dumps({'repo': 'r', 'attempt': attempt}))
-        out = a / 'gremlins-costs.json'
-        if job:
-            # The document the workflow produces when gremlins-build-secs is absent.
-            proc = run_shard('costs', '--out', str(out))
-            check(
-                f'failed pulls: attempt {attempt} with no build figure records its build as unknown',
-                ok=proc.returncode == 0
-                and json.loads(out.read_text()) == {'job': {'build_secs': None}, 'modules': {}},
-                detail=f'rc={proc.returncode} {proc.stderr[-200:]}',
-            )
-        else:
-            out.write_text(json.dumps({'modules': {}}))
-    previous = tmp / 'previous.json'
-    previous.write_text(json.dumps({'repo': 'r', 'modules': {}, 'build_secs': 840.0}))
-    kept = shard.history('r', art, previous, None, **history_args(art))
-    check(
-        'a week of failed pulls does not replace 840 s with zero, with `job` present and absent',
-        ok=kept is not None and kept['build_secs'] == 840.0,
-        detail=str(kept),
-    )
-    one = art / 'gremlins-r-4'
-    one.mkdir()
-    (one / 'meta.json').write_text(json.dumps({'repo': 'r', 'attempt': '4'}))
-    run_shard('costs', '--build-secs=600', '--out', str(one / 'gremlins-costs.json'))
-    mixed = shard.history('r', art, previous, None, **history_args(art))
-    check(
-        'failed pulls: one measured build among unknown ones is the estimate, undiluted',
-        ok=mixed is not None and mixed['build_secs'] == 600.0,
-        detail=str(mixed),
-    )
-    entry = {
-        'mode': 'per-package',
-        'workers': 1,
-        'setup_secs': 1.0,
-        'packages': {},
-        'files': {'a.go': {'runnable': 1, 'prior_secs': 5.0}},
-        'blobs': {},
-    }
-    _, warnings = shard.assign(
-        {'repo': 'r', 'sha': FIXTURE_SHA, 'modules': {'.': entry}},
-        {'repo': 'r', 'modules': {}, 'build_secs': None},
-    )
-    check(
-        'failed pulls: a plan with no build estimate says its projection leaves the build out '
-        'instead of pricing it as free',
-        ok=any('no measured gremlins build' in workflow_commands.render(w) for w in warnings),
-        detail=str([workflow_commands.render(w) for w in warnings]),
-    )
-
-
 def test_aggregate_policy_mixture_round_trips_the_tracker(tmp: Path) -> None:
-    a, b = 'min60-coef3', 'min60-coef12'
+    a, b = 'pkgmin60-coef3', 'pkgmin60-coef12'
 
     def attempt(policies: dict[str, str], efficacy: float) -> dict:
         rows = [{'dir': d, 'timeout_policy': p} for d, p in policies.items()]
@@ -14048,12 +13759,14 @@ def test_a_git_diagnostic_is_escaped_and_its_status_kept(tmp: Path) -> None:
 
 
 def container_streams(tmp: Path, run_rc: int, install_rc: int = 0) -> subprocess.CompletedProcess:
-    """gremlins-container.sh under a docker stub that plants a command in both streams
-    of the primary pull (which fails), the fallback pull, the gremlins build and the
-    measured container, which exits RUN_RC; INSTALL_RC fails every build attempt."""
+    """gremlins-container.sh under docker and curl stubs that plant a command in both
+    streams of the primary pull (which fails), the fallback pull, the gremlins
+    download and the measured container, which exits RUN_RC; INSTALL_RC fails the
+    download."""
     work = tmp / 'container'
     shutil.rmtree(work, ignore_errors=True)
     sha = container_layout(work, '.', '0')
+    curl, digest = release_fixture(tmp / 'streams-release')
     path = stub_tools(
         tmp / 'streams-bin',
         {
@@ -14072,23 +13785,25 @@ def container_streams(tmp: Path, run_rc: int, install_rc: int = 0) -> subprocess
                 '  run) ;;\n'
                 '  *) exit 0 ;;\n'
                 'esac\n'
-                'case " $* " in\n'
-                '  *" go install "*)\n'
-                "    printf '::warning::FORGED build out\\n'\n"
-                "    printf '##[error]FORGED build err\\n' >&2\n"
-                f'    [ {install_rc} -eq 0 ] || exit {install_rc}\n'
-                '    for a in "$@"; do case "$a" in *:/out) d="${a%:/out}"; mkdir -p "$d"; '
-                ': >"$d/gremlins"; chmod 0755 "$d/gremlins" ;; esac; done\n'
-                '    exit 0 ;;\n'
-                'esac\n'
                 "printf '::error file=go.mod::FORGED run out\\n'\n"
                 "printf '##[endgroup]FORGED run err\\n' >&2\n"
                 f'exit {run_rc}'
             ),
+            'curl': (
+                "printf '::warning::FORGED install out\\n'\n"
+                "printf '##[error]FORGED install err\\n' >&2\n"
+                f'[ {install_rc} -eq 0 ] || exit {install_rc}\n{curl}'
+            ),
         },
     )
     return subprocess.run(
-        ['bash', str(CONTAINER), '.', '0', 'run'],
+        [
+            'bash',
+            str(pinned_scripts(tmp / 'streams-scripts', digest) / CONTAINER.name),
+            '.',
+            '0',
+            'run',
+        ],
         cwd=work,
         capture_output=True,
         text=True,
@@ -14096,7 +13811,6 @@ def container_streams(tmp: Path, run_rc: int, install_rc: int = 0) -> subprocess
         env={
             'PATH': path,
             'GREMLINS_VERSION': 'v1.2.3',
-            'GREMLINS_BUILD_GO_VERSION': '1.27.4',
             'PROBE_TIMEOUT': '600',
             'JOB_TIMEOUT_MINUTES': '350',
             'PLANNED_SHA': sha,
@@ -14108,7 +13822,7 @@ def container_streams(tmp: Path, run_rc: int, install_rc: int = 0) -> subprocess
 def test_container_streams_are_escaped_at_the_host_boundary(tmp: Path) -> None:
     """Every stream a docker client relays reaches the log as gha_say lines.
 
-    Deferred to CI: what a real daemon, registry and gremlins build print; the
+    Deferred to CI: what a real daemon, registry and gremlins download print; the
     stub stands in for each and plants a workflow command in both of its streams.
     """
     proc = container_streams(tmp, 3)
@@ -14127,15 +13841,15 @@ def test_container_streams_are_escaped_at_the_host_boundary(tmp: Path) -> None:
         detail=proc.stdout[-400:],
     )
     check(
-        'container: the pull, build and tree streams are escaped, the primary pull keeping stdout '
-        'alone',
+        'container: the pull, download and tree streams are escaped, the primary pull keeping '
+        'stdout alone',
         ok=not raw
         and {
             '#%23[error]FORGED pull out golang:1.26.1',
             '#%23[error]FORGED pull out golang:1.26',
             '::error::FORGED pull err golang:1.26',
-            '::warning::FORGED build out',
-            '#%23[error]FORGED build err',
+            '::warning::FORGED install out',
+            '#%23[error]FORGED install err',
             '#%23[error]FORGED tree err',
         }
         <= {line[2:] for line in forged}
@@ -14145,8 +13859,8 @@ def test_container_streams_are_escaped_at_the_host_boundary(tmp: Path) -> None:
     proc = container_streams(tmp, 0, install_rc=6)
     forged, raw = forged_lines(proc.stdout + proc.stderr)
     check(
-        'container: an escaped build keeps its own exit through the retries',
-        ok=proc.returncode == 6 and not raw and '(exhausted, last exit 6)' in proc.stdout,
+        'container: an escaped download keeps its own exit',
+        ok=proc.returncode == 6 and not raw and 'did not install (exit 6)' in proc.stdout,
         detail=f'rc={proc.returncode} raw={raw} {proc.stdout[-300:]}',
     )
     proc = container_streams(tmp, 0)
@@ -14164,22 +13878,22 @@ def test_container_streams_are_escaped_at_the_host_boundary(tmp: Path) -> None:
             'PATH': stub_tools(
                 tmp / 'smoke-streams-bin',
                 {
-                    'docker': "printf '::error::FORGED smoke out\\n'\n"
-                    "printf '##[error]FORGED smoke err\\n' >&2\nexit 5"
+                    'docker': 'exit 0',
+                    'curl': "printf '::error::FORGED smoke out\\n'\n"
+                    "printf '##[error]FORGED smoke err\\n' >&2\nexit 5",
                 },
             ),
             'TMPDIR': str(tmp),
-            'GREMLINS_VERSION': 'v0.0.0',
-            'GREMLINS_BUILD_GO_VERSION': '1.99',
+            'GREMLINS_VERSION': PINNED_VERSION,
         },
     )
     forged, raw = forged_lines(smoke.stdout + smoke.stderr)
     check(
-        'smoke: both build streams are escaped and the build exit is reported',
+        'smoke: both download streams are escaped and the download exit is reported',
         ok=smoke.returncode == 1
         and len(forged) == 2
         and not raw
-        and '::error::gremlins v0.0.0 did not install in golang:1.99 (exit 5)' in smoke.stdout,
+        and f'::error::gremlins {PINNED_VERSION} did not install (exit 5)' in smoke.stdout,
         detail=f'rc={smoke.returncode} raw={raw} {smoke.stdout[-300:]}',
     )
 
@@ -14549,8 +14263,7 @@ def host_slot_fixture(
     path = stub_tools(tmp / f'{name}-bin', {'docker': stub, 'nproc': 'echo 4', **(tools or {})})
     env = {
         'PATH': f'{path.split(":")[0]}:{os.environ["PATH"]}',
-        'GREMLINS_VERSION': 'v1.2.3',
-        'GREMLINS_BUILD_GO_VERSION': '1.27.4',
+        'GREMLINS_VERSION': PINNED_VERSION,
         'PROBE_TIMEOUT': '600',
         'JOB_TIMEOUT_MINUTES': '350',
         'PLANNED_SHA': sha,
@@ -15078,9 +14791,9 @@ def test_runner_classifies_a_phase_from_the_timer_that_fired(tmp: Path) -> None:
                 (
                     f'set -euo pipefail\n{GHA_LOG}{src}{"".join(srcs)}\n{RUN_PATHS}'
                     'workers=1 coefficient=3 mode=per-package MODULE_REL=.\n'
-                    'timeout_policy_base=min60\nPOLICY=min60-coef3\n'
-                    'unleash_flags=(--coverpkg ./...)\ntimeout_flags=()\nmode_flags=()\n'
-                    "passes=($'/cov/1.profile\\t1s')\nunleash_mutants"
+                    'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\n'
+                    'unleash_flags=(--coverpkg ./...)\nmode_flags=()\n'
+                    'passes=(/cov/1.profile)\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -15333,33 +15046,16 @@ def test_runner_probe_runs_both_pair_halves_in_one_copy(tmp: Path) -> None:
     )
 
 
-# A `go` whose coverage run exits 0 and writes PROFILE_TEXT, writing no profile at
-# all when PROFILE_TEXT is empty: what the coverage pass has to read before it can
-# call a module uncovered.
-PROFILE_GO = """#!/bin/sh
-case "$1" in
-  list) printf '%s\\n' ${PKGS}; exit 0 ;;
-  mod) exit 0 ;;
-esac
-for a in "$@"; do
-  case "$a" in -coverprofile=*) prof="${a#-coverprofile=}" ;; esac
-done
-printf '%s\\n' "$*" >>"${GO_LOG}"
-[ -z "${PROFILE_TEXT}" ] || printf '%s' "${PROFILE_TEXT}" >"${prof}"
-printf 'ok  \\t%s\\t0.500s\\tcoverage: 0.0%% of statements\\n' "${PKGS}"
-exit 0
-"""
-
-
 def test_runner_refuses_a_missing_coverage_profile(tmp: Path) -> None:
-    """A coverage pass that left no readable profile is a refusal, not a zero.
+    """A coverage run that left no readable profile is a refusal, not a zero.
 
-    `go test -coverprofile` can exit 0 and leave no profile, or leave one no parser
+    The coverage run can exit 0 and leave no profile, or leave one no parser
     admits. Fabricating `mode: set` there turns a lost measurement into a module
     whose every mutant comes back NOT COVERED and whose published score is 0%.
     """
     cases = (
-        ('missing', 'per-package', '', 'wrote no profile'),
+        ('missing', 'per-package', '-', 'wrote no profile'),
+        ('empty', 'per-package', '', 'wrote no profile'),
         ('header', 'per-package', 'coverage: 0.0% of statements\n', 'cannot be read as one'),
         (
             'row',
@@ -15367,35 +15063,40 @@ def test_runner_refuses_a_missing_coverage_profile(tmp: Path) -> None:
             'mode: set\nexample.com/m/x.go:1.1,2.2 1\n',
             'cannot be read as one',
         ),
-        ('integration', 'integration', '', 'wrote no profile'),
+        ('integration', 'integration', '-', 'wrote no profile'),
     )
     for name, mode, text, said in cases:
-        proc, rows = run_cover_passes(
-            tmp / name, 'example.com/m', mode, env={'PROFILE_TEXT': text}, go=PROFILE_GO
-        )
+        proc, passes, _ = run_cover(tmp / name, mode, env={'COVER_PROFILE': text})
         check(
             f'coverage refusal: the {name} case refuses the module instead of scoring it zero',
-            ok=proc.returncode == 1 and rows == [] and said in proc.stdout,
-            detail=f'rc={proc.returncode} {rows} {proc.stdout[-300:]}',
+            ok=proc.returncode == 1 and passes == [] and said in proc.stdout,
+            detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]}',
         )
+    proc, passes, _ = run_cover(tmp / 'no-inventory', 'per-package', env={'COVER_INVENTORY': '-'})
+    check(
+        'coverage refusal: a run that analysed no inventory refuses the module, its pass '
+        'answering to nothing',
+        ok=proc.returncode == 1
+        and passes == []
+        and 'the mutant inventory of module . was not analysed' in proc.stdout
+        and not any(line.startswith('#inventory') for line in proc.stderr.splitlines()),
+        detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+    )
     src = RUNNER.read_text()
     check(
-        'coverage refusal: the runner invents no profile and refuses a profile it could not '
-        'partition into a pass',
-        ok='none.profile' not in src
-        and "|| printf 'mode: set\\n'" not in src
-        and 'no mutation pass could be partitioned from' in src,
+        'coverage refusal: the runner invents no profile',
+        ok='none.profile' not in src and "|| printf 'mode: set\\n'" not in src,
         detail=str([line for line in src.splitlines() if 'none.profile' in line]),
     )
 
 
 def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
-    """Every phase copies from the pinned seed, and the inventory the run executes is the one written.
+    """Every phase copies from the pinned seed, and the pass the run executes is the one covered.
 
     A coverage test that regenerates tracked source changes the live tree, so a
     phase copying that tree baselines, probes and prices bytes the pinned commit
     never carried. The seed is mounted read-only, each copy is taken from it, and
-    the pass inventory is read before any later phase can write the file again.
+    the pass list is held in the runner's own memory, which no later phase writes.
     """
     seed = tmp / 'pin'
     (seed / 'pkg').mkdir(parents=True)
@@ -15426,14 +15127,13 @@ def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
     cover = tmp / 'cover'
     cover.mkdir()
     runner = RUNNER.read_text()
-    start = runner.index('cover_passes "${COVER_DIR}/passes.tsv"')
+    start = runner.index('\ncover_and_inventory\n') + 1
     sequence = runner[start : runner.index('\nunleash_mutants', start)]
     body = (
         f'set -euo pipefail\n{GHA_LOG}'
         f'COVER_DIR={shlex.quote(str(cover))}\nmode=per-package\n'
-        'cover_passes() { printf "%s\\t%s\\n" cover.profile 1s >"$1"; }\n'
-        'register_inventory() { printf "registered=%s\\n" "${passes[0]}"; }\n'
-        f'test_witness() {{ printf "%s\\t%s\\n" helper.profile 9s >{shlex.quote(str(cover / "passes.tsv"))}; }}\n'
+        'cover_and_inventory() { passes=(cover.profile); }\n'
+        f'test_witness() {{ printf "%s\\n" helper.profile >{shlex.quote(str(cover / "passes.tsv"))}; }}\n'
         'unleash_mutants() { printf "ran=%s\\n" "${passes[*]}"; }\n'
         f'{sequence}\nunleash_mutants\n'
     )
@@ -15445,11 +15145,12 @@ def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
         cwd=tmp,
     )
     check(
-        'immutable seed: the mutation run executes the inventory cover_passes wrote, not what a '
-        'later phase left in its place',
+        'immutable seed: the mutation run executes the pass cover_and_inventory set, not what a '
+        'later phase left in a file',
         ok=proc.returncode == 0
-        and 'ran=cover.profile\t1s' in proc.stdout
-        and 'helper.profile' not in proc.stdout,
+        and 'ran=cover.profile\n' in proc.stdout
+        and 'helper.profile' not in proc.stdout
+        and 'mapfile' not in runner,
         detail=f'rc={proc.returncode} {proc.stdout[-300:]!r} {proc.stderr[-200:]!r}',
     )
     check(
@@ -15525,8 +15226,7 @@ def test_runner_refuses_a_malformed_coverage_profile(tmp: Path) -> None:
     golang.org/x/tools/cover's ParseProfiles stops at the first line parseLine
     rejects and at a NumStmt that changed over a repeated block, so a profile
     gremlins reads is whole or nothing. Counting the last two fields instead
-    admits astra's row, drops it and scores the rest against a header the runner
-    wrote itself.
+    admits astra's row, drops it and scores the rest.
     """
     block = 'example.com/m/pkg/x.go:1.1,2.2'
     cases = (
@@ -15536,75 +15236,54 @@ def test_runner_refuses_a_malformed_coverage_profile(tmp: Path) -> None:
         ('bare-mode', f'mode: \n{block} 1 1\n'),
     )
     for name, text in cases:
-        proc, rows = run_cover_passes(
-            tmp / name,
-            'example.com/m/pkg',
-            'per-package',
-            env={'PROFILE_TEXT': text},
-            go=PROFILE_GO,
-        )
-        partitioned = sorted(
-            f.name for f in (tmp / name / 'cov').glob('*.profile') if f.name != 'all.profile'
-        )
+        proc, passes, _ = run_cover(tmp / name, 'per-package', env={'COVER_PROFILE': text})
         check(
             f'coverage grammar: the {name} profile refuses the module rather than scoring what '
             'parsed of it',
             ok=proc.returncode == 1
-            and rows == []
+            and passes == []
             and 'cannot be read as one' in proc.stdout
-            and partitioned == [],
-            detail=f'rc={proc.returncode} {rows} {partitioned} {proc.stdout[-300:]}',
+            and not any(line.startswith('#cover') for line in proc.stderr.splitlines()),
+            detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]}',
         )
-    proc, rows = run_cover_passes(
-        tmp / 'merged',
-        'example.com/m/pkg',
-        'per-package',
-        env={'PROFILE_TEXT': f'mode: count\n{block} 1 0\n{block} 1 3\n'},
-        go=PROFILE_GO,
+    run = tmp / 'merged'
+    proc, passes, _ = run_cover(
+        run, 'per-package', env={'COVER_PROFILE': f'mode: count\n{block} 1 0\n{block} 1 3\n'}
     )
-    profile = Path(rows[0].split('\t')[0]) if rows else None
+    parsed = run / 'cov' / 'parsed.profile'
     check(
-        'coverage grammar: a repeated block whose NumStmt agrees merges its counts, and the pass '
-        "profile keeps the run's own coverage mode",
+        'coverage grammar: a repeated block whose NumStmt agrees merges its counts, and the '
+        "ledger records the run's own coverage mode",
         ok=proc.returncode == 0
-        and len(rows) == 1
-        and profile.read_text() == f'mode: count\n{block} 1 3\n',
-        detail=f'rc={proc.returncode} {rows} {profile and profile.read_text()!r}',
-    )
-    src = RUNNER.read_text()
-    check(
-        'coverage grammar: the partition reads the parsed blocks, and no per-package profile '
-        'carries a header the runner invented',
-        ok='partition_passes "${blocks}"' in src and 'printf "mode: set\\n%s"' not in src,
-        detail=str([line for line in src.splitlines() if 'partition_passes ' in line]),
+        and passes == [str(run / 'cov' / 'all.profile')]
+        and parsed.read_text() == f'mode: count\n{block} 1 3\n'
+        and '#cover\tcovered\tcount' in proc.stderr.splitlines(),
+        detail=f'rc={proc.returncode} {passes} {parsed.exists() and parsed.read_text()!r}',
     )
 
 
 def test_runner_measures_a_genuinely_uncovered_module(tmp: Path) -> None:
-    """A profile go wrote whose every count is 0 is a measured zero, and says so.
+    """A profile whose every count is 0 is a measured zero, and says so.
 
     Both shapes of it - a package whose blocks all came back uncovered, and a module
-    no package of which has a test - own one pass over go's own profile, so the
+    no package of which has a test - own the one pass over the saved profile, so the
     record tells a measured zero from a lost measurement.
     """
-    for name, pkgs in (
-        ('uncovered', 'example.com/m/uncovered'),
-        ('untested', 'example.com/m/notests'),
+    for name, text in (
+        ('uncovered', 'mode: set\nexample.com/m/uncovered/x.go:1.1,2.2 1 0\n'),
+        ('untested', 'mode: set\n'),
     ):
-        proc, rows = run_cover_passes(tmp / name, pkgs, 'per-package')
-        got = [row.split('\t') for row in rows]
-        profile = tmp / name / 'cov' / 'all.profile'
+        run = tmp / name
+        proc, passes, _ = run_cover(run, 'per-package', env={'COVER_PROFILE': text})
         check(
-            f'uncovered module: {name} owns one pass over the profile go wrote, timed by its '
-            'own run and named NOT COVERED',
+            f'uncovered module: {name} owns one pass over the saved profile, named NOT COVERED '
+            'and sealed as uncovered',
             ok=proc.returncode == 0
-            and len(got) == 1
-            and got[0][0] == str(profile)
-            and re.fullmatch(r'\d+\.\d{3}s', got[0][1]) is not None
-            and profile.read_text().startswith('mode: set\n')
+            and passes == [str(run / 'cov' / 'all.profile')]
             and 'counts no covered block' in proc.stdout
-            and 'NOT COVERED' in proc.stdout,
-            detail=f'rc={proc.returncode} {got} {proc.stdout[-300:]}',
+            and 'NOT COVERED' in proc.stdout
+            and '#cover\tuncovered\tset' in proc.stderr.splitlines(),
+            detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
         )
 
 
@@ -15711,12 +15390,12 @@ def replace_sibling_tree(root: Path) -> Path:
 def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
     """The unmutated suite is judged where the mutation run runs it, and nowhere else.
 
-    v0.8.0 copies no module: a worker is handed an empty directory, the mutant's
+    v0.9.0 copies no module: a worker is handed an empty directory, the mutant's
     files are written there and `go test -overlay` lays them over the module, whose
     root is the cmd.Dir of every worker (internal/engine/workdir/workdir.go
-    CachedDealer, internal/engine/executor.go:264-293). A layout of our own would
+    CachedDealer, internal/engine/executor.go:430-431). A layout of our own would
     refuse modules the release measures correctly, so the controls that decide are
-    choose_workers' solo and paired suite probes and cover_passes' own `go test`.
+    choose_workers' solo and paired suite probes and the coverage run gremlins makes.
     """
     runner = RUNNER.read_text()
     shard = load_script('gremlins_shard', SHARD)
@@ -15730,13 +15409,12 @@ def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
         detail=str([line for line in runner.splitlines() if 'worker baseline' in line]),
     )
     check(
-        'in-place controls: the probes and the coverage pass run the unmutated suite, both '
-        'before the mutation run reads its inventory',
+        'in-place controls: the probes and the coverage run run the unmutated suite, both '
+        'before the mutation run',
         ok=bool(probe_src())
-        and 'deadline_go test' in shell_function('cover_passes')
+        and 'gremlins unleash --dry-run' in shell_function('cover_and_inventory')
         and runner.index('\nchoose_workers\n')
-        < runner.index('cover_passes "${COVER_DIR}/passes.tsv"')
-        < runner.index('mapfile -t passes')
+        < runner.index('\ncover_and_inventory\n')
         < runner.index('\nunleash_mutants\n'),
         detail=str([line for line in runner.splitlines() if line == 'choose_workers']),
     )
@@ -15803,8 +15481,8 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
     """CI pins the verdict the release gives a mutant only another package's test covers.
 
     Whole-module coverage admits it and the executor runs its own package alone:
-    v0.8.0 returns a mutant's dependents only when a DependentFinder was given
-    (internal/engine/executor.go:359-367 packages), cmd/unleash.go:515 defaults
+    v0.9.0 adds a mutant's dependents only under cross-package testing
+    (internal/engine/executor.go:716-724 packages), cmd/unleash.go:613 defaults
     unleash.cross-package to false and scripts/gremlins-run.sh passes no such flag,
     so the pinned release reports LIVED where the module's suite kills it; the
     reproducer is upstream/h3-package-selection-false-lived. Every weekly score of a
@@ -15821,7 +15499,7 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
         and 'lib/add.go' in smoke
         and 'app/sum_test.go' in smoke
         and 'func TestSum' in smoke
-        and 'executor.go#L359-L367' in smoke,
+        and 'executor.go#L716-L724' in smoke,
         detail=str([line for line in smoke.splitlines() if 'executor.go' in line]),
     )
     runs = re.findall(r'^consumer_pass "\$\{(\w+)\}"', smoke, re.MULTILINE)
@@ -15832,7 +15510,8 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
         and 'assert_killed "${src}/out.json"' in smoke
         and 'assert_cross_package_admitted "${cross}/cover.profile"' in smoke
         and 'assert_cross_package_lived "${cross}/out.json" "${cross}/lib/add.go"' in smoke
-        and 'go test -count=1 -cover -coverpkg ./...' in smoke,
+        and 'gremlins unleash --dry-run --coverpkg ./...' in smoke
+        and smoke.count('--coverpkg ./...') == 2,
         detail=f'{runs}',
     )
     src = re.search(
@@ -16027,9 +15706,9 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
 
     app_row = 'example.com/m/app/sum.go:5.31,5.49 1 1\n'
     lib_row = f'example.com/m/lib/add.go:{line}.24,{line}.39 1 1\n'
-    # The stub answers the build pass (no /src mount) and both consumer passes; the
-    # in-package fixture is the one that carries calc.go, so assert_killed stays on
-    # its own document and only the cross-package leg varies.
+    # The stub answers both consumer passes; the in-package fixture is the one that
+    # carries calc.go, so assert_killed stays on its own document and only the
+    # cross-package leg varies.
     stub = (
         "src=''\n"
         'for a in "$@"; do\n'
@@ -16083,9 +15762,11 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     )
     for n, (label, profile, document, rc, wanted, unwanted) in enumerate(legs):
         bin_dir = tmp / f'leg-{n}-bin'
-        stub_tools(bin_dir, {'docker': stub})
+        curl, digest = release_fixture(tmp / f'leg-{n}-release')
+        stub_tools(bin_dir, {'docker': stub, 'curl': curl})
+        leg_smoke = pinned_scripts(tmp / f'leg-{n}-scripts', digest) / smoke.name
         proc = subprocess.run(
-            ['bash', '--norc', '--noprofile', str(smoke)],
+            ['bash', '--norc', '--noprofile', str(leg_smoke)],
             capture_output=True,
             text=True,
             check=False,
@@ -16094,8 +15775,7 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
                 # interpreter this suite runs under rather than whatever /usr/bin holds.
                 'PATH': f'{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin',
                 'TMPDIR': str(tmp),
-                'GREMLINS_VERSION': 'v0.8.0',
-                'GREMLINS_BUILD_GO_VERSION': '1.99',
+                'GREMLINS_VERSION': 'v0.9.0',
                 'SMOKE_IN_PACKAGE': in_package,
                 # The in-package pass's own console line, which the format assertion
                 # reads before either cross-package assertion runs.
@@ -16122,6 +15802,28 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     )
     if admitted is None:
         return
+
+    def run_admitted(path: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [
+                'bash',
+                '--norc',
+                '--noprofile',
+                '-c',
+                (
+                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
+                    f'CONSUMER_IMAGE=golang:1.26\n{admitted.group(0)}\n'
+                    'assert_cross_package_admitted "$1"'
+                ),
+                'bash',
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, **(env or {})},
+        )
+
     for n, (label, profile, reason) in enumerate(
         (
             ('a pass that wrote no profile at all', '', 'wrote no coverage profile'),
@@ -16144,29 +15846,23 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     ):
         path = tmp / f'profile-{n}'
         path.write_text(profile)
-        proc = subprocess.run(
-            [
-                'bash',
-                '--norc',
-                '--noprofile',
-                '-c',
-                (
-                    f'set -uo pipefail\n{GHA_LOG}GREMLINS_VERSION=v0.8.0\n'
-                    f'CONSUMER_IMAGE=golang:1.26\n{admitted.group(0)}\n'
-                    'assert_cross_package_admitted "$1"'
-                ),
-                'bash',
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = run_admitted(path)
         check(
             f'smoke potency: {label} is refused before any verdict is read',
             ok=proc.returncode == 1 and reason in proc.stdout,
             detail=f'rc={proc.returncode} {proc.stdout[-200:]}',
         )
+    # gremlins writes the profile 0600 as the container's root, which the runner's
+    # user cannot open; awk failing to read it stands in for that here.
+    path = tmp / 'profile-unreadable'
+    path.write_text(f'mode: set\n{lib_row}{app_row}')
+    proc = run_admitted(path, {'PATH': stub_tools(tmp / 'awk-bin', {'awk': 'exit 2'})})
+    check(
+        'smoke potency: a profile awk cannot read is refused as unreadable before any verdict '
+        'is read',
+        ok=proc.returncode == 1 and 'cross-package pass is unreadable' in proc.stdout,
+        detail=f'rc={proc.returncode} {proc.stdout[-200:]}',
+    )
 
 
 def test_merge_takes_only_the_passes_the_supervisor_ledger_records(tmp: Path) -> None:
@@ -16490,7 +16186,7 @@ GATE_HISTORY = (
     '| Mutators | Timeout policy | Timed out |\n'
     '|---|---|---|---|---|---|---|---|---|---|\n'
     '| 2026-11-28 22:00 | 80.0% | ±0.0% | 100.0% | 1 | -0.0% | per-package | default '
-    '| min60-coef3 | 0 |\n'
+    '| pkgmin60-coef3 | 0 |\n'
     '<!-- /gremlins-data -->\n'
 )
 
@@ -16916,7 +16612,7 @@ def test_aggregate_distinguishes_two_policy_mixtures_with_equal_marginals(tmp: P
     a drop between them read as a regression rather than a mixture change.
     """
     del tmp
-    a, b = 'min60-coef3', 'min60-coef12'
+    a, b = 'pkgmin60-coef3', 'pkgmin60-coef12'
     aa, bb = policy_attempt({'.': a, 'tools': a}), policy_attempt({'.': b, 'tools': b})
     ab, ba = policy_attempt({'.': a, 'tools': b}), policy_attempt({'.': b, 'tools': a})
     first = gremlins_aggregate.aggregate([aa, bb, aa])['timeout_policy']
@@ -17105,7 +16801,7 @@ def gate_week(
             modules = [
                 row
                 for dir_, counters in rows.items()
-                for row in merged_rows((dir_,), counters, 'min60-coef3')
+                for row in merged_rows((dir_,), counters, 'pkgmin60-coef3')
             ]
             doc = result(
                 'github.com/cplieger/gate/v2',
@@ -17116,12 +16812,11 @@ def gate_week(
             (d / 'gremlins-costs.json').write_text(
                 json.dumps(
                     {
-                        'job': {'build_secs': 300.0},
                         'modules': {
                             dir_: {
                                 'setup_secs': 50.0,
                                 'files': {'a.go': {'1:1 ARITHMETIC_BASE': [9.0]}},
-                                'timeout_policy': 'min60-coef3',
+                                'timeout_policy': 'pkgmin60-coef3',
                             }
                             for dir_ in rows
                         },
@@ -17182,14 +16877,13 @@ def gate_cost_history(where: Path, art: Path, grid: str, sha: str, expected: str
         json.dumps(
             {
                 'repo': 'gate',
-                'build_secs': 100.0,
                 'modules': {
                     '.': {
                         'files': {
                             'a.go': {'blob': 'a' * 40, 'secs': {'1:1 ARITHMETIC_BASE': [4.0]}}
                         },
                         'setup_secs': 11.0,
-                        'timeout_policy': 'min60-coef3',
+                        'timeout_policy': 'pkgmin60-coef3',
                     }
                 },
             }
@@ -17372,11 +17066,11 @@ def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
         m['status'] for fe in (merged or {}).get('files') or [] for m in fe['mutations']
     )
     check(
-        'errored: the mutant counts in neither side of the efficacy fraction and not in '
+        'errored: the mutant counts in neither side of the efficacy fraction but in '
         'mutants_total, and keeps its place in files[] so a reader can name it',
         ok=merged is not None
         and (merged['mutants_total'], merged['mutants_killed'], merged['mutants_lived'])
-        == (1, 1, 0)
+        == (2, 1, 0)
         and abs(merged['test_efficacy'] - 100.0) < 0.001
         and statuses == ['ERRORED', 'KILLED'],
         detail=str(
@@ -17472,12 +17166,11 @@ def test_costs_price_only_the_completions_the_host_observed(tmp: Path) -> None:
         (d / 'gremlins-costs.json').write_text(
             json.dumps(
                 {
-                    'job': {'build_secs': 300.0},
                     'modules': {
                         '.': {
                             'setup_secs': 10.0,
                             'files': {'a.go': {f'{n}:1 X': [secs / 10] for n in range(10)}},
-                            'timeout_policy': 'min60-coef3',
+                            'timeout_policy': 'pkgmin60-coef3',
                         }
                     },
                 }
@@ -17531,13 +17224,6 @@ CID_STUB = (
     '    for a in "$@"; do [ "$prev" = --cidfile ] && cid="$a"; prev="$a"; done\n'
     '    if [ -n "$cid" ] && [ -e "$cid" ]; then echo "Container ID file found" >&2; exit 125; fi\n'
     '    case " $* " in\n'
-    '      *" go install "*)\n'
-    '        [ -z "$cid" ] || printf "b0b0b0b0b0b0\\n" >"$cid"\n'
-    '        for a in "$@"; do case "$a" in *:/out) d="${a%:/out}" ;; esac; done\n'
-    '        [ "${BUILD_EXIT:-0}" = 0 ] || exit "${BUILD_EXIT}"\n'
-    '        : >"$d/gremlins"; chmod 0755 "$d/gremlins"\n'
-    '        exit 0\n'
-    '        ;;\n'
     '      *" rm -rf "*)\n'
     '        [ -z "$cid" ] || printf "cafecafecafe\\n" >"$cid"\n'
     '        exit "${RECLAIM_EXIT:-0}"\n'
@@ -17590,8 +17276,7 @@ def cid_host(tmp: Path, name: str) -> tuple[Path, dict[str, str], Path]:
     env = {
         'PATH': path,
         'DOCKER_LOG': str(log),
-        'GREMLINS_VERSION': 'v1.2.3',
-        'GREMLINS_BUILD_GO_VERSION': '1.27.4',
+        'GREMLINS_VERSION': PINNED_VERSION,
         'PROBE_TIMEOUT': '600',
         'JOB_TIMEOUT_MINUTES': '350',
         'PLANNED_SHA': sha,
@@ -17601,18 +17286,16 @@ def cid_host(tmp: Path, name: str) -> tuple[Path, dict[str, str], Path]:
 
 
 def cid_run(
-    work: Path, env: dict[str, str], log: Path, extra: dict[str, str], prebuilt: bool = True
+    work: Path, env: dict[str, str], log: Path, extra: dict[str, str]
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
-    """One gremlins-container.sh run over that tree, with the docker calls it made."""
+    """One gremlins-container.sh run over that tree, its binary in place, with the docker
+    calls it made."""
     log.unlink(missing_ok=True)
     (work / 'ran.marker').unlink(missing_ok=True)
     binary = work / 'gremlins-bin' / 'gremlins'
-    if prebuilt:
-        binary.parent.mkdir(parents=True, exist_ok=True)
-        binary.write_text('')
-        binary.chmod(0o755)
-    else:
-        shutil.rmtree(work / 'gremlins-bin', ignore_errors=True)
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text('')
+    binary.chmod(0o755)
     for stale in work.glob('gremlins-*.cid'):
         stale.unlink()
     proc = subprocess.run(
@@ -17629,39 +17312,13 @@ def cid_run(
 def test_container_keeps_the_last_reap_of_every_launch(tmp: Path) -> None:
     """Every launch owns a cidfile, and an unestablished end outranks what else happened.
 
-    The build's LAST failed reap was discarded, so the next module could start beside
-    the builder the host could not stop; reclaim launched with no cidfile at all and
-    threw its client's status away; and the deadline arm reported 124 even where the
-    reap had failed, which the run loop reads as the job's clock rather than as the
-    stop that 123 is. Nothing here publishes a number: it is container lifecycle, so
-    it is fixed at the site and not at the measurement gate.
+    Reclaim launched with no cidfile at all and threw its client's status away; and
+    the deadline arm reported 124 even where the reap had failed, which the run loop
+    reads as the job's clock rather than as the stop that 123 is. Nothing here
+    publishes a number: it is container lifecycle, so it is fixed at the site and
+    not at the measurement gate.
     """
     work, env, log = cid_host(tmp, 'cid')
-    proc, rows = cid_run(
-        work,
-        env,
-        log,
-        {'BUILD_EXIT': '3', 'KILL_FAIL': 'b0b0b0b0b0b0', 'PS_OUT': 'b0b0b0b0b0b0'},
-        prebuilt=False,
-    )
-    check(
-        'cid ownership: a build whose LAST reap fails after its retries stops the dispatch with '
-        '123, instead of handing on the ordinary exit its attempts returned',
-        ok=proc.returncode == 123
-        and 'container b0b0b0b0b0b0 did not stop on docker kill' in proc.stdout
-        and 'the gremlins build container of slot 0 is not established as stopped' in proc.stdout
-        and (work / 'gremlins-build-run-0.cid').read_text() == 'b0b0b0b0b0b0\n',
-        detail=f'rc={proc.returncode} {proc.stdout[-400:]}',
-    )
-    proc, rows = cid_run(work, env, log, {'BUILD_EXIT': '3'}, prebuilt=False)
-    check(
-        'cid ownership: the control - a build whose reap succeeds keeps its own exit 3, so 123 '
-        'is the unestablished end and nothing else',
-        ok=proc.returncode == 3
-        and '(exhausted, last exit 3)' in proc.stdout
-        and not (work / 'gremlins-build-run-0.cid').exists(),
-        detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
-    )
     proc, rows = cid_run(work, env, log, {'PS_OUT': 'deadbeefcafe', 'KILL_FAIL': 'deadbeefcafe'})
     check(
         'cid ownership: a measured run whose client exited 0 but whose container the daemon still '
@@ -18118,7 +17775,6 @@ def main() -> int:
         test_shard_history_carries_each_unmeasured_file_from_the_last_run,
         test_shard_costs_read_the_stamped_record,
         test_shard_costs_charge_each_pass_from_its_own_start,
-        test_runner_partitions_a_filename_that_holds_a_space,
         test_shard_costs_price_a_mutant_of_a_spaced_filename,
         test_scope_resolves_the_build_selection_with_a_yaml_parser,
         test_runner_records_each_pass_by_the_report_it_left,
@@ -18127,7 +17783,7 @@ def main() -> int:
         test_shard_prices_only_a_measure_under_the_same_timeout_policy,
         test_merge_shards_reads_an_older_shard_document,
         test_merge_names_a_policy_mixture_by_its_mapping,
-        test_shard_records_a_build_only_cost_record,
+        test_shard_history_refuses_a_build_cost_field,
         test_smoke_asserts_a_killed_mutation_in_its_fixture,
         test_smoke_pins_the_releases_per_mutant_line_against_the_shard_pattern,
         test_runner_classifies_an_expiry_by_the_clock,
@@ -18154,13 +17810,13 @@ def main() -> int:
         test_runner_probes_a_module_that_only_builds_in_place,
         test_runner_plan_probe_ends_by_the_deadline,
         test_container_passes_the_plans_workers,
-        test_container_builds_the_pinned_gremlins_once_and_mounts_it,
-        test_container_retries_a_bounded_build_and_annotates_its_failure,
-        test_container_counts_its_build_once_into_the_job_cost,
+        test_container_downloads_the_pinned_release_once_and_mounts_it,
+        test_container_annotates_a_failed_install,
+        test_install_refuses_a_wrong_digest_before_extracting,
         test_runner_times_each_package_mutant,
         test_runner_times_every_package_by_its_own_coverage,
         test_runner_stops_covering_at_the_run_deadline,
-        test_runner_hands_each_pass_its_own_profile_and_elapsed,
+        test_runner_hands_the_pass_its_profile_and_no_elapsed,
         test_merge_folds_a_modules_passes,
         test_runner_marks_a_finished_plan,
         test_workflow_plans_then_shards_the_run,
@@ -18198,7 +17854,6 @@ def main() -> int:
         test_shard_pins_a_fallback_row_to_the_prepared_commit,
         test_shard_history_refuses_an_attempt_that_measured_another_commit,
         test_shard_partial_policy_switch_keeps_no_old_sample,
-        test_shard_failed_pulls_keep_the_build_estimate,
         test_aggregate_policy_mixture_round_trips_the_tracker,
         test_module_names_keep_their_identity_across_the_boundary,
         test_container_keeps_the_last_reap_of_every_launch,

@@ -1,7 +1,9 @@
-# Runs a Go module's block-device crash suite, `go run ./internal/crashload suite
-# -work <dir>` plus each leg's arguments, as root on a GitHub-hosted runner,
-# whose kernel ships the dm-log-writes module. The caller decides when it runs.
-# docs/workflows.md "The crash suite" documents the call.
+# Runs a Go module's block-device crash suite as root on a GitHub-hosted runner,
+# whose kernel ships the dm-log-writes module: `go run ./internal/crashload suite
+# -work <dir>` plus each leg's arguments, or, for a sharded leg, one `record` run
+# that replays nothing and parallel `replay -shard i/n` runs of its record. The
+# caller decides when it runs. docs/workflows.md "The crash suite" documents the
+# call.
 name: Crash suite
 
 on:
@@ -23,6 +25,19 @@ on:
           the suite with its array's strings after `-work <dir>`.
         type: string
         default: '[[]]'
+      sharded-legs:
+        description: >-
+          A JSON array of argument arrays, each recorded once by a `record` job
+          and replayed by `shards` parallel `replay` jobs, with its array's
+          strings after crashload's own flags.
+        type: string
+        default: '[]'
+      shards:
+        description: >-
+          The number of `replay` jobs per sharded leg, an integer of at least 2
+          when `sharded-legs` is not empty.
+        type: number
+        default: 0
       timeout-minutes:
         description: Each job's time limit in minutes.
         type: number
@@ -32,14 +47,103 @@ permissions:
   contents: read
 
 jobs:
+  # Checks the inputs before any job runs the caller's code, and builds the
+  # matrices from them.
+  plan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      legs: ${{ steps.plan.outputs.legs }}
+      record: ${{ steps.plan.outputs.record }}
+      replay: ${{ steps.plan.outputs.replay }}
+    steps:
+      - name: Check out the ci source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cplieger-ci
+          persist-credentials: false
+
+      # Each job hands the suite its leg's arguments one per line, so a newline
+      # is refused; a NUL cannot reach an argv at all. An artifact name carries
+      # this job's check run id, which no other call in the run shares.
+      - name: Plan the legs
+        id: plan
+        env:
+          LEGS: ${{ inputs.legs }}
+          SHARDED_LEGS: ${{ inputs.sharded-legs }}
+          SHARDS: ${{ inputs.shards }}
+          CALL_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          . "$GITHUB_WORKSPACE/.cplieger-ci/scripts/gha-log.sh"
+          plan=$(jq -nc --arg legs "$LEGS" --arg sharded "$SHARDED_LEGS" \
+            --arg shards "$SHARDS" --arg call "$CALL_ID" '
+            def a: if test("^[aeiou]") then "an \(.)" else "a \(.)" end;
+            def legs($name; $text):
+              ($text | try fromjson catch error("\($name) is not JSON"))
+              | if type != "array" then error("\($name) is \(type | a), not an array") else . end
+              | (to_entries[] | "\($name)[\(.key)]" as $at | .value
+                | if type != "array" then error("\($at) is \(type | a), not an array") else . end
+                | to_entries[] | "\($at)[\(.key)]" as $arg | .value
+                | if type != "string" then error("\($arg) is \(type | a), not a string")
+                  elif . == "" then error("\($arg) is empty")
+                  elif explode | any(. == 10 or . == 0) then error("\($arg) holds a newline or NUL")
+                  else empty end), .;
+            def within_limit($what; $jobs):
+              if $jobs > 256 then
+                error("\($what) make \($jobs) jobs, over the 256 jobs one matrix runs")
+              else . end;
+            try (
+              legs("legs"; $legs) as $suite
+              | legs("sharded-legs"; $sharded) as $sharded
+              | if $suite == [] and $sharded == [] then
+                  error("legs and sharded-legs are both empty")
+                else . end
+              | ($shards | try tonumber catch null) as $n
+              | if $sharded != [] and ($n == null or $n != ($n | floor) or $n < 2) then
+                  error("shards is \($shards), not an integer of at least 2")
+                else . end
+              | if $sharded != [] and $call == "" then
+                  error("the job context carries no check_run_id to name the record artifact")
+                else . end
+              | within_limit("legs"; $suite | length)
+              | within_limit("sharded-legs and shards";
+                  if $sharded == [] then 0 else ($sharded | length) * $n end)
+              | [$sharded | to_entries[] | {
+                  leg: .value,
+                  index: .key,
+                  count: ($sharded | length),
+                  words: (.value | map(" " + .) | add // ""),
+                  artifact: "crash-record-\($call)-\(.key).tar.zst"
+                }] as $legs
+              | {
+                  legs: $suite,
+                  record: [$legs[] | {name: "record\(.words)"} + del(.words)],
+                  replay: [$legs[] | range(1; $n + 1) as $i
+                    | {name: "replay\(.words) \($i)/\($n)", shard: $i, shards: $n} + del(.words)]
+                }
+            ) catch {error: .}')
+          problem=$(jq -r '.error // empty' <<<"$plan")
+          if [ -n "$problem" ]; then
+            gha_annotate error '%s' "$problem"
+            exit 1
+          fi
+          jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' <<<"$plan" >>"$GITHUB_OUTPUT"
+
   suite:
     # The default leg keeps the job name `suite`, which a caller's ruleset may
     # require as a check.
     name: ${{ matrix.leg[0] && format('suite {0}', join(matrix.leg, ' ')) || 'suite' }}
+    needs: plan
+    if: needs.plan.outputs.legs != '[]'
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(inputs.legs) }}
+        leg: ${{ fromJSON(needs.plan.outputs.legs) }}
     # No `runner` input: a self-hosted pool's kernel need not carry the
     # dm-log-writes module, loop devices or device-mapper, and this job needs
     # root, which it takes through the hosted image's passwordless sudo.
@@ -51,43 +155,13 @@ jobs:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
-      # This job runs the caller's own code as root, so it holds no secret, and
-      # its checkouts leave no credential for that code to read.
+      # This job and the record and replay jobs run the caller's own code as
+      # root, so they hold no secret, and their checkout leaves no credential
+      # for that code to read.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Check out the ci source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .cplieger-ci
-          persist-credentials: false
-
-      # The suite gets each argument as one word, handed on one per line, so a
-      # newline is refused; a NUL cannot reach an argv at all.
-      - name: Read the leg's arguments
-        env:
-          LEG: ${{ toJSON(matrix.leg) }}
-          LEG_INDEX: ${{ strategy.job-index }}
-        run: |
-          set -euo pipefail
-          . "$GITHUB_WORKSPACE/.cplieger-ci/scripts/gha-log.sh"
-          problem=$(jq -r --arg at "legs[$LEG_INDEX]" '
-            if type != "array" then "\($at) is a \(type), not an array"
-            else [to_entries[] | "\($at)[\(.key)]" as $arg | .value
-              | if type != "string" then "\($arg) is a \(type), not a string"
-                elif . == "" then "\($arg) is empty"
-                elif explode | any(. == 10 or . == 0) then "\($arg) holds a newline or NUL"
-                else empty end][0] // empty
-            end' <<<"$LEG")
-          if [ -n "$problem" ]; then
-            gha_annotate error '%s' "$problem"
-            exit 1
-          fi
-          jq -r '.[]' <<<"$LEG" >"$RUNNER_TEMP/crash-suite-args"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -109,12 +183,14 @@ jobs:
       # reaches the log unpiped, so its own annotations stay as it wrote them.
       - name: Run the crash suite
         env:
+          LEG: ${{ toJSON(matrix.leg) }}
           WORK_DIR: ${{ inputs.work-dir }}
           LEG_INDEX: ${{ strategy.job-index }}
           LEG_COUNT: ${{ strategy.job-total }}
           GOWORK: "off"
         run: |
           set -euo pipefail
+          jq -r '.[]' <<<"$LEG" >"$RUNNER_TEMP/crash-suite-args"
           mapfile -t args <"$RUNNER_TEMP/crash-suite-args"
           work=${WORK_DIR:-$RUNNER_TEMP/crash-suite}
           if [ -n "$WORK_DIR" ] && [ "$LEG_COUNT" -gt 1 ]; then
@@ -122,3 +198,137 @@ jobs:
           fi
           sudo env PATH="$PATH" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" GOWORK="$GOWORK" \
             go run ./internal/crashload suite -work "$work" "${args[@]}"
+
+  record:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.record != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.record) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.working-directory }}/go.mod
+          cache: false
+
+      - name: Load the kernel modules
+        run: |
+          set -euo pipefail
+          sudo modprobe -a dm-log-writes dm-mod loop
+
+      # The data and log devices are sparse files, whose holes and modes a zip
+      # would not keep.
+      - name: Record the leg
+        env:
+          LEG: ${{ toJSON(matrix.leg) }}
+          WORK_DIR: ${{ inputs.work-dir }}
+          LEG_INDEX: ${{ matrix.index }}
+          LEG_COUNT: ${{ matrix.count }}
+          ARTIFACT: ${{ matrix.artifact }}
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          jq -r '.[]' <<<"$LEG" >"$RUNNER_TEMP/crash-suite-args"
+          mapfile -t args <"$RUNNER_TEMP/crash-suite-args"
+          work=${WORK_DIR:-$RUNNER_TEMP/crash-suite}
+          if [ -n "$WORK_DIR" ] && [ "$LEG_COUNT" -gt 1 ]; then
+            work=$WORK_DIR-$LEG_INDEX
+          fi
+          sudo env PATH="$PATH" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" GOWORK="$GOWORK" \
+            go run ./internal/crashload record -work "$work" -out "$work/record" "${args[@]}"
+          sudo tar --sparse -C "$work/record" -cf - . | zstd -3 -T0 >"$RUNNER_TEMP/$ARTIFACT"
+
+      # With `archive: false` the artifact takes the file's name and ignores
+      # `name`, but `overwrite` deletes the artifact `name` names, so a re-run of
+      # this job replaces its own record only when the two match.
+      - name: Upload the record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.artifact }}
+          archive: false
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  # A leg whose record failed still starts its replay jobs, which then fail at
+  # the download when no record has the leg's artifact name: GitHub reports a
+  # skipped job's check as passing, so skipping them would pass a caller's
+  # required replay checks. A record job re-run without plan keeps the name, so
+  # one that fails before its upload leaves the earlier record for them, and
+  # one whose upload fails can leave none, since the upload deletes it first.
+  # Another leg's failed record leaves this leg's replays running.
+  replay:
+    name: ${{ matrix.name }}
+    needs: [plan, record]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.replay != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.replay) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.working-directory }}/go.mod
+          cache: false
+
+      - name: Load the kernel modules
+        run: |
+          set -euo pipefail
+          sudo modprobe -a dm-log-writes dm-mod loop
+
+      - name: Replay the shard
+        env:
+          LEG: ${{ toJSON(matrix.leg) }}
+          WORK_DIR: ${{ inputs.work-dir }}
+          LEG_INDEX: ${{ matrix.index }}
+          LEG_COUNT: ${{ matrix.count }}
+          ARTIFACT: ${{ matrix.artifact }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          jq -r '.[]' <<<"$LEG" >"$RUNNER_TEMP/crash-suite-args"
+          mapfile -t args <"$RUNNER_TEMP/crash-suite-args"
+          work=${WORK_DIR:-$RUNNER_TEMP/crash-suite}
+          if [ -n "$WORK_DIR" ] && [ "$LEG_COUNT" -gt 1 ]; then
+            work=$WORK_DIR-$LEG_INDEX
+          fi
+          sudo mkdir -p "$work/record"
+          zstd -dc "$RUNNER_TEMP/$ARTIFACT" | sudo tar --sparse -xf - -C "$work/record"
+          sudo env PATH="$PATH" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" GOWORK="$GOWORK" \
+            go run ./internal/crashload replay -work "$work" -in "$work/record" -shard "$SHARD" "${args[@]}"

@@ -36,20 +36,20 @@ REGRESSION_THRESHOLD_PCT = 5.0  # mean drops > 5% below rolling-mean → flag
 HISTORY_SENTINEL = 'gremlins-data'
 CENTRAL_CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'gremlins.yaml'
 
-# Every gremlins v0.8.0 mutator type and whether it runs when the config leaves
-# it out (internal/configuration/mutantenabled.go).
+# Every gremlins v0.9.0 mutator type and whether it runs when the config leaves
+# it out (internal/configuration/mutantenabled.go:23-35).
 GREMLINS_MUTATORS = {
     'arithmetic-base': True,
     'conditionals-boundary': True,
     'conditionals-negation': True,
     'increment-decrement': True,
-    'invert-assignments': False,
+    'invert-assignments': True,
     'invert-bitwise': False,
-    'invert-bwassign': False,
-    'invert-logical': False,
+    'invert-bwassign': True,
+    'invert-logical': True,
     'invert-loopctrl': False,
     'invert-negatives': True,
-    'remove-self-assignments': False,
+    'remove-self-assignments': True,
 }
 DEFAULT_MUTATORS = frozenset(t for t, on in GREMLINS_MUTATORS.items() if on)
 
@@ -77,7 +77,7 @@ def load_config(text: str) -> object:
 
 
 def enabled_mutators(config: object) -> frozenset[str]:
-    """The mutator types gremlins v0.6.0 runs under a parsed .gremlins.yaml.
+    """The mutator types gremlins v0.9.0 runs under a parsed .gremlins.yaml.
 
     gremlins reads only the top-level `mutants.<type>.enabled` key
     (configuration.MutantTypeEnabledKey). A type with no enabled value (absent or null)
@@ -114,39 +114,22 @@ def readable(raw: str) -> object:
 def mutant_key(m: dict) -> tuple:
     """Stable identifier for a mutant across runs.
 
-    Gremlins JSON layout (v0.6): a mutant entry looks like:
-        {"mutator_name": "...", "type": "CONDITIONALS_BOUNDARY", "status": "LIVED",
-         "position": {"file": "...", "row": ..., "column": ...},
-         "current_token": ">", "new_token": ">="}
-
-    Older versions used "relative_position" / different key names; we read both
-    so the script tolerates schema drift.
+    M is parse_run's normalised entry:
+        {"type": "CONDITIONALS_BOUNDARY", "status": "LIVED",
+         "position": {"file": "...", "row": ..., "column": ...}}
     """
-    pos = m.get('position') or m.get('relative_position') or {}
-    return (
-        m.get('file') or pos.get('file'),
-        pos.get('row') or pos.get('line'),
-        pos.get('column') or pos.get('col'),
-        m.get('type') or m.get('mutator') or m.get('mutator_name'),
-    )
+    pos = m.get('position') or {}
+    return (pos.get('file'), pos.get('row'), pos.get('column'), m.get('type'))
 
 
 def mutant_label(m: dict) -> str:
-    pos = m.get('position') or m.get('relative_position') or {}
-    row = pos.get('row') or pos.get('line') or '?'
-    typ = m.get('type') or m.get('mutator') or m.get('mutator_name') or '?'
-    # gremlins v0.6.0's JSON carries no before/after tokens; only render the
-    # arrow when an older/richer schema supplies them.
-    cur = m.get('current_token') or m.get('token_old')
-    new = m.get('new_token') or m.get('token_new')
-    if cur and new:
-        return f'L{row} — {typ}: `{cur}` → `{new}`'
+    row = (m.get('position') or {}).get('row') or '?'
+    typ = m.get('type') or '?'
     return f'L{row} — {typ}'
 
 
 def file_of(m: dict) -> str:
-    pos = m.get('position') or m.get('relative_position') or {}
-    return m.get('file') or pos.get('file') or '(unknown)'
+    return (m.get('position') or {}).get('file') or '(unknown)'
 
 
 def safe_div(a: float, b: float) -> float:
@@ -174,9 +157,9 @@ def badge_color(efficacy: float) -> str:
 def load_run(path: Path):
     """Parse one gremlins `--output` JSON into (mutants, summary).
 
-    gremlins v0.6.0 layout:
+    gremlins v0.9.0 layout, whose mutants_total counts every mutant listed:
         {"go_module": ..., "test_efficacy": 81.8, "mutations_coverage": 78.5,
-         "mutants_total": 11, "mutants_killed": 9, "mutants_lived": 2,
+         "mutants_total": 14, "mutants_killed": 9, "mutants_lived": 2,
          "mutants_not_viable": 0, "mutants_not_covered": 3,
          "files": [{"file_name": "calc.go",
                     "mutations": [{"type": "...", "status": "LIVED",
@@ -351,10 +334,9 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
         }
 
     # Per-run figures come straight from gremlins' own top-level fields, so the
-    # rolling history matches what gremlins reports. Note what those fields do
-    # NOT include: gremlins counts `mutants_total` as killed+lived+not_viable and
-    # computes efficacy as killed/(killed+lived), so a TIMED OUT or ERRORED mutant
-    # is in `files[]` but in neither side of the fraction (gremlins internal/report).
+    # rolling history matches what gremlins reports. gremlins computes efficacy
+    # as killed/(killed+lived), so a TIMED OUT, RUN TIMED OUT or ERRORED mutant is
+    # in `files[]` but in neither side of the fraction (gremlins internal/report).
     per_attempt = []
     for s in summaries:
         per_attempt.append(
@@ -426,9 +408,11 @@ def aggregate(attempt_files: list[Path | dict]) -> dict:
     # A mutant that timed out in any attempt is one the week could not judge:
     # gremlins leaves it out of both the numerator and the denominator, so the
     # score is silent about it and the count is what says it was measured.
-    timed_out = sum(1 for e in by_key.values() if 'TIMED_OUT' in e['statuses'])
-    # v0.8.0's ERRORED is the other verdict the week never got, and gremlins
-    # leaves it out of the same fraction, so it needs the same count beside it.
+    timed_out = sum(
+        1 for e in by_key.values() if {'TIMED_OUT', 'RUN_TIMED_OUT'} & set(e['statuses'])
+    )
+    # ERRORED is the other verdict the week never got, and gremlins leaves it
+    # out of the same fraction, so it needs the same count beside it.
     errored = sum(1 for e in by_key.values() if 'ERRORED' in e['statuses'])
     modes = {s['mode'] for s in summaries}
 
@@ -514,7 +498,7 @@ LIVE_DETAILS_TPL = """<details>
 
 LEGEND = """## How to read
 
-- **Mean efficacy**: % of KILLED over KILLED + LIVED mutants, averaged across the N runs; TIMED OUT and ERRORED mutants count in neither
+- **Mean efficacy**: % of KILLED over KILLED + LIVED mutants, averaged across the N runs; TIMED OUT, RUN TIMED OUT and ERRORED mutants count in neither
 - **Stddev**: variance across runs — high stddev (>3%) signals flaky tests
 - **Mutant coverage**: % of mutants reached by the test suite (test depth)
 - **Mode**: `per-package` runs each mutant against its own package's tests;
@@ -590,9 +574,7 @@ def render_mutant_section(name: str, mutants: list[dict], cap: int) -> tuple[str
     for m in mutants:
         by_file[file_of(m)].append(m)
     for f in by_file:
-        by_file[f].sort(
-            key=lambda m: (m.get('position') or m.get('relative_position') or {}).get('row') or 0
-        )
+        by_file[f].sort(key=lambda m: (m.get('position') or {}).get('row') or 0)
 
     rendered = 0
     overflow = 0
@@ -667,11 +649,7 @@ def render_bucketed_live_mutants(
         for m in mutants:
             by_file[file_of(m)].append(m)
         for f in by_file:
-            by_file[f].sort(
-                key=lambda m: (
-                    (m.get('position') or m.get('relative_position') or {}).get('row') or 0
-                )
-            )
+            by_file[f].sort(key=lambda m: (m.get('position') or {}).get('row') or 0)
 
         body_parts = []
         for file in sorted(by_file):
