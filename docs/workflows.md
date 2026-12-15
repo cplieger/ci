@@ -152,7 +152,7 @@ In `cplieger/ci` itself, a `deadset-canary` job runs the same workflow with the 
 A copy of code kept because an import is barred carries a `copy-of:` marker naming its source, and the `copy-of` job checks every marker in the repository against that source. The marker is a line comment in a Go file (`.go`) or a TypeScript file (`.ts`, `.tsx`, `.mts`, `.cts`). Files under `node_modules`, `vendor` and `testdata` are not checked.
 
 ```text
-// copy-of: <source> [<symbol>] [consts] [ruled: <doc> "<section>"]
+// copy-of: <source> [<symbol>] [consts] [ruled: <doc> "<section>" | held: <doc> "<section>"]
 ```
 
 The source takes one of three forms:
@@ -165,9 +165,11 @@ With a `<symbol>`, the marker compares one declaration and sits in the comment b
 
 Two declarations are equal token for token, with comments and whitespace ignored. Go reads them with `go/scanner`, and TypeScript with the TypeScript compiler's parser, from the `@typescript/typescript6` package the job installs. In TypeScript the `export` keyword is ignored, function overloads count as one declaration, and so do the parts of a merged interface. A semicolon that ends a statement or member and a comma before a closing bracket are ignored too, since a formatter moves them.
 
-The version follows the repository's pin. When the nearest `go.mod` requires the module, or the nearest `package-lock.json` installs the package at the top of its `node_modules`, at a version where the source still exists, the marker's version must be that pin, so a bump re-checks the copy. When the source is gone at the pin, or nothing pins the module, the marker's version is the fork point and stays fixed. Go modules are fetched with `go mod download`, which checks them against the checksum database and follows the job's `GOPROXY`. npm packages are read from the registry's tarball, checked against its `sha512` integrity. Nothing is installed in the repository.
+The version follows the repository's pin. When the nearest `go.mod` requires the module, or the nearest npm lockfile (`npm-shrinkwrap.json`, then `package-lock.json`) installs the package at the top of its `node_modules`, at a version where the source still exists, the marker's version must be that pin, so a bump re-checks the copy. When the source is gone at the pin, or nothing pins the module, the marker's version is the fork point and stays fixed. A `replace` of the module by itself at another version moves the pin to that version; as in the go command, a pinned version takes its version-specific replace, else the versionless one, and the result is not replaced again. A replace by another module or a path fails, and so does an npm install whose `resolved` is not a tarball of the configured registry (git, a file, a link or another URL), because the build then uses a source the check cannot fetch. A TypeScript marker whose nearest lockfile belongs to another package manager (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb` or `deno.lock`) fails, because its pin cannot be read. Go modules are fetched with `go mod download`, which checks them against the checksum database and follows the job's `GOPROXY`. npm packages are read from the registry's tarball, checked against its `sha512` integrity. Nothing is installed in the repository.
 
 A copy the user ruled carries `ruled: <doc> "<section>"`, where `<doc>` is a document in the same repository, relative to its root, for example `ruled: CONTRIBUTING.md "Kept copies"`. The job reads it from the checkout, so the ruling lives in the copy's own repository. The section is the Markdown heading whose text is `<section>`, at any level, up to the next heading of the same or a higher level. It must name the copy's path from the repository root, or a folder holding it written with a trailing `/`. Deleting the section lifts the ruling, and every marker citing it then fails.
+
+A copy frozen on purpose at a version older than the pin, where the source still exists at the pin, carries `held: <doc> "<section>"` instead, for example `held: README.md "Rollback"`. The citation resolves as a `ruled:` one does, and the section should also say what retires the hold, which review checks. The marker's version must be older than every pin of its module, and the copy is compared at that version. A marker carries at most one of `ruled:` and `held:`.
 
 Only a ruled marker may add `consts`, which compares just the top-level constants: a Go `const` declaration, or a TypeScript `const` statement. Each constant the copy keeps must equal its namesake as written, with no folding and no resolution of names. A Go constant compares alone, with its type and value, so a copy may keep one name of a spec such as `const A, B = 1, 2`. One the copy deleted passes, and one it adds fails. A Go blank constant `_` declares nothing and is not compared, so it can hold a deleted constant's place in an `iota` group. A copy that keeps no constant fails, because the check would compare nothing.
 
@@ -179,9 +181,12 @@ The job fails on each of these, with an error on the marker's file and line that
 - a version that differs from the pin;
 - a source that itself carries a `copy-of:` marker;
 - `consts` without `ruled:`;
-- a `ruled:` citation whose document or section is missing, or whose section names neither the copy nor a folder holding it.
+- a `ruled:` or `held:` citation whose document or section is missing, or whose section names neither the copy nor a folder holding it;
+- a `held:` marker on a same-module source, on a module nothing pins, or at or above the pin;
+- a TypeScript marker under another package manager's lockfile;
+- a pin the build takes from outside a registry: a `replace` by another module or a path, or an npm install from git, a file, a link or a URL outside the registry.
 
-The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins and registries the diff does not show, and on the document a `ruled:` citation names. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
+The job runs whatever the change touches, a Markdown-only change included, because the verdict also depends on pins and registries the diff does not show, and on the document a `ruled:` or `held:` citation names. A repository with no marker skips it. `scripts/copy-of-files.sh` lists the marked files for both `detect` and the job.
 
 ## The dashboard check
 
