@@ -186,7 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
-          VERSION=6.0.4
+          VERSION=6.0.5
           pip install -q "PyYAML==${VERSION}"
 
       # A call that names no repository measures the calling one, whose code only
@@ -460,7 +460,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
-          VERSION=6.0.4
+          VERSION=6.0.5
           pip install -q "PyYAML==${VERSION}"
 
       # The plan job's own arm of this, for the commit that job prepared: the
@@ -837,7 +837,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
-          VERSION=6.0.4
+          VERSION=6.0.5
           pip install -q "PyYAML==${VERSION}"
 
       - name: Download this repo's attempts
@@ -920,7 +920,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=pypi depName=PyYAML
-          VERSION=6.0.4
+          VERSION=6.0.5
           pip install -q "PyYAML==${VERSION}"
 
       - name: Download this repo's attempts
