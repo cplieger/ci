@@ -51,8 +51,8 @@ class GithubAbout(unittest.TestCase):
                     else {'return_value': answer}
                 )
                 with (
-                    mock.patch.object(sync.ghrest, 'get', **kw) as get,
-                    mock.patch('sys.stderr'),
+                    unittest.mock.patch.object(sync.ghrest, 'get', **kw) as get,
+                    unittest.mock.patch('sys.stderr'),
                 ):
                     self.assertEqual(sync.github_about('cplieger', 'demo'), want)
                 get.assert_called_once_with('repos/cplieger/demo')
