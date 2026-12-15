@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import ghrest
 import owner
 import workflow_commands
 
@@ -126,19 +127,13 @@ def hub_patch(jwt: str, image: str, fields: dict[str, str]) -> bool:
 
 def github_about(owner: str, repo: str) -> str | None:
     """The repo's GitHub About line, '' when unset, None when unreadable."""
-    proc = subprocess.run(
-        ['gh', 'api', f'repos/{owner}/{repo}', '--jq', '.description // ""'],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        lines = proc.stderr.strip().splitlines()
-        workflow_commands.say(
-            t'    About line unreadable: {lines[-1] if lines else "gh failed"}', file=sys.stderr
-        )
+    try:
+        body = ghrest.get(f'repos/{owner}/{repo}')
+    except ghrest.ApiError as err:
+        workflow_commands.say(t'    About line unreadable: {err}', file=sys.stderr)
         return None
-    return proc.stdout.strip()
+    about = body.get('description') if isinstance(body, dict) else None
+    return (about or '').strip()
 
 
 def pending_fields(

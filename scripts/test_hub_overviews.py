@@ -12,6 +12,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import gh_stub
+import ghrest
 import owner
 import owner_fixture
 import workflow_replay
@@ -31,6 +33,29 @@ render = load('render_hub_overview', RENDERER)
 sync = load('sync_hub_overviews', HERE / 'sync-hub-overviews.py')
 
 BLOB = 'https://github.com/cplieger/demo/blob/main'
+
+
+class GithubAbout(unittest.TestCase):
+    """The About line read goes through ghrest.py, whose failure reads as unreadable."""
+
+    def test_the_description_an_unset_one_and_a_failed_read(self):
+        for answer, want in (
+            ({'description': ' A line. '}, 'A line.'),
+            ({'description': None}, ''),
+            (ghrest.ApiError(502, 'GET repos/cplieger/demo: HTTP 502'), None),
+        ):
+            with self.subTest(want=want):
+                kw = (
+                    {'side_effect': answer}
+                    if isinstance(answer, Exception)
+                    else {'return_value': answer}
+                )
+                with (
+                    unittest.mock.patch.object(sync.ghrest, 'get', **kw) as get,
+                    unittest.mock.patch('sys.stderr'),
+                ):
+                    self.assertEqual(sync.github_about('cplieger', 'demo'), want)
+                get.assert_called_once_with('repos/cplieger/demo')
 
 
 class DocLinks(unittest.TestCase):
@@ -282,15 +307,15 @@ printf 'gh %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
   'api users/cplieger --jq .type') echo User ;;
   'api users/escarcelle --jq .type') echo Organization ;;
-  'api --paginate user/repos?per_page=100&affiliation=owner' | 'api --paginate orgs/escarcelle/repos?per_page=100')
+  'api --paginate user/repos?affiliation=owner' | 'api --paginate orgs/escarcelle/repos')
     cat "$LISTING" ;;
   */contents/Dockerfile*) exit 0 ;;
   *) exit 1 ;;
 esac
 """
 LISTING_READS = {
-    'cplieger': 'api --paginate user/repos?per_page=100&affiliation=owner',
-    'escarcelle': 'api --paginate orgs/escarcelle/repos?per_page=100',
+    'cplieger': 'api --paginate user/repos?affiliation=owner',
+    'escarcelle': 'api --paginate orgs/escarcelle/repos',
 }
 CLONE = 'git clone --quiet --depth 1 --single-branch'
 WORKFLOW_GIT_STUB = """#!/usr/bin/env bash
@@ -305,9 +330,9 @@ class SyncWorkflow(unittest.TestCase):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bindir = tmp / 'bin'
         bindir.mkdir()
-        for name, body in (('gh', WORKFLOW_GH_STUB), ('git', WORKFLOW_GIT_STUB)):
-            (bindir / name).write_text(body)
-            (bindir / name).chmod(0o755)
+        gh_stub.install(bindir, WORKFLOW_GH_STUB)
+        (bindir / 'git').write_text(WORKFLOW_GIT_STUB)
+        (bindir / 'git').chmod(0o755)
         (tmp / 'listing.json').write_text(json.dumps(listing))
         (tmp / 'cwd').mkdir()
         (tmp / 'cwd' / 'scripts').symlink_to(HERE)
@@ -351,7 +376,7 @@ class SyncWorkflow(unittest.TestCase):
                     [
                         f'gh api users/{owner_} --jq .type',
                         f'gh {LISTING_READS[owner_]}',
-                        f'gh api repos/{own}/contents/Dockerfile --silent',
+                        f'gh api repos/{own}/contents/Dockerfile',
                         f'{CLONE} https://github.com/{own}.git {result["runner_temp"]}/hubsync/{name}',
                     ],
                 )

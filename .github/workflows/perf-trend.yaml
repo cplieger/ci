@@ -91,7 +91,8 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
-          default=$(gh api "repos/${REPO}" --jq .default_branch)
+          . "$CI_TOOLS/gh-api.sh"
+          default=$(gh_api "repos/${REPO}" --jq .default_branch)
           ref=${REF:-$default}
           series=${SERIES:-dev}
           if ! [[ $series =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]]; then
@@ -112,7 +113,7 @@ jobs:
             gha_annotate error 'only a series other than dev measures part of the set (only: %s)' "${ONLY}"
             exit 1
           fi
-          sha=$(gh api "repos/${REPO}/git/ref/heads/${ref}" --jq .object.sha)
+          sha=$(gh_api "repos/${REPO}/git/ref/heads/${ref}" --jq .object.sha)
           python3 "$CI_TOOLS/perf_trend.py" fetch-issues --repo "$REPO" --out "$RUNNER_TEMP/issues.json"
           # The branch holds every series' history and the guard's baseline, so its
           # loss fails the run rather than starting a new history.
@@ -144,10 +145,18 @@ jobs:
               ;;
           esac
           state="$RUNNER_TEMP/state.json"
-          # No branch or no state yet is a series never measured.
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/${REPO}/contents/series/${series}/state.json?ref=perf-trend" > "$state" 2> /dev/null \
-            || rm -f "$state"
+          # No state yet (a 404) is a series never measured.
+          rc=0
+          gh_api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/${REPO}/contents/series/${series}/state.json?ref=perf-trend" > "$state" 2> "$RUNNER_TEMP/state.err" || rc=$?
+          case "$rc" in
+            0) ;;
+            4) rm -f "$state" ;;
+            *)
+              gha_annotate error 'could not read the %s series state of %s: %s' "${series}" "${REPO}" "$(cat "$RUNNER_TEMP/state.err")"
+              exit 1
+              ;;
+          esac
           skip=$(python3 "$CI_TOOLS/perf_trend.py" skip --state "$state" --commit "$sha" --runner "$RUNNER")
           run=true repair=false
           if [ "$skip" = true ]; then
@@ -242,6 +251,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/gh-api.sh"
           url="https://github.com/${REPO}.git"
           # Through the environment, so the credential is in no command's argv.
           GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
@@ -252,7 +262,7 @@ jobs:
             --repo "$REPO" --series "$SERIES" --ref "$REF" --commit "$SHA" --date "$DATE" \
             --run-id "$RUN_ID" --run-url "$RUN_URL" --out "$point"
           # Read as data: the pr set it names and each unit's planned seconds.
-          gh api -H 'Accept: application/vnd.github.raw+json' \
+          gh_api -H 'Accept: application/vnd.github.raw+json' \
             "repos/${REPO}/contents/tests/perf/plan.json?ref=${SHA}" > "$RUNNER_TEMP/plan.json"
           python3 "$CI_TOOLS/perf_trend.py" fetch-issues --repo "$REPO" --out "$RUNNER_TEMP/issues.json"
           # The branch only moves forward: a push another run got in first is

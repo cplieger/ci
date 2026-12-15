@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import unittest
 
+import gh_stub
 import yaml
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -58,8 +59,7 @@ class DevLineAncestry(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
         self.repo = self.temp / 'repo'
         self.repo.mkdir()
-        (self.temp / 'gh').write_text(GH_STUB)
-        (self.temp / 'gh').chmod(0o755)
+        gh_stub.install(self.temp, GH_STUB)
         self.git('init', '-q', '-b', 'main')
 
     def env(self) -> dict[str, str]:

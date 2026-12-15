@@ -56,10 +56,6 @@ permissions:
   contents: read
 
 env:
-  # The gremlins release scripts/gremlins-install.sh fetches once per job, which
-  # pins the asset's sha256 for this tag and refuses any other.
-  # renovate: datasource=github-releases depName=go-gremlins/gremlins
-  GREMLINS_VERSION: v0.9.0
   # Per probe phase; a slower suite stays unverified rather than throttled.
   PROBE_TIMEOUT: "600"
 

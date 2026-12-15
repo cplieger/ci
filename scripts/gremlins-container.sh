@@ -3,7 +3,7 @@
 # given work/SLOT (the PLANNED_SHA commit of ./source, no .git) and prep/config/SLOT read-only.
 # Usage (from the ci checkout root): gremlins-container.sh MODULE_DIR SLOT ROLE, ROLE
 # being `plan` (plan files in plan/modules/SLOT) or `run` (results in results/SLOT).
-# Env: PLANNED_SHA, GREMLINS_VERSION, PROBE_TIMEOUT, JOB_TIMEOUT_MINUTES,
+# Env: PLANNED_SHA, PROBE_TIMEOUT, JOB_TIMEOUT_MINUTES,
 # PLAN_DEADLINE for the plan role and an optional RUN_DEADLINE for the run role, both epoch
 # seconds; the run plan's GREMLINS_MODE and GREMLINS_WORKERS, and GREMLINS_TAGS with
 # GREMLINS_COVERPKG, the selection gremlins-scope.py resolved on the host.
@@ -30,7 +30,7 @@ case "${role}" in
     exit 1
     ;;
 esac
-: "${GREMLINS_VERSION:?}" "${PROBE_TIMEOUT:?}" "${JOB_TIMEOUT_MINUTES:?}"
+: "${PROBE_TIMEOUT:?}" "${JOB_TIMEOUT_MINUTES:?}"
 if [[ ! ${PLANNED_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
   gha_annotate error 'PLANNED_SHA %s is not a 40-hex commit, so module %s ran no mutant' "${PLANNED_SHA:-}" "${m}"
   exit 1
@@ -43,7 +43,7 @@ fi
 # records this module's stop and the costs of the modules before it.
 HOST_KILL_GRACE=60
 PULL_TIMEOUT=600
-INSTALL_TIMEOUT=600 # gremlins-install.sh: curl's own retries end inside 300 s
+INSTALL_TIMEOUT=600 # install-tool.sh's curl: no retry after 150 s, each try ends in 300 s
 TREE_TIMEOUT=600    # emptying a host directory, or extracting the commit into one
 # The status the run loop reads as "stop dispatching": a module whose container
 # cannot be shown to have ended leaves the next module sharing the host with a
@@ -426,14 +426,18 @@ fi
 # container, so it runs in whichever image the module's own go.mod selects.
 gremlins_bin="${PWD}/gremlins-bin"
 install_rc=0
-bounded "${INSTALL_TIMEOUT}" bash "$(dirname -- "${BASH_SOURCE[0]}")/gremlins-install.sh" "${gremlins_bin}" || install_rc=$?
+bounded_said "${INSTALL_TIMEOUT}" bash "$(dirname -- "${BASH_SOURCE[0]}")/install-tool.sh" "${gremlins_bin}" gremlins || install_rc=$?
 if [ "${install_rc}" -ne 0 ]; then
   if bound_expired "${install_rc}"; then
-    gha_annotate error 'the deadline passed installing gremlins %s, so module %s ran no mutant' "${GREMLINS_VERSION}" "${m}"
+    gha_annotate error 'the deadline passed installing gremlins, so module %s ran no mutant' "${m}"
     exit 124
   fi
-  gha_annotate error 'gremlins %s did not install (exit %s), so module %s ran no mutant' \
-    "${GREMLINS_VERSION}" "${install_rc}" "${m}"
+  # install-tool.sh exits 1 on its refusals, which reach the log escaped, not annotated.
+  if [ "${install_rc}" -eq 1 ] && ! bound_lost 1; then
+    gha_annotate error 'install-tool.sh refused or could not write gremlins (exit 1), as the line above says, so module %s ran no mutant' "${m}"
+  else
+    gha_annotate error 'gremlins did not install (exit %s), so module %s ran no mutant' "${install_rc}" "${m}"
+  fi
   exit "$(host_rc "${install_rc}")"
 fi
 

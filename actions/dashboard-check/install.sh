@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Install the pinned cue binary, Grafana's dashboard schemas and the promql-check
-# tool into <dest-dir>: <dest-dir>/cue, one <dest-dir>/schema-<grafana tag>.cue per
-# pin below, and <dest-dir>/promql-check built from ./promql-check with the pinned
-# Go toolchain. Files that already match their pin are kept, so a rerun downloads
-# and builds nothing. install.sh --key prints the key of everything it installs,
-# for the action's cache.
+# Install cue (pinned in scripts/install-tool.sh), Grafana's dashboard schemas
+# and the promql-check tool into <dest-dir>: <dest-dir>/cue, one
+# <dest-dir>/schema-<grafana tag>.cue per pin below, and <dest-dir>/promql-check
+# built from ./promql-check with the pinned Go toolchain. Files that already
+# match their pin are kept, so a rerun downloads and builds nothing.
+# install.sh --key prints the key of everything it installs, for the action's
+# cache.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/../../scripts/gha-log.sh
@@ -16,11 +17,7 @@ set -euo pipefail
 }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# No Renovate manager tracks the cue pins: move CUE_VERSION and both sha256s
-# together, by hand.
-CUE_VERSION=v0.17.1
-CUE_SHA256_AMD64=a39b0c97695069d95d276d99be0f5dbabb081d801bfdc9ba49b76efaf94e2369
-CUE_SHA256_ARM64=0d729be30d52c952ca38fc9dcb692caa09d8463fa0b64df5781312779183fbcd
+install_tool=$here/../../scripts/install-tool.sh
 
 # The toolchain that builds promql-check, so the build is the same whatever Go
 # the caller's job has, or none. GOTOOLCHAIN=local refuses a go.mod that asks
@@ -56,10 +53,12 @@ stamp=$({
 } | sha256sum)
 stamp=${stamp%% *}
 
-# The cue and schema pins are this file's text, and the build is the stamp.
+# The schema pins are this file's text, the cue pin is install-tool.sh's, and
+# the build is the stamp.
 if [ "$1" = --key ]; then
   key=$({
     sha256sum <"$here/install.sh"
+    sha256sum <"$install_tool"
     echo "$stamp"
   } | sha256sum)
   echo "${key%% *}"
@@ -78,10 +77,10 @@ matches() {
 }
 
 case "$(uname -m)" in
-  x86_64 | amd64) arch=amd64 cue_sha=$CUE_SHA256_AMD64 go_sha=$GO_SHA256_AMD64 ;;
-  aarch64 | arm64) arch=arm64 cue_sha=$CUE_SHA256_ARM64 go_sha=$GO_SHA256_ARM64 ;;
+  x86_64 | amd64) arch=amd64 go_sha=$GO_SHA256_AMD64 ;;
+  aarch64 | arm64) arch=arm64 go_sha=$GO_SHA256_ARM64 ;;
   *)
-    gha_annotate error 'dashboard-check: no cue or Go build pinned for %s' "$(uname -m)" >&2
+    gha_annotate error 'dashboard-check: no Go build pinned for %s' "$(uname -m)" >&2
     exit 1
     ;;
 esac
@@ -90,15 +89,7 @@ mkdir -p "$DEST"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Read the whole output first: grep -q exits at its match, and under pipefail
-# the SIGPIPE that cue then gets would read as a version mismatch.
-cue_have=$("$DEST/cue" version 2>/dev/null || true)
-if ! grep -qx "cue version ${CUE_VERSION}" <<<"$cue_have"; then
-  fetch "https://github.com/cue-lang/cue/releases/download/${CUE_VERSION}/cue_${CUE_VERSION}_linux_${arch}.tar.gz" "$work/cue.tgz"
-  echo "${cue_sha}  ${work}/cue.tgz" | sha256sum -c --quiet -
-  tar -xzf "$work/cue.tgz" -C "$work" cue
-  install -m 0755 "$work/cue" "$DEST/cue"
-fi
+bash "$install_tool" "$DEST" cue >/dev/null
 
 wanted=()
 for pin in "${SCHEMAS[@]}"; do
@@ -143,4 +134,4 @@ if [ ! -x "$DEST/promql-check" ] || [ "$(cat "$DEST/promql-check.stamp" 2>/dev/n
   echo "$stamp" >"$DEST/promql-check.stamp"
 fi
 
-gha_say 'dashboard-check: cue %s, %s Grafana schema(s) and promql-check (built with go%s) in %s' "${CUE_VERSION}" "${#SCHEMAS[@]}" "${GO_VERSION}" "${DEST}"
+gha_say 'dashboard-check: cue, %s Grafana schema(s) and promql-check (built with go%s) in %s' "${#SCHEMAS[@]}" "${GO_VERSION}" "${DEST}"

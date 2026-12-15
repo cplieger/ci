@@ -24,73 +24,16 @@ fail() {
   exit 1
 }
 
-# ── Pin consistency: every CLIFF_VERSION and CLIFF_SHA256 must agree ────────
-# Each install site pins version and tarball sha256 as a pair. Four checks,
-# each blind to the others' drift: uniqueness; site count (an added or removed
-# site must bump EXPECTED_SITES, which a symmetric pair removal would pass);
-# the `sha256sum -c` gate line per site; and the Renovate manager shape, whose
-# regex below mirrors cplieger/.github default.json's custom.git-cliff manager
-# (a broken annotation or depName freezes that site). Pin files are
-# discovered, so a new site in a new file cannot hide.
-EXPECTED_SITES=8
-mapfile -t PIN_FILES < <(
-  grep -rlE 'CLIFF_VERSION[=:]' "$ROOT/.github" "$ROOT/actions" | sort
-)
-[ "${#PIN_FILES[@]}" -ge 5 ] || fail "pin-file discovery found only ${#PIN_FILES[@]} files (expected the release/docker-release/self-release/promote workflows + the composite action at minimum)"
-mapfile -t pins < <(
-  grep -rhoE 'CLIFF_VERSION[=:] *"?v[0-9][0-9.]*' "${PIN_FILES[@]}" \
-    | grep -oE 'v[0-9][0-9.]*' | sort -u
-)
-[ "${#pins[@]}" -eq 1 ] || fail "CLIFF_VERSION pins disagree across workflows/action: ${pins[*]}"
-VERSION="${pins[0]}"
-mapfile -t shas < <(
-  grep -rhoE 'CLIFF_SHA256[=:] *"?[a-f0-9]{64}' "${PIN_FILES[@]}" \
-    | grep -oE '[a-f0-9]{64}' | sort -u
-)
-[ "${#shas[@]}" -eq 1 ] || fail "CLIFF_SHA256 pins disagree across workflows/action: ${shas[*]}"
-SHA256="${shas[0]}"
-# Per-class counts. N_SHA additionally guards well-formedness: a malformed
-# sha (63 hex chars) falls out of the {64} scan while the remaining sites
-# still "agree" on uniqueness.
-N_VER=$(grep -rhoE 'CLIFF_VERSION[=:] *"?v[0-9][0-9.]*' "${PIN_FILES[@]}" | wc -l)
-N_SHA=$(grep -rhoE 'CLIFF_SHA256[=:] *"?[a-f0-9]{64}' "${PIN_FILES[@]}" | wc -l)
-N_GATE=$(grep -rh 'CLIFF_SHA256' "${PIN_FILES[@]}" | grep -c 'sha256sum -c' || true)
-N_ANNOT=$(grep -rh 'renovate: datasource=custom\.git-cliff depName=orhun/git-cliff' "${PIN_FILES[@]}" | grep -c . || true)
-[ "$N_VER" -eq "$EXPECTED_SITES" ] || fail "expected $EXPECTED_SITES CLIFF_VERSION pins, found $N_VER — a site was added or removed; review it, then update EXPECTED_SITES here"
-[ "$N_SHA" -eq "$EXPECTED_SITES" ] || fail "expected $EXPECTED_SITES well-formed CLIFF_SHA256 pins, found $N_SHA (a site's sha line is missing or malformed)"
-[ "$N_GATE" -eq "$EXPECTED_SITES" ] || fail "expected $EXPECTED_SITES 'sha256sum -c' gate lines referencing CLIFF_SHA256, found $N_GATE (a site installs without verifying)"
-[ "$N_ANNOT" -eq "$EXPECTED_SITES" ] || fail "expected $EXPECTED_SITES custom.git-cliff renovate annotations, found $N_ANNOT (a site will not auto-update, and a wrong depName bypasses the digest-only no-automerge rule)"
-# Structural check: the annotation and its version/sha lines must be
-# ADJACENT in the exact shape the Renovate manager matches — co-located
-# counts alone cannot see an annotation separated from its pins.
-N_BLOCKS=$(
-  python3 - "${PIN_FILES[@]}" <<'PY'
-import re, sys
-pat = re.compile(
-    r"#\s*renovate:\s*datasource=custom\.git-cliff\s+depName=orhun/git-cliff\s*\n"
-    r"\s*CLIFF_VERSION[=:]\s*['\"]?[^'\"\s]+['\"]?\s*\n"
-    r"\s*CLIFF_SHA256[=:]\s*['\"]?[a-f0-9]{64}"
-)
-print(sum(len(pat.findall(open(f, encoding="utf-8").read())) for f in sys.argv[1:]))
-PY
-)
-[ "$N_BLOCKS" -eq "$EXPECTED_SITES" ] || fail "expected $EXPECTED_SITES complete annotation+version+sha blocks (Renovate manager shape), found $N_BLOCKS"
-echo "pinned git-cliff: $VERSION / sha256 ${SHA256:0:12}… ($EXPECTED_SITES sites: consistent, paired, gated, manager-matched)"
-
-# ── Binary: reuse CLIFF_BIN if provided, else download the pinned release ───
-# The download verifies the SAME pinned digest the workflows enforce, so a
-# Renovate bump whose digest does not match the actual asset fails here, in
-# this repo's own PR gate, before it can reach any consumer.
+# ── Binary: reuse CLIFF_BIN if provided, else install the pinned release ────
+# install-tool.sh checks the same pinned digest the workflows run, so a Renovate
+# bump whose digest does not match the asset fails here, in this repository's
+# own PR gate, before it can reach any consumer.
 if [ -n "${CLIFF_BIN:-}" ]; then
   CLIFF="$CLIFF_BIN"
 else
-  curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$WORK/git-cliff.tgz" \
-    "https://github.com/orhun/git-cliff/releases/download/${VERSION}/git-cliff-${VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-  echo "${SHA256}  ${WORK}/git-cliff.tgz" | sha256sum -c -
-  tar xzf "$WORK/git-cliff.tgz" -C "$WORK" --strip-components=1 "git-cliff-${VERSION#v}/git-cliff"
-  CLIFF="$WORK/git-cliff"
+  CLIFF=$(bash "$ROOT/scripts/install-tool.sh" "$WORK/cliff-bin" git-cliff)
 fi
-"$CLIFF" --version >/dev/null || fail "git-cliff binary unusable"
+VERSION=$("$CLIFF" --version) || fail "git-cliff binary unusable"
 
 bump() { (cd "$1" && "$CLIFF" --config "$CFG" --unreleased --bumped-version 2>/dev/null); }
 render() { (cd "$1" && "$CLIFF" --config "$CFG" --unreleased --strip header 2>/dev/null); }
@@ -1605,4 +1548,4 @@ refused "S19j: a GO_LANES_JSON that is not an array of lane dirs" \
   "GO_LANES_JSON must be a JSON array of lane dirs" "$SCB" \
   CHANNEL=stable PENDING_IN_RANGE=true LANE=chartdata GO_LANES_JSON='{"wiregen":"1"}' bash "$ACTION"
 
-echo "PASS: git-cliff $VERSION semantics match the release-gate contract"
+echo "PASS: $VERSION semantics match the release-gate contract"

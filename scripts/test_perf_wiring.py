@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import gh_stub
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -199,6 +200,9 @@ def run_body(
     (tmp / 'bin').mkdir()
     (tmp / 'runner').mkdir()
     for name, text in stubs.items():
+        if name == 'gh':
+            gh_stub.install(tmp / 'bin', text, walks=True)
+            continue
         (tmp / 'bin' / name).write_text(text)
         (tmp / 'bin' / name).chmod(0o755)
     full = {
@@ -418,7 +422,7 @@ class NoIdToken(unittest.TestCase):
 
 # The record job's one read of a measured repository file, through the contents API as data.
 PLAN_READ = (
-    "gh api -H 'Accept: application/vnd.github.raw+json' \\\n"
+    "gh_api -H 'Accept: application/vnd.github.raw+json' \\\n"
     '  "repos/${REPO}/contents/tests/perf/plan.json?ref=${SHA}" > "$RUNNER_TEMP/plan.json"'
 )
 
@@ -562,7 +566,7 @@ case "$*" in
     printf 'HTTP/2.0 200 OK\r\n\r\n%s' "$ISSUES" ;;
   'api repos/cplieger/a --jq .default_branch') echo {default} ;;
   'api repos/cplieger/a/git/ref/heads/'*' --jq .object.sha') echo "${{2#repos/cplieger/a/git/ref/heads/}}" | sha1sum | cut -c1-40 ;;
-  *contents/series/*) [ -n "$STATE" ] && {{ printf '%s' "$STATE"; exit 0; }}; echo '{{"message": "Not Found"}}'; exit 1 ;;
+  *contents/series/*) [ -n "$STATE" ] && {{ printf '%s' "$STATE"; exit 0; }}; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 """

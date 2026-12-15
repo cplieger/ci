@@ -25,6 +25,8 @@ name: Move major/minor tags
 on:
   push:
     tags:
+      # A filter pattern, where `+` repeats the character before it and `.` is
+      # literal; scripts/test_release_tag.py pins it to scripts/release-tag.sh.
       - "v[0-9]+.[0-9]+.[0-9]+"
 
 # Top-level read-only (least privilege); the tag push uses

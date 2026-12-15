@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
-          . "$GITHUB_WORKSPACE/scripts/owner.sh"
+          . "$GITHUB_WORKSPACE/scripts/owner-repos.sh"
           owner_known "$OWNER" github.repository_owner
           mkdir -p "$RUNNER_TEMP/hubsync"
 
@@ -81,9 +81,16 @@ jobs:
             fi
             # An image repo is one with a root Dockerfile. Checking via the API
             # avoids cloning the ~30 library repos to discover they have none.
-            if ! gh api "repos/$full/contents/Dockerfile" --silent >/dev/null 2>&1; then
-              continue
-            fi
+            rc=0
+            gh_api "repos/$full/contents/Dockerfile" >/dev/null 2>"$RUNNER_TEMP/dockerfile.err" || rc=$?
+            case "$rc" in
+              0) ;;
+              4) continue ;;
+              *)
+                gha_annotate error 'could not tell whether %s has a root Dockerfile: %s' "${full}" "$(cat "$RUNNER_TEMP/dockerfile.err")"
+                exit 1
+                ;;
+            esac
             git clone --quiet --depth 1 --single-branch \
               "https://github.com/$full.git" "$RUNNER_TEMP/hubsync/$r"
             count=$((count + 1))

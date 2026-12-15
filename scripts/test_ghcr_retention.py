@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import os
 import pathlib
 import subprocess
@@ -18,6 +17,7 @@ import owner_fixture
 owner_fixture.set_context()
 
 import ghcr_retention as gr  # noqa: E402
+import ghrest  # noqa: E402
 import promote  # noqa: E402
 
 NOW = datetime(2026, 9, 20, 5, 30, tzinfo=UTC)
@@ -156,28 +156,27 @@ class PromotedImages(unittest.TestCase):
             aged(50, ['v0.9.0-dev.1', SHA, self.TAG], 60),
             aged(51, ['v0.9.0-dev.2'], 61),
         ]
-        calls = []
 
-        def gh(*args):
-            calls.append(args)
-            path = args[-1]
+        def answer(method, path):
             if path == 'users/cplieger':
-                return json.dumps({'login': 'cplieger', 'type': 'User'})
+                return {'login': 'cplieger', 'type': 'User'}
             if path.startswith('users/cplieger/packages?'):
-                return json.dumps([[{'name': 'demo'}]])
-            if path.endswith('/demo/versions?per_page=100'):
-                return json.dumps([versions])
-            if args[:3] == ('api', '-X', 'DELETE'):
-                return ''
-            raise RuntimeError(f'gh {path} failed: HTTP 502')
+                return [{'name': 'demo'}]
+            if path.endswith('/demo/versions'):
+                return versions
+            if method == 'DELETE':
+                return None
+            raise ghrest.ApiError(502, f'{method} {path}: HTTP 502')
 
+        rest = FakeRest(answer)
+        calls = rest.calls
         with (
-            unittest.mock.patch.object(gr, 'gh', side_effect=gh),
+            unittest.mock.patch.object(gr, 'REST', rest),
             unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(gr.main([]), 0)
-        deletes = [c[-1].rsplit('/', 1)[-1] for c in calls if c[:3] == ('api', '-X', 'DELETE')]
+        deletes = [c[-1].rsplit('/', 1)[-1] for c in calls if c[0] == 'DELETE']
         self.assertEqual(deletes, ['51'])
         self.assertEqual(len(calls), 4, calls)
         self.assertNotIn('| 50 |', out.getvalue())
@@ -204,6 +203,26 @@ def aged_version(vid: int, tag: str, days: float) -> dict:
     }
 
 
+class FakeRest:
+    """ghrest.Client's get, pages and send, each answered by `answer(method, path)`."""
+
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def call(self, method, path):
+        self.calls.append((method, path))
+        return self.answer(method, path)
+
+    def get(self, path):
+        return self.call('GET', path)
+
+    def pages(self, path):
+        return self.call('GET', path)
+
+    def send(self, method, path, body=None):
+        return self.call(method, path)
+
+
 PACKAGE_ROOTS = {'users/cplieger/packages': 'mine', 'orgs/escarcelle/packages': 'theirs'}
 
 
@@ -212,28 +231,27 @@ class Owner(unittest.TestCase):
     type names; both roots answer, so a wrong root shows as the other owner's package."""
 
     def run_main(self, as_owner, types=owner_fixture.ACCOUNT_TYPES):
-        calls = []
         # Eleven aged dev versions: the oldest falls outside the ten kept.
         versions = [aged_version(i, f'v1.0.0-dev.{i}', 40 + i) for i in range(11)]
 
-        def gh(*args):
-            calls.append(args)
-            path = args[-1]
+        def answer(method, path):
             if path.startswith('users/') and '/' not in path.removeprefix('users/'):
                 login = path.removeprefix('users/')
-                return json.dumps({'login': login, 'type': types.get(login)})
+                return {'login': login, 'type': types.get(login)}
             root, _, query = path.partition('?')
             if root in PACKAGE_ROOTS and query.startswith('package_type=container'):
-                return json.dumps([[{'name': PACKAGE_ROOTS[root]}]])
-            if path.endswith('/versions?per_page=100'):
-                return json.dumps([versions])
-            if args[:3] == ('api', '-X', 'DELETE'):
-                return ''
-            raise RuntimeError(f'gh {path} failed: HTTP 404')
+                return [{'name': PACKAGE_ROOTS[root]}]
+            if path.endswith('/versions'):
+                return versions
+            if method == 'DELETE':
+                return None
+            raise ghrest.NotFoundError(404, f'{method} {path}: HTTP 404')
 
+        rest = FakeRest(answer)
+        calls = rest.calls
         with (
             unittest.mock.patch.object(gr, 'OWNER', as_owner),
-            unittest.mock.patch.object(gr, 'gh', side_effect=gh),
+            unittest.mock.patch.object(gr, 'REST', rest),
             unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()) as err,
@@ -253,8 +271,8 @@ class Owner(unittest.TestCase):
                     paths,
                     [
                         f'users/{as_owner}',
-                        f'{root}?package_type=container&per_page=100',
-                        f'{root}/container/{package}/versions?per_page=100',
+                        f'{root}?package_type=container',
+                        f'{root}/container/{package}/versions',
                         f'{root}/container/{package}/versions/10',
                     ],
                 )

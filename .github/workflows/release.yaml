@@ -659,6 +659,11 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Claim the version
         id: claim
         env:
@@ -668,7 +673,6 @@ jobs:
           CHANNEL: ${{ needs.detect.outputs.channel }}
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
 
@@ -944,9 +948,6 @@ jobs:
     permissions:
       contents: read
       statuses: write
-    env:
-      # renovate: datasource=github-releases depName=sigstore/cosign
-      COSIGN_VERSION: v3.1.6
     strategy:
       fail-fast: false
       matrix:
@@ -985,9 +986,12 @@ jobs:
       # The image readback proves the tag's digest by its signature.
       - name: Install Cosign
         if: ${{ matrix.site == 'docker' }}
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
+        run: |
+          set -euo pipefail
+          bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" cosign
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1952,17 +1956,8 @@ jobs:
           SECURITY_SHAS: ${{ needs.detect.outputs.security_shas }}
         run: |
           set -euo pipefail
-          # Version + tarball sha256 pinned as a pair; Renovate maintains both
-          # via the custom.git-cliff datasource (GitHub release-asset digest).
-          # Fail-closed: a tarball that does not match the committed pin never
-          # installs.
-          # renovate: datasource=custom.git-cliff depName=orhun/git-cliff
-          CLIFF_VERSION=v2.14.2
-          CLIFF_SHA256=24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
-          curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$RUNNER_TEMP/git-cliff.tgz" \
-            "https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}/git-cliff-${CLIFF_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${CLIFF_SHA256}  ${RUNNER_TEMP}/git-cliff.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/git-cliff.tgz" -C /usr/local/bin --strip-components=1 "git-cliff-${CLIFF_VERSION#v}/git-cliff"
+          CLIFF_BIN=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" git-cliff)
+          export CLIFF_BIN
           args=(--site go --version "$VERSION" --go-lanes "$GO_LANES_JSON"
             --kind-note "$KIND_NOTE" --out NOTES.md)
           tr ' ' '\n' <<<"$SECURITY_SHAS" > "$RUNNER_TEMP/security-shas"
@@ -1982,7 +1977,6 @@ jobs:
           # (tag-ref.sh claim_version); a handoff publishes nothing and posts
           # no receipt. The Release attaches to the tag (no --target). A dev
           # build gets the tag, its receipt and no Release.
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
           [ "$CLAIMED" = true ] || exit 0
@@ -1991,13 +1985,13 @@ jobs:
             # that the pipeline, not a hand, created it. A tag without it would
             # make a rerun compute release=false, so the tag this attempt
             # created is deleted with the failed POST and a rerun makes both.
-            if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            if ! gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
               -f state=success -f context="release/tag/${VERSION}" \
               -f description="created by the dev release run" \
               -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
               if [ "$TAG_CREATED" = true ]; then
                 gha_annotate error 'receipt for %s not recorded, so the tag this run created is deleted and a rerun recreates both' "${VERSION}"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
+                gh_api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
               fi
               exit 1
             fi
@@ -2084,6 +2078,11 @@ jobs:
 
       # npm keeps every version it is given, so the claim job's tag is verified
       # before the first write (tag-ref.sh claim_held).
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Verify the claim
         id: claim
         env:
@@ -2093,7 +2092,6 @@ jobs:
           CHANNEL: ${{ needs.detect.outputs.channel }}
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_held "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
 
@@ -2154,10 +2152,12 @@ jobs:
         if: ${{ steps.claim.outputs.claimed == 'true' && needs.detect.outputs.channel == 'dev' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+          . "$CI_TOOLS/gh-api.sh"
+          gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
             -f state=success -f context="release/tag/${VERSION}" \
             -f description="created by the dev release run" \
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
@@ -2179,17 +2179,8 @@ jobs:
           SECURITY_SHAS: ${{ needs.detect.outputs.security_shas }}
         run: |
           set -euo pipefail
-          # Version + tarball sha256 pinned as a pair; Renovate maintains both
-          # via the custom.git-cliff datasource (GitHub release-asset digest).
-          # Fail-closed: a tarball that does not match the committed pin never
-          # installs.
-          # renovate: datasource=custom.git-cliff depName=orhun/git-cliff
-          CLIFF_VERSION=v2.14.2
-          CLIFF_SHA256=24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
-          curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$RUNNER_TEMP/git-cliff.tgz" \
-            "https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}/git-cliff-${CLIFF_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${CLIFF_SHA256}  ${RUNNER_TEMP}/git-cliff.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/git-cliff.tgz" -C /usr/local/bin --strip-components=1 "git-cliff-${CLIFF_VERSION#v}/git-cliff"
+          CLIFF_BIN=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" git-cliff)
+          export CLIFF_BIN
           args=(--site ts --version "$VERSION" --go-lanes "$GO_LANES_JSON"
             --kind-note "$KIND_NOTE" --out NOTES.md)
           tr ' ' '\n' <<<"$SECURITY_SHAS" > "$RUNNER_TEMP/security-shas"
@@ -2261,6 +2252,11 @@ jobs:
 
       # A subpackage publishes at the root version, so tag-ref.sh
       # package_handed_off decides whether this run publishes it.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Hand off with the root tag
         id: handoff
         env:
@@ -2335,7 +2331,6 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           set -euo pipefail
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-unclaim.sh"
           claim_unused "$GITHUB_REPOSITORY" "$VERSION" "$GITHUB_SHA"
 
@@ -2551,7 +2546,6 @@ jobs:
           # The root go job's claim, at the lane's slash tag (an ordinary
           # multi-segment ref). A dev lane build gets the tag, its receipt and
           # no Release.
-          . "$CI_TOOLS/retry.sh"
           . "$CI_TOOLS/tag-ref.sh"
           claim_version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL"
           [ "$CLAIMED" = true ] || exit 0
@@ -2560,13 +2554,13 @@ jobs:
             # that the pipeline, not a hand, created it. A tag without it would
             # make a rerun compute release=false, so the tag this attempt
             # created is deleted with the failed POST and a rerun makes both.
-            if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            if ! gh_api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
               -f state=success -f context="release/tag/${VERSION}" \
               -f description="created by the dev release run" \
               -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null; then
               if [ "$TAG_CREATED" = true ]; then
                 gha_annotate error 'receipt for %s not recorded, so the tag this run created is deleted and a rerun recreates both' "${VERSION}"
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
+                gh_api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${VERSION}" >/dev/null
               fi
               exit 1
             fi
@@ -2671,11 +2665,8 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
-          if [ "$CHANNEL" = stable ]; then
-            tags=$(git tag --points-at HEAD --list "$LANE/v[0-9]*" | grep -E "^${LANE}/v[0-9]+\.[0-9]+\.[0-9]+\$" || true)
-          else
-            tags=$(git tag --points-at HEAD --list "$LANE/v[0-9]*-dev.*")
-          fi
+          . "$CI_TOOLS/release-tag.sh"
+          tags=$(release_tags_at "$CHANNEL" "$LANE" HEAD)
           tag=$(sort -V <<<"$tags" | tail -n1)
           . "$CI_TOOLS/tag-ref.sh"
           if [ -z "$tag" ]; then
@@ -2758,6 +2749,11 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Verify published artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2837,12 +2833,9 @@ jobs:
           }
           # Only tags of this channel's shape: a stable and a dev lane tag can
           # sit on one commit (a promotion of the commit the dev build tagged).
+          . "$CI_TOOLS/release-tag.sh"
           lane_tags_at_head() { # <dir>
-            if [ "$CHANNEL" = "stable" ]; then
-              git tag --points-at HEAD --list "$1/v[0-9]*" | grep -E "^$1/v[0-9]+\.[0-9]+\.[0-9]+\$" || true
-            else
-              git tag --points-at HEAD --list "$1/v[0-9]*-dev.*"
-            fi
+            release_tags_at "$CHANNEL" "$1" HEAD
           }
 
           # A root job that handed its version off (tag-ref.sh root_handed_off)
@@ -2876,6 +2869,7 @@ jobs:
           if [ "$HALVES_RESULT" = "success" ]; then
             while IFS= read -r d; do
               [ -z "$d" ] && continue
+              tags=$(lane_tags_at_head "$d")
               while IFS= read -r tag; do
                 [ -z "$tag" ] && continue
                 if package_handed_off "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$tag" "$GITHUB_SHA" "$CHANNEL" "$d/web/package.json"; then
@@ -2883,7 +2877,7 @@ jobs:
                   continue
                 fi
                 probe_ts "$d/web/package.json" "${tag#"$d"/v}"
-              done < <(lane_tags_at_head "$d")
+              done <<<"$tags"
             done < <(jq -r '.[]' <<<"$HALVES_JSON")
           fi
           if [ "$root" = true ] && [ "$GO_RESULT" = "success" ]; then
@@ -2895,10 +2889,11 @@ jobs:
             # say which lanes published and at what version.
             while IFS= read -r d; do
               [ -z "$d" ] && continue
+              tags=$(lane_tags_at_head "$d")
               while IFS= read -r tag; do
                 [ -z "$tag" ] && continue
                 probe_go "$d/go.mod" "${tag#"$d"/}" || rc=1
-              done < <(lane_tags_at_head "$d")
+              done <<<"$tags"
             done < <(jq -r '.[]' <<<"$GO_LANES_JSON")
           fi
           exit "$rc"
@@ -2971,11 +2966,13 @@ jobs:
             bash "$CI_TOOLS/release-state.sh" receipt "$VERSION" "$GITHUB_SHA"
           fi
           if [ "$GO_NESTED_RESULT" = "success" ]; then
+            . "$CI_TOOLS/release-tag.sh"
             while IFS= read -r d; do
               [ -z "$d" ] && continue
+              tags=$(release_tags_at stable "$d" HEAD)
               while IFS= read -r tag; do
                 [ -z "$tag" ] && continue
                 bash "$CI_TOOLS/release-state.sh" receipt "$tag" "$(git rev-list -n1 "$tag")"
-              done < <(git tag --points-at HEAD --list "$d/v[0-9]*" | grep -E "^$d/v[0-9]+\.[0-9]+\.[0-9]+\$" || true)
+              done <<<"$tags"
             done < <(jq -r '.[]' <<<"$GO_LANES_JSON")
           fi

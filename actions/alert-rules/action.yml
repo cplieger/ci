@@ -26,11 +26,6 @@ runs:
 
     - name: Check the rule files
       shell: bash
-      env:
-        # renovate: datasource=github-releases depName=prometheus/prometheus
-        PROMTOOL_VERSION: v3.17.0
-        # renovate: datasource=github-releases depName=grafana/loki
-        LOKITOOL_VERSION: v3.7.11
       run: |
         bash "${GITHUB_ACTION_PATH}/check.sh" \
           || { echo "Alert rules" >> /tmp/_ci_failures; exit 1; }

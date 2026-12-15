@@ -12,6 +12,8 @@ set -euo pipefail
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$TOOLS/gha-log.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$TOOLS/release-tag.sh"
 
 lane=${1-}
 prefix=${lane:+$lane/}
@@ -30,12 +32,16 @@ fi
 
 ver="${rel#v}"
 major="${ver%%.*}"
-base=$(grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' < <(git tag --list "${prefix}v[0-9]*" --sort=-v:refname | cut -c"$((${#prefix} + 1))"-) || true)
-if [ -z "$base" ]; then
+if ! tags=$(git tag --list --sort=-v:refname); then
+  gha_annotate warning '%sgit cannot list the tags, so the previous stable tag is unknown - skipping API check' "$who"
+  exit 0
+fi
+prev=$(grep -m1 -E -- "$(release_tag_re stable "$lane")" <<<"$tags" || true)
+if [ -z "$prev" ]; then
   gha_annotate notice '%sno previous stable tag - nothing to compare, skipping API check' "$who"
   exit 0
 fi
-prev="$prefix$base"
+base=${prev#"$prefix"}
 prev_major="${base#v}"
 prev_major="${prev_major%%.*}"
 if [ "$major" != "$prev_major" ]; then

@@ -815,16 +815,19 @@ args = sys.argv[1:]
 with open(os.environ['STUB_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\n')
 mode = os.environ.get('STUB_MODE', '')
-if 'artifacts?name=' in ' '.join(args):
+refused = b'HTTP/2.0 403 Forbidden\r\n\r\n{"message": "Forbidden"}'
+ok = b'HTTP/2.0 200 OK\r\n\r\n'
+if args[:2] == ['api', '-i'] and 'artifacts?name=' in args[2]:
     if mode == 'list-fails':
+        sys.stdout.buffer.write(refused)
         sys.exit(1)
-    for a in json.loads(os.environ['STUB_ARTIFACTS']):
-        sys.stdout.write(json.dumps(a) + '\n')
+    sys.stdout.buffer.write(ok + json.dumps({'artifacts': json.loads(os.environ['STUB_ARTIFACTS'])}).encode())
     sys.exit(0)
-if args[-1].endswith('/zip'):
+if args[:2] == ['api', '-i'] and args[-1].endswith('/zip'):
     if mode == 'zip-fails':
+        sys.stdout.buffer.write(refused)
         sys.exit(1)
-    sys.stdout.buffer.write(open(os.environ['STUB_ZIP'], 'rb').read())
+    sys.stdout.buffer.write(ok + open(os.environ['STUB_ZIP'], 'rb').read())
     sys.exit(0)
 sys.exit(2)
 """
@@ -902,7 +905,7 @@ class HistoryFetch(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(out.read_text(), '{"modules": {}}')
-        self.assertEqual(self.calls()[-1], ['api', 'repos/o/ci/actions/artifacts/3/zip'])
+        self.assertEqual(self.calls()[-1], ['api', '-i', 'repos/o/ci/actions/artifacts/3/zip'])
         self.assertIn('artifact 3', proc.stdout)
 
     def test_none_on_this_branch_leaves_no_history(self):
@@ -933,7 +936,7 @@ class HistoryFetch(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(out.read_text(), '{"modules": {}}')
-        self.assertEqual(self.calls()[-1], ['api', 'repos/o/ci/actions/artifacts/3/zip'])
+        self.assertEqual(self.calls()[-1], ['api', '-i', 'repos/o/ci/actions/artifacts/3/zip'])
 
     def test_an_artifact_without_the_file_leaves_no_history(self):
         buf = io.BytesIO()

@@ -19,13 +19,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+import release_channels
 import workflow_commands
 
 NAME_RE = re.compile(r'^[a-z0-9]{1,32}$')
-# A release version from 1.0.0 on (vX.Y.Z or vX.Y.Z-pre) also moves its major's tag.
-# Major 0 moves none, because a breaking change below 1.0.0 takes only the next
-# minor; CI's `ci` moves none either.
-VERSION_RE = re.compile(r'^v(?P<major>[1-9][0-9]*)\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')
 INDEX_TYPES = (
     'application/vnd.oci.image.index.v1+json, '
     'application/vnd.docker.distribution.manifest.list.v2+json'
@@ -163,7 +160,11 @@ def plan(root: Path, args: argparse.Namespace) -> list[dict]:
         n: sibling_refs(f'images/{n}/Dockerfile', texts[n], args.package, n, names) for n in names
     }
     dev = args.channel == 'dev'
-    major = m['major'] if (m := VERSION_RE.match(args.tag)) else None
+    major = None
+    # A release tag from v1.0.0 on also moves its major's tag. Major 0 moves none, because a
+    # breaking change below 1.0.0 takes only the next minor; CI's `ci` moves none either.
+    if release_channels.is_stable_tag(args.tag) or release_channels.is_dev_tag(args.tag):
+        major = int(args.tag[1:].split('.', 1)[0]) or None
     images = []
     for n in build_order({n: set(r.values()) for n, r in refs.items()}):
         version = f'{n}-{args.tag}'

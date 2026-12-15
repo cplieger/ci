@@ -24,6 +24,7 @@ import yaml
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import gh_stub  # noqa: E402
 import owner_fixture  # noqa: E402
 
 SHARD = SCRIPTS / 'stryker-shard.py'
@@ -2153,15 +2154,15 @@ class Wiring(unittest.TestCase):
     def test_the_weekly_fan_out_finds_repos_by_their_tree_and_runs_an_unreadable_one(self):
         tmp = self.tmp_dir()
         (tmp / 'bin').mkdir()
-        (tmp / 'bin' / 'gh').write_text(
+        gh_stub.install(
+            tmp / 'bin',
             '#!/bin/bash\n'
             'case "$*" in "api users/cplieger --jq .type") echo User ;;\n'
-            '  "api --paginate user/repos?per_page=100&affiliation=owner") cat "$LISTING" ;;\n'
+            '  "api --paginate user/repos?affiliation=owner") cat "$LISTING" ;;\n'
             '  */cplieger/a/git/*) echo 1 ;; */cplieger/b/git/*) echo 0 ;;\n'
             '  */cplieger/c/git/*) exit 1 ;; */cplieger/d/git/*) echo truncated ;;\n'
-            '  */cplieger/e/git/*) echo 0 ;; *) exit 2 ;; esac\n'
+            '  */cplieger/e/git/*) echo 0 ;; *) exit 2 ;; esac\n',
         )
-        (tmp / 'bin' / 'gh').chmod(0o755)
         (tmp / 'listing.json').write_text(
             json.dumps([owner_fixture.repo_row('cplieger', r) for r in 'abcde'])
         )
@@ -2175,6 +2176,7 @@ class Wiring(unittest.TestCase):
             'ONLY': '',
             'OWNER': 'cplieger',
             'LISTING': str(tmp / 'listing.json'),
+            'READBACK_SLEEP': '0',
             'GITHUB_OUTPUT': str(out),
             'GITHUB_STEP_SUMMARY': str(summary),
         }

@@ -10,6 +10,8 @@
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
 # shellcheck source=SCRIPTDIR/scope-attribution.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/scope-attribution.sh"
 
@@ -117,11 +119,10 @@ CLIFF_ARGS=()
 [ -z "$CONFIG" ] || CLIFF_ARGS+=(--config "$CONFIG")
 
 if [ "$SITE" = lane ]; then
-  ESC=$(printf '%s' "$LANE" | sed -e 's/[][\.|(){}?+*^$]/\\&/g')
-  PATTERN="^${ESC}/v[0-9]+\\.[0-9]+\\.[0-9]+\$"
+  PATTERN=$(release_tag_re stable "$LANE")
   PREFIX="${LANE}/"
 else
-  PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  PATTERN=$(release_tag_re stable)
   PREFIX=""
 fi
 

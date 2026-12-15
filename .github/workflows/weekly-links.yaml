@@ -41,9 +41,18 @@ jobs:
           path: _ci
           persist-credentials: false
           sparse-checkout: |
+            scripts/gh-api.sh
             scripts/gha-log.sh
+            scripts/ghrest.py
+            scripts/owner-repos.sh
             scripts/owner.sh
+            scripts/workflow_commands.py
           sparse-checkout-cone-mode: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
 
       - name: Discover public repos
         id: fanout
@@ -56,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
-          . "$GITHUB_WORKSPACE/_ci/scripts/owner.sh"
+          . "$GITHUB_WORKSPACE/_ci/scripts/owner-repos.sh"
           owner_known "$OWNER" github.repository_owner
           # Public only: a private repo's docs have no external readers to
           # protect, and the two private repos check their own links in their
@@ -117,6 +126,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/lychee.toml
+            scripts/gha-log.sh
+            scripts/install-tool.sh
             scripts/links-body.py
             scripts/owner.py
             scripts/tracker_issue.py
@@ -133,23 +144,9 @@ jobs:
 
       - name: Install lychee
         run: |
-          # Tag is `lychee-vX.Y.Z` (the repo is a workspace and also tags
-          # lychee-lib-*), and the ASSET name carries no version. Both differ
-          # from the usual release-asset pattern; getting either wrong 404s.
-          # renovate: datasource=github-releases depName=lycheeverse/lychee
-          VERSION=v0.24.2
-          # The archive nests the binary one level deep in a target-named
-          # directory, hence --strip-components=1 rather than a bare member name.
-          # File first, then extract: plain `--retry` does not cover a
-          # mid-transfer receive failure (curl exit 56), and the flag that does
-          # (`--retry-all-errors`) is only safe when curl owns the output file.
-          curl -fsSL --connect-timeout 10 --max-time 60 \
-            --retry 7 --retry-max-time 150 --retry-all-errors \
-            -o "$RUNNER_TEMP/lychee.tgz" \
-            "https://github.com/lycheeverse/lychee/releases/download/lychee-${VERSION}/lychee-x86_64-unknown-linux-gnu.tar.gz"
-          tar -xzf "$RUNNER_TEMP/lychee.tgz" -C /tmp --strip-components=1 \
-            lychee-x86_64-unknown-linux-gnu/lychee
-          sudo mv /tmp/lychee /usr/local/bin/lychee
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/ci/scripts/install-tool.sh" "$RUNNER_TEMP/bin" lychee
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # `--cache` keeps a per-run cache so a URL referenced from twenty READMEs
       # is fetched once. 429 and 5xx are accepted: a rate-limited or briefly

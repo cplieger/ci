@@ -15,6 +15,7 @@ import types
 import unittest
 from pathlib import Path
 
+import gh_stub
 import inventory
 import owner_fixture
 
@@ -2296,20 +2297,19 @@ class CoverageCorpus(unittest.TestCase):
         self.stub.chmod(0o755)
         # gh answers each known owner's account type and the listing of its type's
         # endpoint with the fixture rows, logging each call, and refuses any other call.
-        gh = self.tmp / 'bin' / 'gh'
-        gh.parent.mkdir()
-        gh.write_text(
+        (self.tmp / 'bin').mkdir()
+        gh_stub.install(
+            self.tmp / 'bin',
             '#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" >>"$STUB_GH_ARGS"\n'
             'if [ -n "${STUB_GH_FAIL:-}" ]; then echo "gh: HTTP 401" >&2; exit 1; fi\n'
             'case "$#:$*" in\n'
             '  "4:api users/cplieger --jq .type") echo User ;;\n'
             '  "4:api users/escarcelle --jq .type") echo Organization ;;\n'
-            '  "3:api --paginate user/repos?per_page=100&affiliation=owner") cat "$STUB_GH_REPOS" ;;\n'
-            '  "3:api --paginate orgs/escarcelle/repos?per_page=100") cat "$STUB_GH_REPOS" ;;\n'
+            '  "3:api --paginate user/repos?affiliation=owner") cat "$STUB_GH_REPOS" ;;\n'
+            '  "3:api --paginate orgs/escarcelle/repos") cat "$STUB_GH_REPOS" ;;\n'
             '  *) echo "unexpected gh call: $*" >&2; exit 64 ;;\n'
-            'esac\n'
+            'esac\n',
         )
-        gh.chmod(0o755)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -2737,11 +2737,11 @@ class CoverageCorpus(unittest.TestCase):
     def test_two_owners_each_corpus_reaches_only_its_own_repository(self):
         listing = (self.listed('app'), self.listed('other', owner='escarcelle'))
         for name, kind, path, full in (
-            ('cplieger', 'User', 'user/repos?per_page=100&affiliation=owner', 'cplieger/app'),
+            ('cplieger', 'User', 'user/repos?affiliation=owner', 'cplieger/app'),
             (
                 'escarcelle',
                 'Organization',
-                'orgs/escarcelle/repos?per_page=100',
+                'orgs/escarcelle/repos',
                 'escarcelle/other',
             ),
         ):
@@ -2818,7 +2818,16 @@ class CoverageCorpus(unittest.TestCase):
         {'devonly-app'}, beside a `devonly-app` remote that has a dev and no main."""
         tools = self.tmp / 'tools'
         tools.mkdir()
-        for name in ('inventory-corpus.sh', 'gha-log.sh', 'owner.sh', 'inventory.py'):
+        for name in (
+            'inventory-corpus.sh',
+            'gh-api.sh',
+            'gha-log.sh',
+            'ghrest.py',
+            'owner-repos.sh',
+            'owner.sh',
+            'inventory.py',
+            'workflow_commands.py',
+        ):
             shutil.copy(SCRIPTS / name, tools / name)
         text, n = re.subn(
             r'^DEV_ONLY_REPOS = frozenset\(\{[^}]*\}\)$',
@@ -2900,7 +2909,7 @@ class CoverageCorpus(unittest.TestCase):
             {'dockerfile': [self.pf('Dockerfile')]}, repos=(), listing=self.LISTING, gh_fail=True
         )
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn('gh: HTTP 401', proc.stderr)
+        self.assertIn('GET users/cplieger: HTTP 401', proc.stderr)
         self.assertNotIn('no repo to check', proc.stderr)
         self.assertFalse((self.tmp / 'args.txt').exists())
 

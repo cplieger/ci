@@ -123,23 +123,14 @@ jobs:
           echo "Scripts consumers run:$seen"
           echo "scripts=$seen" >> "$GITHUB_OUTPUT"
 
+      # See the checkout comment above: this binary is treated as untrusted,
+      # and install-tool.sh's digest pin freezes which binary that is.
       - name: Install git-cliff
-        env:
-          # Version + tarball sha256 pinned as a pair; Renovate maintains
-          # both via the custom.git-cliff datasource (GitHub release-asset
-          # digest). Fail-closed — see the checkout comment above: this
-          # binary is deliberately treated as untrusted, and the pin is what
-          # freezes WHICH binary that is.
-          # renovate: datasource=custom.git-cliff depName=orhun/git-cliff
-          CLIFF_VERSION: v2.14.2
-          CLIFF_SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
         run: |
           set -euo pipefail
-          curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$RUNNER_TEMP/git-cliff.tgz" \
-            "https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}/git-cliff-${CLIFF_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${CLIFF_SHA256}  ${RUNNER_TEMP}/git-cliff.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/git-cliff.tgz" -C /usr/local/bin --strip-components=1 "git-cliff-${CLIFF_VERSION#v}/git-cliff"
-          git-cliff --version
+          bash scripts/install-tool.sh "$RUNNER_TEMP/bin" git-cliff
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/git-cliff" --version
 
       - name: Decide whether to cut a tag
         id: gate
@@ -150,11 +141,12 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/scripts/release-tag.sh"
 
-          # Latest FULL semver tag. The --match glob mirrors the dedicated
-          # config's tag_pattern: it ignores the moving vX / vX.Y tags that
-          # move-major-tag.yaml keeps co-located on the release commit.
-          LAST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || echo "")"
+          # The highest stable tag HEAD contains; the moving vX / vX.Y tags
+          # move-major-tag.yaml keeps on the release commit do not match.
+          merged=$(git tag --merged HEAD --sort=-v:refname)
+          LAST_TAG=$(grep -m1 -E -- "$(release_tag_re stable)" <<<"$merged" || true)
 
           # A non-zero exit or empty output is a hard failure, never a silent
           # skip. --unreleased anchors cliff's base at the actual latest tag:
@@ -359,14 +351,17 @@ jobs:
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/scripts/gha-log.sh"
+          . "$GITHUB_WORKSPACE/scripts/gh-api.sh"
           # Only a 404 means no release yet; a rate limit or an outage fails the
           # step rather than reading as a missing release.
-          if err=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" 2>&1 >/dev/null); then
-            gha_annotate notice 'Release %s already exists, so it is not created again.' "${VERSION}"
-            exit 0
-          fi
-          case "${err}" in
-            *"(HTTP 404)"*) ;;
+          rc=0
+          err=$(gh_api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" 2>&1 >/dev/null) || rc=$?
+          case "$rc" in
+            0)
+              gha_annotate notice 'Release %s already exists, so it is not created again.' "${VERSION}"
+              exit 0
+              ;;
+            4) ;;
             *)
               gha_annotate error 'could not read release %s: %s' "${VERSION}" "${err}"
               exit 1

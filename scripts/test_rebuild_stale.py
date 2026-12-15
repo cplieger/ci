@@ -34,8 +34,14 @@ import json, os, subprocess, sys, urllib.parse
 fx = json.load(open(os.environ['STUB_FIXTURE']))
 args = sys.argv[1:]
 stdin = sys.stdin.read() if '--input' in args else ''
+include = args[:2] == ['api', '-i']
+# Logged as the script wrote the call: ghrest.py adds -i, and a walk asks for
+# its first page as an absolute URL.
+API = 'https://api.github.com/'
+said = [a.removeprefix(API).removesuffix('&page=1') if a.startswith(API) else a for a in args]
+said = said[:1] + said[2:] if include else said
 with open(os.environ['STUB_LOG'], 'a') as log:
-    log.write(json.dumps(['gh', *args, *([stdin] if stdin else [])]) + '\n')
+    log.write(json.dumps(['gh', *said, *([stdin] if stdin else [])]) + '\n')
 def opt(name):
     return args[args.index(name) + 1] if name in args else ''
 def emit(body, jq):
@@ -46,8 +52,7 @@ def emit(body, jq):
         sys.exit(out.returncode)
     sys.stdout.write(text + '\n')
 if args[0] == 'api':
-    rest = args[1:]
-    include = '-i' in rest
+    rest = said[1:]
     method, path, i = 'GET', None, 0
     while i < len(rest):
         if rest[i] in ('-X', '--jq', '-f', '-F', '-H', '--input'):
@@ -57,13 +62,13 @@ if args[0] == 'api':
         elif rest[i] in ('--paginate', '-i'):
             i += 1
         else:
-            path = rest[i].removeprefix('https://api.github.com/')
+            path = rest[i]
             i += 1
-    entry = fx['api'].get(f'{method} {path}')
+    entry = fx['api'].get(f'{method} {path}', fx['api'].get(f'{method} {path}&page=1'))
     if isinstance(entry, list):
         # A list answers each repeat of this exact call with its next entry.
         with open(os.environ['STUB_LOG']) as log:
-            seen = sum(json.loads(line)[1:] == args for line in log) - 1
+            seen = sum(json.loads(line)[1:] == said for line in log) - 1
         entry = entry[min(seen, len(entry) - 1)]
     where, _, query = path.partition('?')
     q = dict(urllib.parse.parse_qsl(query))
@@ -88,11 +93,11 @@ if args[0] == 'api':
         entry = {'body': ''}
     if entry is None or entry.get('exit'):
         stderr = (entry or {}).get('stderr', 'gh: Not Found (HTTP 404)')
-        # What a --paginate read printed of its earlier pages before failing.
-        sys.stdout.write((entry or {}).get('stdout', ''))
         if include:
             status = stderr.rsplit('HTTP ', 1)[-1].rstrip(')') if 'HTTP ' in stderr else '404'
-            sys.stdout.write(f'HTTP/2.0 {status} Error\n\r\n' + json.dumps({'message': stderr}))
+            status = str((entry or {}).get('status', status))
+            message = stderr.removeprefix('gh: ').rsplit(' (HTTP ', 1)[0]
+            sys.stdout.write(f'HTTP/2.0 {status} Error\n\r\n' + json.dumps({'message': message}))
         sys.stderr.write(stderr + '\n')
         sys.exit(1)
     if include:
@@ -189,7 +194,7 @@ def repo(name, default='main', owner='cplieger', **kw):
 
 
 TB = 'cplieger/tb'
-LISTING = 'GET user/repos?per_page=100&affiliation=owner'
+LISTING = 'GET user/repos?affiliation=owner&per_page=100'
 
 
 INDEX = 'application/vnd.oci.image.index.v1+json'
@@ -301,6 +306,7 @@ class Harness:
             'STUB_FIXTURE': str(self.fixture),
             'STUB_LOG': str(self.log),
             'STUB_REAL_DATE': shutil.which('date'),
+            'READBACK_SLEEP': '0',
             'INTERVAL_DAYS': '7',
             'GITHUB_STEP_SUMMARY': str(self.summary),
             'GITHUB_OUTPUT': str(self.output),
@@ -551,7 +557,23 @@ class TwoBranchFanout(unittest.TestCase):
         cases = {
             'server error': (
                 {'exit': 1, 'stderr': 'gh: Server Error (HTTP 502)'},
-                'the Dockerfile on main could not be read: gh: Server Error (HTTP 502)',
+                (
+                    'the Dockerfile on main could not be read: ghrest.py: GET '
+                    'repos/cplieger/tb/contents/Dockerfile?ref=main: HTTP 502 Server Error'
+                ),
+            ),
+            # A 2xx whose body --jq cannot read (an HTML page) is not retried, as
+            # ghrest.py's Client refuses a body that is not JSON.
+            'an html page': (
+                {
+                    'exit': 1,
+                    'status': 200,
+                    'stderr': "invalid character '<' looking for beginning of value",
+                },
+                (
+                    'the Dockerfile on main could not be read: ghrest.py: GET '
+                    'repos/cplieger/tb/contents/Dockerfile?ref=main: HTTP 200, unread'
+                ),
             ),
             'not a file': (
                 {'body': [{'name': 'Dockerfile'}]},
@@ -589,9 +611,8 @@ class TwoBranchFanout(unittest.TestCase):
 
     def test_a_read_github_failed_to_answer_is_tried_again(self):
         key = 'GET repos/cplieger/tb/contents/Dockerfile?ref=main'
-        html = "invalid character '<' looking for beginning of value"
         for label, failures in (
-            ('an html error page', [{'exit': 1, 'stderr': html}]),
+            ('a server error', [{'exit': 1, 'stderr': 'gh: Server Error (HTTP 502)'}]),
             ('two server errors', [{'exit': 1, 'stderr': 'gh: Server Error (HTTP 502)'}] * 2),
         ):
             with self.subTest(label):
@@ -604,10 +625,6 @@ class TwoBranchFanout(unittest.TestCase):
                 self.assertEqual(main['age_days'], '10')
                 reads = [c for c in h.calls() if c[:3] == ['gh', 'api', key.split(' ', 1)[1]]]
                 self.assertEqual(len(reads), len(failures) + 1)
-                self.assertEqual(
-                    [c for c in h.calls() if c[0] == 'sleep'],
-                    [['sleep', '2'], ['sleep', '4']][: len(failures)],
-                )
 
     def test_a_read_failing_four_times_is_an_unreadable_row(self):
         key = 'GET repos/cplieger/tb/contents/Dockerfile?ref=main'
@@ -618,14 +635,11 @@ class TwoBranchFanout(unittest.TestCase):
         main = next(r for r in h.rows() if r['base'] == 'main')
         self.assertEqual(
             main['unreadable'],
-            'the Dockerfile on main could not be read: gh: Server Error (HTTP 503)',
+            'the Dockerfile on main could not be read: ghrest.py: GET '
+            'repos/cplieger/tb/contents/Dockerfile?ref=main: HTTP 503 Server Error',
         )
         reads = [c for c in h.calls() if c[:3] == ['gh', 'api', key.split(' ', 1)[1]]]
         self.assertEqual(len(reads), 4)
-        self.assertEqual(
-            [c for c in h.calls() if c[0] == 'sleep'],
-            [['sleep', '2'], ['sleep', '4'], ['sleep', '8']],
-        )
 
     def test_a_4xx_answer_is_not_tried_again(self):
         key = 'GET repos/cplieger/tb/contents/Dockerfile?ref=main'
@@ -636,18 +650,17 @@ class TwoBranchFanout(unittest.TestCase):
         main = next(r for r in h.rows() if r['base'] == 'main')
         self.assertEqual(
             main['unreadable'],
-            'the Dockerfile on main could not be read: gh: Resource not accessible (HTTP 403)',
+            'the Dockerfile on main could not be read: ghrest.py: GET '
+            'repos/cplieger/tb/contents/Dockerfile?ref=main: HTTP 403 Resource not accessible',
         )
         reads = [c for c in h.calls() if c[:3] == ['gh', 'api', key.split(' ', 1)[1]]]
         self.assertEqual(len(reads), 1)
-        self.assertFalse([c for c in h.calls() if c[0] == 'sleep'])
 
-    def test_a_listing_retried_after_a_partial_page_is_read_once(self):
+    def test_a_listing_page_that_failed_is_read_again_and_listed_once(self):
         key = LISTING
         fx = two_branch_fixture()
-        partial = json.dumps(repo('tb', 'dev')) + '\n'
         fx['api'][key] = [
-            {'exit': 1, 'stdout': partial, 'stderr': 'gh: Server Error (HTTP 502)'},
+            {'exit': 1, 'stderr': 'gh: Server Error (HTTP 502)'},
             fx['api'][key],
         ]
         h, res = self.fanout(fx)
@@ -790,7 +803,8 @@ class TwoBranchFanout(unittest.TestCase):
         self.assertEqual([r['base'] for r in h.rows()], ['main'])
         self.assertIn(
             '::warning::cplieger/tb: the rebuild requests on main could not be read, '
-            'so the image age alone decides\ngh: Not Found (HTTP 404)\n',
+            'so the image age alone decides\nghrest.py: GET https://api.github.com/repos/cplieger/tb/'
+            f'commits?sha=main&since={iso(NOW - 7 * DAY)}&per_page=100&page=1: HTTP 404 Not Found\n',
             res.stdout,
         )
 
@@ -929,7 +943,8 @@ class RunnerImageFanout(unittest.TestCase):
         self.assertEqual([r['base'] for r in rows], ['dev'])
         self.assertEqual(
             rows[0]['unreadable'],
-            'the images/ directory on dev could not be listed: gh: Bad credentials (HTTP 401)',
+            'the images/ directory on dev could not be listed: ghrest.py: GET '
+            'repos/cplieger/tb/contents/images?ref=dev: HTTP 401 Bad credentials',
         )
 
     def test_without_an_images_directory_only_the_app_is_read(self):
@@ -1124,7 +1139,7 @@ class OpenPr(unittest.TestCase):
                 ]
             ],
         )  # fmt: skip
-        read = calls.index(['gh', 'api', '-i', 'repos/cplieger/tb/pulls/9'])
+        read = calls.index(['gh', 'api', 'repos/cplieger/tb/pulls/9'])
         self.assertLess(read, calls.index(merges[0]), 'the base and head are read before arming')
 
     def test_the_main_branch_is_a_rebuild_intake_head(self):
@@ -1155,11 +1170,10 @@ class OpenPr(unittest.TestCase):
         )  # fmt: skip
         (listing,) = [c for c in calls if any('/pulls?' in a for a in c)]
         self.assertEqual(
-            listing[:4],
+            listing[:3],
             [
                 'gh',
                 'api',
-                '--paginate',
                 (
                     'repos/cplieger/tb/pulls?state=open&base=main&sort=created&direction=desc'
                     '&per_page=100'
@@ -1324,7 +1338,7 @@ class OpenPr(unittest.TestCase):
         self.assertEqual(len(ref_creates(calls)), 2)
         self.assertFalse([c for c in calls if 'PATCH' in c])
         self.assertEqual(pull_creates(calls), [])
-        self.assertIn('gh: Server Error (HTTP 502)', res.stdout)
+        self.assertIn('HTTP 502 Server Error', res.stdout)
         self.assertIn(
             '::error::cplieger/tb: rebuild/main-20261004 could not be created, and reading it again'
             ' failed',
@@ -1362,7 +1376,7 @@ class OpenPr(unittest.TestCase):
         h, res = self.open(fx)
         self.assertEqual(res.returncode, 1)
         self.assertEqual(merge_calls(h.calls()), [])
-        self.assertIn('No commits between (HTTP 422)', res.stdout)
+        self.assertIn('HTTP 422 Validation Failed: No commits between', res.stdout)
         self.assertIn(
             '::error::cplieger/tb: no rebuild pull request into main was opened, and none is open',
             res.stdout,
@@ -1434,7 +1448,7 @@ class OpenPr(unittest.TestCase):
         self.assertEqual(
             merges[1],
             [
-                'gh', 'api', '-i', '-X', 'PUT', 'repos/cplieger/tb/pulls/9/merge', '--input', '-',
+                'gh', 'api', '-X', 'PUT', 'repos/cplieger/tb/pulls/9/merge', '--input', '-',
                 '{"merge_method": "squash", "sha": "headsha"}',
             ],
         )  # fmt: skip
@@ -1442,7 +1456,6 @@ class OpenPr(unittest.TestCase):
             [
                 'gh',
                 'api',
-                '-i',
                 '-X',
                 'DELETE',
                 'repos/cplieger/tb/git/refs/heads/rebuild/main-20261004',
@@ -1556,7 +1569,9 @@ class StalePr(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn(
             '::warning::cplieger/tb: the rebuild requests on main could not be read again, '
-            'so a rebuild pull request is opened\ngh: Not Found (HTTP 404)\n',
+            'so a rebuild pull request is opened\nghrest.py: GET https://api.github.com/repos/'
+            'cplieger/tb/commits?sha=main&since=2026-09-27T04:00:00Z&per_page=100&page=1: '
+            'HTTP 404 Not Found\n',
             res.stdout,
         )
         self.assertEqual(created(h.calls())['base'], 'main')
@@ -1703,7 +1718,7 @@ class Owner(unittest.TestCase):
 
     def test_two_owners_each_fanout_reaches_only_its_own_repository(self):
         for o, path in (
-            ('cplieger', 'user/repos?per_page=100&affiliation=owner'),
+            ('cplieger', 'user/repos?affiliation=owner&per_page=100'),
             ('escarcelle', 'orgs/escarcelle/repos?per_page=100'),
         ):
             with self.subTest(o):
@@ -1713,7 +1728,7 @@ class Owner(unittest.TestCase):
                 res = h.run(['bash', str(SCRIPT), 'fanout'], two_owner_fixture(), env)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 gh = [c[2:] for c in h.calls() if c[:2] == ['gh', 'api']]
-                self.assertEqual(gh[:2], [[f'users/{o}', '--jq', '.type'], ['--paginate', path]])
+                self.assertEqual(gh[:2], [[f'users/{o}', '--jq', '.type'], [path]])
                 self.assertTrue(gh[2:])
                 read = [next(a for a in c if not a.startswith('-')) for c in gh[2:]]
                 self.assertEqual([a for a in read if not a.startswith(f'repos/{own}/')], [])

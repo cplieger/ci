@@ -11,8 +11,8 @@ set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
-# shellcheck source=SCRIPTDIR/owner.sh
-. "$(dirname -- "${BASH_SOURCE[0]}")/owner.sh"
+# shellcheck source=SCRIPTDIR/owner-repos.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/owner-repos.sh"
 
 here=$(cd "$(dirname "$0")" && pwd)
 bases=()

@@ -84,22 +84,6 @@ jobs:
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
 
-      # The version lives in the weekly runner's workflow, where Renovate bumps
-      # it; reading it here keeps this job on the version it will run.
-      - name: Read the gremlins pin
-        run: |
-          set -euo pipefail
-          . scripts/gha-log.sh
-          # errexit would end the step at the assignment on a miss, before the
-          # arm below names the pin that moved.
-          value=$(grep -oP '^\s+GREMLINS_VERSION:\s*"?\K[^"[:space:]]+' \
-            .github/workflows/mutation-gremlins-repo.yaml | head -1) || value=''
-          [ -n "${value}" ] || {
-            gha_annotate error 'GREMLINS_VERSION is not pinned in the weekly gremlins runner'
-            exit 1
-          }
-          printf 'GREMLINS_VERSION=%s\n' "${value}" >>"${GITHUB_ENV}"
-
       # gremlins-smoke.sh reads the pinned release's per-mutant line through
       # scripts/gremlins-shard.py, which the repository's own interpreter runs.
       - name: Setup Python
@@ -144,8 +128,8 @@ jobs:
         run: python3 scripts/test-tracker-body.py
 
   # actions/alert-rules over the fixture repositories in
-  # scripts/testdata/alert-rules, with the promtool and lokitool its action.yml
-  # pins: a test expecting an alert its rule never fires, rules that do not
+  # scripts/testdata/alert-rules, with the promtool and lokitool
+  # scripts/install-tool.sh pins: a test expecting an alert its rule never fires, rules that do not
   # parse and an alert table that disagrees with the rules must fail, a
   # correct set must pass and a repository with no alerts/ folder must skip.
   alert-rules:
@@ -388,9 +372,6 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-    env:
-      # renovate: datasource=github-releases depName=sigstore/cosign
-      COSIGN_VERSION: v3.1.6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -431,12 +412,12 @@ jobs:
           go-version: stable
           cache: false
 
-      # test_root_free_installs.py verifies the pinned cosign release's
-      # signature, and fails in CI when cosign is missing rather than skipping.
+      # test_root_free_installs.py verifies the signature of the cosign
+      # install-tool.sh pins, and fails in CI when cosign is missing. The
+      # verifier is the installer's own default release, checked against a
+      # digest inside the action, so a swapped asset cannot vouch for itself.
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
 
       # test_promote.py's preview and check cases run the real version
       # arithmetic, which shells out to git-cliff; without it they would skip
@@ -444,15 +425,8 @@ jobs:
       - name: Install git-cliff
         run: |
           set -euo pipefail
-          # Version + tarball sha256 pinned as a pair; Renovate maintains both
-          # via the custom.git-cliff datasource (GitHub release-asset digest).
-          # renovate: datasource=custom.git-cliff depName=orhun/git-cliff
-          CLIFF_VERSION=v2.14.2
-          CLIFF_SHA256=24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
-          curl -fsSL --connect-timeout 10 --max-time 120 --retry 7 --retry-max-time 150 --retry-all-errors -o "$RUNNER_TEMP/git-cliff.tgz" \
-            "https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}/git-cliff-${CLIFF_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${CLIFF_SHA256}  ${RUNNER_TEMP}/git-cliff.tgz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/git-cliff.tgz" -C /usr/local/bin --strip-components=1 "git-cliff-${CLIFF_VERSION#v}/git-cliff"
+          bash scripts/install-tool.sh "$RUNNER_TEMP/bin" git-cliff
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Probe the release-channel scripts
         env:

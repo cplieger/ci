@@ -16,6 +16,8 @@ TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TOOLS/go-opt-in-files.sh"
 # shellcheck source=SCRIPTDIR/reconciliation.sh
 . "$TOOLS/reconciliation.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$TOOLS/release-tag.sh"
 # shellcheck source=SCRIPTDIR/retry.sh
 . "$TOOLS/retry.sh"
 # shellcheck source=SCRIPTDIR/tag-ref.sh
@@ -103,27 +105,14 @@ is_promotion() { # <commit> -> 0 when it is a reconciliation commit, 1 when not
   return "$rc"
 }
 
-esc() { printf '%s' "$1" | sed -e 's/[][\.|(){}?+*^$]/\\&/g'; }
 lane_dir() { if [ "$1" = . ]; then printf ''; else printf '%s' "$1"; fi; }
-stable_re() { # <key>
-  if [ "$1" = . ]; then
-    printf '%s' '^v[0-9]+\.[0-9]+\.[0-9]+$'
-  else
-    printf '^%s/v[0-9]+\\.[0-9]+\\.[0-9]+$' "$(esc "$1")"
-  fi
-}
-dev_re() { # <key>
-  local re
-  re=$(stable_re "$1")
-  printf '%s' "${re%\$}-dev\\.[0-9]+\$"
-}
 core() { # <tag> -> X.Y.Z of a stable or dev tag of any lane
   local v="${1##*/}"
   v="${v#v}"
   printf '%s' "${v%%-*}"
 }
 counter() { # <tag> -> N of a -dev.N tag, 0 for a stable one
-  case "$1" in *-dev.*) printf '%s' "${1##*-dev.}" ;; *) printf 0 ;; esac
+  case "$1" in *"$RELEASE_DEV_MARK"*) printf '%s' "${1##*"$RELEASE_DEV_MARK"}" ;; *) printf 0 ;; esac
 }
 vkey() { # X.Y.Z [N] -> fixed-width sortable key
   local IFS=. p
@@ -148,7 +137,7 @@ tags_of() { # <regex> -> "<tag> <commit>" per matching tag; fails when git canno
 }
 highest_stable() { # <key> [below X.Y.Z] -> "<tag> <commit>" of the lane's highest stable tag by version; fails with tags_of
   local best="" at="" name c tags
-  tags=$(tags_of "$(stable_re "$1")") || return 1
+  tags=$(tags_of "$(release_tag_re stable "$1")") || return 1
   while read -r name c; do
     if [ -n "${2:-}" ] && ! gt "$2" "$(core "$name")"; then
       continue
@@ -162,7 +151,7 @@ highest_stable() { # <key> [below X.Y.Z] -> "<tag> <commit>" of the lane's highe
 nearest_dev_tag() { # <commit> <key> [proven] -> the highest dev tag of the lane on the commit nearest <commit> that carries one, with proven that commit's highest dev_proven one or nothing; fails when git cannot list the tags or walk <commit>'s history, or GitHub cannot tell a proof
   local -A at=()
   local name c tags revs best
-  tags=$(tags_of "$(dev_re "$2")") || return 1
+  tags=$(tags_of "$(release_tag_re dev "$2")") || return 1
   while read -r name c; do
     [ -n "$name" ] || continue
     at[$c]+="$name "
@@ -718,7 +707,7 @@ cmd_ahead() {
     s=$(highest_stable "$1") || die "cannot read lane ${1}'s stable tags"
     read -r h c <<<"$s"
     [ -n "$h" ] || return 0
-    devs=$(tags_of "$(dev_re "$1")") || die "cannot read lane ${1}'s dev tags"
+    devs=$(tags_of "$(release_tag_re dev "$1")") || die "cannot read lane ${1}'s dev tags"
     while read -r name _c; do
       if [ -n "$name" ] && gt "$(core "$name")" "$(core "$h")"; then
         return 0
@@ -764,7 +753,7 @@ cmd_number() {
         || die "could not number the pending promotion ${r} of lane ${key}: ${res}"
     fi
     v=$(tail -n1 <<<"$res")
-    [[ $v =~ $(stable_re "$key") ]] || die "pending-version of ${r} answered '${v}', not a stable version of lane ${key}"
+    [[ $v =~ $(release_tag_re stable "$key") ]] || die "pending-version of ${r} answered '${v}', not a stable version of lane ${key}"
     state=$(jq -c --arg k "$key" --arg v "$v" '.[$k].version = $v' <<<"$state")
     gha_say 'lane %s: the promotion %s publishes %s' "${key}" "${r}" "${v}"
   done <<<"$rows"
@@ -774,9 +763,9 @@ cmd_number() {
 lane_anchor() { # <key> -> the commit of the lane's channel tag nearest HEAD (stable, or either on dev), or nothing; fails with tags_of or a walk of HEAD
   local -A at=()
   local name c tags revs
-  tags=$(tags_of "$(stable_re "$1")") || return 1
+  tags=$(tags_of "$(release_tag_re stable "$1")") || return 1
   if [ "${CHANNEL:-}" = dev ]; then
-    tags+=$'\n'$(tags_of "$(dev_re "$1")") || return 1
+    tags+=$'\n'$(tags_of "$(release_tag_re dev "$1")") || return 1
   fi
   while read -r name c; do
     [ -z "$name" ] || at[$c]=1
@@ -1002,9 +991,9 @@ security_shas_into() { # <base> <floor epoch or ''> <deadline in SECONDS>
 
 cmd_receipt() { # <tag> <commit>
   local tag="${1:?usage: receipt TAG COMMIT}" commit="${2:?usage: receipt TAG COMMIT}" repo="${GITHUB_REPOSITORY:?}"
-  gh api "repos/${repo}/releases/tags/${tag}" >/dev/null \
+  gh_api "repos/${repo}/releases/tags/${tag}" >/dev/null \
     || die "${tag} has no published Release, so its completion receipt is not recorded"
-  gh api -X POST "repos/${repo}/statuses/${commit}" -f state=success -f context="${COMPLETION_PREFIX}${tag}" \
+  gh_api -X POST "repos/${repo}/statuses/${commit}" -f state=success -f context="${COMPLETION_PREFIX}${tag}" \
     -f description="Release and registry readback verified" \
     -f target_url="${GITHUB_SERVER_URL:-https://github.com}/${repo}/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null
   gha_say 'recorded %s%s on %s' "${COMPLETION_PREFIX}" "${tag}" "${commit}"
@@ -1134,7 +1123,7 @@ publishing_window() { # <tag> <commit> -> the tag's commit, then each later comm
     [ -n "$c" ] || continue
     names=$(git tag --points-at "$c") || return 1
     while IFS= read -r name; do
-      if [[ $name =~ $(stable_re .) ]] && [ "$name" != "$1" ]; then
+      if [[ $name =~ $(release_tag_re stable .) ]] && [ "$name" != "$1" ]; then
         return 0
       fi
     done <<<"$names"
@@ -1293,7 +1282,7 @@ claims_proof() { # <key> -> 0 when the lane's tag is a claim that needs a proof
 }
 tag_proven() { # <tag> <commit> -> 0 when the root tag's proof exists, 1 when not; dies when GitHub cannot tell
   local contexts state
-  if [[ $1 =~ $(dev_re .) ]]; then
+  if [[ $1 =~ $(release_tag_re dev .) ]]; then
     contexts=$(success_contexts "${GITHUB_REPOSITORY:?}" "$2") \
       || die "could not read the statuses of ${2}, so whether ${1} was published is not guessed"
     grep -qxF "${TAG_RECEIPT_PREFIX}${1}" <<<"$contexts"
@@ -1312,13 +1301,13 @@ cmd_claims() {
     out "unproven="
     return 0
   fi
-  tags=$(tags_of "$(stable_re .)") || die "cannot read the root's stable tags"
+  tags=$(tags_of "$(release_tag_re stable .)") || die "cannot read the root's stable tags"
   while read -r name c; do
     [ -n "$name" ] || continue
     stable_at[$c]+="$name "
   done <<<"$tags"
   if [ "${CHANNEL:?}" = dev ]; then
-    tags=$(tags_of "$(dev_re .)") || die "cannot read the root's dev tags"
+    tags=$(tags_of "$(release_tag_re dev .)") || die "cannot read the root's dev tags"
     while read -r name c; do
       [ -n "$name" ] || continue
       dev_at[$c]+="$name "
@@ -1361,7 +1350,7 @@ dev_published() { # <key> <dev tag> <commit> -> 0 when dev_proven and, for a TS 
 # on an unreadable tag list rather than answer no: run them in the main shell.
 has_dev_above() { # <key> <X.Y.Z> -> 0 when a published dev build of the lane on dev's history ranks above X.Y.Z
   local name c tags
-  tags=$(tags_of "$(dev_re "$1")") || die "cannot read lane ${1}'s dev tags"
+  tags=$(tags_of "$(release_tag_re dev "$1")") || die "cannot read lane ${1}'s dev tags"
   while read -r name c; do
     [ -n "$name" ] || continue
     if gt "$(core "$name")" "$2" && is_ancestor "$c" refs/remotes/origin/dev && dev_published "$1" "$name" "$c"; then
@@ -1374,7 +1363,7 @@ has_dev_above() { # <key> <X.Y.Z> -> 0 when a published dev build of the lane on
 # settle_dev_head's dev run of the head finishes it instead.
 built_past() { # <key> <T> -> 0 when dev's history holds a proven dev build of the lane that T cannot reach
   local name c tags
-  tags=$(tags_of "$(dev_re "$1")") || die "cannot read lane ${1}'s dev tags"
+  tags=$(tags_of "$(release_tag_re dev "$1")") || die "cannot read lane ${1}'s dev tags"
   while read -r name c; do
     [ -n "$name" ] || continue
     if is_ancestor "$c" refs/remotes/origin/dev && ! is_ancestor "$c" "$2" && dev_proven "$1" "$name" "$c"; then
@@ -1401,14 +1390,13 @@ reaching_branch() { # <commit> -> prints one branch ref reaching <commit>, in a 
 # gate" states the property, the fixtures it rests on and why it is not the API check. A shallow
 # checkout is refused: dev tags it never fetched read the same as a base with no prereleases.
 stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, naming what it drops
-  local lane=$1 tag=$2 sha=$3 dev re reaching ref='' compared=0 dropped='' orphaned='' excluded='' lost own=.
+  local lane=$1 tag=$2 sha=$3 dev devs reaching ref='' compared=0 dropped='' orphaned='' excluded='' lost own=.
   [[ $tag != */* ]] || own=${tag%/*}
   [ "$lane" = "$own" ] || die "lane ${lane} was asked about ${tag}, which belongs to lane ${own}: a lane is told about its own dev line only, so nothing is published, tagged or receipted for it"
   [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || die "lane ${lane} cannot be told whether ${tag} at ${sha} drops its dev line, because this checkout is shallow, so the gate needs a fetch-depth 0 checkout and nothing is published, tagged or receipted for it"
-  re=$(dev_re "$lane")
+  devs=$(release_dev_tags_of "$tag") || die "lane ${lane} cannot list the dev tags of ${tag}, so nothing is published, tagged or receipted for it"
   while IFS= read -r dev; do
     [ -n "$dev" ] || continue
-    [[ $dev =~ $re ]] || continue
     if ! git merge-base --is-ancestor "$dev" "$sha" 2>/dev/null; then
       reaching=$(reaching_branch "$dev") \
         || die "lane ${lane} cannot be told whether ${dev} sits off the repository's branches, because git cannot walk this checkout's branch refs for its commit, so nothing is published, tagged or receipted for it"
@@ -1433,7 +1421,7 @@ stable_contains_dev_line() { # <lane> <stable tag> <target commit>; refuses, nam
       dropped="${dropped}${dev} (not in ${sha}):"$'\n'"${lost}"$'\n'
     fi
     compared=$((compared + 1))
-  done <<<"$(git tag --list "${tag}-dev.*")"
+  done <<<"$devs"
   [ -z "$orphaned" ] || excluded=" Excluded from it: ${orphaned}, because no branch ref of this checkout reaches them, a rewritten history being the usual cause. A commit no branch carries cannot be inside any stable tag, so no stable tag is behind those."
   note "lane ${lane}: ${tag} at ${sha} was tested against the dev tags of its own base (compared: ${compared}).${excluded}"
   [ -z "$dropped" ] && return 0
@@ -1497,7 +1485,7 @@ sub_dev_heads() { # <dir> <commit> -> "<version> <gitHead>" per -dev.N version n
     200) ;;
     *) return 1 ;;
   esac
-  jq -r '.versions // {} | to_entries[] | select(.key | test("-dev\\.[0-9]+$")) | "\(.key) \(.value.gitHead // "")"' <<<"${res%$'\n'*}"
+  jq -r --arg re "^${RELEASE_VERSION}${RELEASE_DEV}\$" '.versions // {} | to_entries[] | select(.key | test($re)) | "\(.key) \(.value.gitHead // "")"' <<<"${res%$'\n'*}"
 }
 # A subpackage's dev build is complete once npm serves a -dev.N version
 # published from its newest change on dev or a descendant on dev. With T, a
@@ -1587,7 +1575,7 @@ poll() { # <what> <reads> <command...>: until the command prints 0 or "done" on 
 # shellcheck disable=SC2329 # invoked through poll
 run_done() {
   local s
-  s=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '.status + " " + (.conclusion // "")') || return 1
+  s=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '.status + " " + (.conclusion // "")') || return 1
   case "$s" in "completed "*) echo 'done' ;; *) echo "$s" ;; esac
 }
 run_id=0 run_conclusion="" run_head=""
@@ -1599,13 +1587,13 @@ dispatch_wait() { # <what> [input=value...]: dispatches WORKFLOW on dev, waits f
   local what=$1 kv s fields=()
   shift
   for kv in "$@"; do fields+=(-f "inputs[${kv%%=*}]=${kv#*=}"); done
-  run_id=$(gh api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+  run_id=$(gh_api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
     "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/dispatches" -f ref=dev "${fields[@]}" \
     --jq '.workflow_run_id // ""') || die "could not dispatch the ${what} run"
   [[ $run_id =~ ^[1-9][0-9]*$ ]] || die "the ${what} dispatch named no run ('${run_id}'), so the stable publish stays held"
   echo "dispatched the ${what} run ${run_id}"
   poll "${what} run ${run_id}" 1 run_done
-  s=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '(.conclusion // "") + " " + (.head_sha // "")') \
+  s=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" --jq '(.conclusion // "") + " " + (.head_sha // "")') \
     || die "could not read run ${run_id}"
   run_conclusion=${s%% *} run_head=${s#* }
 }
@@ -1670,11 +1658,11 @@ verdicts_in() { # <dir or ''> -> JSON {lane: verdict} of the verdict files there
 }
 run_held() { # <run id> <lane> -> the code that run held the lane back with, nothing when it did not; fails when GitHub cannot tell
   local id zip
-  id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=$(handoff_name held "$2")" \
+  id=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=$(handoff_name held "$2")" \
     --jq '[.artifacts[] | select(.expired | not) | .id] | max // ""') || return 1
   [ -n "$id" ] || return 0
   zip=$(mktemp)
-  gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"$zip" || return 1
+  gh_api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"$zip" || return 1
   python3 -c 'import sys, zipfile; sys.stdout.write(zipfile.ZipFile(sys.argv[1]).read("held.json").decode())' "$zip" \
     | jq -r --arg l "$2" 'if .lane == $l and (.held | type) == "boolean" then if .held then .code else "" end else error("no verdict") end'
 }
@@ -1724,7 +1712,7 @@ cmd_barrier() {
   # R's committer date precedes the main ref update, so a dev run started in
   # between would slip past it. This run exists only once main holds R, so its
   # creation time is a bound at or after the update.
-  cutoff=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at) \
+  cutoff=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at) \
     || die "could not read this run's creation time"
   [[ $cutoff =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
     || die "this run's creation time '${cutoff}' is not an RFC 3339 UTC timestamp"
@@ -1928,7 +1916,7 @@ publish_npm_dev() { # <dev tag> <npm_dev_state's answer>
 
 carries_lower() { # <key> <dev tag> <commit> -> 0 when the commit also carries a lower dev tag of the lane
   local name c tags
-  tags=$(tags_of "$(dev_re "$1")") || die "cannot read lane ${1}'s dev tags"
+  tags=$(tags_of "$(release_tag_re dev "$1")") || die "cannot read lane ${1}'s dev tags"
   while read -r name c; do
     [ -n "$name" ] && [ "$c" = "$3" ] && tag_gt "$2" "$name" && return 0
   done <<<"$tags"
@@ -1937,7 +1925,7 @@ carries_lower() { # <key> <dev tag> <commit> -> 0 when the commit also carries a
 renumber_build() { # <key> <new dev version> -> the build at HEAD to renumber, or nothing when it already ranks there
   local key=$1 new=$2 d_tag d
   [ "${CHANNEL:-}" = dev ] || die "renumber runs on the dev channel only"
-  [[ $new =~ $(dev_re "$key") ]] || die "'${new}' is not a dev version of lane ${key}"
+  [[ $new =~ $(release_tag_re dev "$key") ]] || die "'${new}' is not a dev version of lane ${key}"
   d_tag=$(nearest_dev_tag HEAD "$key") || die "cannot read lane ${key}'s dev tags"
   if [ -z "$d_tag" ]; then
     note "lane ${key}: this branch has no dev build, so nothing is renumbered"
@@ -2132,11 +2120,11 @@ cmd_renumber() {
   fi
   # A tag that is its own publication (not claims_proof) goes with a failed
   # receipt, which the audit would read as a hand-made tag.
-  if ! gh api -X POST "repos/${repo}/statuses/${d}" -f state=success -f context="${TAG_RECEIPT_PREFIX}${new}" \
+  if ! gh_api -X POST "repos/${repo}/statuses/${d}" -f state=success -f context="${TAG_RECEIPT_PREFIX}${new}" \
     -f description="created by the dev renumber run" \
     -f target_url="${GITHUB_SERVER_URL:-https://github.com}/${repo}/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null; then
     if ! claims_proof "$key" && [ "$TAG_CREATED" = true ]; then
-      gh api -X DELETE "repos/${repo}/git/refs/tags/${new}" >/dev/null
+      gh_api -X DELETE "repos/${repo}/git/refs/tags/${new}" >/dev/null
     fi
     die "receipt for ${new} not recorded"
   fi

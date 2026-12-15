@@ -48,6 +48,11 @@ jobs:
           path: .cplieger-ci
           persist-credentials: false
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
       - name: Detect languages
         id: langs
         env:
@@ -57,8 +62,9 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
+          . "$CI_TOOLS/gh-api.sh"
           if [ -n "${EXPLICIT}" ]; then langs=$(printf '%s' "${EXPLICIT}" | jq -cR 'split(",")|map(gsub("^ +| +$";""))|unique'); else
-            langs=$(gh api "repos/${GITHUB_REPOSITORY}/languages" --jq '[ keys[] | {Go:"go",JavaScript:"javascript-typescript",TypeScript:"javascript-typescript",Python:"python",Ruby:"ruby"}[.] // empty ] + ["actions"] | unique')
+            langs=$(gh_api "repos/${GITHUB_REPOSITORY}/languages" --jq '[ keys[] | {Go:"go",JavaScript:"javascript-typescript",TypeScript:"javascript-typescript",Python:"python",Ruby:"ruby"}[.] // empty ] + ["actions"] | unique')
             # A language whose every tracked file sits under the ignore globs
             # has nothing left to analyze, and CodeQL fails a database that
             # holds no code, so it is dropped here.

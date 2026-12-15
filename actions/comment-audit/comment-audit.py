@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import ghrest
 import owner
 import workflow_commands as wc
 
@@ -265,25 +266,17 @@ def repository_private(root: Path) -> bool:
             'name was found, so the repository is not treated as public'
         )
     try:
-        result = subprocess.run(
-            ['gh', 'api', f'repos/{repository}', '--jq', '.private'],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError:
-        answer = 'nothing because gh is not installed'
+        body = ghrest.get(f'repos/{repository}')
+    except ghrest.ApiError as err:
+        answer = str(err)
     else:
-        if result.returncode == 0 and result.stdout.strip() in {'true', 'false'}:
-            return result.stdout.strip() == 'true'
-        answer = (
-            f'exit {result.returncode}: {(result.stderr or result.stdout).strip() or "no output"}'
-        )
+        flag = body.get('private') if isinstance(body, dict) else None
+        if isinstance(flag, bool):
+            return flag
+        answer = f'private: {flag!r}'
     raise RuntimeError(
-        f'the {event} event payload carries no repository.private, and gh api '
-        f'repos/{repository} --jq .private answered {answer}, so the repository is not '
-        'treated as public'
+        f'the {event} event payload carries no repository.private, and GET '
+        f'repos/{repository} answered {answer}, so the repository is not treated as public'
     )
 
 

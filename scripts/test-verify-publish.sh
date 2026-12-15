@@ -77,7 +77,8 @@ chk_has "V-P5 body is strict-mode" "$STEP_BODY" 'set -euo pipefail'
 # The needle is the literal source line, unexpanded.
 # shellcheck disable=SC2016
 chk_has "V-P6 body waits through the shared registry helper" "$STEP_BODY" '. "$CI_TOOLS/retry.sh"'
-chk_has "V-P7 body discovers lane tags at HEAD" "$STEP_BODY" 'git tag --points-at HEAD'
+# shellcheck disable=SC2016
+chk_has "V-P7 body discovers lane tags at HEAD" "$STEP_BODY" 'release_tags_at "$CHANNEL" "$1" HEAD'
 chk "V-P8 body parses under bash" \
   "$(bash -n "$WORK/step.sh" 2>/dev/null && echo ok || echo bad)" "ok"
 # Guard against another env var arriving later: the cases would leave it
@@ -190,6 +191,7 @@ echo "gh stub: unexpected $*" >&2
 exit 64
 SH
 chmod 755 "$BIN/sleep" "$BIN/curl" "$BIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$BIN"
 
 # ── Case plumbing ────────────────────────────────────────────────────────────
 defaults() { # every case starts fully populated; an unset var dies under set -u

@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import unittest
 
+import gh_stub
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 
 GH_STUB = r"""#!/usr/bin/env python3
@@ -89,8 +91,7 @@ class RunsTagRef:
         repo = tmp / 'repo'
         repo.mkdir()
         subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
-        (tmp / 'gh').write_text(GH_STUB)
-        (tmp / 'gh').chmod(0o755)
+        gh_stub.install(tmp, GH_STUB, walks=True)
         state = tmp / 'state.json'
         state.write_text(
             json.dumps(
@@ -160,7 +161,7 @@ class TagRef(RunsTagRef, unittest.TestCase):
 
     def test_a_refused_create_is_read_again_and_retried(self):
         out, tags, creates = self.run_tag_ref(creates=['refused'])
-        self.assertIn('::warning::tag_ref_once attempt 1/5 failed', out)
+        self.assertIn('::warning::tag_ref_once attempt 1/4 failed', out)
         self.assertTrue(out.endswith('rc=0 created=true\n'), out)
         self.assertEqual((tags, len(creates)), ({'v1.2.0': COMMIT}, 2))
 
@@ -179,11 +180,11 @@ class TagRef(RunsTagRef, unittest.TestCase):
         self.assertTrue(out.endswith('rc=1 created=false\n'), out)
         self.assertEqual((tags, len(creates)), ({'v1.2.0': 'b' * 40}, 1))
 
-    def test_a_create_refused_on_every_attempt_fails_after_five(self):
-        out, tags, creates = self.run_tag_ref(creates=['refused'] * 5)
-        self.assertIn('::error::tag_ref_once failed after 5 attempts', out)
+    def test_a_create_refused_on_every_attempt_fails_after_four(self):
+        out, tags, creates = self.run_tag_ref(creates=['refused'] * 4)
+        self.assertIn('::error::tag_ref_once failed after 4 attempts', out)
         self.assertTrue(out.endswith('rc=2 created=false\n'), out)
-        self.assertEqual((tags, len(creates)), ({}, 5))
+        self.assertEqual((tags, len(creates)), ({}, 4))
 
 
 HANDOFF = 'tag_ref_or_handoff o/app dev v1.2.0'
@@ -272,8 +273,7 @@ class ClaimUnderALaterDevTag(unittest.TestCase):
         for tag in tags_at_a:
             subprocess.run([*git, 'tag', tag, a], check=True)
         subprocess.run([*git, 'checkout', '-q', '--detach', a], check=True)
-        (tmp / 'gh').write_text(GH_STUB)
-        (tmp / 'gh').chmod(0o755)
+        gh_stub.install(tmp, GH_STUB, walks=True)
         state = tmp / 'state.json'
         tags = dict.fromkeys(tags_at_a, a) | dict.fromkeys(tags_at_b, b)
         doc = {'tags': tags, 'creates': [], 'calls': [], 'head': b}
@@ -452,8 +452,7 @@ class ClaimCheck(unittest.TestCase):
         }[call]
         tmp = pathlib.Path(tempfile.mkdtemp(prefix='claim-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / 'gh').write_text(GH_STUB)
-        (tmp / 'gh').chmod(0o755)
+        gh_stub.install(tmp, GH_STUB, walks=True)
         state = tmp / 'state.json'
         state.write_text(
             json.dumps(
@@ -586,8 +585,7 @@ class BranchMovedPast(unittest.TestCase):
     def run_moved(self, head):
         tmp = pathlib.Path(tempfile.mkdtemp(prefix='moved-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / 'gh').write_text(GH_STUB)
-        (tmp / 'gh').chmod(0o755)
+        gh_stub.install(tmp, GH_STUB, walks=True)
         state = tmp / 'state.json'
         state.write_text(json.dumps({'tags': {}, 'creates': [], 'calls': [], 'head': head}))
         script = (

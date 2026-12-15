@@ -29,15 +29,7 @@ ok() {
 if [ -n "${CLIFF_BIN:-}" ]; then
   CLIFF="$CLIFF_BIN"
 else
-  PIN="$ROOT/.github/workflows/release.yaml"
-  VERSION=$(grep -m1 -oE 'CLIFF_VERSION=v[0-9.]+' "$PIN" | cut -d= -f2)
-  SHA256=$(grep -m1 -oE 'CLIFF_SHA256=[a-f0-9]{64}' "$PIN" | cut -d= -f2)
-  [ -n "$VERSION" ] && [ -n "$SHA256" ] || fail "no git-cliff pin found in $PIN"
-  curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$WORK/git-cliff.tgz" \
-    "https://github.com/orhun/git-cliff/releases/download/${VERSION}/git-cliff-${VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-  echo "${SHA256}  ${WORK}/git-cliff.tgz" | sha256sum -c -
-  tar xzf "$WORK/git-cliff.tgz" -C "$WORK" --strip-components=1 "git-cliff-${VERSION#v}/git-cliff"
-  CLIFF="$WORK/git-cliff"
+  CLIFF=$(bash "$ROOT/scripts/install-tool.sh" "$WORK/cliff-bin" git-cliff)
 fi
 "$CLIFF" --version >/dev/null || fail "git-cliff binary unusable"
 

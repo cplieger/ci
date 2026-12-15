@@ -13,6 +13,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/gha-log.sh"
 # shellcheck source=SCRIPTDIR/owner.sh
 . "$ROOT/scripts/owner.sh"
+# shellcheck source=SCRIPTDIR/gh-api.sh
+. "$ROOT/scripts/gh-api.sh"
 OWNER=$(ci_owner) || exit 2
 
 dry_run=false
@@ -27,10 +29,10 @@ if [ "$#" -ne 1 ] || ! repo_name "$repo" 'the <repo> argument'; then
 fi
 
 raw() { # <path> <ref> -> the file's bytes at <ref>
-  gh api -H 'Accept: application/vnd.github.raw+json' "repos/$1?ref=$2"
+  gh_api -H 'Accept: application/vnd.github.raw+json' "repos/$1?ref=$2"
 }
 
-meta="$(gh api "repos/${OWNER}/${repo}")"
+meta="$(gh_api "repos/${OWNER}/${repo}")"
 # GitHub answers a moved or renamed repository at its old path.
 full="$(jq -r .full_name <<<"$meta")"
 if [ "$full" != "${OWNER}/${repo}" ]; then
@@ -46,13 +48,16 @@ model="$(python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import r
 read -r two_branch main_channel <<<"$model"
 trend_caller=.github/workflows/perf-trend.yaml
 trend=true
-if ! err="$(raw "${OWNER}/${repo}/contents/${trend_caller}" "$(jq -r .default_branch <<<"$meta")" 2>&1 >/dev/null)"; then
-  if [[ $err != *'(HTTP 404)'* ]]; then
+rc=0
+err="$(raw "${OWNER}/${repo}/contents/${trend_caller}" "$(jq -r .default_branch <<<"$meta")" 2>&1 >/dev/null)" || rc=$?
+case "$rc" in
+  0) ;;
+  4) trend=false ;;
+  *)
     echo "${OWNER}/${repo}: ${trend_caller} unreadable: ${err}" >&2
     exit 1
-  fi
-  trend=false
-fi
+    ;;
+esac
 
 # stdin: a workflow. Prints each distinct pin of the owner's meta workflow that a
 # job's `uses:` names, one per line; exits non-zero when the workflow does not parse.
@@ -158,7 +163,7 @@ for file in "${files[@]}"; do
   # The whole listing decides create or update, so a ruleset past its first
   # page is updated rather than created a second time, and a listing that
   # could not be read whole writes nothing.
-  if ! listing="$(python3 "$ROOT/scripts/ghrest.py" walk "repos/${OWNER}/${repo}/rulesets")"; then
+  if ! listing="$(gh_walk "repos/${OWNER}/${repo}/rulesets")"; then
     echo "${OWNER}/${repo}: the ruleset listing could not be read whole; nothing written" >&2
     exit 1
   fi
@@ -168,10 +173,10 @@ for file in "${files[@]}"; do
     exit 1
   fi
   if [ -n "$id" ]; then
-    gh api -X PUT "repos/${OWNER}/${repo}/rulesets/${id}" --input "$file" >/dev/null
+    gh_api -X PUT "repos/${OWNER}/${repo}/rulesets/${id}" --input "$file" >/dev/null
     echo "updated ${OWNER}/${repo} ruleset ${name} (id ${id})"
   else
-    id="$(gh api -X POST "repos/${OWNER}/${repo}/rulesets" --input "$file" --jq .id)"
+    id="$(gh_api -X POST "repos/${OWNER}/${repo}/rulesets" --input "$file" --jq .id)"
     echo "created ${OWNER}/${repo} ruleset ${name} (id ${id})"
   fi
 done

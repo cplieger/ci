@@ -39,8 +39,10 @@ jobs:
           path: _ci
           persist-credentials: false
           sparse-checkout: |
+            scripts/gh-api.sh
             scripts/gha-log.sh
             scripts/ghrest.py
+            scripts/workflow_commands.py
           sparse-checkout-cone-mode: false
 
       - name: Setup Python
@@ -69,8 +71,8 @@ jobs:
           # Locate the active push webhook that targets the orchestrator's
           # procedure listener, matched by URL over the whole hook listing, so a
           # future extra webhook is refused rather than picked by accident.
-          walk="$GITHUB_WORKSPACE/_ci/scripts/ghrest.py"
-          if ! hooks=$(python3 "$walk" walk "repos/${REPO}/hooks"); then
+          . "$GITHUB_WORKSPACE/_ci/scripts/gh-api.sh"
+          if ! hooks=$(gh_walk "repos/${REPO}/hooks"); then
             gha_annotate error 'Could not list the webhooks of %s.' "${REPO}"
             exit 1
           fi
@@ -89,14 +91,14 @@ jobs:
           # deliveries, however GitHub pages them. Skip tag-push deliveries
           # (move-major-tag emits refs/tags/*), which the listener's /main
           # branch guard would reject.
-          if ! deliveries=$(python3 "$walk" walk "repos/${REPO}/hooks/${hook_id}/deliveries" \
+          if ! deliveries=$(gh_walk "repos/${REPO}/hooks/${hook_id}/deliveries" \
               --per-page 30 --limit 30); then
             gha_annotate error 'Could not list the deliveries of webhook %s.' "${hook_id}"
             exit 1
           fi
           delivery_id=""
           for id in $(jq -r 'select(.event == "push") | .id' <<<"${deliveries}"); do
-            ref=$(gh api "repos/${REPO}/hooks/${hook_id}/deliveries/${id}" \
+            ref=$(gh_api "repos/${REPO}/hooks/${hook_id}/deliveries/${id}" \
               --jq '.request.payload.ref // empty')
             if [ "${ref}" = "refs/heads/main" ]; then
               delivery_id="${id}"
@@ -109,7 +111,7 @@ jobs:
           fi
           echo "Redelivering delivery_id=${delivery_id}"
 
-          gh api --method POST \
+          gh_api --method POST \
             "repos/${REPO}/hooks/${hook_id}/deliveries/${delivery_id}/attempts"
           gha_annotate notice 'Requested GitHub redelivery of delivery %s (reason=%s)' "${delivery_id}" "${REASON}"
 

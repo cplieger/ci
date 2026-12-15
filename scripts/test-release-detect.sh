@@ -62,14 +62,7 @@ $2" ;;
 if [ -n "${CLIFF_BIN:-}" ]; then
   CLIFF="$CLIFF_BIN"
 else
-  VERSION=$(grep -m1 -oE 'CLIFF_VERSION=v[0-9.]+' "$RELEASE_YAML" | cut -d= -f2)
-  SHA256=$(grep -m1 -oE 'CLIFF_SHA256=[a-f0-9]{64}' "$RELEASE_YAML" | cut -d= -f2)
-  [ -n "$VERSION" ] && [ -n "$SHA256" ] || fail "no git-cliff pin found in $RELEASE_YAML"
-  curl -fsSL --retry 7 --retry-max-time 150 --retry-all-errors -o "$WORK/git-cliff.tgz" \
-    "https://github.com/orhun/git-cliff/releases/download/${VERSION}/git-cliff-${VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
-  echo "${SHA256}  ${WORK}/git-cliff.tgz" | sha256sum -c -
-  tar xzf "$WORK/git-cliff.tgz" -C "$WORK" --strip-components=1 "git-cliff-${VERSION#v}/git-cliff"
-  CLIFF="$WORK/git-cliff"
+  CLIFF=$(bash "$ROOT/scripts/install-tool.sh" "$WORK/cliff-bin" git-cliff)
 fi
 "$CLIFF" --version >/dev/null || fail "git-cliff binary unusable"
 
@@ -206,7 +199,7 @@ facts["vp-steps"] = [s.get("name") for s in jobs["verify-publish"]["steps"]]
 facts["receipts-step-ifs"] = [s.get("if", "") for s in jobs["receipts"]["steps"]]
 facts["repair-if"] = {s.get("name"): s.get("if", "") for s in jobs["repair"]["steps"]}
 facts["repair-env"] = step(jobs, "repair", "Read back and record the receipt")["env"]
-facts["repair-cosign"] = jobs["repair"].get("env", {}).get("COSIGN_VERSION")
+facts["repair-cosign"] = step(jobs, "repair", "Install Cosign")["run"]
 facts["barrier-env"] = step(jobs, "barrier", "Hold for dev")["env"]
 open(f"{out}/barrier-step.sh", "w").write(step(jobs, "barrier", "Hold for dev")["run"])
 facts["barrier-timeout"] = jobs["barrier"]["timeout-minutes"]
@@ -953,6 +946,7 @@ case "$*" in
 esac
 SH
 chmod 755 "$BIN/gh" "$BIN/curl" "$BIN/docker" "$BIN/cosign" "$BIN/npm"
+python3 "$ROOT/scripts/gh_stub.py" "$BIN" --walks
 export PATH="$BIN:$PATH" GITHUB_REPOSITORY=o/app GITHUB_SERVER_URL=https://gh GITHUB_RUN_ID=7 READBACK_SLEEP=0 POLL_SECONDS=0
 
 # ── Fixture: a two-branch Go repo with a nested lane ─────────────────────────
@@ -1950,6 +1944,7 @@ printf '%s\n' "$*" >>"$GH_LOG"
 exit 0
 SH
 chmod 755 "$RCPT_GH/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$RCPT_GH"
 vp_handoff() { # <branch head> -> exit status|root receipts for v9.9.9, an untagged version
   : >"$GH_LOG"
   (cd "$O" && PATH="$RCPT_GH:$PATH" RCPT_HEAD="$1" CI_TOOLS="$ROOT/scripts" VERSION=v9.9.9 GO_LANES_JSON='[]' GO_RESULT=success \
@@ -2233,6 +2228,7 @@ echo "gh stub: unexpected $*" >&2
 exit 64
 SH
 chmod 755 "$HGH/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$HGH"
 hpub() { # <commit> <channel> -> the version published|the npm and npx publish calls, HANDOFF, or EXIT=n
   local c reg head tag
   c=$(lane_clone "$1")
@@ -4690,7 +4686,7 @@ chk "W8 in a job after the readback, its steps unconditional" \
   "$(fact '."needs:receipts" | join(" ")')|$(fact '."receipts-step-ifs" | join("")')" "detect docker go ts subpackage go-nested verify-publish|"
 chk "W8 that job alone holds the statuses scope" "$(fact '."perms:receipts" | tojson')" '{"contents":"read","statuses":"write"}'
 chk "W8 verify-publish keeps a read-only token" "$(fact '."perms:verify-publish" | tojson')" '{"contents":"read"}'
-chk "W8 and records no receipt itself" "$(fact '."vp-steps" | join(",")')" "Checkout,Check out the ci source,Verify published artifacts"
+chk "W8 and records no receipt itself" "$(fact '."vp-steps" | join(",")')" "Checkout,Check out the ci source,Setup Python,Verify published artifacts"
 chk "W13 a TS root's renumber publishes in its own job, with OIDC, once a version is handed on" \
   "$(fact '."jobif:renumber-npm"')|$(fact '."needs:renumber-npm" | join(" ")')|$(fact '."perms:renumber-npm"."id-token"')" \
   "\${{ needs.renumber-ts.outputs.npm_version != '' }}|detect renumber-ts|write"
@@ -4728,8 +4724,8 @@ chk "W30 for the leg's lane, selecting only at a build and publishing only what 
   "\${{ matrix.lane }}|\${{ matrix.lane }}|\${{ steps.verdict.outputs.held == 'false' }}|\${{ steps.plan.outputs.dirs != '' && steps.plan.outputs.dirs != '[]' }}|dev \${{ steps.plan.outputs.version }} \${{ steps.plan.outputs.dirs }}"
 chk "W13 checking that build out and installing before it tags" \
   "$(fact '."renumber-npm-steps" | join(",")')" "Checkout,Check out the ci source,Move the ci source out of the package,Setup Python,Check out the numbered build,Setup Node.js,Install dependencies,Renumber"
-chk "W14 an image repair installs the pinned cosign" "$(fact '."repair-if"."Install Cosign"')|$(fact '."repair-cosign"')" \
-  "\${{ matrix.site == 'docker' }}|$(sed -n 's/^  COSIGN_VERSION: //p' "$ROOT/.github/workflows/docker-release.yaml")"
+chk "W14 an image repair installs the pinned cosign" "$(fact '."repair-if"."Install Cosign"')|$(fact '."repair-cosign"' | grep -c 'install-tool.sh" "$RUNNER_TEMP/bin" cosign$')" \
+  "\${{ matrix.site == 'docker' }}|1"
 chk "W14 and reads back every registry the run wrote" "$(fact '."repair-env".REGISTRIES')" '${{ needs.detect.outputs.registries }}'
 chk "W14 and asks about the ancestors whose image a tag re-tagged, as the digest walk judged them" \
   "$(fact '."repair-env".EXCLUDE_RE')|$(fact '."repair-env".SUBPACKAGES_JSON')" \
@@ -4761,7 +4757,7 @@ chk "W16 after the Release and before the readback, which reads them too" \
 chk "W16 with OIDC for npm and JSR" "$(fact '."perms:repair-publish" | tojson')" '{"contents":"read","id-token":"write"}'
 chk "W16 the subpackage job publishes through the shared script" \
   "$(fact '."subpkg-steps" | join(",")')|$(grep -c 'publish-subpackage.sh' "$WORK/subpkg-new.sh")" \
-  "Checkout,Setup Node.js,Check out the ci source,Hand off with the root tag,Publish subpackage to npm + JSR|1"
+  "Checkout,Setup Node.js,Check out the ci source,Setup Python,Hand off with the root tag,Publish subpackage to npm + JSR|1"
 chk "W16 every jsr CLI pin, the publish-surface check's too, is one Renovate-tracked version" \
   "$(fact '."jsr-pins" | length')|$(fact '."surface-jsr-pins" == ."jsr-pins"')|$(fact '."jsr-pin-sites"')" "1|true|5"
 chk "W17 docker-release leaves the receipt to release.yaml when subpackages share the version" \
@@ -4808,7 +4804,7 @@ touch "$GH_DIR/fail-release"
 chk "W22 any other failure is no answer" "$(rex)" "EXIT=1"
 chk_has "W22 said on stderr with the error" "$(cat "$WORK/rex.err")" \
   "::error::could not determine whether Release v9.9.9 exists:
-gh: HTTP 502"
+ghrest.py: GET repos/o/app/releases/tags/v9.9.9: HTTP 502"
 rm "$GH_DIR/fail-release"
 chk "W21 every job that writes a registry, a tag or a Release on a stable run is simulated" \
   "$(fact '."stable-writers" | join(" ")')" "claim docker go ts subpackage unclaim go-nested lane-halves"
@@ -4882,7 +4878,7 @@ cat >"$PBIN/gh" <<'SH'
 # its asset arguments, which the by-tag read serves back minus PUB_DROP.
 printf '%s\n' "$*" >>"$PUB_DIR/log"
 case "$*" in
-  "api --paginate repos/o/app/releases?per_page=100")
+  "api --paginate repos/o/app/releases")
     cat "$PUB_DIR/releases.json"
     if [ -f "$PUB_DIR/releases.json.p2" ]; then cat "$PUB_DIR/releases.json.p2"; fi
     exit 0 ;;
@@ -4907,6 +4903,7 @@ echo "stub: unexpected gh $*" >&2
 exit 22
 SH
 chmod 755 "$PBIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$PBIN"
 publish_release() { # <site> [asset file ...] -> rc|the gh calls, one per line joined by ';'
   local rt rc=0 f
   rm -rf "$PUB_DIR"
@@ -4933,7 +4930,7 @@ in_rt() { # <asset name...> -> the create's asset arguments
   local f
   for f; do printf ' RT/assets/%s' "$f"; done
 }
-LIST="api --paginate repos/o/app/releases?per_page=100"
+LIST="api --paginate repos/o/app/releases"
 CREATE="release create v9.9.9 -R o/app --verify-tag --title v9.9.9 --notes-file RT/notes/NOTES.md"
 READ="api repos/o/app/releases/tags/v9.9.9 --jq .assets[].name"
 # shellcheck disable=SC2086 # the asset lists are word lists
@@ -4994,6 +4991,7 @@ echo "stub: unexpected gh $*" >&2
 exit 22
 SH
 chmod 755 "$RBIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$RBIN"
 publish_site() { # <site> <read status> -> rc|the gh calls joined by ';'
   local d rc=0 rtag=v9.9.9 body="$WORK/publish-$1.sh"
   if [ "$1" = lane ]; then rtag=yamlenv/v9.9.9; fi
@@ -5003,7 +5001,7 @@ publish_site() { # <site> <read status> -> rc|the gh calls joined by ';'
   # The tag step reaches tag-ref.sh's dev-line gate, which refuses a checkout it cannot read the
   # lane's dev tags from, as every real job's fetch-depth 0 checkout is.
   git -C "$d" init -q
-  (cd "$d" && PATH="$RBIN:$PATH" REL_LOG="$d/log" REL_READ="$2" GH_TOKEN=t GITHUB_REPOSITORY=o/app GITHUB_OUTPUT="$d/out" \
+  (cd "$d" && PATH="$RBIN:$PATH" REL_LOG="$d/log" REL_READ="$2" READBACK_SLEEP=0 GH_TOKEN=t GITHUB_REPOSITORY=o/app GITHUB_OUTPUT="$d/out" \
     GITHUB_REF_NAME=main GITHUB_SHA=c0ffee VERSION="$rtag" CHANNEL=stable CI_TOOLS="$ROOT/scripts" bash -e "$body") >"$WORK/ps.log" 2>&1 || rc=$?
   echo "$rc|$(paste -sd ';' "$d/log")"
 }
@@ -5031,13 +5029,15 @@ for s in go ts lane; do
   chk "W26 the $s site leaves a present Release alone" "$(publish_site "$s" 200)" "0|$pre$READ_S"
   chk "W26 the $s site creates the Release on a 404, reading no draft listing" "$(publish_site "$s" 404)" \
     "0|$pre$READ_S;$CREATE_S"
-  chk "W26 the $s site fails on a rate limit and creates nothing" "$(publish_site "$s" 403)" "1|$pre$READ_S"
+  # ghrest.py's policy: a rate limit and an outage are each read four times, then fail.
+  chk "W26 the $s site fails on a rate limit and creates nothing" "$(publish_site "$s" 403)" \
+    "1|$pre$READ_S;$READ_S;$READ_S;$READ_S"
   chk_has "W26 naming the read and the limit" "$(cat "$WORK/ps.log")" \
     "::error::could not determine whether Release $rtag exists:
-gh: API rate limit exceeded for user ID 1. (HTTP 403)"
-  chk "W26 and on an outage" "$(publish_site "$s" 502)" "1|$pre$READ_S"
+ghrest.py: GET repos/o/app/releases/tags/$rtag: HTTP 403 rate limited until"
+  chk "W26 and on an outage" "$(publish_site "$s" 502)" "1|$pre$READ_S;$READ_S;$READ_S;$READ_S"
 done
-REL_LOG="$WORK/rex.log" REL_READ=403 VERSION=v9.9.9 GITHUB_SHA=c0ffee PATH="$RBIN:$PATH" \
+REL_LOG="$WORK/rex.log" REL_READ=403 READBACK_SLEEP=0 VERSION=v9.9.9 GITHUB_SHA=c0ffee PATH="$RBIN:$PATH" \
   bash "$ROOT/scripts/release-exists.sh" v9.9.9 >"$WORK/rex.out" 2>"$WORK/rex.err" || echo "EXIT=$?" >>"$WORK/rex.out"
 chk "W26 release-exists.sh reads a rate limit as no answer, on stdout nothing a caller could read as absent" \
   "$(cat "$WORK/rex.out")" "EXIT=1"

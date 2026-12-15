@@ -16,17 +16,14 @@ ref="${2:?ref}"
 out="${3:?output dir}"
 file="${4:?file in the artifact}"
 : "${GITHUB_REPOSITORY:?}"
-# shellcheck source=SCRIPTDIR/retry.sh
-. "$(dirname -- "${BASH_SOURCE[0]}")/retry.sh"
+# shellcheck source=SCRIPTDIR/gh-api.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/gh-api.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
 
-list() {
-  gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${name}&per_page=100" \
-    --jq '.artifacts[]' >"${work}/list.jsonl"
-}
-if ! retry list; then
+query=$(jq -rn --arg v "${name}" '$v | @uri')
+if ! gh_walk "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${query}" --key artifacts >"${work}/list.jsonl"; then
   # Every failure reachable here is the API's: an error, an exhausted rate limit
   # or a timeout. A caller that grants no `actions: read` never runs the script,
   # because GitHub refuses the reading job, which declares that permission, before
@@ -43,10 +40,7 @@ if [ -z "${id}" ]; then
   gha_say '%s: no earlier run on %s left one, so this run has no history' "${name}" "${ref}"
   exit 0
 fi
-download() {
-  gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"${work}/a.zip"
-}
-if ! retry download; then
+if ! gh_api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" >"${work}/a.zip"; then
   gha_annotate warning '%s: artifact %s could not be downloaded, so this run has no history' "${name}" "${id}"
   exit 0
 fi

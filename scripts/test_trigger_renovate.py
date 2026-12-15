@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
+import gh_stub
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -67,7 +68,13 @@ class Checkout(unittest.TestCase):
         steps = yaml.safe_load(WORKFLOW.read_text())['jobs']['trigger']['steps']
         (checkout,) = [s for s in steps if s.get('uses', '').startswith('actions/checkout@')]
         self.assertEqual(
-            checkout['with']['sparse-checkout'].split(), ['scripts/gha-log.sh', 'scripts/ghrest.py']
+            checkout['with']['sparse-checkout'].split(),
+            [
+                'scripts/gh-api.sh',
+                'scripts/gha-log.sh',
+                'scripts/ghrest.py',
+                'scripts/workflow_commands.py',
+            ],
         )
         names = [s.get('name') for s in steps]
         setup = steps[names.index('Setup Python')]
@@ -83,8 +90,7 @@ class Redeliver(unittest.TestCase):
             fx[f'repos/{repo}/hooks/7/deliveries'] = deliveries
         with tempfile.TemporaryDirectory() as name:
             tmp = pathlib.Path(name)
-            (tmp / 'gh').write_text(GH_STUB)
-            (tmp / 'gh').chmod(0o755)
+            gh_stub.install(tmp, GH_STUB, walks=True)
             (tmp / 'fx.json').write_text(json.dumps(fx))
             (tmp / '_ci').symlink_to(ROOT)
             env = {

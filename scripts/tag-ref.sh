@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tag creation for the release workflows; source it after retry.sh (it sets no
-# shell options).
+# Tag creation for the release workflows; source it (it sets no shell options).
+# Needs the fleet's Python on PATH (gh-api.sh).
 # shellcheck disable=SC2034 # TAG_CREATED, CLAIMED and CLAIM_AT are the caller's to read
 
 # release_channels.HANDOFF_PREFIX reads this context.
@@ -9,11 +9,14 @@ TAG_HANDOFF_PREFIX='release/handoff/'
 TAG_CLAIM_PREFIX='release/claim/'
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
+# shellcheck source=SCRIPTDIR/gh-api.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/gh-api.sh"
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
 
-# tag_ref <owner/repo> <tag> <commit>: makes refs/tags/<tag> point at <commit> through retry,
-# reading the tag again before each attempt: a release run's lanes create tags in one repository at
-# once, and GitHub has refused concurrent writes to one repository (#845) and ref creates with a
-# bare 422 (github/rest-api-description#4887). The cwd must be a non-shallow checkout of
+# tag_ref <owner/repo> <tag> <commit>: makes refs/tags/<tag> point at <commit> through gh_again,
+# reading the tag again before each create: a release run's lanes create tags in one repository at
+# once, and gh_unsettled names the refusals that concurrency earns. The cwd must be a non-shallow checkout of
 # <owner/repo>, which cwd_is_checkout_of holds it to. Returns 0 once the tag is at <commit>, with
 # TAG_CREATED=true only when a create this call sent was accepted; 1 when the tag is at another
 # commit, which is never moved; 2 when every attempt failed; 3 when the dev-line gate refused the
@@ -23,13 +26,13 @@ tag_ref() {
   TAG_CREATED=false TAG_ELSEWHERE=""
   # Every path that creates a stable tag reaches this funnel, so the dev-line ancestry gate sits
   # here and not at any one decision: none of the tags it stops came from a promotion anyone chose.
-  if [[ $2 != *-dev.* ]]; then
+  if [[ $2 != *"$RELEASE_DEV_MARK"* ]]; then
     lane=.
     [[ $2 != */* ]] || lane=${2%/*}
     cwd_is_checkout_of "$1" || return 3
     bash "$(dirname -- "${BASH_SOURCE[0]}")/release-state.sh" dev-line "$lane" "$2" "$3" || return 3
   fi
-  retry tag_ref_once "$1" "$2" "$3" || return 2
+  gh_again tag_ref_once "$1" "$2" "$3" || return 2
   [ -n "$TAG_ELSEWHERE" ] || return 0
   gha_annotate error 'Tag %s exists at %s, not %s. A published version never moves, so nothing is published under it.' "$2" "${TAG_ELSEWHERE}" "$3"
   return 1
@@ -54,9 +57,13 @@ cwd_is_checkout_of() { # <owner/repo>
   gha_annotate error 'A tag of %s is being created from a checkout of %s, so the dev line was read from another repository and nothing is tagged.' "$1" "${BASH_REMATCH[1]}"
   return 1
 }
-tag_ref_once() { # <owner/repo> <tag> <commit>
-  local at
-  if at=$(gh api "repos/$1/git/ref/tags/$2" --jq .object.sha 2>/dev/null); then
+tag_ref_once() { # <owner/repo> <tag> <commit> -> gh_again's codes: 1 to read and decide again
+  local at rc=0 err
+  err=$(mktemp)
+  at=$(gh_api "repos/$1/git/ref/tags/$2" --jq .object.sha 2>"$err") || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ] || cat "$err" >&2
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$err"
     if [ "$at" = "$3" ]; then
       gha_annotate notice 'Tag %s already exists at %s, so it is reused' "$2" "$3"
     else
@@ -64,8 +71,20 @@ tag_ref_once() { # <owner/repo> <tag> <commit>
     fi
     return 0
   fi
-  gh api "repos/$1/git/refs" -f ref="refs/tags/$2" -f sha="$3" >/dev/null || return 1
-  TAG_CREATED=true
+  if [ "$rc" -ne 4 ]; then
+    rm -f "$err"
+    return 2
+  fi
+  if gh_api "repos/$1/git/refs" -f ref="refs/tags/$2" -f sha="$3" >/dev/null 2>"$err"; then
+    rm -f "$err"
+    TAG_CREATED=true
+    return 0
+  fi
+  cat "$err" >&2
+  rc=2
+  ! gh_unsettled "$err" || rc=1
+  rm -f "$err"
+  return "$rc"
 }
 
 # branch_moved_past <owner/repo> <branch> <commit>: prints the branch's head and
@@ -73,7 +92,7 @@ tag_ref_once() { # <owner/repo> <tag> <commit>
 # when the head cannot be read.
 branch_moved_past() {
   local head
-  head=$(gh api "repos/$1/git/ref/heads/$2" --jq .object.sha 2>/dev/null) || return 2
+  head=$(gh_api "repos/$1/git/ref/heads/$2" --jq .object.sha 2>/dev/null) || return 2
   [ -n "$head" ] || return 2
   printf '%s' "$head"
   [ "$head" != "$3" ]
@@ -109,7 +128,7 @@ tag_ref_or_handoff() {
 # later version that releases its changes. Best effort: the handoff stands
 # without it.
 handoff_record() {
-  gh api -X POST "repos/$1/statuses/$3" -f state=success -f context="${TAG_HANDOFF_PREFIX}$2" \
+  gh_api -X POST "repos/$1/statuses/$3" -f state=success -f context="${TAG_HANDOFF_PREFIX}$2" \
     -f description="$4 releases this commit's changes" \
     -f target_url="${GITHUB_SERVER_URL:-https://github.com}/$1/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null \
     || gha_annotate warning 'handoff record for %s not posted on %s, so only this log names %s as what releases it.' "$2" "$3" "$4"
@@ -124,13 +143,14 @@ handoff_record() {
 # branch, create a dev tag, and a lane's only from its own job.
 later_dev_tag() {
   local -A at=()
-  local name obj peeled refs revs c lane=""
+  local name obj peeled refs revs c re lane=""
   [[ $2 != */* ]] || lane=${2%/*}/
+  re=$(release_tag_re dev "${lane%/}")
   # Version order, so a commit carrying two of the lane's dev tags (a renumbered
   # build) maps to the higher one.
   refs=$(git for-each-ref --sort=v:refname refs/tags --format='%(refname:strip=2) %(objectname) %(*objectname)') || return 1
   while read -r name obj peeled; do
-    if [[ $name == "$lane"* && ${name#"$lane"} =~ ^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$ ]] && [ "$name" != "$2" ]; then
+    if [[ $name =~ $re ]] && [ "$name" != "$2" ]; then
       at[${peeled:-$obj}]=$name
     fi
   done <<<"$refs"
@@ -190,7 +210,7 @@ claim_version() {
 # absent or unreadable, git cannot tell, or the status is not posted.
 claim_held() {
   local later
-  if ! retry claim_read "$1" "$3"; then
+  if ! claim_read "$1" "$3"; then
     gha_annotate error "tag %s cannot be read, so this run's claim of it at %s is unconfirmed and nothing is published under it." "$3" "$4"
     return 1
   fi
@@ -214,28 +234,32 @@ claim_held() {
       return 0
     fi
   fi
-  if ! retry gh api -X POST "repos/$1/statuses/$4" -f state=success -f context="${TAG_CLAIM_PREFIX}$3" \
-    -f description="the release run writes under this claim" \
-    -f target_url="${GITHUB_SERVER_URL:-https://github.com}/$1/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null; then
+  if ! gh_again claim_status "$1" "$3" "$4"; then
     gha_annotate error "the %s%s status was not posted on %s, so nothing is published under %s, which would let the run's end delete it." "${TAG_CLAIM_PREFIX}" "$3" "$4" "$3"
     return 1
   fi
   echo "claimed=true" >>"${GITHUB_OUTPUT:?}"
 }
 
+# claim_status <owner/repo> <tag> <commit>: posts release/claim/<tag>; a status
+# is additive, so any failure is worth deciding again (gh_again's 1).
+claim_status() {
+  gh_api -X POST "repos/$1/statuses/$3" -f state=success -f context="${TAG_CLAIM_PREFIX}$2" \
+    -f description="the release run writes under this claim" \
+    -f target_url="${GITHUB_SERVER_URL:-https://github.com}/$1/actions/runs/${GITHUB_RUN_ID:-0}" >/dev/null \
+    || return 1
+}
+
 # claim_read <owner/repo> <tag>: CLAIM_AT is the tag's commit, empty when
 # GitHub answers 404; returns 1 on any other failure, said on stderr.
 claim_read() {
-  local err rc=0
+  local rc=0 err
   err=$(mktemp)
-  CLAIM_AT=$(gh api "repos/$1/git/ref/tags/$2" --jq .object.sha 2>"$err") || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    CLAIM_AT=""
-    grep -q 'HTTP 404' "$err" && rc=0
-    [ "$rc" -eq 0 ] || cat "$err" >&2
-  fi
+  CLAIM_AT=$(gh_api "repos/$1/git/ref/tags/$2" --jq .object.sha 2>"$err") || rc=$?
+  [ "$rc" -eq 0 ] || CLAIM_AT=""
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ] || cat "$err" >&2
   rm -f "$err"
-  return "$rc"
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]
 }
 
 # untagged_handed_off <owner/repo> <branch> <tag> <commit>: for <tag> not at

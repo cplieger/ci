@@ -1773,5 +1773,96 @@ class Pages(unittest.TestCase):
         self.assertEqual(len(run.calls), 2)
 
 
+class ApiVerb(unittest.TestCase):
+    """`ghrest.py api`: one gh api call under Client's policy, its outcome an exit code."""
+
+    def run_api(self, *replies, argv=('repos/o/r',), stdin=None):
+        run, sleeps = Script(*replies), []
+        out, err = io.BytesIO(), io.StringIO()
+        wrapper = io.TextIOWrapper(out)
+        with (
+            unittest.mock.patch.object(ghrest.sys, 'stdout', wrapper),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = ghrest.api(list(argv), run=run, sleep=sleeps.append, stdin=stdin)
+        wrapper.flush()
+        printed = out.getvalue()
+        wrapper.detach()
+        return rc, printed, err.getvalue(), run.calls, sleeps
+
+    def test_the_method_and_endpoint_are_the_ones_gh_sends(self):
+        for argv, want in (
+            (['repos/o/r'], ('GET', 'repos/o/r', False)),
+            (
+                ['-X', 'delete', 'repos/o/r/git/refs/tags/v1'],
+                ('DELETE', 'repos/o/r/git/refs/tags/v1', False),
+            ),
+            (
+                ['repos/o/r/git/refs', '-f', 'ref=x', '-f', 'sha=y'],
+                ('POST', 'repos/o/r/git/refs', False),
+            ),
+            (['--method=PUT', 'x', '--input', '-'], ('PUT', 'x', True)),
+            (['x', '--jq', '.a', '-H', 'Accept: y'], ('GET', 'x', False)),
+        ):
+            with self.subTest(argv):
+                self.assertEqual(ghrest.api_request(argv), want)
+        for argv in (['--paginate', 'x'], ['-i', 'x'], ['--silent', 'x'], ['x', 'y'], ['-f'], []):
+            with self.subTest(argv), self.assertRaises(ValueError):
+                ghrest.api_request(argv)
+
+    def test_a_2xx_prints_gh_s_output_and_a_5xx_read_is_tried_again(self):
+        rc, out, err, calls, sleeps = self.run_api(reply(502), reply(200, b'main\n'))
+        self.assertEqual((rc, out, err), (0, b'main\n', ''))
+        self.assertEqual([c[0] for c in calls], [['api', '-i', 'repos/o/r']] * 2)
+        self.assertEqual(sleeps, [2])
+
+    def test_a_404_exits_4_and_any_other_refusal_2_naming_it(self):
+        rc, out, err, *_ = self.run_api(reply(404, {'message': 'Not Found'}))
+        self.assertEqual((rc, out), (4, b''))
+        self.assertEqual(err, 'ghrest.py: GET repos/o/r: HTTP 404 Not Found\n')
+        rc, out, err, calls, _ = self.run_api(reply(403, {'message': 'Forbidden'}))
+        self.assertEqual((rc, out, len(calls)), (2, b'', 1))
+        self.assertIn('HTTP 403 Forbidden', err)
+
+    def test_a_post_is_never_resent(self):
+        rc, _, err, calls, sleeps = self.run_api(
+            reply(502), argv=('repos/o/r/statuses/c', '-f', 'state=success')
+        )
+        self.assertEqual((rc, len(calls), sleeps), (2, 1, []))
+        self.assertIn('POST repos/o/r/statuses/c: HTTP 502', err)
+
+    def test_a_deferred_delete_exits_3_and_a_confirmed_one_prints_nothing(self):
+        limited = reply(429, headers={'retry-after': '5'})
+        rc, _, err, calls, sleeps = self.run_api(limited, argv=('-X', 'DELETE', 'repos/o/r/x'))
+        self.assertEqual((rc, len(calls), sleeps), (3, 1, [5]))
+        self.assertIn('read what may be deleted again first', err)
+        rc, out, _, calls, _ = self.run_api(
+            reply(502), reply(404), argv=('-X', 'DELETE', 'repos/o/r/x')
+        )
+        self.assertEqual((rc, out, len(calls)), (0, b'', 2))
+
+    def test_a_2xx_gh_could_not_read_fails(self):
+        bad = subprocess.CompletedProcess(
+            ['gh'], 1, b'HTTP/2.0 200 OK\r\n\r\n<html>', b'jq: parse error'
+        )
+        rc, out, err, *_ = self.run_api(bad, argv=('repos/o/r', '--jq', '.a'))
+        self.assertEqual((rc, out), (2, b''))
+        self.assertIn('HTTP 200, unread (jq: parse error)', err)
+
+    def test_a_body_on_stdin_is_sent_as_read(self):
+        rc, _, _, calls, _ = self.run_api(
+            reply(200), argv=('-X', 'PUT', 'x', '--input', '-'), stdin=io.BytesIO(b'{"a":1}')
+        )
+        self.assertEqual((rc, calls[0][1]), (0, b'{"a":1}'))
+
+    def test_an_error_line_cannot_open_a_workflow_command(self):
+        rc, _, err, *_ = self.run_api(
+            reply(403, {'message': 'x\n::error::y ##[error]z'}), argv=('repos/o/r',)
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertNotIn('##[', err)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -116,7 +116,7 @@ gates = {
     "prepare-cosign-if": step_if("prepare", "Install Cosign"),
     "promote-if": step_if("prepare", "Resolve promoted digest"),
     "prepare-cosign-order": prep.index("Install Cosign") < prep.index("Resolve promoted digest"),
-    "prepare-cosign-uses": next(s for s in jobs["prepare"]["steps"] if s.get("name") == "Install Cosign")["uses"],
+    "prepare-cosign-run": next(s for s in jobs["prepare"]["steps"] if s.get("name") == "Install Cosign")["run"],
     "build-if": " ".join(str(jobs["build"]["if"]).split()),
     "prevsbom-if": step_if("finalize", "Fetch the previous release's SBOM"),
     "prevsbom-order": max(i for i, n in enumerate(fin) if n.startswith("Generate SBOM") or n == "Read the promoted build's SBOM")
@@ -1510,19 +1510,19 @@ for job in go ts; do
 done
 
 # ── Docker release notes: what the step hands render-notes.sh ────────────────
-# The git-cliff install is stubbed out (curl, sha256sum and tar), and CI_TOOLS
-# holds a render-notes.sh that records its argv one argument per line.
+# CI_TOOLS holds an install-tool.sh that prints where git-cliff would land and a
+# render-notes.sh that records its argv one argument per line.
 NBIN="$WORK/nbin" RN_TOOLS="$WORK/rn-tools"
 mkdir -p "$NBIN" "$RN_TOOLS"
-printf '#!/bin/sh\ncat >/dev/null\nexit 0\n' >"$NBIN/sha256sum"
-printf '#!/bin/sh\nexit 0\n' >"$NBIN/tar"
+cat >"$RN_TOOLS/install-tool.sh" <<'SH'
+printf '%s/%s\n' "$1" "$2"
+SH
 cat >"$RN_TOOLS/render-notes.sh" <<'SH'
 printf '%s\n' "$@" >"$RUNNER_TEMP/rn-argv"
 SH
-chmod 755 "$NBIN/sha256sum" "$NBIN/tar"
 notes_argv() { # env-prefixed: runs the notes step; prints its render-notes argv on one line
   rm -f "$WORK/rn-argv"
-  PATH="$NBIN:$BIN:$PATH" CI_TOOLS="$RN_TOOLS" RUNNER_TEMP="$WORK" GITHUB_REPOSITORY=owner/app \
+  PATH="$BIN:$PATH" CI_TOOLS="$RN_TOOLS" RUNNER_TEMP="$WORK" GITHUB_REPOSITORY=owner/app \
     GITHUB_SHA=abc123 VERSION=v1.3.0 GO_LANES_JSON='["yamlenv"]' \
     bash "$WORK/notes.sh" >"$WORK/notes.log" 2>&1 || echo "EXIT=$?"
   [ -f "$WORK/rn-argv" ] && tr '\n' ' ' <"$WORK/rn-argv"
@@ -2083,12 +2083,13 @@ case "$*" in
     case "$RELEASE_STATE" in
       present) echo '{}' ;;
       absent) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
-      *) echo "gh: HTTP 502" >&2; exit 1 ;;
+      *) echo "gh: Forbidden (HTTP 403)" >&2; exit 1 ;;
     esac ;;
   *) echo "stub: unexpected gh $*" >&2; exit 22 ;;
 esac
 SH
 chmod 755 "$ABIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$ABIN"
 chk "D-A7 the assets are made only for a Release that is missing" \
   "$(RELEASE_STATE=present rassets_check) $(RELEASE_STATE=absent rassets_check) $(RELEASE_STATE=down rassets_check | tr '\n' ' ')" "false true EXIT=1 "
 RELEASE_STATE=absent rassets_check >/dev/null
@@ -2104,8 +2105,8 @@ chk "D-A8 checking the Release before installing, signing and uploading" "$(gate
 chk "D-A8 Go set up as finalize sets it up" "$(gate '."ra-go-with" | tojson')" "$(gate '."binaries-go-with" | tojson')"
 chk "D-A8 and the caller's binaries input reaches the signing step" \
   "$(sed -n 's/^BINARIES=//p;s/^GOTOOLCHAIN=//p' "$WORK/rassets.sh.envmap" | tr '\n' ' ')" '${{ inputs.binaries }} auto '
-chk "D-A8 with the pinned cosign" "$(gate '."ra-cosign".uses')|$(gate '."ra-cosign".with."cosign-release"')" \
-  "$(gate '."prepare-cosign-uses"')|\${{ env.COSIGN_VERSION }}"
+chk "D-A8 with the pinned cosign, as prepare installs it" "$(gate '."ra-cosign".run')" "$(gate '."prepare-cosign-run"')"
+chk "D-A8 which is install-tool.sh's" "$(gate '."ra-cosign".run' | grep -c 'install-tool.sh" "$RUNNER_TEMP/bin" cosign$')" "1"
 chk "D-A8 uploading every file the step wrote, failing on none" \
   "$(gate '."ra-upload" | "\(.name)|\(.path)|\(."if-no-files-found")"')" '${{ steps.release.outputs.artifact }}|${{ runner.temp }}/assets/|error'
 
@@ -2271,6 +2272,7 @@ printf 'stub: unexpected gh %s\n' "$*" >&2
 exit 22
 SH
 chmod 755 "$BIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$BIN"
 # A dev claim reads the checkout's tags and origin/dev for a later dev tag
 # (tag-ref.sh claim_version), so the tag steps run in the fixture repository.
 git -C "$REPO" update-ref refs/remotes/origin/dev "$(git -C "$REPO" rev-parse HEAD)"
@@ -2362,7 +2364,7 @@ for f in dr-receipt.sh ts-receipt.sh; do
   : >"$GH_LOG"
   out_tag=$(GH_STATUS_FAIL=1 VERSION=v1.3.0-dev.4 run_step "$f")
   chk "D-T10 $f fails on a failed POST and deletes no tag" \
-    "$(printf '%s' "$out_tag" | sed -n 's/^EXIT=//p')|$(grep -c -- '-X DELETE' "$GH_LOG" || true)" "1|0"
+    "$(printf '%s' "$out_tag" | sed -n 's/^EXIT=//p')|$(grep -c -- '-X DELETE' "$GH_LOG" || true)" "2|0"
 done
 chk "D-T12 the image's receipt is a job after the read back, on dev only, with the statuses scope alone" "$(gate '."dev-receipt" | tojson')" \
   '{"needs":["prepare","verify-publish"],"permissions":{"statuses":"write"},"if":"${{ always() && needs.verify-publish.result == '"'"'success'"'"' && inputs.channel == '"'"'dev'"'"' }}"}'
@@ -2583,9 +2585,9 @@ cat >"$CBIN/gh" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >>"$CL_DIR/log"
 case "$*" in
-  "api --paginate repos/$CL_REPO/releases?per_page=100")
+  "api --paginate repos/$CL_REPO/releases")
     [ "${CL_FAIL:-}" != list ] || {
-      echo "gh: Server Error (HTTP 502)" >&2
+      echo "gh: Forbidden (HTTP 403)" >&2
       exit 1
     }
     cat "$CL_DIR/page1" "$CL_DIR/page2"
@@ -2593,7 +2595,7 @@ case "$*" in
     ;;
   "api -X DELETE repos/$CL_REPO/releases/"*)
     [ "${CL_FAIL:-}" != delete ] || {
-      echo "gh: Server Error (HTTP 502)" >&2
+      echo "gh: Forbidden (HTTP 403)" >&2
       exit 1
     }
     exit 0
@@ -2603,6 +2605,7 @@ printf 'stub: unexpected gh %s\n' "$*" >&2
 exit 22
 SH
 chmod 755 "$CBIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$CBIN"
 cleanup_line() { # <step body> -> the step's cleanup-drafts call
   grep -E '^ *bash "\$CI_TOOLS/release-assets\.sh" cleanup-drafts "\$[A-Z_]+"$' "$WORK/$1" | sed 's/^ *//'
 }
@@ -2628,17 +2631,17 @@ for site in "createrel.sh VERSION owner/app v2.0.0" "repair-publish.sh TAG o/app
   listing "$tag"
   chk "D-OD1 $body: the tag's orphaned draft on a later page is deleted; its Release and another tag's live draft stay" \
     "$(cleanup_at "$body" "$var" "$repo" "$tag")" \
-    "0|api --paginate repos/$repo/releases?per_page=100;api -X DELETE repos/$repo/releases/3"
+    "0|api --paginate repos/$repo/releases;api -X DELETE repos/$repo/releases/3"
   chk "D-OD1 $body: saying which" "$(cat "$CL_DIR/out")" "::notice::deleting orphaned draft release 3 for $tag"
 done
 listing v2.0.0
 echo '[]' >"$CL_DIR/page2"
 chk "D-OD2 with no orphaned draft nothing is deleted" "$(cleanup_at createrel.sh VERSION owner/app v2.0.0)" \
-  "0|api --paginate repos/owner/app/releases?per_page=100"
+  "0|api --paginate repos/owner/app/releases"
 listing v2.0.0
 chk "D-OD3 an unreadable listing fails, deleting nothing" \
-  "$(CL_FAIL=list cleanup_at createrel.sh VERSION owner/app v2.0.0)" "1|api --paginate repos/owner/app/releases?per_page=100"
-chk "D-OD4 a failed delete fails" "$(CL_FAIL=delete cleanup_at createrel.sh VERSION owner/app v2.0.0 | cut -d'|' -f1)" "1"
+  "$(CL_FAIL=list cleanup_at createrel.sh VERSION owner/app v2.0.0)" "1|api --paginate repos/owner/app/releases"
+chk "D-OD4 a failed delete fails" "$(CL_FAIL=delete cleanup_at createrel.sh VERSION owner/app v2.0.0 | cut -d'|' -f1)" "2"
 chk_has "D-OD5 a call without a tag is a usage error" \
   "$(PATH="$CBIN:$PATH" bash "$ROOT/scripts/release-assets.sh" cleanup-drafts 2>&1 || echo "EXIT=$?")" \
   "usage: release-assets.sh cleanup-drafts TAG"
@@ -2685,7 +2688,7 @@ case "$*" in
     cat "$REL_DIR/assets"
     exit 0
     ;;
-  "api --paginate repos/owner/app/releases?per_page=100")
+  "api --paginate repos/owner/app/releases")
     cat "$REL_DIR/listing.json"
     if [ -f "$REL_DIR/listing.p2.json" ]; then cat "$REL_DIR/listing.p2.json"; fi
     exit 0
@@ -2712,6 +2715,7 @@ printf 'stub: unexpected gh %s\n' "$*" >&2
 exit 22
 SH
 chmod 755 "$BIN/gh"
+python3 "$ROOT/scripts/gh_stub.py" "$BIN"
 DASH_ASSETS=(grafana-dashboard.json grafana-dashboard.json.sha256 grafana-dashboard.json.sigstore.json)
 OAPI_ASSET_LIST=(openapi.json openapi.json.sha256 openapi.json.sigstore.json)
 ALL_ASSETS=(sbom.spdx.json sbom.spdx.json.sigstore.json "${DASH_ASSETS[@]}")
@@ -3088,6 +3092,7 @@ case "$1 ${2:-} ${3:-}" in
 esac
 SH
 chmod 755 "$CL/bin/gh" "$CL/bin/docker"
+python3 "$ROOT/scripts/gh_stub.py" "$CL/bin" --walks
 cl_branch() { # <commit> <branch head> [channel]: dev's or main's head is <branch head>, the checkout at <commit>
   local branch=dev
   [ "${3:-dev}" = dev ] || branch=main
@@ -3211,6 +3216,8 @@ git -C "$CL_REPO" tag -d v1.3.0-dev.1 >/dev/null 2>&1 || true
 # so B's run, admitted after A's, numbers the next version. The numbers guard
 # kept behaviour (detect already numbers inside the queue); claim_order is the
 # fix, and fails where the image is written before the tag.
+# shellcheck source=SCRIPTDIR/release-tag.sh
+. "$ROOT/scripts/release-tag.sh"
 eval "$(sed -n '/^dev_version() {/,/^}/p' "$ROOT/actions/git-cliff-version/compute.sh")"
 declare -F dev_version >/dev/null || fail "D-CL2 compute.sh has no dev_version to number with"
 rc=$(release_at "$CL_A" "$(cd "$CL_REPO" && dev_version v1.3.0)" "$CL_B")
@@ -3396,7 +3403,7 @@ git -C "$CL_REPO" tag -d v1.10.0 >/dev/null
 chk "D-CL23 the claim job runs right after detect, with the ref and status scopes alone" \
   "$(jq -c '[.needs, .permissions]' "$WORK/claim-job.json")" '["detect",{"contents":"write","statuses":"write"}]'
 chk "D-CL23 and only claims, passing on the claim alone" \
-  "$(jq -c '[.steps, (.outputs | keys)]' "$WORK/claim-job.json")" '[["Checkout","Check out the ci source","Claim the version"],["claimed"]]'
+  "$(jq -c '[.steps, (.outputs | keys)]' "$WORK/claim-job.json")" '[["Checkout","Check out the ci source","Setup Python","Claim the version"],["claimed"]]'
 chk "D-CL23 the image job publishes only on its claim, and passes it nothing else" \
   "$(jq -r '."release-needed"' "$WORK/docker-with.json")|$(jq -r 'keys | map(select(test("claim"))) | join(",")' "$WORK/docker-with.json")" \
   "\${{ needs.claim.outputs.claimed == 'true' && 'true' || 'false' }}|"

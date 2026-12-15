@@ -891,10 +891,15 @@ def test_pointer_verdicts(td: Path) -> None:
 
 
 def write_fake_gh(bin_dir: Path, *, answer: str, code: int) -> Path:
-    """A gh stub that logs its arguments and prints answer; returns the log path."""
+    """A gh stub that logs its arguments and answers `gh api -i` with repository.private
+    set to `answer` (JSON), or a 502 when `code` is not 0; returns the log path."""
     log = bin_dir / 'gh-args.log'
     gh = bin_dir / 'gh'
-    gh.write_text(f'#!/bin/sh\necho "$*" >> {log}\nprintf "%s\\n" "{answer}"\nexit {code}\n')
+    status = '200 OK' if code == 0 else '502 Bad Gateway'
+    body = f'{{"private": {answer}}}' if code == 0 else '{"message": "Bad Gateway"}'
+    gh.write_text(
+        f"#!/bin/sh\necho \"$*\" >> {log}\nprintf 'HTTP/2.0 {status}\\r\\n\\r\\n%s' '{body}'\nexit {code}\n"
+    )
     gh.chmod(0o755)
     return log
 
@@ -927,7 +932,7 @@ def test_private_flag_falls_back_to_the_api(td: Path) -> None:
             ok=(
                 got.returncode == want_rc
                 and want in got.stdout
-                and asked == 'api repos/cplieger/probe --jq .private'
+                and asked.splitlines()[0] == 'api -i repos/cplieger/probe'
                 and (want_rc != 2 or 'the schedule event payload' in got.stdout)
             ),
             detail=f'rc={got.returncode} asked={asked!r} {got.stdout.strip()}',
@@ -945,7 +950,7 @@ def test_private_flag_falls_back_to_the_api(td: Path) -> None:
         ok=(
             got.returncode == 2
             and 'the schedule event payload' in got.stdout
-            and 'gh is not installed' in got.stdout
+            and 'gh did not run' in got.stdout
         ),
         detail=f'rc={got.returncode} {got.stdout.strip()}',
     )
