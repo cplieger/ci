@@ -36,6 +36,7 @@ def module_row(dir_: str = '.', killed: int = 2, lived: int = 1, **over: object)
         'mutants_not_covered': 0,
         'mutants_not_viable': 0,
         'mutants_timed_out': 0,
+        'mutants_run_timed_out': 0,
         'test_efficacy': 66.6667,
         'mutations_coverage': 100.0,
         'timeout_policy': 'suite-coef3',
@@ -188,6 +189,7 @@ class Invariants(unittest.TestCase):
             ('a judged counter', {'mutants_lived': None}),
             ('the total', {'mutants_total': None}),
             ('the timed-out count', {'mutants_timed_out': None}),
+            ('the run-timed-out count', {'mutants_run_timed_out': None}),
         ):
             with self.subTest(label):
                 rows = [artifact(1, 1, modules=[module_row(**over)])]

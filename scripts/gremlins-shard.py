@@ -50,9 +50,9 @@ SHA = re.compile(r'[0-9a-f]{40}')
 # the second is uncovered, which is a repository state and not a lost measurement.
 RUNNABLE = 'RUNNABLE'
 DRY_STATUSES = (RUNNABLE, 'NOT COVERED')
-# gremlins-run.sh's own floor under a mutant's timeout, in seconds, which is half
-# the policy word it composes (MUTANT_TIMEOUT_MIN there); the other half is its
-# coefficient, 3 per worker.
+# gremlins-run.sh's own floor under a per-package mutant's timeout, in seconds
+# (MUTANT_TIMEOUT_MIN there), and its coefficient per worker: the two halves of
+# the policy word it composes.
 MUTANT_TIMEOUT_MIN_SECS = 60
 COEFFICIENT_PER_WORKER = 3
 # Every phase marker scripts/gremlins-run.sh writes beside its OUT, and nothing
@@ -66,7 +66,6 @@ PHASES = frozenset(
         'probe pair',
         'probe dry-run',
         'coverage',
-        'inventory',
         'mutating',
     }
 )
@@ -77,30 +76,31 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/-]+')
 # The run job's steps outside gremlins-run.sh (checkout, Python, clone, image
 # pull, merge, upload) took 90 s to 2 min per shard in run 42584241747.
 JOB_OVERHEAD_SECS = 120
-# The tail v0.8.0 ends every per-mutant line with: the mutant's own id in
-# brackets, ' [path:decl:TYPE#n]' (internal/report/report.go:412-416, over the id
-# internal/engine/engine.go:326 gives every mutant), so a real line reads
-#       KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]
+# The tail v0.9.0 ends every per-mutant line with: the mutant's own id in
+# brackets, ' [path:decl:TYPE#n]' (internal/report/report.go:657-661, over the id
+# internal/engine/mutantid.go:71-76 gives every mutant), so a real line reads
+#         KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]
 # Optional, because v0.7.0 printed the same line without one and a record a
 # v0.7.0 run wrote is still priced. An id ends '#n]', so a pattern anchored on
-# ':\d+:\d+$' reads it as no position and matches no v0.8.0 line at all.
+# ':\d+:\d+$' reads it as no position and matches no line carrying one.
 MUTANT_ID = r'(?: \[[^]]*\])?'
 # gremlins prints one of these per mutant it ran, as it finishes; NOT COVERED
 # lines cost nothing. The position is read from the right, because a Go filename
-# may hold spaces and its own coverage parser preserves them. v0.8.0's ERRORED
-# is out: that mutant reached no verdict, so its seconds price nothing.
+# may hold spaces and its own coverage parser preserves them. ERRORED is out:
+# that mutant reached no verdict, so its seconds price nothing. RUN TIMED OUT is
+# in: its test binary ran to the budget, which is the seconds it held a worker.
 COMPLETION = re.compile(
-    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(?P<type>\S+)'
+    r'^\s*(?:KILLED|LIVED|RUN TIMED OUT|TIMED OUT|NOT VIABLE)\s+(?P<type>\S+)'
     rf' at (?P<file>.+):(?P<line>\d+):(?P<col>\d+){MUTANT_ID}\s*$'
 )
 # Every line gremlins prints per mutant, whatever became of it, ERRORED included,
-# in the shape internal/report/report.go:412-416 gives it: the status padded to 12
-# columns (report.go:499-501), the mutant type, its position and its id. gremlins
-# prints nothing between the coverage profile it reuses and the first of them, so
-# the first one is where a pass stopped analysing and started dispatching, and an
-# ERRORED line left out would charge that mutant's wall time to setup.
+# in the shape internal/report/report.go:657-661 gives it: the status
+# right-aligned to the longest name (report.go:768-782), the mutant type, its
+# position and its id. The first of them is where a pass stopped analysing and
+# started dispatching, and an ERRORED line left out would charge that mutant's
+# wall time to setup. FLAKY needs --confirm-kills, which no run passes.
 REPORTED = re.compile(
-    r'^\s*(?:KILLED|LIVED|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE|ERRORED)'
+    r'^\s*(?:KILLED|LIVED|RUN TIMED OUT|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE|ERRORED)'
     rf'\s+\S+ at .+:\d+:\d+{MUTANT_ID}\s*$'
 )
 # A record from before the runner opened each pass with its own '#start' row:
@@ -121,7 +121,7 @@ def policy_of(mode: str, workers: int) -> str:
     record: a mutant's measured seconds belong to the budget it ran under, so a
     measure taken under another policy prices nothing (assign).
     """
-    base = 'suite' if mode == 'integration' else f'min{MUTANT_TIMEOUT_MIN_SECS}'
+    base = 'suite' if mode == 'integration' else f'pkgmin{MUTANT_TIMEOUT_MIN_SECS}'
     return f'{base}-coef{COEFFICIENT_PER_WORKER * workers}'
 
 
@@ -202,8 +202,8 @@ def dry_report(dry: object) -> dict[str, list[tuple[str, str]]]:
     Raises UnsizedError unless DRY is a gremlins dry report whose every file names
     well-formed mutants of its own. A nonempty file list is no inventory: an
     exit-zero report naming a file with an empty mutation list priced its module at
-    zero work, and v0.8.0 writes no report at all for a module with no mutant, so an
-    empty inventory is a lost measurement. A module whose every mutant is NOT
+    zero work, and a module with no mutant has nothing to price, so an empty
+    inventory is refused as unsized. A module whose every mutant is NOT
     COVERED keeps its inventory, which is a repository state and not a failure.
     """
     if (
@@ -340,12 +340,11 @@ def size_module(plan_dir: Path) -> dict:
         entry['keys'] = dict(sorted(keys.items()))
         return entry
 
-    # The run's own coverage phase comes after its setup and covers one package at a
-    # time (gremlins-run.sh cover_passes), which measured 1.26x the one parallel
-    # `go test ./...` suite_secs holds (deadset-go, 26 packages: 345.4 s against
-    # 274.0 s). This estimate carries neither that 0.26 of a suite nor each pass's
-    # own re-analysis (6.0 s a pass measured there), and the first run's own record
-    # replaces it (module_costs).
+    # The run's own coverage phase comes after its setup and tests one package at a
+    # time (gremlins-run.sh cover_and_inventory), which measured 1.26x the one
+    # parallel `go test ./...` suite_secs holds (deadset-go, 26 packages: 345.4 s
+    # against 274.0 s). This estimate leaves that 0.26 of a suite out, and the
+    # first run's own record replaces it (module_costs).
     suite = number(env, 'suite_secs', required=False) or 0.0
     entry = {
         'mode': mode,
@@ -355,8 +354,7 @@ def size_module(plan_dir: Path) -> dict:
         'files': {},
     }
     dry_path = plan_dir / 'dry-run.json'
-    # gremlins v0.8.0 writes no report for an empty mutant list, and an absent or
-    # empty one is just as likely a lost report, so neither prices the module at
+    # An absent or empty report is a lost one, so neither prices the module at
     # zero: it runs whole and unmeasured in its own shard.
     try:
         raw = mutation_cost.read_regular(dry_path)
@@ -656,17 +654,7 @@ def assign(
             t'{plan["repo"]}: no measured or probed cost for {len(unknown)} item(s), so each is '
             t'planned as a full shard of its own: {", ".join(unknown):.1000}'
         )
-    # Every shard pays the one gremlins build this job measured, before any work
-    # of its own: it is each shard's starting load, so the hard bound counts it
-    # and the published projection includes it (mutation_cost.pack).
-    raw_build = history.get('build_secs') if history else None
-    build = mutation_cost.build_secs_of(raw_build)
-    if items and not mutation_cost.nonnegative(raw_build):
-        warnings.append(
-            t"{plan['repo']}: no measured gremlins build, so each shard's projection leaves "
-            t'out the build it pays first'
-        )
-    one_job = build + sum(setup.values()) + sum(it.work for it in items)
+    one_job = sum(setup.values()) + sum(it.work for it in items)
     top_secs = mutation_cost.TOP_SECS
     own = len(unsized)
     room = max(1, limit - own)
@@ -676,16 +664,14 @@ def assign(
             f'sized work is more than the {most} shards it may run, so its plan fails'
         )
     try:
-        k, bins = (
-            mutation_cost.fit(items, setup, top_secs, room, most - own, build) if items else (0, [])
-        )
+        k, bins = mutation_cost.fit(items, setup, top_secs, room, most - own) if items else (0, [])
     except mutation_cost.UnsafePlanError as exc:
         raise mutation_cost.UnsafePlanError(f'{plan["repo"]}: {exc}, so its plan fails') from None
     projected: list[float | None] = [round(b.load / 60, 1) for b in bins]
     top = round(top_secs / 60, 1)
     alone = [
         it.group if it.unit is None else f'{it.group}:{it.unit}'
-        for i in mutation_cost.deadline_bound(bins, setup, build=build)
+        for i in mutation_cost.deadline_bound(bins, setup)
         for it in bins[i].items
         if it.known is not None
     ]
@@ -859,16 +845,14 @@ def history_fault(doc: object, repo: str) -> str:
     """Why DOC is not REPO's whole cost history, or ''; a history is used whole or not at all."""
     if (
         not isinstance(doc, dict)
-        or not set(doc) <= {'repo', 'modules', 'slowdown', 'prior_error', 'build_secs'}
+        or not set(doc) <= {'repo', 'modules', 'slowdown', 'prior_error'}
         or doc.get('repo') != repo
         or not isinstance(doc.get('modules'), dict)
     ):
-        return f"it is not {repo}'s {{repo, modules, slowdown, prior_error, build_secs}} object"
+        return f"it is not {repo}'s {{repo, modules, slowdown, prior_error}} object"
     for key in ('slowdown', 'prior_error'):
         if doc.get(key) is not None and not mutation_cost.nonnegative(doc[key]):
             return f'its {key} {doc[key]!r:.200} is not a ratio'
-    if doc.get('build_secs') is not None and not mutation_cost.nonnegative(doc['build_secs']):
-        return f'its build_secs {doc["build_secs"]!r:.200} is not a measure'
     for d, rec in doc['modules'].items():
         if why := mutation_cost.record_fault(rec):
             return f'module {d!r:.200}: {why}'
@@ -1155,15 +1139,9 @@ def costs(
     modules: list[tuple[str, Path]],
     ledgers: dict[str, Path],
     merged: object,
-    build_secs: float | None = None,
 ) -> dict:
-    """What this shard measured: the gremlins build it paid once for the whole job, and each
-    module's cost per mutant under the timeout policy that module ran.
-
-    A job that built the tool and measured no module still records the build,
-    which is the one cost every shard of the next run pays (assign). A job with
-    no build figure records None, which history averages past.
-    """
+    """What this shard measured: each module's cost per mutant under the timeout policy that
+    module ran."""
     out = {}
     done = completed(merged)
     for dir_, path in modules:
@@ -1175,8 +1153,7 @@ def costs(
                 t'module {dir_}: no cost record ({mutation_cost.describe(exc)}), so next week '
                 t'prices it from its probe',
             )
-    build = float(build_secs) if mutation_cost.nonnegative(build_secs) else None
-    return {'job': {'build_secs': build}, 'modules': out}
+    return {'modules': out}
 
 
 def read_json(raw: str) -> object:
@@ -1263,8 +1240,7 @@ def history(
     PREVIOUS measure while its file's blob is the one PLAN gives it. With this
     run's PLAN, only its modules, and in a per-package module only its files,
     are kept, each with its blob. A module no PLAN gives blobs keeps its
-    PREVIOUS record and records no new measure. The gremlins build is a job's
-    own cost, so its measure is the mean over the jobs that built it.
+    PREVIOUS record and records no new measure.
     """
     try:
         measurement.mint(
@@ -1279,13 +1255,10 @@ def history(
     except measurement.Unmeasured as exc:
         for reason in exc.reasons:
             mutation_cost.annotate('warning', t'{repo}: no measure of a module is kept: {reason}')
-        # No module is priced and no slowdown computed; the gremlins build stays,
-        # being this job's own cost rather than a measure of the repository.
         priced = False
     attempts: dict[str, dict[str, dict[str, dict]]] = {}
     setups: dict[str, list[object]] = {}
     policies: dict[str, set[str]] = {}
-    builds: list[object] = []
     runs: dict[str, dict[str, tuple[float, int]]] = {}
     plan_doc = read_doc(plan)
     for meta_path in sorted(artifacts_dir.rglob('meta.json')) if artifacts_dir.is_dir() else []:
@@ -1293,8 +1266,6 @@ def history(
         if meta.get('repo') != repo or not isinstance(doc.get('modules'), dict):
             continue
         attempt = str(meta.get('attempt'))
-        if isinstance(doc.get('job'), dict):
-            builds.append(doc['job'].get('build_secs'))
         if not priced:
             continue
         shard_files: dict[str, dict[str, list[float]]] = {}
@@ -1364,27 +1335,13 @@ def history(
                 if secs := mutation_cost.merged(new.get(path, {}), prior_secs.get(path, {})):
                     out[path] = {'blob': versions[path], 'secs': secs}
         modules[d] = {'files': out, 'setup_secs': setup, 'timeout_policy': policy}
-    # A run that built the tool and measured nothing else still knows what that
-    # build cost, and a run that measured no build keeps the last estimate: every
-    # shard of the next run pays it (assign).
-    build = mutation_cost.mean_of(builds)
-    if (
-        build is None
-        and history_doc is not None
-        and mutation_cost.nonnegative(history_doc.get('build_secs'))
-    ):
-        build = float(history_doc['build_secs'])
-    if (
-        not any(m['files'] or m['setup_secs'] is not None for m in modules.values())
-        and build is None
-    ):
+    if not any(m['files'] or m['setup_secs'] is not None for m in modules.values()):
         return None
     return {
         'repo': repo,
         'modules': modules,
         'slowdown': slowdown(runs),
         'prior_error': mutation_cost.prior_error(rows),
-        'build_secs': build,
     }
 
 
@@ -1462,8 +1419,6 @@ def main() -> int:
     md.add_argument('--shard', required=True, type=int)
     md.add_argument('--modules', required=True, help='space-separated module dirs of this checkout')
     co = sub.add_parser('costs', help="one shard's measured cost per mutant")
-    # No module is a job that built the tool and measured nothing: its build is
-    # still the cost every shard of the next run pays.
     co.add_argument('--module', action='append', default=[], metavar='DIR=TIMES')
     co.add_argument(
         '--ledger',
@@ -1479,12 +1434,6 @@ def main() -> int:
         default=None,
         help='the result gremlins-merge.py folded this shard into, whose verdicts are the '
         'completions the host observed: a measure of any other mutant is dropped',
-    )
-    co.add_argument(
-        '--build-secs',
-        type=float,
-        default=None,
-        help='seconds this job spent building the gremlins binary, omitted when it measured none',
     )
     co.add_argument('--out', required=True, type=Path)
     hi = sub.add_parser(
@@ -1574,7 +1523,6 @@ def main() -> int:
             [mutation_cost.parse_module_arg(m) for m in args.module],
             dict(mutation_cost.parse_module_arg(x, '--ledger') for x in args.ledger),
             read_doc(args.merged),
-            args.build_secs,
         )
         args.out.write_text(json.dumps(doc) + '\n')
     elif args.command == 'phase':

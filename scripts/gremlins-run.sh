@@ -31,7 +31,7 @@ MODULE_REL="${MODULE_REL:-.}"
 # baselines, mutates or prices. A run with no seed of its own measures nothing.
 : "${SEED_ROOT:?}"
 # This run's own scratch, outside the /tmp every worker and measured test
-# shares: the coverage profiles and the pass inventory are written here.
+# shares: the coverage profile and its fingerprint are written here.
 : "${SCRATCH:?}"
 
 # copy_tree DEST copies SEED_ROOT into DEST, which must exist, leaving out a .git a
@@ -58,13 +58,12 @@ KILL_GRACE=60
 # unknown rather than the deadline's doing, and the run loop records the module's
 # host-observed status as `infrastructure`, which the measurement record refuses.
 INFRA_RC=122
-# gremlins' status for a pass that judged nothing: v0.8.0's report.assess returns
-# NoVerdict when killed+lived is 0 and a mutant timed out, errored or was not
-# viable (internal/report/report.go:308-310, mapped to 19 by
-# internal/execution/execution.go). assess runs after reportFindings wrote
-# --output, so the report is whole on disk and the pass reported; outside
-# integration mode there is one pass per package, so a single package whose only
-# covered mutant does not compile would otherwise cost the module its score.
+# gremlins' status for a pass that judged nothing: v0.9.0's report.assess returns
+# NoVerdict when killed+lived is 0 and a mutant timed out, errored, was not
+# viable or flaky (internal/report/report.go:484-490, mapped to 19 by
+# internal/execution/execution.go:109). report.Do writes --output before it
+# returns that status (report.go:595-599), so the report is whole on disk and
+# the pass reported.
 NO_VERDICT_RC=19
 # The one deadline every phase of this run ends by, epoch seconds, empty for an
 # unbounded run: the sizing role's phases are bounded by PLAN_DEADLINE exactly as
@@ -135,26 +134,24 @@ deadline_rc() {
   return "${INFRA_RC}"
 }
 
-# gremlins budgets each mutant at the test time of the coverage pass it belongs
-# to, times this coefficient (default 5:
-# https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L42-L44).
+# gremlins budgets each mutant at its package's test time in the coverage run,
+# times this coefficient (default 5:
+# https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/engine/executor.go#L45-L47).
 # A mutant gets about 1/workers of the CPUs those tests had, so from two workers
 # up 3 x workers is above that default, which a CPU-bound survivor would time out
 # at and drop out of efficacy. At one worker the same formula is deliberately
-# tighter than the stock 5: that worker has every CPU the coverage pass had, and
+# tighter than the stock 5: that worker has every CPU the coverage run had, and
 # MUTANT_TIMEOUT_MIN still floors each mutant in per-package mode.
 timeout_coefficient() {
   printf '%s\n' "$((3 * $1))"
 }
 
-# Floor under a mutant's timeout (gremlins --timeout-min), per-package mode only:
-# a pass's measured test time is one package's test run, while a mutant also
-# compiles and links before it runs. An integration mutant is bounded by the
-# whole suite's own product instead, so that mode passes no floor and keeps
-# gremlins' default of none (unleash.timeout-min defaults to 0 and
-# https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/executor.go#L155-L161
-# raises a timeout only when it is under the floor; the --timeout-max ceiling
-# v0.8.0 adds stays unset, so nothing caps our budget).
+# Floor under a per-package mutant's timeout (gremlins --timeout-min). gremlins
+# caps a package's budget, its own 60 s floor included, at the whole run's
+# timeout, which only this flag raises, so on a fast suite a mutant would get
+# seconds to fail a waiting test
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/engine/executor.go#L203,
+# #L225 and #L270).
 MUTANT_TIMEOUT_MIN=60s
 
 # gremlins builds what unleash.tags and unleash.coverpkg select, so discovery,
@@ -167,7 +164,7 @@ BUILD_TAGS="${GREMLINS_TAGS:-}"
 COVER_PKG="${GREMLINS_COVERPKG:-}"
 # ./... credits a block only another package's tests reach, which would otherwise
 # stay NOT COVERED and never run
-# (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/coverage/coverage.go#L330-L355).
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/coverage/coverage.go#L405-L434).
 : "${COVER_PKG:=./...}"
 tag_flags=()
 [ -z "${BUILD_TAGS}" ] || tag_flags=(-tags "${BUILD_TAGS}")
@@ -318,18 +315,6 @@ limit_to_deadline() {
   limit=(timeout -k "${KILL_GRACE}" "${left}" "${PHASE_RECORDER}" "${PHASE_REC}")
 }
 
-# deadline_go runs `go` with its arguments inside what is left of the deadline,
-# passing its output through. 124 means the deadline stopped it (or that it was
-# already past); deadline_rc owns which statuses that covers. The probe bounds its
-# own `go test` phases through probe_bound, so no phase of a module outlives the
-# deadline unclassified.
-deadline_go() {
-  local rc=0
-  limit_to_deadline || return 124
-  "${limit[@]}" go "$@" || rc=$?
-  deadline_rc "${rc}"
-}
-
 # --- Concurrency probe -------------------------------------------------------
 # probe_bound NAME sets `bound` to the lesser of PROBE_TIMEOUT and the seconds left
 # before the deadline less the kill grace, and fails under 3 s left, where
@@ -414,8 +399,8 @@ fresh_tree() {
 # on docker-rsync-scheduler (three tests on health.DefaultPath = /tmp/.healthy)
 # three attempts each named a different single survivor among three provably
 # equivalent mutants, so its 100.0% weeks (2026-07-20, 07-27, 08-10) measured
-# nothing. v0.8.0 runs every worker's `go test` in the module root itself
-# (internal/engine/executor.go:264-293), so the tree is shared as well as /tmp.
+# nothing. v0.9.0 runs every worker's `go test` in the module root itself
+# (internal/engine/executor.go:430-431), so the tree is shared as well as /tmp.
 
 # The condition is detected, not listed: the suite runs alone, then twice at
 # once in one copy, and a suite that only fails the second way gets --workers 1.
@@ -460,12 +445,12 @@ choose_workers() {
 
   # Probe in COPIES: the probe leaves no debris in the tree the run mutates in
   # place, and each phase starts pristine, or a sibling's leftovers read as
-  # interference. The PAIR shares ONE copy, the module root v0.8.0 runs every
-  # worker's `go test` in (internal/engine/executor.go:264-293), so a collision
-  # on a file the tests own shows up here; nothing upstream catches it, because
-  # guardWorkers (cmd/unleash.go:308-324) reads what an unmutated run wrote and
-  # coverage.Run returns runFromProfile for the profile every pass reuses.
-  # /tmp stays shared.
+  # interference. The PAIR shares ONE copy, the module root v0.9.0 runs every
+  # worker's `go test` in (internal/engine/executor.go:430-431), so a collision
+  # on a file the tests own shows up here. guardWorkers (cmd/unleash.go:351-364)
+  # serialises only the process whose own coverage run wrote into the module,
+  # and the mutation pass reuses a saved profile, for which coverage.Run runs no
+  # test (internal/coverage/coverage.go:194-197). /tmp stays shared.
 
   # Each copy takes the whole seed, not the module directory, and the run is at
   # MODULE_REL inside it: a `replace` leaving the module's own directory (a
@@ -640,16 +625,15 @@ if [ -n "${PLAN_DIR:-}" ]; then
 fi
 
 mode_flags=()
-# Per-package only: MUTANT_TIMEOUT_MIN owns why integration passes no floor.
+# Per-package only: an integration mutant is bounded by the whole suite's own
+# product, which no single package's fast test time shortens.
 timeout_flags=(--timeout-min "${MUTANT_TIMEOUT_MIN}")
-timeout_min="${MUTANT_TIMEOUT_MIN}"
-# The floor half of the word write_manifest publishes: the same suite scores
+# The budget half of the word write_manifest publishes: the same suite scores
 # differently once a mutant's budget moves, so the tracker rebases on it.
-timeout_policy_base="min${MUTANT_TIMEOUT_MIN%s}"
+timeout_policy_base="pkgmin${MUTANT_TIMEOUT_MIN%s}"
 if [ "${mode}" = integration ]; then
   mode_flags=(--integration)
   timeout_flags=()
-  timeout_min=none
   timeout_policy_base=suite
 fi
 
@@ -671,54 +655,6 @@ COVER_DIR="${SCRATCH}/cover"
 # The mutants a run undertakes to judge, beside the reports: this directory is
 # the measured phases' to write, so the ledger seals the document's digest.
 INVENTORY="${OUT:+${OUT%/*}/gremlins-inventory.json}"
-
-# elapsed_since START prints the Go duration since START (an EPOCHREALTIME
-# reading), never zero: gremlins refuses a --coverage-elapsed that is not
-# positive.
-elapsed_since() {
-  awk -v start="$1" -v now="${EPOCHREALTIME/,/.}" \
-    'BEGIN { d = now - start; if (d < 0.001) { d = 0.001 }; printf "%.3fs\n", d }'
-}
-
-# partition_passes BLOCKS LOG FALLBACK prints "<profile>\t<test time>" per package
-# owning a covered block of BLOCKS, cover_state's parsed output, so no row the
-# state check rejected reaches a per-package profile; each package's own profile
-# is written beside it in BLOCKS' own mode. A pass's time is the seconds `go test`
-# reported for that package in LOG, else FALLBACK, never under the millisecond
-# gremlins refuses. An uncovered package owns no pass, and gremlins-merge.py folds
-# the NOT COVERED it then carries. A Go filename may hold spaces, so the last two
-# fields are the counts and the rest one block id, whose last /-segment is the file.
-partition_passes() {
-  awk -v dir="${COVER_DIR}" -v fallback="$3" '
-    FNR == NR {
-      if ($1 == "ok" && NF >= 3) { s = $3; sub(/s$/, "", s); secs[$2] = s }
-      next
-    }
-    FNR == 1 {
-      mode = $0
-      next
-    }
-    $NF + 0 > 0 {
-      id = $0
-      sub(/[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*$/, "", id)
-      pkg = id
-      sub(/\/[^/]*$/, "", pkg)
-      if (!(pkg in seen)) { seen[pkg] = ++n; order[n] = pkg }
-      lines[pkg] = lines[pkg] $0 "\n"
-    }
-    END {
-      for (i = 1; i <= n; i++) {
-        pkg = order[i]
-        out = dir "/" i ".profile"
-        printf "%s\n%s", mode, lines[pkg] >out
-        close(out)
-        s = (pkg in secs) ? secs[pkg] : fallback
-        if (s + 0 < 0.001) { s = "0.001" }
-        printf "%s\t%ss\n", out, s
-      }
-    }
-  ' "$2" "$1"
-}
 
 # cover_state PROFILE BLOCKS prints `missing`, `unparsable`, `uncovered` (every
 # count 0, which a module with no test at all gets) or `covered`, writing
@@ -772,54 +708,44 @@ cover_state() {
   ' "$1"
 }
 
-# cover_passes FILE writes "<profile>\t<test time>" per mutation pass to FILE, and
-# returns 124 at RUN_DEADLINE like unleash_mutants. gremlins bounds every mutant of
-# a pass at that pass's time x the coefficient, so a pass per package times a mutant
-# by its own package (https://github.com/go-gremlins/gremlins/issues/261, open at
-# v0.8.0); --integration makes that one pass over the module. Either way ONE
-# `go test ./...` collects it, which is what credits a package whose tests live
-# elsewhere, and `-p 1` keeps it sequential: two packages tested at once each
-# measure the other's load.
-cover_passes() {
-  local start secs rc profile log state blocks
-  local serial=(-p 1)
+# cover_and_inventory gathers the module's coverage through gremlins' own dry
+# run, which times each package from go test's lines and saves the profile with
+# that record beside it (internal/coverage/fingerprint.go:123-145): the mutation
+# pass reuses it, and so budgets each mutant by its own package. The same run
+# writes the inventory of the mutants the pass undertakes to judge, sealed on the
+# supervisor channel. It sets `passes` and returns 124 at RUN_DEADLINE.
+cover_and_inventory() {
+  local rc=0 prc=0 profile="${COVER_DIR}/all.profile" log="${COVER_DIR}/all.log" state blocks goflags="${GOFLAGS}"
   rm -rf "${COVER_DIR}"
   mkdir -p "${COVER_DIR}"
-  : >"$1"
   # Which phase a module was in when it stopped, for the run step's record of
   # the shard: a module killed at the deadline says nothing itself.
   mark_phase coverage
-  # gremlins downloaded the modules before timing its own coverage pass, for the
-  # reason every mutant inherits: a download inside a timed run bounds them all.
-  rc=0
-  deadline_go mod download >"${COVER_DIR}/download.log" 2>&1 || rc=$?
-  gha_say_lines <"${COVER_DIR}/download.log"
-  if [ "${rc}" -eq 124 ]; then
-    gha_annotate error 'the run deadline passed during go mod download, so no mutant ran'
+  if ! limit_to_deadline; then
+    gha_annotate error 'the run deadline passed before the coverage run, so no mutant ran'
     return 124
   fi
+  # Two packages tested at once each measure the other's load, so a package's
+  # time is taken alone; an integration mutant runs the whole suite at go's own
+  # parallelism, which is how that mode's one time is taken.
+  [ "${mode}" = integration ] || goflags="${GOFLAGS} -p=1"
+  GOFLAGS="${goflags}" "${limit[@]}" gremlins unleash --dry-run "${unleash_flags[@]}" "${mode_flags[@]}" \
+    --coverage-profile-out "${profile}" --output "${INVENTORY}" . >"${log}" 2>&1 || rc=$?
   if [ "${rc}" -ne 0 ]; then
-    gha_annotate warning 'go mod download failed before the coverage pass, so go test is left to report it'
-  fi
-  profile="${COVER_DIR}/all.profile"
-  log="${COVER_DIR}/all.log"
-  # An integration pass is timed as one whole-suite run, the way its mutants run
-  # it, so it keeps go test's own parallelism.
-  [ "${mode}" != integration ] || serial=()
-  start="${EPOCHREALTIME/,/.}"
-  rc=0
-  deadline_go test "${tag_flags[@]}" "${serial[@]}" -count=1 -cover -coverpkg "${COVER_PKG}" \
-    -coverprofile="${profile}" ./... >"${log}" 2>&1 || rc=$?
-  if [ "${rc}" -eq 124 ]; then
-    gha_annotate error 'the run deadline passed during the coverage run, so no mutant ran'
-    return 124
-  fi
-  if [ "${rc}" -ne 0 ]; then
-    gha_annotate error 'the test suite does not pass, so its mutants cannot be measured'
+    deadline_rc "${rc}" || prc=$?
+    if [ "${prc}" -eq 124 ]; then
+      gha_annotate error 'the run deadline passed during the coverage run, so no mutant ran'
+      return 124
+    fi
+    if [ "${prc}" -eq "${INFRA_RC}" ]; then
+      gha_annotate error 'nothing recorded how the coverage run ended, so this module is unmeasured'
+      return "${INFRA_RC}"
+    fi
+    gha_annotate error 'the coverage run failed (exit %s): the test suite does not pass, so its mutants cannot be measured' "${rc}"
     tail --lines=20 "${log}" | gha_say_lines
     return 1
   fi
-  secs=$(elapsed_since "${start}")
+  gha_say_lines <"${log}"
   blocks="${COVER_DIR}/parsed.profile"
   state=$(cover_state "${profile}" "${blocks}")
   case "${state}" in
@@ -832,24 +758,17 @@ cover_passes() {
       return 1
       ;;
     uncovered)
-      # A measured zero: each mutant comes back NOT COVERED against the profile
-      # go wrote, in one pass, no covered package owning one of its own.
       gha_annotate notice 'the coverage profile counts no covered block, so every mutant of this module is NOT COVERED'
       ;;
   esac
   # Which bytes the score came from is the host's to know (invariant R8).
   ledger cover "${state}" "$(head -n 1 "${blocks}" | sed 's/^mode: //')"
-  if [ "${mode}" = integration ] || [ "${state}" = uncovered ]; then
-    printf '%s\t%s\n' "${profile}" "${secs}" >>"$1"
-    return 0
-  fi
-  partition_passes "${blocks}" "${log}" "${secs%s}" >>"$1"
-  if [ ! -s "$1" ]; then
-    # The profile counts a covered block and the partition found no pass in it:
-    # the two readings of the same bytes disagree, so neither is a measurement.
-    gha_annotate error 'the coverage profile counts a covered block no mutation pass could be partitioned from, so this module is unmeasured'
+  if [ ! -s "${INVENTORY}" ]; then
+    gha_annotate error 'the mutant inventory of module %s was not analysed, so its pass answers to nothing' "${MODULE_REL}"
     return 1
   fi
+  ledger inventory "$(sha256_of "${INVENTORY}")"
+  passes=("${profile}")
 }
 
 # pass_report N prints the name of pass N's result document, the only name
@@ -877,9 +796,9 @@ write_manifest() {
 }
 
 # pass_outcome DOC prints `report` when DOC is a non-empty regular file and
-# `unknown` otherwise. gremlins v0.8.0 writes no document for a pass with no
-# mutant, and its only other sign of one is a log line on the stream the measured
-# suite shares, so a pass without a document is unmeasured, never zero.
+# `unknown` otherwise: gremlins writes the document for every run that reaches a
+# verdict (internal/report/report.go:595-599), so a pass without one is
+# unmeasured, never zero.
 pass_outcome() {
   if [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; then
     printf 'report\n'
@@ -913,31 +832,6 @@ sha256_of() {
   printf '%s\n' "${out%% *}"
 }
 
-# register_inventory seals the mutants this run undertakes to judge on the
-# supervisor channel, analysed once over the first pass's profile: every pass
-# reports every mutant of the module, and v0.8.0 reports one whose Apply failed
-# as ERRORED (internal/engine/executor.go:272-278), the tool's own word for a
-# lost verdict and not this host-side record. A dry run runs no test.
-register_inventory() {
-  local rc=0 profile secs
-  mark_phase inventory
-  if ! limit_to_deadline; then
-    gha_annotate error 'the run deadline passed before the mutant inventory, so no mutant ran'
-    return 124
-  fi
-  IFS=$'\t' read -r profile secs <<<"${passes[0]}"
-  "${limit[@]}" gremlins unleash --dry-run "${unleash_flags[@]}" \
-    --coverage-profile "${profile}" --coverage-elapsed "${secs}" \
-    "${mode_flags[@]}" --output "${INVENTORY}" . >"${SCRATCH}/inventory.log" 2>&1 || rc=$?
-  gha_say_lines <"${SCRATCH}/inventory.log"
-  if [ "${rc}" -ne 0 ] || [ ! -s "${INVENTORY}" ]; then
-    gha_annotate error 'the mutant inventory of module %s was not analysed (exit %s), so its passes answer to nothing' \
-      "${MODULE_REL}" "${rc}"
-    return 1
-  fi
-  ledger inventory "$(sha256_of "${INVENTORY}")"
-}
-
 # witness_shim GO prints the `go` test_witness installs ahead of GO.
 witness_shim() {
   cat <<'EOF'
@@ -948,9 +842,9 @@ EOF
 }
 
 # test_witness records every `go test` the mutation phases launch on the
-# supervisor channel: v0.8.0 reports a test command that reached no verdict as
-# ERRORED, not as a survivor (internal/engine/executor.go:321,353,527-538), but
-# the count is the host's own. fd 9 survives their redirections of 1 and 2.
+# supervisor channel: v0.9.0 reports a test command that reached no verdict as
+# ERRORED, not as a survivor (internal/engine/executor.go:654-686), but the count
+# is the host's own. fd 9 survives their redirections of 1 and 2.
 test_witness() {
   local real
   real=$(command -v go) || return 1
@@ -967,7 +861,7 @@ test_witness() {
 capacity_error() {
   [ -n "${GREMLINS_MODE:-}" ] || return 0
   local finished
-  finished=$(grep -cE $'\t *(KILLED|LIVED|TIMED OUT|NOT VIABLE) +[^ ]+ at ' "${OUT}.times" 2>/dev/null) || finished=0
+  finished=$(grep -cE $'\t *(KILLED|LIVED|TIMED OUT|RUN TIMED OUT|NOT VIABLE) +[^ ]+ at ' "${OUT}.times" 2>/dev/null) || finished=0
   gha_annotate error 'a capacity problem: %s mode, which the run plan set for every attempt, does not fit inside the run deadline (the %s-minute cap less the upload reserve), where %s mutants finished in %ss of mutating at %s workers' \
     "${GREMLINS_MODE}" "${JOB_TIMEOUT_MINUTES:-unmeasured}" "${finished}" "$((EPOCHSECONDS - ${mutating_since:-${EPOCHSECONDS}}))" "${workers}"
 }
@@ -979,7 +873,7 @@ capacity_error() {
 # stops before or inside a pass and returns 124, the mutants finished so far
 # still on record.
 unleash_mutants() {
-  local n profile secs doc rc prc outcome mutating_since=
+  local n doc rc prc outcome mutating_since=
   # Every pass is on record as `pending` before the first one runs.
   outcomes=()
   for ((n = 1; n <= ${#passes[@]}; n++)); do outcomes[n]=pending; done
@@ -1008,12 +902,10 @@ unleash_mutants() {
     # (mutation_cost.attribute). The end row gives a pass that reported no mutant
     # at all a duration, which is analysis like any other setup.
     printf '#start\t%s\n' "${EPOCHREALTIME/,/.}" >>"${OUT}.times"
-    IFS=$'\t' read -r profile secs <<<"${passes[n]}"
     doc="${OUT%.json}-pass-$((n + 1)).json"
     rc=0
     "${limit[@]}" gremlins unleash --workers "${workers}" --timeout-coefficient "${coefficient}" \
-      "${timeout_flags[@]}" "${unleash_flags[@]}" \
-      --coverage-profile "${profile}" --coverage-elapsed "${secs}" \
+      "${timeout_flags[@]}" "${unleash_flags[@]}" --coverage-profile "${passes[n]}" \
       "${mode_flags[@]}" --output "${doc}" . 2>&1 | stamp_lines "${OUT}.times" || rc=$?
     printf '#end\t%s\n' "${EPOCHREALTIME/,/.}" >>"${OUT}.times"
     if [ "${rc}" -ne 0 ] && [ "${rc}" -ne "${NO_VERDICT_RC}" ]; then
@@ -1046,23 +938,19 @@ unleash_mutants() {
 }
 
 coefficient=$(timeout_coefficient "${workers}")
-# What a mutant's timeout was: the floor it could not go under and the coefficient
-# over its pass's measured time. The manifest and the cost record both publish it,
-# and gremlins-aggregate.py rebases the tracker's trend when it changes.
+# What a mutant's timeout was: the measure it derives from, the floor it could
+# not go under and the coefficient over it. The manifest and the cost record
+# both publish it, and gremlins-aggregate.py rebases the tracker's trend when it
+# changes.
 POLICY="${timeout_policy_base}-coef${coefficient}"
 # The module's own path and its resolved selection are data (the clone is the
 # measured repository's), so the run's own summary goes through gha_say.
-gha_say 'workers=%s timeout-coefficient=%s timeout-min=%s policy=%s tags=%s coverpkg=%s GOMEMLIMIT=%s GOFLAGS=%s module=%s' \
-  "${workers}" "${coefficient}" "${timeout_min}" "${POLICY}" "${BUILD_TAGS:-none}" "${COVER_PKG}" \
+gha_say 'workers=%s timeout-coefficient=%s timeout-flags=%s policy=%s tags=%s coverpkg=%s GOMEMLIMIT=%s GOFLAGS=%s module=%s' \
+  "${workers}" "${coefficient}" "${timeout_flags[*]:-none}" "${POLICY}" "${BUILD_TAGS:-none}" "${COVER_PKG}" \
   "${GOMEMLIMIT}" "${GOFLAGS}" "$(pwd)"
-cover_passes "${COVER_DIR}/passes.tsv"
-# The inventory the run executes is read before any later phase runs: a phase
-# rewriting this file must not be able to change which passes, profiles and
-# times the mutation run then takes.
-mapfile -t passes <"${COVER_DIR}/passes.tsv"
+cover_and_inventory
 printf 'mode=%s passes=%s\n' "${mode}" "${#passes[@]}"
-# After cover_passes, whose own `go test` is no mutant's: the inventory every
-# pass answers to, and the witness counting the processes its verdicts rest on.
-register_inventory
+# After the coverage run, whose own `go test` is no mutant's: the witness
+# counting the processes the pass's verdicts rest on.
 test_witness
 unleash_mutants

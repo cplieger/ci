@@ -60,6 +60,7 @@ REPORTED = (
     'mutants_not_covered',
     'mutants_not_viable',
     'mutants_timed_out',
+    'mutants_run_timed_out',
 )
 
 

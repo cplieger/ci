@@ -3,7 +3,7 @@
 # given work/SLOT (the PLANNED_SHA commit of ./source, no .git) and prep/config/SLOT read-only.
 # Usage (from the ci checkout root): gremlins-container.sh MODULE_DIR SLOT ROLE, ROLE
 # being `plan` (plan files in plan/modules/SLOT) or `run` (results in results/SLOT).
-# Env: PLANNED_SHA, GREMLINS_VERSION, GREMLINS_BUILD_GO_VERSION, PROBE_TIMEOUT, JOB_TIMEOUT_MINUTES,
+# Env: PLANNED_SHA, GREMLINS_VERSION, PROBE_TIMEOUT, JOB_TIMEOUT_MINUTES,
 # PLAN_DEADLINE for the plan role and an optional RUN_DEADLINE for the run role, both epoch
 # seconds; the run plan's GREMLINS_MODE and GREMLINS_WORKERS, and GREMLINS_TAGS with
 # GREMLINS_COVERPKG, the selection gremlins-scope.py resolved on the host.
@@ -11,8 +11,6 @@ set -uo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gha-log.sh"
-# shellcheck source=SCRIPTDIR/retry.sh
-. "$(dirname -- "${BASH_SOURCE[0]}")/retry.sh"
 # shellcheck source=SCRIPTDIR/gremlins-cid.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/gremlins-cid.sh"
 
@@ -32,7 +30,7 @@ case "${role}" in
     exit 1
     ;;
 esac
-: "${GREMLINS_VERSION:?}" "${GREMLINS_BUILD_GO_VERSION:?}" "${PROBE_TIMEOUT:?}" "${JOB_TIMEOUT_MINUTES:?}"
+: "${GREMLINS_VERSION:?}" "${PROBE_TIMEOUT:?}" "${JOB_TIMEOUT_MINUTES:?}"
 if [[ ! ${PLANNED_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
   gha_annotate error 'PLANNED_SHA %s is not a 40-hex commit, so module %s ran no mutant' "${PLANNED_SHA:-}" "${m}"
   exit 1
@@ -45,7 +43,7 @@ fi
 # records this module's stop and the costs of the modules before it.
 HOST_KILL_GRACE=60
 PULL_TIMEOUT=600
-INSTALL_TIMEOUT=900 # the tool's own dependency download (300 s) and compile (600 s)
+INSTALL_TIMEOUT=600 # gremlins-install.sh: curl's own retries end inside 300 s
 TREE_TIMEOUT=600    # emptying a host directory, or extracting the commit into one
 # The status the run loop reads as "stop dispatching": a module whose container
 # cannot be shown to have ended leaves the next module sharing the host with a
@@ -59,7 +57,6 @@ INFRA_RC=122
 # Every launch owns a cidfile under the ci checkout root, which no container mounts.
 CID_DIR="${PWD}"
 CID_UNREAPED="${UNREAPED_RC}"
-BUILD_HANDLE="build-${role}-${slot}"
 RUN_HANDLE="${role}-${slot}"
 RECLAIM_HANDLE="reclaim-${role}-${slot}"
 # What the host keeps for itself once the last module stops: the state and cost
@@ -167,16 +164,6 @@ bounded_said() {
   fi
   rc=${PIPESTATUS[0]}
   return "${rc}"
-}
-
-# host_can_retry succeeds while a bounded attempt could still run: retry (RETRY_WHILE)
-# stops there rather than spending its remaining attempts and waits past the deadline.
-# shellcheck disable=SC2329 # retry calls it through RETRY_WHILE, not by name
-host_can_retry() {
-  local left
-  left=$(host_left)
-  [ -n "${left}" ] || return 0
-  [ "$((left - HOST_KILL_GRACE))" -ge 3 ]
 }
 
 # bound_fired STATUS succeeds when the last bounded call's timer killed it rather
@@ -435,65 +422,19 @@ if [ -n "${GREMLINS_WORKERS:-}" ]; then
   role_env+=(-e GREMLINS_WORKERS="${GREMLINS_WORKERS}")
 fi
 
-# The gremlins binary, built once per job and mounted into every module's
-# container: the release declares a newer Go (`go 1.27.0`) than a module under
-# measurement may, and the image above is that module's. `go install <pkg>@<v>`
-# makes the version the whole pin, since the checksum database verifies its
-# content, which is how a moved tag was caught
-# (https://github.com/go-gremlins/gremlins/issues/326); a release asset would
-# need a digest beside it. GOTOOLCHAIN=auto leaves the compiler to gremlins'
-# own go.mod, so a release that raises its Go floor needs no second pin.
+# The gremlins binary, installed once per job and mounted into every module's
+# container, so it runs in whichever image the module's own go.mod selects.
 gremlins_bin="${PWD}/gremlins-bin"
-# The seconds the build took are host data the workflow hands to the cost
-# record, so they are written beside that mount and never inside it:
-# ${gremlins_bin} is the build container's own read-write /out, and a name
-# planted there would be the path the workflow's unbounded read follows.
-build_secs="${PWD}/gremlins-build-secs"
-# Each attempt builds into a directory of this process's own and is published by
-# one rename once it completed, so a killed attempt leaves nothing at the path the
-# measured container mounts. An attempt first reaps the build container the one
-# before it left behind, which would otherwise go on writing into that directory.
-build_tmp="${PWD}/gremlins-bin.tmp-$$"
-# shellcheck disable=SC2329 # retry runs it through its own "$@", not by name
-install_gremlins() {
-  rm -rf "${build_tmp}" && mkdir -p "${build_tmp}" || return 1
-  CID_BOUND=(bounded_said "${INSTALL_TIMEOUT}")
-  cid_launch "${BUILD_HANDLE}" \
-    -v "${build_tmp}":/out \
-    -e GOBIN=/out \
-    -e GOTOOLCHAIN=auto \
-    -e CGO_ENABLED=0 \
-    -e GOFLAGS="-trimpath -ldflags=-X=main.version=${GREMLINS_VERSION#v}" \
-    "golang:${GREMLINS_BUILD_GO_VERSION}" \
-    go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
-}
-if [ ! -x "${gremlins_bin}/gremlins" ]; then
-  build_start="${EPOCHSECONDS}"
-  build_rc=0
-  RETRY_WHILE=host_can_retry
-  retry install_gremlins || build_rc=$?
-  # The LAST attempt's container is reaped here, retry exhausted or not: a builder
-  # the host could not stop writes on into the directory this publishes from.
-  settle "${BUILD_HANDLE}" "${RETRY_RC}"
-  if [ "${SETTLE_RC}" -eq "${UNREAPED_RC}" ]; then
-    gha_annotate error 'the gremlins build container of slot %s is not established as stopped (last exit %s), so no module is dispatched' \
-      "${slot}" "${RETRY_RC}"
-    rm -rf "${build_tmp}"
-    exit "${UNREAPED_RC}"
+install_rc=0
+bounded "${INSTALL_TIMEOUT}" bash "$(dirname -- "${BASH_SOURCE[0]}")/gremlins-install.sh" "${gremlins_bin}" || install_rc=$?
+if [ "${install_rc}" -ne 0 ]; then
+  if bound_expired "${install_rc}"; then
+    gha_annotate error 'the deadline passed installing gremlins %s, so module %s ran no mutant' "${GREMLINS_VERSION}" "${m}"
+    exit 124
   fi
-  if [ "${build_rc}" -ne 0 ]; then
-    gha_annotate error 'gremlins %s did not install in golang:%s (%s, last exit %s), so no mutant of this module ran' \
-      "${GREMLINS_VERSION}" "${GREMLINS_BUILD_GO_VERSION}" "${RETRY_STOP}" "${RETRY_RC}"
-    rm -rf "${build_tmp}"
-    exit "$(host_rc "${RETRY_RC}")"
-  fi
-  if [ ! -x "${build_tmp}/gremlins" ] || ! rm -rf "${gremlins_bin}" || ! mv -T "${build_tmp}" "${gremlins_bin}"; then
-    gha_annotate error 'the gremlins build left no binary to publish, so no mutant of this module ran'
-    exit 1
-  fi
-  # One build serves every module of the job, retries included, so costs charges
-  # it once per shard (gremlins-shard.py assign) instead of once per module.
-  printf '%s\n' "$((EPOCHSECONDS - build_start))" >"${build_secs}"
+  gha_annotate error 'gremlins %s did not install (exit %s), so module %s ran no mutant' \
+    "${GREMLINS_VERSION}" "${install_rc}" "${m}"
+  exit "$(host_rc "${install_rc}")"
 fi
 
 # module_tree DEST builds DEST from the pinned commit: the whole commit, so
