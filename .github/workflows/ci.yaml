@@ -1917,6 +1917,20 @@ jobs:
             fi
           ) || { echo "Probe image-test slot" >> /tmp/_ci_failures; exit 1; }
 
+      # configs/image-smoke.sh runs only in image repos; the probe runs it whole
+      # against a stub docker to pin its license-tree and APK-MANIFEST checks.
+      - name: Probe image smoke license tree
+        id: probe-image-smoke-license-tree
+        continue-on-error: true
+        run: |
+          (
+            if [ -f scripts/test-image-smoke-license-tree.sh ]; then
+              bash scripts/test-image-smoke-license-tree.sh
+            else
+              echo "no image smoke license-tree probe in this repo - skipping"
+            fi
+          ) || { echo "Probe image smoke license tree" >> /tmp/_ci_failures; exit 1; }
+
       # The harness (configs/shell/lib.sh) is synced into every adopting consumer,
       # so its self-test runs here at the source rather than first in N sync PRs.
       # Gated on `-f` + `bash`: the synced files are tracked 100644, so an `-x`
@@ -2124,6 +2138,7 @@ jobs:
             probe-release-detect-state-machine ${{ steps.probe-release-detect-state-machine.outcome }}
             probe-two-branch-release-model-end-to-end ${{ steps.probe-two-branch-release-model-end-to-end.outcome }}
             probe-image-test-slot ${{ steps.probe-image-test-slot.outcome }}
+            probe-image-smoke-license-tree ${{ steps.probe-image-smoke-license-tree.outcome }}
             probe-shell-unit-test-harness ${{ steps.probe-shell-unit-test-harness.outcome }}
             probe-comment-ratio-gate ${{ steps.probe-comment-ratio-gate.outcome }}
             probe-notice-gate ${{ steps.probe-notice-gate.outcome }}
