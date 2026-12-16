@@ -48,7 +48,15 @@ import tracker_issue
 import workflow_commands
 import workflow_yaml
 
-OWNER = owner.module_owner()
+try:
+    OWNER = owner.context_owner()
+except owner.OwnerError:
+    # Fixed text: owner.py's refusal would quote the value, which a local caller
+    # may have set to a private repository's name, before main()'s boundary exists.
+    sys.exit(
+        'audit.py: GITHUB_REPOSITORY_OWNER (or GITHUB_REPOSITORY) names no known owner, '
+        'so the owner whose repositories this serves is unknown'
+    )
 CI = f'{OWNER}/ci'
 PRESET = f'github>{OWNER}/.github'
 # They define the standard: they owe no synced CodeQL or security caller, and
@@ -491,8 +499,9 @@ def canonical_text(path):
     branch or a stale checkout cannot report every repo as drifted against an
     unpublished canonical.
 
-    ci is public, and a private ci is unsupported: this text and the callee
-    inputs read from ci reach public lines with no visibility proof of their own.
+    ci is public, and a private ci is unsupported: a comparison against this
+    text, and the callee input names a finding can quote, reach public lines
+    with no visibility proof of their own.
     """
     if path not in _canonical_cache:
         _canonical_cache[path] = file_text('ci', path)
@@ -1313,12 +1322,17 @@ SETTINGS_DENIED = (
     'repo settings refused (HTTP 401 or 403): the audit token cannot read this '
     "repository; AUDIT_PAT must be a classic PAT with the 'repo' scope that reaches it"
 )
-SETTINGS_UNUSABLE = 'repo settings unusable (no settings object)'
+SETTINGS_UNUSABLE = 'repo settings unusable (no settings object with a repository id)'
+
+
+def positive_id(value):
+    return type(value) is int and value > 0
 
 
 def repo_settings(name):
-    """(settings, None) when the repo's settings read answers a JSON object,
-    else (None, the fixed error that leaves the repo ungraded)."""
+    """(settings, None) when the repo's settings read answers a JSON object
+    with a positive int id, else (None, the fixed error that leaves the repo
+    ungraded)."""
     r, definitive = gh_retry(f'repos/{OWNER}/{name}')
     if isinstance(r, ghrest.ApiError):
         denied = definitive and r.status in (401, 403)
@@ -1327,7 +1341,8 @@ def repo_settings(name):
         body = json.loads(r.body)
     except ValueError:
         body = None
-    return (body, None) if isinstance(body, dict) else (None, SETTINGS_UNUSABLE)
+    usable = isinstance(body, dict) and positive_id(body.get('id'))
+    return (body, None) if usable else (None, SETTINGS_UNUSABLE)
 
 
 def collect(meta):
@@ -1347,7 +1362,7 @@ def collect(meta):
         s.update({'visibility': 'unresolved', 'admin_visible': False})
         return s
     s['visibility'] = visibility_of(meta, repo)
-    s['repo_id'] = repo.get('id')
+    s['repo_id'] = repo['id']
     if s['visibility'] == 'unresolved':
         s['errors'].append(VISIBILITY_UNRESOLVED)
         s['fatal'] = True
@@ -2391,7 +2406,8 @@ class OwnerOnly:
 
     def commit(self, lines):
         """Append `lines`, close the file and rename it into place; the errno
-        name of the first failure, else None. A failure removes the temp file."""
+        name of the first failure, else None. On a failure `path` keeps what it
+        held, and the temp file is unlinked when it can be."""
         error = None
         try:
             write_lines(self.fd, lines)
@@ -2410,6 +2426,13 @@ class OwnerOnly:
             with contextlib.suppress(OSError):
                 os.unlink(self.tmp)
         return error
+
+    def discard(self):
+        """Close and unlink the temp file when it can; `path` keeps what it held."""
+        with contextlib.suppress(OSError):
+            os.close(self.fd)
+        with contextlib.suppress(OSError):
+            os.unlink(self.tmp)
 
 
 def write_owner_only(path, text):
@@ -2466,7 +2489,7 @@ def findings_row_ok(r):
         and r.get('visibility') == 'public'
         and all(type(r.get(k)) is kind for k, kind in FINDINGS_ROW_KEYS.items())
         and repo_name_ok(r['name'])
-        and r['repo_id'] > 0
+        and positive_id(r['repo_id'])
         and all(isinstance(line, str) for line in [*r['hard'], *r['warnings']])
     )
 
@@ -2501,7 +2524,7 @@ def load_findings(path, report):
         )
         return None
     if not not_public_ok(findings.get('not_public')):
-        report.public.append('error: findings file has no not_public totals')
+        report.public.append('error: findings file has missing or invalid not_public totals')
         return None
     # The bootstrap gate's --repo run must never file.
     if findings.get('scoped') is not False or findings.get('visibility') != 'all':
@@ -2513,15 +2536,16 @@ def load_findings(path, report):
     return findings
 
 
-def still_public(row):
-    """True when the repo's settings, read again now, answer public for the same
-    repository the grading run read, False when they answer private or another
-    repository, None when they cannot be read or give no usable answer. Only a
-    True row is named or written."""
-    repo, error = repo_settings(row['name'])
-    if error or type(repo.get('id')) is not int or answer_visibility(repo) == 'unresolved':
+def still_public(name, repo_id):
+    """True when the repo's settings, read now, give public visibility and the
+    id `repo_id`; False when they give another visibility or another id; None
+    when the read fails or its visibility is unresolved. It proves the repo
+    public at this read only: a repo the owner made private and then public
+    again since an earlier read passes it."""
+    repo, error = repo_settings(name)
+    if error or answer_visibility(repo) == 'unresolved':
         return None
-    return answer_visibility(repo) == 'public' and repo['id'] == row['repo_id']
+    return answer_visibility(repo) == 'public' and repo['id'] == repo_id
 
 
 def file_issues(path, dry_run):
@@ -2541,7 +2565,7 @@ def file_issues(path, dry_run):
     failed = []
     for row in findings['repos']:
         name = row['name']
-        public = still_public(row)
+        public = still_public(name, row['repo_id'])
         if not public:
             counts['withheld' if public is False else 'unread'] += 1
             continue
@@ -2651,22 +2675,6 @@ def fatal_row(meta, error, visibility='unresolved'):
     }
 
 
-def still_the_public_repo(meta, s):
-    """True when a settings read made after every other read of the repo still
-    gives the public repository it was graded under (the same id), False when
-    it gives another answer, None when it fails or gives no usable answer. So a
-    value read after the repo turned private never reaches a public line; one
-    read while it was public can, as in any snapshot."""
-    repo, error = repo_settings(meta['name'])
-    if error or type(repo.get('id')) is not int or answer_visibility(repo) == 'unresolved':
-        return None
-    return (
-        visibility_of(meta, repo) == 'public'
-        and isinstance(s.get('repo_id'), int)
-        and repo['id'] == s['repo_id']
-    )
-
-
 def audit_repo(meta, latest, owned):
     """(settings, (hard, warnings, accepted)) of one repo: its reads, the last
     proof of a public repo's visibility, and its grading. An exception becomes
@@ -2679,7 +2687,7 @@ def audit_repo(meta, latest, owned):
             collect_first_party_majors(s, latest, owned)
             collect_codeowners(s)
         if s['visibility'] == 'public' and not s['fatal']:
-            proof = still_the_public_repo(meta, s)
+            proof = still_public(meta['name'], s['repo_id'])
             if proof is not True:
                 s = fatal_row(meta, VISIBILITY_CHANGED if proof is False else LAST_READ_FAILED)
         return s, compliance(s)
@@ -2698,7 +2706,7 @@ def crashed_visibility(meta, s):
     if visibility != 'public':
         return visibility
     try:
-        return 'public' if still_the_public_repo(meta, s) is True else 'unresolved'
+        return 'public' if still_public(meta['name'], s['repo_id']) is True else 'unresolved'
     except Exception:  # a proof that fails proves nothing
         return 'unresolved'
 
@@ -2878,7 +2886,7 @@ def grade(args):
         if error:
             out.append(f'findings file not written: {error}')
             report.code = 2
-    # An output failure (exit 2) outranks drift: the filing step must not trust it.
+    # An output failure's exit 2 stays above drift's exit 1.
     if seen['hard'] or hidden['hard']:
         report.code = max(report.code, 1)
     elif seen['errors'] or hidden['errors']:
@@ -3031,6 +3039,8 @@ def main():
         report = Report([crash_line(err)], code=2)
     lost = None
     for stream in (sys.stdout, sys.stderr):
+        if stream is None:  # Python started with that descriptor closed
+            continue
         try:
             stream.flush()
         except OSError as err:
@@ -3038,7 +3048,10 @@ def main():
     if sink is not None:
         os.dup2(null, 1)
         os.dup2(null, 2)
-        if error := sink.commit(report.private) or lost:
+        # A report missing what the failed flush held never replaces an older one.
+        if lost:
+            sink.discard()
+        if error := lost or sink.commit(report.private):
             report.public.append(f'operator report not written: {error}')
             report.code = max(report.code, 2)
     write_lines(public, report.public)

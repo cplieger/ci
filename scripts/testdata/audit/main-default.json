@@ -23,6 +23,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 2837756974,
           "license": {
             "spdx_id": "Apache-2.0"
           },
@@ -205,6 +206,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 2837756974,
           "license": {
             "spdx_id": "Apache-2.0"
           },
@@ -392,6 +394,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 2837756974,
           "license": {
             "spdx_id": "Apache-2.0"
           },
@@ -650,6 +653,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 812200290,
           "license": {
             "spdx_id": "GPL-3.0"
           },
@@ -868,6 +872,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 3778914793,
           "license": {
             "spdx_id": "Apache-2.0"
           },
@@ -1039,6 +1044,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 18589324,
           "license": null,
           "name": "notes",
           "private": true,
@@ -1160,6 +1166,7 @@
           "has_issues": true,
           "has_projects": false,
           "has_wiki": false,
+          "id": 2125102928,
           "license": {
             "spdx_id": "Apache-2.0"
           },
