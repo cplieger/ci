@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   dispatch:
+    cache-mode: none
     runs-on: ubuntu-26.04
     # The writes are paced a second apart, so the bound is one minute per 60
     # repositories plus the retries of a GitHub-side failure.

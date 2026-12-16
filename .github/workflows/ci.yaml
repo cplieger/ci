@@ -1025,7 +1025,8 @@ jobs:
 
       # GOWORK is off as in go-ci.yaml: the module builds as go.mod pins it.
       # Before any step builds code: Setup Go may have restored the module cache
-      # from the Actions cache, and this checks the cached source against go.sum.
+      # from the Actions cache, and this checks the cached source against the
+      # hashes recorded when each module was downloaded.
       - name: Verify modules
         id: integration-verify
         if: ${{ !cancelled() && steps.integration-go.outcome == 'success' }}
@@ -1320,13 +1321,17 @@ jobs:
       # newest and main has been untouched since 2026-04-19, so a version bump
       # is not the fix. The regex is scoped to those two labels, so a typo in
       # any other label still fails. Delete the flag once a release ships #682.
+      # It does not know the `cache-mode` key either (GitHub's dependency-caching
+      # reference; no actionlint release or main commit parses it). The regex is
+      # scoped to that key in a workflow or job; delete it once a release does.
       - name: Workflows (actionlint)
         id: workflows-actionlint
         continue-on-error: true
         run: |
           (
             actionlint -color \
-              -ignore 'label "ubuntu-26\.04(-arm)?" is unknown'
+              -ignore 'label "ubuntu-26\.04(-arm)?" is unknown' \
+              -ignore 'unexpected key "cache-mode" for "(workflow|job)" section'
           ) || { echo "Workflows (actionlint)" >> /tmp/_ci_failures; exit 1; }
 
       # Workflow SECURITY audit; actionlint above is a correctness linter and

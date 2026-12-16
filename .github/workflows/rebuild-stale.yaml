@@ -26,6 +26,7 @@ env:
 
 jobs:
   fanout:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
@@ -51,6 +52,7 @@ jobs:
 
   # One leg per repository (rebuild-stale.sh fanout owns why).
   dispatch:
+    cache-mode: none
     name: dispatch (${{ matrix.repo }})
     needs: fanout
     if: ${{ needs.fanout.outputs.matrix != '[]' }}

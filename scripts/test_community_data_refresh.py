@@ -2924,6 +2924,7 @@ SETUP_PYTHON = {
 }
 JOBS = {
     'plan': {
+        'cache-mode': 'none',
         'runs-on': 'ubuntu-26.04',
         'timeout-minutes': 5,
         'outputs': {'matrix': '${{ steps.plan.outputs.matrix }}'},
@@ -2940,6 +2941,7 @@ JOBS = {
         ],
     },
     'propose': {
+        'cache-mode': 'none',
         'name': 'propose (${{ matrix.repo }})',
         'needs': 'plan',
         'strategy': {

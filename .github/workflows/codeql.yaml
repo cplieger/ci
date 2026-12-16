@@ -78,6 +78,7 @@ jobs:
           gha_say 'detected: %s' "${langs}"
 
   analyze:
+    cache-mode: none
     needs: detect
     if: needs.detect.outputs.languages != '' && needs.detect.outputs.languages != '[]'
     runs-on: ubuntu-26.04

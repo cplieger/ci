@@ -104,7 +104,8 @@ jobs:
           cache: true
 
       # Before any step builds code: Setup Go may have restored the module cache
-      # from the Actions cache, and this checks the cached source against go.sum.
+      # from the Actions cache, and this checks the cached source against the
+      # hashes recorded when each module was downloaded.
       - name: Verify modules
         run: go mod verify
 

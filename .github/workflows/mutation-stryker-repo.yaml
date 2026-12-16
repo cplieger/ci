@@ -530,6 +530,7 @@ jobs:
   # this matrix and the artifact from its name, never from meta.json. A
   # one-dir call publishes neither badge nor tracker, which describe the repo.
   badge:
+    cache-mode: none
     needs: [discover, shard, merge]
     if: ${{ !cancelled() && needs.shard.result == 'success' && needs.shard.outputs.merge != '[]' && inputs.dir == '' }}
     strategy:
@@ -605,6 +606,7 @@ jobs:
   # other. A repo with no parseable report this week is left untouched (its red
   # run or merge job is the signal).
   aggregate:
+    cache-mode: none
     needs: [discover, shard, merge]
     if: ${{ always() && needs.shard.result == 'success' && needs.shard.outputs.merge != '[]' && inputs.dir == '' }}
     runs-on: ubuntu-26.04

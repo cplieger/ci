@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   fanout:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
@@ -184,6 +185,7 @@ jobs:
           retention-days: 14
 
   report:
+    cache-mode: none
     needs: [fanout, fuzz]
     if: ${{ always() && needs.fanout.result == 'success' && needs.fanout.outputs.repo_matrix != '[]' }}
     strategy:

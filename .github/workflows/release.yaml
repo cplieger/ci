@@ -630,6 +630,7 @@ jobs:
   # tags after its API check. The condition is the root publishers' own, and
   # the unclaim job deletes a claim nothing was written under.
   claim:
+    cache-mode: none
     needs: detect
     if: |
       needs.detect.outputs.release == 'true'
@@ -806,6 +807,7 @@ jobs:
 
   # Checks out nothing and runs nothing from the repository.
   repair-release:
+    cache-mode: none
     needs: [detect, repair-notes, repair-assets]
     if: |
       !cancelled() && needs.repair-notes.result == 'success'
@@ -884,6 +886,7 @@ jobs:
           bash "$CI_TOOLS/release-assets.sh" check "$TAG" "${assets[@]}"
 
   repair-publish:
+    cache-mode: none
     needs: [detect, repair-release]
     if: ${{ needs.detect.outputs.repair_publishes != '' && needs.detect.outputs.repair_publishes != '[]' }}
     runs-on: ubuntu-26.04
@@ -941,6 +944,7 @@ jobs:
 
   # The job every publishing job waits on: skipped only when nothing is owed.
   repair:
+    cache-mode: none
     needs: [detect, repair-notes, repair-release, repair-publish]
     if: ${{ !cancelled() && needs.detect.outputs.repairs != '' && needs.detect.outputs.repairs != '[]' }}
     runs-on: ubuntu-26.04
@@ -1115,6 +1119,7 @@ jobs:
   # release-state.sh barrier owns which runs it waits for and how the
   # renumber run shares dev's concurrency group.
   barrier:
+    cache-mode: none
     needs: [detect, resolve]
     # Also when a lane's resolve leg failed: that lane is not tagged, and the
     # barrier still holds for its siblings.
@@ -1371,6 +1376,7 @@ jobs:
   # Executes nothing from the repository: it reads the handoff as data and
   # re-selects the build, refusing a newer one.
   renumber-tag:
+    cache-mode: none
     needs: [detect, renumber]
     if: ${{ !cancelled() && needs.detect.outputs.mode == 'renumber' && needs.detect.outputs.lanes != '[]' }}
     runs-on: ubuntu-26.04
@@ -1551,6 +1557,7 @@ jobs:
   # OIDC, as the ts job's publish does. It re-selects the build and refuses a
   # newer one.
   renumber-npm:
+    cache-mode: none
     needs: [detect, renumber-ts]
     if: ${{ needs.renumber-ts.outputs.npm_version != '' }}
     runs-on: ubuntu-26.04
@@ -1628,6 +1635,7 @@ jobs:
   # that build under its newest dev tag. Runs no cliff config; npm publish
   # runs the package's lifecycle scripts under OIDC, as the subpackage job's.
   renumber-subpackages:
+    cache-mode: none
     needs: [detect, renumber-tag, renumber-npm]
     if: |
       !cancelled() && needs.detect.outputs.mode == 'renumber' && needs.detect.outputs.subpackages != '[]'
@@ -1706,6 +1714,7 @@ jobs:
   # A lane's TS half follows its lane's renumber as a subpackage follows the
   # root's, one leg per lane.
   renumber-halves:
+    cache-mode: none
     needs: [detect, renumber-tag]
     if: |
       !cancelled() && needs.detect.outputs.mode == 'renumber' && needs.detect.outputs.go_halves != '[]'
@@ -1864,6 +1873,7 @@ jobs:
 
   # ─── Go module release (tag + GitHub Release; `go install` fetches by tag) ─
   go:
+    cache-mode: none
     needs: [detect, repair, barrier]
     # A subpackage-only release needs this job too: the subpackage shares the
     # root version but owns no tag, so skipping here publishes npm/JSR at a
@@ -2005,6 +2015,7 @@ jobs:
 
   # ─── TypeScript library release (npm + JSR + tag + GitHub Release) ─────────
   ts:
+    cache-mode: none
     needs: [detect, claim, repair, barrier]
     if: |
       !cancelled() && needs.detect.result == 'success'
@@ -2203,6 +2214,7 @@ jobs:
 
   # ─── Subpackage publish (matrix over `*/jsr.json` dirs that changed) ───────
   subpackage:
+    cache-mode: none
     needs: [detect, claim, repair, barrier, docker, ts, go]
     # Publishes AFTER the root go/ts/docker job (needs-ordered), so the root
     # tag precedes it. A failed claim, repair or barrier skips the root jobs,
@@ -2302,6 +2314,7 @@ jobs:
   # skipped rebuild, a cancel) deletes it. The signal is the release/claim status claim_held posts before
   # the first write, never a job output, which a failed job may not pass on.
   unclaim:
+    cache-mode: none
     needs: [detect, claim, docker, ts, subpackage]
     if: ${{ always() && needs.claim.result != 'skipped' }}
     runs-on: ubuntu-slim
@@ -2348,6 +2361,7 @@ jobs:
   # full history anyway, and this avoids plumbing a dir->version map through
   # job outputs.
   go-nested:
+    cache-mode: none
     needs: [detect, repair, barrier, resolve]
     # Not on the resolve job's result: a lane whose leg there failed fails
     # its own leg here, for want of a verdict, and its siblings publish.
@@ -2577,6 +2591,7 @@ jobs:
   # lifecycle scripts. The lane's tag precedes the publish, as the root tag
   # precedes a root subpackage's.
   lane-halves:
+    cache-mode: none
     needs: [detect, barrier, go-nested]
     # Also after a failed go-nested leg: each half follows its own lane's tag,
     # so a lane refused there costs its siblings' halves nothing.
@@ -2904,6 +2919,7 @@ jobs:
   # lane's receipt is docker-release.yaml's, unless subpackages share its
   # version: then it lands here, after they are read back too.
   receipts:
+    cache-mode: none
     needs: [detect, docker, go, ts, subpackage, go-nested, verify-publish]
     if: |
       always() && needs.verify-publish.result == 'success' && needs.detect.outputs.channel == 'stable'

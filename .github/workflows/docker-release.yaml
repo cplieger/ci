@@ -669,6 +669,7 @@ jobs:
   # unchanged. A failed or inconclusive gate leaves skip unset or false, so the
   # image publishes.
   build:
+    cache-mode: none
     needs: [prepare, rebuild-gate]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true'
@@ -865,6 +866,7 @@ jobs:
   # Every runner image for one platform, in build order, pushed by digest
   # like the app image's build.
   runner-build:
+    cache-mode: none
     needs: [prepare, rebuild-gate]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true'
@@ -939,6 +941,7 @@ jobs:
   # build prepare found for a promotion, unchanged), with finalize's per-image
   # steps: scan, SBOM, signature and SBOM attestation. No channel tag moves here.
   runner-publish:
+    cache-mode: none
     needs: [prepare, rebuild-gate, runner-build]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true'
@@ -1161,6 +1164,7 @@ jobs:
   # Runs whether or not `build` did (a promotion has no build; a stable push
   # with nothing to publish still refreshes the Docker Hub description).
   finalize:
+    cache-mode: none
     needs: [prepare, rebuild-gate, build, image-test, runner-publish]
     # A run cancelled before build starts (while the gate builds, say) leaves build
     # skipped, not cancelled, so cancelled() names that cancel. A timed-out gate is
@@ -2057,6 +2061,7 @@ jobs:
   # pipeline's mark. A failed POST leaves the claim unproven, and the
   # commit's next attempt reuses it (the caller's claim job).
   dev-receipt:
+    cache-mode: none
     needs: [prepare, verify-publish]
     if: ${{ always() && needs.verify-publish.result == 'success' && inputs.channel == 'dev' }}
     runs-on: ubuntu-slim
@@ -2095,6 +2100,7 @@ jobs:
   # because consumers verify them against this workflow's identity. The
   # SBOM is the one attested to the published image, not a regeneration.
   repair-assets:
+    cache-mode: none
     needs: caller
     if: ${{ inputs.repair-tag != '' }}
     runs-on: ubuntu-26.04
@@ -2192,6 +2198,7 @@ jobs:
   # back; release.yaml's next run repairs any stable tag that lacks this
   # receipt before publishing anything newer.
   receipt:
+    cache-mode: none
     needs: [prepare, finalize, verify-publish]
     if: |
       always() && needs.verify-publish.result == 'success' && !inputs.defer-receipt

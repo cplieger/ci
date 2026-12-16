@@ -54,7 +54,6 @@ jobs:
       browsers: ${{ steps.read.outputs.browsers }}
       sse-fixture: ${{ steps.fixture.outputs.dir }}
       sse-fixture-tags: ${{ steps.fixture.outputs.tags }}
-      sse-fixture-sum: ${{ steps.fixture.outputs.sum }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,8 +189,7 @@ jobs:
 
       # The Go module of a test server the suite runs against (`sseFixture`,
       # relative to package.json) and its `-tags` (`sseFixtureTags`). The
-      # directory and its go.sum (empty when absent) are output as real paths
-      # relative to the checkout, where setup-go resolves its inputs, so no
+      # directory is output as its real path relative to the checkout, so no
       # symlink leads a later step outside.
       - name: Read sseFixture and sseFixtureTags
         id: fixture
@@ -212,13 +210,13 @@ jobs:
             try { pkg = JSON.parse(readFileSync(pkgPath, "utf8")); }
             catch (err) { fail(`cannot read the package settings: ${err.message}`); }
             const own = (key) => pkg !== null && typeof pkg === "object" && Object.hasOwn(pkg, key);
-            const out = (dir, tags, sum) =>
-              appendFileSync(process.env.GITHUB_OUTPUT, `dir=${dir}\ntags=${tags}\nsum=${sum}\n`);
+            const out = (dir, tags) =>
+              appendFileSync(process.env.GITHUB_OUTPUT, `dir=${dir}\ntags=${tags}\n`);
             if (!own("sseFixture")) {
               if (own("sseFixtureTags")) {
                 fail("sseFixtureTags is set without sseFixture: name the Go module directory to build, or drop the tags");
               }
-              out("", "", "");
+              out("", "");
               console.log("no sseFixture: no Go test server to build");
               process.exit(0);
             }
@@ -267,17 +265,11 @@ jobs:
             if (mod === null || !statSync(mod).isFile()) {
               fail(`sseFixture is ${dirShown}: it holds no go.mod file`);
             }
-            let sum;
-            try { sum = realpathSync(join(real, "go.sum")); } catch { sum = null; }
-            if (sum !== null && !within(realRoot, sum)) {
-              fail(`sseFixture is ${dirShown}: its go.sum is a symlink outside the checkout`);
-            }
-            const sumRel = sum !== null && statSync(sum).isFile() ? relative(realRoot, sum) : "";
             const rel = relative(realRoot, real) || ".";
-            if (control.test(rel) || control.test(sumRel)) {
+            if (control.test(rel)) {
               fail(`sseFixture is ${dirShown}: the directory's real path holds a control character`);
             }
-            out(rel, tags, sumRel);
+            out(rel, tags);
             console.log(`sseFixture: building the Go module in ${rel} with -tags "${tags}"`);
         # A refusal on stderr is the branch's data, which gha_annotate escapes.
         run: |
@@ -401,21 +393,14 @@ jobs:
 
       # The Go test server the package names in `sseFixture`, built for every
       # shard and handed to the tests as SSE_FIXTURE. Setup, so outside the
-      # soft-gate block. setup-go's default cache key reads go.sum at the
-      # checkout root, which a nested module lacks, and a module with no go.sum
-      # gets no cache instead of a restore warning.
+      # soft-gate block. No module cache: a test server is small, and a module
+      # downloaded fresh is checked against its go.sum by the go command itself.
       - name: Setup Go (sseFixture)
         if: ${{ needs.package.outputs.sse-fixture != '' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ needs.package.outputs.sse-fixture }}/go.mod
-          cache: ${{ needs.package.outputs.sse-fixture-sum != '' }}
-          cache-dependency-path: ${{ needs.package.outputs.sse-fixture-sum }}
-
-      - name: Verify modules (sseFixture)
-        if: ${{ needs.package.outputs.sse-fixture != '' }}
-        working-directory: ${{ needs.package.outputs.sse-fixture }}
-        run: go mod verify
+          cache: false
 
       - name: Build the sseFixture test server
         if: ${{ needs.package.outputs.sse-fixture != '' }}
@@ -914,13 +899,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ needs.package.outputs.sse-fixture }}/go.mod
-          cache: ${{ needs.package.outputs.sse-fixture-sum != '' }}
-          cache-dependency-path: ${{ needs.package.outputs.sse-fixture-sum }}
-
-      - name: Verify modules (sseFixture)
-        if: ${{ needs.package.outputs.sse-fixture != '' }}
-        working-directory: ${{ needs.package.outputs.sse-fixture }}
-        run: go mod verify
+          cache: false
 
       - name: Build the sseFixture test server
         if: ${{ needs.package.outputs.sse-fixture != '' }}

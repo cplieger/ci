@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   fanout:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
@@ -95,6 +96,7 @@ jobs:
           echo "Total entries: $(printf '%s' "$matrix" | jq 'length')"
 
   run:
+    cache-mode: none
     needs: fanout
     if: ${{ needs.fanout.outputs.matrix != '[]' }}
     strategy:

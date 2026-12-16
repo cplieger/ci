@@ -50,6 +50,7 @@ jobs:
   # Checks the inputs before any job runs the caller's code, and builds the
   # matrices from them.
   plan:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -135,6 +136,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' <<<"$plan" >>"$GITHUB_OUTPUT"
 
   suite:
+    cache-mode: none
     # The default leg keeps the job name `suite`, which a caller's ruleset may
     # require as a check.
     name: ${{ matrix.leg[0] && format('suite {0}', join(matrix.leg, ' ')) || 'suite' }}
@@ -200,6 +202,7 @@ jobs:
             go run ./internal/crashload suite -work "$work" "${args[@]}"
 
   record:
+    cache-mode: none
     name: ${{ matrix.name }}
     needs: plan
     if: needs.plan.outputs.record != '[]'
@@ -274,6 +277,7 @@ jobs:
   # one whose upload fails can leave none, since the upload deletes it first.
   # Another leg's failed record leaves this leg's replays running.
   replay:
+    cache-mode: none
     name: ${{ matrix.name }}
     needs: [plan, record]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.replay != '[]' }}
