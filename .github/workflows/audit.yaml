@@ -50,6 +50,7 @@ jobs:
           pip install -q --break-system-packages "PyYAML==${VERSION}"
 
       - name: Run cross-repo audit
+        id: grade
         env:
           GH_TOKEN: ${{ secrets.AUDIT_PAT || github.token }}
           # Host of the self-hosted deploy-trigger orchestrator (private infra,
@@ -65,18 +66,24 @@ jobs:
 
       # A second step because the issues are written with CI_SCHEDULE while the
       # audit reads with AUDIT_PAT, and each token stays in its own step's env.
-      # It runs after a red audit too: HARD findings are what it files.
+      # It runs after a red audit too: HARD findings are what it files. It files
+      # only the file whose digest the grading step handed on as its output.
       - name: File audit findings as issues
         if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         env:
           GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+          FINDINGS_SHA256: ${{ steps.grade.outputs.findings_sha256 }}
+          GRADE_OUTCOME: ${{ steps.grade.outcome }}
         run: |
           set -euo pipefail
           findings="$RUNNER_TEMP/audit-findings.json"
-          if [ -f "$findings" ]; then
-            python3 scripts/audit.py --file-issues "$findings"
+          if [ -n "$FINDINGS_SHA256" ]; then
+            python3 scripts/audit.py --file-issues "$findings" --findings-sha256 "$FINDINGS_SHA256"
+          elif [ "$GRADE_OUTCOME" = success ]; then
+            echo "::error::the audit passed but handed on no findings digest, so no issue was filed"
+            exit 1
           else
-            echo "::notice::the audit stopped before grading and wrote no findings file, so no issue was opened, updated or closed"
+            echo "::notice::the audit stopped before it handed on its findings, so no issue was opened, updated or closed"
           fi
 
   # `needs:` must list every other job in this workflow.
