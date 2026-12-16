@@ -626,6 +626,13 @@ def main():
         sys.exit(workflow_commands.command('error', f'sync-files: {err}'))
     if args.only:
         wanted = {w.strip() for w in args.only.replace(',', ' ').split() if w.strip()}
+        # A mistyped name would otherwise sync nothing for it and still pass.
+        unknown = sorted(wanted - {t[0].split('/')[-1] for t in mapping})
+        if unknown or not wanted:
+            names = ', '.join(map(repr, unknown)) or 'an empty list'
+            sys.exit(
+                workflow_commands.command('error', f'sync-files: --only names no target: {names}')
+            )
         mapping = {t: f for t, f in mapping.items() if t[0].split('/')[-1] in wanted}
     if not args.allow_forks:
         mapping = drop_forks(mapping)

@@ -95,7 +95,6 @@ jobs:
         run: python3 scripts/classify-repos.py > .github/sync.yml
         timeout-minutes: 5
 
-      # The sweep below stays fleet-wide: arming a PR starts no CI run.
       - name: Sync files to consumer repos
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -133,3 +132,4 @@ jobs:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       details: ${{ needs.sync.outputs.stuck }}
+      scope: ${{ inputs.only }}
