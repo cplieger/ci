@@ -2739,8 +2739,8 @@ class Discovery(unittest.TestCase):
 
     def run_main(self, fake_gh, *argv: str, collect=None) -> tuple[int, list, list, str]:
         """(exit code, paths asked, metas collect() received, stderr) of main()
-        with no repo readable, so it stops right after the listing; `collect`
-        grades each meta, by default as unreadable."""
+        when `collect` grades each meta, by default as unreadable, so main()
+        reads nothing past the listing and exits 2 on those errors."""
         asked, metas = [], []
 
         def recorded(*args):
@@ -2751,13 +2751,24 @@ class Discovery(unittest.TestCase):
             metas.append(meta)
             if collect is not None:
                 return collect(meta)
-            return {'name': meta['name'], 'fatal': True, 'admin_visible': False}
+            return {
+                'name': meta['name'],
+                'infra': False,
+                'errors': ['repo settings unreadable (API)'],
+                'fatal': True,
+                'visibility': 'unresolved',
+                'admin_visible': False,
+            }
 
         saved = (audit.gh, audit.collect, audit.sys.argv)
         audit.gh, audit.collect, audit.sys.argv = recorded, fake_collect, ['audit.py', *argv]
         err = io.StringIO()
         try:
-            with self.assertRaises(SystemExit) as caught, redirect_stderr(err):
+            with (
+                self.assertRaises(SystemExit) as caught,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(err),
+            ):
                 audit.main()
         finally:
             audit.gh, audit.collect, audit.sys.argv = saved
@@ -3218,31 +3229,68 @@ class FindingsOut(unittest.TestCase):
         [got] = findings['repos']
         self.assertEqual((got['visibility'], got['errors']), ('unresolved', True))
 
-    def test_an_ungraded_repo_beside_a_graded_one_leaves_the_hook_check_running(self):
-        gone = {
-            'name': 'gone',
-            'infra': False,
-            'errors': [audit.VISIBILITY_UNRESOLVED],
-            'fatal': True,
-            'visibility': 'unresolved',
-            'admin_visible': False,
-        }
-        listing = [self.meta('gone'), self.meta('kept')]
+    FATAL = (
+        ('down', audit.API_ERROR, 'repo settings unreadable (API)'),
+        ('gone', None, 'repo settings unusable (no settings object)'),
+        ('odd', {'visibility': 'public', 'private': False}, audit.VISIBILITY_UNRESOLVED),
+    )
+
+    def fatal_rows(self) -> dict:
+        """Each fatal cause, read through collect() from its settings answer."""
+        rows = {}
+        saved = audit.gh_json
+        for name, answer, _ in self.FATAL:
+            audit.gh_json = lambda _path, answer=answer: answer
+            try:
+                rows[name] = audit.collect(self.meta(name))
+            finally:
+                audit.gh_json = saved
+        return rows
+
+    def test_an_ungraded_repo_is_reported_beside_a_graded_one(self):
+        settings = {**self.fatal_rows(), 'kept': main_only('kept')}
+        listing = [self.meta(name) for name in settings]
         with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
-            code, out, findings = self.run_main(listing, {'gone': gone, 'kept': main_only('kept')})
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual(code, 2, out)
         self.assertNotIn("no repo's webhooks were readable", out)
-        self.assertEqual([r['name'] for r in findings['repos']], ['gone', 'kept'], (code, out))
+        rows = {r['name']: r for r in findings['repos']}
+        for name, _, error in self.FATAL:
+            with self.subTest(name=name):
+                self.assertIn(f'[error] {error}', out)
+                self.assertEqual(
+                    (rows[name]['hard'], rows[name]['warnings'], rows[name]['errors']),
+                    ([], [], True),
+                )
+        self.assertEqual(rows['kept']['errors'], False)
+
+    def test_a_run_with_no_graded_repo_reports_each_repo_s_error(self):
+        settings = self.fatal_rows()
+        code, out, findings = self.run_main([self.meta(name) for name in settings], settings)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn('under-scoped', out + self.stderr)
+        for _, _, error in self.FATAL:
+            self.assertIn(f'[error] {error}', out)
+        self.assertTrue(all(r['errors'] for r in findings['repos']))
 
     def test_a_visibility_scope_keeps_the_rows_the_listing_leaves_unresolved(self):
         listing = [
             self.meta('secret'),
             {**self.meta('inner'), 'visibility': 'internal'},
             {**self.meta('odd'), 'visibility': None},
+            {**self.meta('mixed'), 'visibility': 'public'},
+            {**self.meta('typed'), 'visibility': 1},
             {**self.meta('open'), 'private': False, 'visibility': 'public'},
         ]
-        settings = {n: main_only(n) for n in ('secret', 'inner', 'odd', 'open')}
-        _, _, findings = self.run_main(listing, settings, '--visibility', 'private')
-        self.assertEqual(sorted(r['name'] for r in findings['repos']), ['inner', 'odd', 'secret'])
+        settings = {r['name']: main_only(r['name']) for r in listing}
+        unresolved = ['mixed', 'odd', 'typed']
+        for scope, want in (
+            ('private', ['inner', 'secret', *unresolved]),
+            ('public', ['open', *unresolved]),
+        ):
+            with self.subTest(scope=scope):
+                _, _, findings = self.run_main(listing, settings, '--visibility', scope)
+                self.assertEqual(sorted(r['name'] for r in findings['repos']), sorted(want))
 
     def test_a_private_repo_s_gate_is_neither_read_nor_printed(self):
         """The run summary is public: nothing of a private repo's gate is read or

@@ -2538,17 +2538,11 @@ def main():
         with open(args.dump, 'w') as fh:
             json.dump(settings, fh, indent=2, sort_keys=True)
 
-    # No repo readable at all is an outage, not an under-scoped token.
-    if settings and all(s.get('fatal') for s in settings):
-        sys.stderr.write(
-            'ERROR: no repo could be graded at all (API outage or network '
-            'failure). No compliance conclusions drawn.\n'
-        )
-        sys.exit(2)
-
-    # No repo exposing the merge-model fields means an under-scoped token: abort
-    # rather than flag every repo.
-    if settings and not any(s['admin_visible'] for s in settings):
+    # A fatal row read nothing to judge the token by; it reports its own error.
+    graded = [s for s in settings if not s['fatal']]
+    # No graded repo exposing the merge-model fields means an under-scoped
+    # token: abort rather than flag every repo.
+    if graded and not any(s['admin_visible'] for s in graded):
         sys.stderr.write(
             'ERROR: no repo returned the merge-model fields (allow_merge_commit '
             'etc.). The audit token is under-scoped.\n'
@@ -2581,7 +2575,7 @@ def main():
         print()
     if not WEBHOOK_HOST:
         print('Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).\n')
-    elif not any(s['webhook_readable'] for s in settings if not s['fatal']):
+    elif graded and not any(s['webhook_readable'] for s in graded):
         print(
             "WARNING: AUDIT_WEBHOOK_HOST is set but no repo's webhooks were "
             'readable; the deploy-trigger webhook check was skipped. The audit '
