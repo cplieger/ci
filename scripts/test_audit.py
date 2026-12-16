@@ -599,6 +599,17 @@ def legacy_reply(answer, args) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(['gh'], 0, stdout=out, stderr='')
 
 
+def collect_over_settings(meta: dict, reply: subprocess.CompletedProcess) -> dict:
+    """collect() for the listing row `meta` when its settings read, and any
+    read after it, answers `reply`."""
+    saved = (audit.gh, audit.REST.sleep)
+    audit.gh, audit.REST.sleep = (lambda *_args: reply), (lambda _seconds: None)
+    try:
+        return audit.collect(meta)
+    finally:
+        audit.gh, audit.REST.sleep = saved
+
+
 def audit_over_answers(module, scenario: dict) -> dict:
     """`module`'s collect() and compliance() for one repo whose every API path
     answers from scenario['answers'], or with the HTTP error scenario['statuses']
@@ -2254,19 +2265,18 @@ class MainDefaultIdentity(unittest.TestCase):
         self.assertNotIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
 
     def test_a_repo_whose_settings_are_unreadable_or_unusable_is_fatal(self):
-        saved = audit.gh_json
         meta = {'name': 'httpx', 'visibility': 'public', 'private': False}
-        for answer, error in (
-            (audit.API_ERROR, 'repo settings unreadable (API)'),
-            (None, 'repo settings unusable (no settings object)'),
-            ([], 'repo settings unusable (no settings object)'),
+        for reply, error in (
+            (gh_http(500), audit.SETTINGS_UNREADABLE),
+            (gh_http(404), audit.SETTINGS_UNREADABLE),
+            (gh_http(401), audit.SETTINGS_DENIED),
+            (gh_http(403), audit.SETTINGS_DENIED),
+            (gh_ok('{not json'), audit.SETTINGS_UNUSABLE),
+            (gh_ok('null'), audit.SETTINGS_UNUSABLE),
+            (gh_ok([]), audit.SETTINGS_UNUSABLE),
         ):
-            with self.subTest(answer=answer):
-                audit.gh_json = lambda _path, answer=answer: answer
-                try:
-                    s = audit.collect(meta)
-                finally:
-                    audit.gh_json = saved
+            with self.subTest(reply=reply.stdout):
+                s = collect_over_settings(meta, reply)
                 self.assertEqual(
                     (s['fatal'], s['visibility'], s['errors']), (True, 'unresolved', [error])
                 )
@@ -3008,7 +3018,7 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
         self.assertEqual(fake.comments, [])
         self.assertIn('httpx: skipped, its visibility is unresolved', out)
-        self.assertIn('1 skipped on API errors', out)
+        self.assertIn('1 skipped on audit errors', out)
 
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
         fake = FakeIssues()
@@ -3049,7 +3059,7 @@ class IssueFiling(unittest.TestCase):
                 self.assertEqual((fake.reads, fake.writes), ([], []))
                 self.assertEqual(fake.issues['httpx'][0]['body'], 'b')
                 self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
-                self.assertIn('skipped on API errors', out)
+                self.assertIn('skipped on audit errors', out)
 
     def test_a_repo_with_issues_disabled_reaches_the_tracker_notice_and_writes_nothing(self):
         fake = FakeIssues(disabled={'httpx'})
@@ -3075,6 +3085,23 @@ class IssueFiling(unittest.TestCase):
                 bad.write_text(text)
                 self.assertEqual(self.file(FakeIssues(), str(bad))[0], 2)
         self.assertEqual(self.file(FakeIssues(), str(bad) + '.absent')[0], 2)
+
+    def test_a_row_without_its_name_or_lists_refuses_the_file_before_any_call(self):
+        fake = FakeIssues()
+        fake.issues['httpx'] = [
+            {'number': 1, 'state': 'open', 'title': TITLE, 'body': 'b', 'labels': []}
+        ]
+        clean = row('httpx')
+        for drop in ('name', 'hard', 'warnings'):
+            with self.subTest(drop=drop):
+                broken = {k: v for k, v in clean.items() if k != drop}
+                code, _, err = self.file(fake, self.findings(broken, row('other')))
+                self.assertEqual(code, 2)
+                self.assertIn('repo row without its name and lists', err)
+                self.assertEqual((fake.reads, fake.writes), ([], []))
+        code, _, _ = self.file(fake, self.findings({**clean, 'hard': None}))
+        self.assertEqual(code, 2)
+        self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
 
     def test_only_public_repos_are_filed_and_each_other_repo_says_so(self):
         fake = FakeIssues()
@@ -3218,10 +3245,8 @@ class FindingsOut(unittest.TestCase):
         self.assertIn(' · 1 repos in grace (created < 24h, nothing filed)', out)
 
     def test_a_repo_of_unresolved_visibility_is_never_clean(self):
-        s = public_repo('httpx')
-        s['visibility'] = 'unresolved'
-        s['errors'] = [audit.VISIBILITY_UNRESOLVED]
         listing = [{**self.meta('httpx'), 'private': False, 'visibility': 'public'}]
+        s = collect_over_settings(listing[0], gh_ok({'visibility': 'private', 'private': True}))
         code, out, findings = self.run_main(listing, {'httpx': s})
         self.assertNotEqual(code, 0, out)
         self.assertIn('\n0 clean · ', out)
@@ -3230,22 +3255,17 @@ class FindingsOut(unittest.TestCase):
         self.assertEqual((got['visibility'], got['errors']), ('unresolved', True))
 
     FATAL = (
-        ('down', audit.API_ERROR, 'repo settings unreadable (API)'),
-        ('gone', None, 'repo settings unusable (no settings object)'),
-        ('odd', {'visibility': 'public', 'private': False}, audit.VISIBILITY_UNRESOLVED),
+        ('down', gh_http(500), audit.SETTINGS_UNREADABLE),
+        ('denied', gh_http(403), audit.SETTINGS_DENIED),
+        ('gone', gh_ok('null'), audit.SETTINGS_UNUSABLE),
+        ('odd', gh_ok({'visibility': 'public', 'private': False}), audit.VISIBILITY_UNRESOLVED),
     )
 
     def fatal_rows(self) -> dict:
         """Each fatal cause, read through collect() from its settings answer."""
-        rows = {}
-        saved = audit.gh_json
-        for name, answer, _ in self.FATAL:
-            audit.gh_json = lambda _path, answer=answer: answer
-            try:
-                rows[name] = audit.collect(self.meta(name))
-            finally:
-                audit.gh_json = saved
-        return rows
+        return {
+            name: collect_over_settings(self.meta(name), reply) for name, reply, _ in self.FATAL
+        }
 
     def test_an_ungraded_repo_is_reported_beside_a_graded_one(self):
         settings = {**self.fatal_rows(), 'kept': main_only('kept')}
@@ -3266,12 +3286,25 @@ class FindingsOut(unittest.TestCase):
 
     def test_a_run_with_no_graded_repo_reports_each_repo_s_error(self):
         settings = self.fatal_rows()
-        code, out, findings = self.run_main([self.meta(name) for name in settings], settings)
+        listing = [self.meta(name) for name in settings]
+        listing[0]['created_at'] = 'not a time'
+        with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
+            code, out, findings = self.run_main(listing, settings)
         self.assertEqual(code, 2, out)
         self.assertNotIn('under-scoped', out + self.stderr)
+        self.assertNotIn("no repo's webhooks were readable", out)
+        self.assertEqual(out.count('  [error] '), len(self.FATAL), out)
         for _, _, error in self.FATAL:
             self.assertIn(f'[error] {error}', out)
-        self.assertTrue(all(r['errors'] for r in findings['repos']))
+        self.assertEqual(
+            sorted(findings['repos'], key=lambda r: r['name']),
+            [row(name, visibility='unresolved', errors=True) for name in sorted(settings)],
+        )
+        self.assertIn(
+            f'\n0 clean · 0 hard failures · 0 warnings · 0 accepted deviations'
+            f' · {len(self.FATAL)} audit errors · ',
+            out,
+        )
 
     def test_a_visibility_scope_keeps_the_rows_the_listing_leaves_unresolved(self):
         listing = [
@@ -3282,15 +3315,25 @@ class FindingsOut(unittest.TestCase):
             {**self.meta('typed'), 'visibility': 1},
             {**self.meta('open'), 'private': False, 'visibility': 'public'},
         ]
-        settings = {r['name']: main_only(r['name']) for r in listing}
         unresolved = ['mixed', 'odd', 'typed']
+        read = gh_ok({'visibility': 'private', 'private': True})
+        settings = {
+            'secret': main_only('secret'),
+            'inner': main_only('inner'),
+            'open': public_repo('open'),
+            **{r['name']: collect_over_settings(r, read) for r in listing[2:5]},
+        }
         for scope, want in (
-            ('private', ['inner', 'secret', *unresolved]),
-            ('public', ['open', *unresolved]),
+            ('private', {'inner': 'private', 'secret': 'private'}),
+            ('public', {'open': 'public'}),
         ):
+            want.update(dict.fromkeys(unresolved, 'unresolved'))
             with self.subTest(scope=scope):
                 _, _, findings = self.run_main(listing, settings, '--visibility', scope)
-                self.assertEqual(sorted(r['name'] for r in findings['repos']), sorted(want))
+                self.assertEqual({r['name']: r['visibility'] for r in findings['repos']}, want)
+                self.assertEqual(
+                    sorted(r['name'] for r in findings['repos'] if r['errors']), unresolved
+                )
 
     def test_a_private_repo_s_gate_is_neither_read_nor_printed(self):
         """The run summary is public: nothing of a private repo's gate is read or

@@ -1,15 +1,15 @@
 """The structural contract a called ci.yaml keeps for its caller's check from
 the `validate` job: the check keeps its name, the job runs after any failure of
-the jobs it needs, no step condition can turn it green, and a step reads each
-of those jobs' results. These are what the check failing on a failed job rests
-on; whether the aggregation step then fails is shown by ci's own test, which
-runs it. The audit applies the contract to the callee at each pin a caller
-names; ci's own test applies it to ci.yaml.
+the jobs it needs, no step condition can turn it green, and a step's env holds
+exactly each of those jobs' result expression. The contract reads the file's
+shape alone; whether the aggregation step then fails is shown by ci's own test,
+which runs it. The audit applies the contract to the callee at each pin a
+caller names; ci's own test applies it to ci.yaml.
 """
 
 import re
 
-# Whitespace between expression tokens: the ASCII set, as YAML gives a scalar.
+# Whitespace between expression tokens, ASCII only.
 _WS = r'[ \t\r\n]*'
 # How the aggregation step reads a job it needs: the env value is that result
 # and nothing else.

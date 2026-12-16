@@ -6,7 +6,7 @@ failures and soft WARNINGS; compliance() owns the checks. ACCEPTED deviations ar
 counted, not listed, and a failed API read is an [error] line, never a finding.
 
 Exit codes: 0 compliant; 1 a HARD failure; 2 usage or infra (an under-scoped token,
-or API errors that prevented a full audit). Needs a CLASSIC PAT with the `repo`
+or audit errors that prevented a full audit). Needs a CLASSIC PAT with the `repo`
 scope: a fine-grained PAT does not serialize the merge-model fields, so it aborts.
 --file-issues files a full run's --findings-out file as one `repo-audit` issue per
 public repo; it exits 1 when a repo failed to file and 2 on an unusable file.
@@ -1295,6 +1295,28 @@ def visibility_of(meta, repo):
     return listed if listed == read else 'unresolved'
 
 
+SETTINGS_UNREADABLE = 'repo settings unreadable (API)'
+SETTINGS_DENIED = (
+    'repo settings refused (HTTP 401 or 403): the audit token cannot read this '
+    "repository; AUDIT_PAT must be a classic PAT with the 'repo' scope that reaches it"
+)
+SETTINGS_UNUSABLE = 'repo settings unusable (no settings object)'
+
+
+def repo_settings(name):
+    """(settings, None) when the repo's settings read answers a JSON object,
+    else (None, the fixed error that leaves the repo ungraded)."""
+    r, definitive = gh_retry(f'repos/{OWNER}/{name}')
+    if isinstance(r, ghrest.ApiError):
+        denied = definitive and r.status in (401, 403)
+        return None, SETTINGS_DENIED if denied else SETTINGS_UNREADABLE
+    try:
+        body = json.loads(r.body)
+    except ValueError:
+        body = None
+    return (body, None) if isinstance(body, dict) else (None, SETTINGS_UNUSABLE)
+
+
 def collect(meta):
     """Gather the full governance-relevant settings surface for one repo.
 
@@ -1304,14 +1326,10 @@ def collect(meta):
     """
     name = meta['name']
     s = {'name': name, 'infra': name in INFRA, 'errors': [], 'fatal': False}
-    repo = gh_json(f'repos/{OWNER}/{name}')
-    if repo is API_ERROR or not isinstance(repo, dict):
+    repo, error = repo_settings(name)
+    if error:
         # Without the repo object there is nothing meaningful to audit.
-        s['errors'].append(
-            'repo settings unreadable (API)'
-            if repo is API_ERROR
-            else 'repo settings unusable (no settings object)'
-        )
+        s['errors'].append(error)
         s['fatal'] = True
         s.update({'visibility': 'unresolved', 'admin_visible': False})
         return s
@@ -2357,6 +2375,15 @@ def load_findings(path):
     if not isinstance(findings, dict) or not isinstance(findings.get('repos'), list):
         sys.stderr.write('error: findings file has no repos list\n')
         return None
+    if not all(
+        isinstance(r, dict)
+        and isinstance(r.get('name'), str)
+        and isinstance(r.get('hard'), list)
+        and isinstance(r.get('warnings'), list)
+        for r in findings['repos']
+    ):
+        sys.stderr.write('error: findings file has a repo row without its name and lists\n')
+        return None
     # A scoped run's file names only some repos, and the bootstrap gate's
     # --repo run must never file.
     if findings.get('scope') is not None or findings.get('visibility') != 'all':
@@ -2412,11 +2439,10 @@ def file_issues(path, dry_run):
         if row.get('errors') is not False:
             counts['errors'] += 1
             workflow_commands.say(
-                t"{name}: skipped, this run's read hit API errors (its issue is left as it is)"
+                t"{name}: skipped, this run's audit of it hit errors (its issue is left as it is)"
             )
             continue
-        hard = row.get('hard') or []
-        warn = row.get('warnings') or []
+        hard, warn = row['hard'], row['warnings']
         mode = 'upsert' if hard or warn else 'close-when-clean'
         counts[mode] += 1
         if not row.get('has_issues'):
@@ -2437,7 +2463,7 @@ def file_issues(path, dry_run):
     print(
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
-        f'{counts["errors"]} skipped on API errors · {counts["disabled"]} with issues disabled'
+        f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
         f' · {counts["private"]} not public · {len(failed)} failed'
     )
     if failed:
@@ -2538,7 +2564,6 @@ def main():
         with open(args.dump, 'w') as fh:
             json.dump(settings, fh, indent=2, sort_keys=True)
 
-    # A fatal row read nothing to judge the token by; it reports its own error.
     graded = [s for s in settings if not s['fatal']]
     # No graded repo exposing the merge-model fields means an under-scoped
     # token: abort rather than flag every repo.
@@ -2561,8 +2586,8 @@ def main():
         t'GOVERNANCE COMPLIANCE — {len(settings)} repos (visibility={args.visibility}{scope})'
     )
     print(
-        'Legend: [HARD] blocks compliance · [warn] advisory · [error] API '
-        'read failed (check skipped) · GHAS scanning N/A on free private '
+        'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
+        'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
         'repos · accepted deviations suppressed (see ACCEPTED)\n'
     )
 
@@ -2600,7 +2625,7 @@ def main():
     rows = []
     for meta, s in zip(metas, settings, strict=True):
         hard, warn, accepted = compliance(s)
-        grace = in_grace(meta.get('created_at'), now)
+        grace = False if s['fatal'] else in_grace(meta.get('created_at'), now)
         if grace is None:
             s.setdefault('errors', []).append(
                 'creation time unreadable (listing), so nothing filed'
@@ -2641,7 +2666,7 @@ def main():
     print('-' * 60)
     print(
         f'{clean} clean · {hard_total} hard failures · {warn_total} warnings'
-        f' · {accepted_total} accepted deviations · {error_total} API errors'
+        f' · {accepted_total} accepted deviations · {error_total} audit errors'
         f' · {grace_total} version tags younger than {RECEIPT_GRACE // timedelta(hours=1)}h'
         ' not graded'
         f' · {sum(r["in_grace"] for r in rows)} repos in grace'
