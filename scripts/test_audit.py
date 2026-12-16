@@ -3387,6 +3387,7 @@ class Context(unittest.TestCase):
         self.assertEqual(
             (module.GO_FIRST_PARTY, module.NPM_SCOPE), ('github.com/escarcelle/', '@escarcelle/')
         )
+        self.assertEqual(module.NPM_LANE_HALVES['@escarcelle/sse'], ('go', 'sse'))
         self.assertTrue(
             module.ISSUE_INTRO.startswith('Findings of the governance audit in escarcelle/ci.')
         )
@@ -3446,7 +3447,7 @@ class FirstPartyMajors(unittest.TestCase):
     """Each go.mod and package.json on the default branch against the latest
     stable major of the first-party module it requires."""
 
-    OWNED: ClassVar[set] = {'consumer', 'httpx', 'slogx', 'envx', 'reactive'}
+    OWNED: ClassVar[set] = {'consumer', 'httpx', 'slogx', 'envx', 'reactive', 'go'}
 
     def setUp(self):
         self.asked = []
@@ -3580,6 +3581,16 @@ class FirstPartyMajors(unittest.TestCase):
         self.assertEqual(
             got, (['go.mod: requires github.com/cplieger/envx/yamlenv/v2, latest is v3'], [])
         )
+
+    def test_a_lane_s_npm_half_is_judged_by_that_lane_in_the_go_repository(self):
+        for spec in ('1.0.0-dev.56', '^1.0.0-dev.6'):
+            files = {'web/package.json': package_json(dependencies={'@cplieger/httpwire': spec})}
+            lanes = ['httpwire/v1.0.0-dev.56', 'sse/v2.0.0', 'v1.0.0']
+            with self.subTest(spec=spec):
+                self.assertEqual(self.grade(files, {'go': lanes}), ([], []))
+                got = self.grade(files, {'go': ['httpwire/v2.0.0', *lanes]})
+                want = f'web/package.json: requires @cplieger/httpwire {spec}, latest is v2'
+                self.assertEqual(got, ([want], []))
 
     def test_single_line_and_quoted_requirements_are_read(self):
         mod = (
