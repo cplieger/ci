@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
@@ -2941,9 +2942,29 @@ def text(lines: list) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def repo_id(name: str) -> int:
+    return zlib.crc32(name.encode())
+
+
+def settings_gh(other=None, visibility='public'):
+    """A `gh` that answers each repo's settings read with `visibility` and the
+    repo's id, and every other read with `other` (a 404 when it is None)."""
+
+    def fake_gh(*args):
+        path = gh_path(args)
+        name = path.removeprefix('repos/cplieger/')
+        if name != path and '/' not in name:
+            private = visibility != 'public'
+            return gh_ok({'visibility': visibility, 'private': private, 'id': repo_id(name)})
+        return gh_http(404) if other is None else other(*args)
+
+    return fake_gh
+
+
 def row(name: str, hard=(), warnings=(), **over) -> dict:
     return {
         'name': name,
+        'repo_id': repo_id(name),
         'visibility': 'public',
         'has_issues': True,
         'in_grace': False,
@@ -2965,6 +2986,7 @@ class IssueFiling(unittest.TestCase):
         self.addCleanup(env.stop)
         # The settings each repo answers when the filer reads its visibility again.
         self.made_private: set[str] = set()
+        self.ids: dict[str, int] = {}
         self.reread: list[str] = []
         gh = unittest.mock.patch.object(audit, 'gh', self.settings_gh)
         gh.start()
@@ -2974,8 +2996,10 @@ class IssueFiling(unittest.TestCase):
         name = gh_path(args).removeprefix('repos/cplieger/')
         self.reread.append(name)
         if name in self.made_private:
-            return gh_ok({'visibility': 'private', 'private': True})
-        return gh_ok({'visibility': 'public', 'private': False})
+            return gh_ok({'visibility': 'private', 'private': True, 'id': repo_id(name)})
+        return gh_ok(
+            {'visibility': 'public', 'private': False, 'id': self.ids.get(name, repo_id(name))}
+        )
 
     def findings(self, *rows, scoped=False, visibility='all') -> str:
         path = Path(self.tmp.name) / 'findings.json'
@@ -3056,14 +3080,28 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual({fake.repo_of(p) for _, p in fake.writes}, {'open'})
         self.assertEqual(fake.issues['hidden'][0]['body'], 'b')
 
-    def test_a_failed_visibility_read_withholds_the_row(self):
+    def test_a_failed_visibility_read_withholds_the_row_and_fails_the_step(self):
         fake = FakeIssues()
         with unittest.mock.patch.object(audit, 'gh', lambda *_args: gh_http(500)):
             code, out, _ = self.file(fake, self.findings(row('httpx', hard=['x'])))
+        self.assertEqual(code, 1)
+        self.assertEqual((fake.reads, fake.writes), ([], []))
+        self.assertNotIn('httpx', out)
+        self.assertIn(' · 0 withheld (not public when read again) · 1 unread (', out)
+
+    def test_another_repository_under_the_graded_name_is_withheld(self):
+        fake = FakeIssues()
+        self.ids['httpx'] = repo_id('httpx') + 1
+        code, out, _ = self.file(fake, self.findings(row('httpx', hard=['x'])))
         self.assertEqual(code, 0)
         self.assertEqual((fake.reads, fake.writes), ([], []))
         self.assertNotIn('httpx', out)
         self.assertIn('1 withheld', out)
+
+    def test_the_run_link_names_only_this_repository_s_runs(self):
+        with unittest.mock.patch.dict(os.environ, {'GITHUB_REPOSITORY': 'cplieger/secret'}):
+            self.assertEqual(audit.run_url(), 'a local run')
+        self.assertEqual(audit.run_url(), RUN_LINK)
 
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
         fake = FakeIssues()
@@ -3138,9 +3176,15 @@ class IssueFiling(unittest.TestCase):
             {'number': 1, 'state': 'open', 'title': TITLE, 'body': 'b', 'labels': []}
         ]
         clean = row('httpx')
-        for drop in ('name', 'hard', 'warnings', 'visibility'):
-            with self.subTest(drop=drop):
-                broken = {k: v for k, v in clean.items() if k != drop}
+        broken_rows = [
+            *({k: v for k, v in clean.items() if k != drop} for drop in clean),
+            {**clean, 'name': 'httpx?x=1'},
+            {**clean, 'hard': [1]},
+            {**clean, 'in_grace': 0},
+            {**clean, 'repo_id': True},
+        ]
+        for broken in broken_rows:
+            with self.subTest(broken=broken):
                 code, out, _ = self.file(fake, self.findings(broken, row('other')))
                 self.assertEqual(code, 2)
                 self.assertIn('a row that is not a public repository with its name and lists', out)
@@ -3169,7 +3213,7 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('Bad Gateway', out, "the tracker's message goes to the sink")
         self.assertIn(' · 1 failed', out)
 
-    def test_a_dry_run_reads_and_writes_nothing(self):
+    def test_a_dry_run_reads_only_each_repo_s_visibility_and_writes_nothing(self):
         fake = FakeIssues()
         path = self.findings(row('a', hard=['x']), row('b'), row('c', has_issues=False, hard=['z']))
         code, out, _ = self.file(fake, path, dry_run=True)
@@ -3205,13 +3249,16 @@ class Grace(unittest.TestCase):
 class FindingsOut(unittest.TestCase):
     """main() --findings-out: what the grading run hands the filing step."""
 
+    # What each repo's settings answer when its row's visibility is proven last.
+    last_visibility = 'public'
+
     def run_main(self, listing: list, settings: dict, *argv: str) -> tuple[int, str, dict | None]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
         filed = []
         saved = (audit.gh, audit.collect, audit.tracker_issue.main)
-        audit.gh = listing_gh(listing)
+        audit.gh = listing_gh(listing, other=settings_gh(visibility=self.last_visibility))
         audit.collect = lambda meta: copy.deepcopy(settings[meta['name']])
         audit.tracker_issue.main = lambda *a, **k: filed.append(a) or 0
         for phase in ('collect_first_party_majors', 'collect_codeowners'):
@@ -3469,6 +3516,54 @@ class FindingsOut(unittest.TestCase):
             prefixes = {sha[i : i + 7] for i in range(len(sha) - 6)}
             self.assertFalse([p for p in prefixes if p in public], sha)
 
+    def test_a_repo_made_private_during_the_run_is_published_only_in_totals(self):
+        broken = clean_public('broken')
+        broken['has_protection'] = False
+        self.last_visibility = 'private'
+        code, out, findings = self.run_main([self.meta('broken', public=True)], {'broken': broken})
+        self.assertEqual(code, 2)
+        self.assertNotIn('broken', out)
+        self.assertEqual(findings['repos'], [])
+        self.assertIn(
+            f'- broken  (unresolved)\n-   [error] {audit.VISIBILITY_CHANGED}', self.private
+        )
+
+    def test_a_repo_graded_from_another_repository_s_settings_is_not_published(self):
+        broken = clean_public('broken')
+        broken['repo_id'] += 1
+        code, out, findings = self.run_main([self.meta('broken', public=True)], {'broken': broken})
+        self.assertEqual((code, findings['repos']), (2, []))
+        self.assertNotIn('broken', out)
+
+    def test_a_grading_crash_is_one_repo_s_fixed_error(self):
+        ok, odd = clean_public('ok'), main_only('odd')
+        odd['rulesets_full'] = {'legacy-tags': {'conditions': 'not a mapping'}}
+        code, out, findings = self.run_main(
+            [self.meta('ok', public=True), self.meta('odd')], {'ok': ok, 'odd': odd}
+        )
+        self.assertEqual(code, 2, out)
+        self.assertEqual(findings['repos'], [row('ok')])
+        self.assertNotIn('audit failed', out)
+        self.assertIn('1 repositories not proven public: 0 HARD, 0 warnings, 1 audit errors', out)
+        self.assertIn(f'- odd  (priv)\n-   [error] {audit.WORKER_FAILED}', self.private)
+
+    def test_a_hard_finding_of_a_repo_not_proven_public_fails_the_run(self):
+        secret = main_only('secret')
+        secret['has_protection'] = False
+        code, out, _ = self.run_main(
+            [self.meta('ok', public=True), self.meta('secret')],
+            {'ok': clean_public('ok'), 'secret': secret},
+        )
+        self.assertEqual(code, 1)
+        self.assertIn('\n1 clean · 0 hard failures · ', out)
+
+    def test_an_unwritable_findings_file_is_reported_not_raised(self):
+        code, out, _ = self.run_main(
+            [self.meta('ok', public=True)], {'ok': clean_public('ok')}, '--findings-out', '/'
+        )
+        self.assertEqual(code, 2)
+        self.assertRegex(out, r'\nfindings file not written: E[A-Z]+\n')
+
     def test_an_unreadable_creation_time_is_an_error_so_nothing_is_filed(self):
         meta = self.meta('a', public=True)
         meta['created_at'] = None
@@ -3481,6 +3576,33 @@ class FindingsOut(unittest.TestCase):
         report = audit_run('--file-issues', 'x.json', '--repo', 'a')
         self.assertEqual(report.code, 2)
         self.assertIn('takes no audit option', text(report.public))
+
+    def test_file_options_must_be_distinct_and_named(self):
+        for argv, message in (
+            (('--private-out', 'a.json', '--findings-out', './a.json'), 'name the same file'),
+            (('--dump', 'a.json', '--findings-out', 'a.json'), 'name the same file'),
+            (('--private-out', 'p', '--file-issues', 'p'), 'name the same file'),
+            (('--private-out=',), 'path is empty'),
+            (('--private-out', 'p', '--private-out='), 'path is empty'),
+        ):
+            with self.subTest(argv=argv):
+                report = audit_run(*argv)
+                self.assertEqual(report.code, 2)
+                self.assertIn(message, text(report.public))
+
+    def test_the_private_sinks_are_refused_under_actions_before_any_read(self):
+        asked = []
+        for value in ('true', ''):
+            with (
+                self.subTest(value=value),
+                unittest.mock.patch.dict(os.environ, {'GITHUB_ACTIONS': value}),
+                unittest.mock.patch.object(audit, 'gh', lambda *a: asked.append(a)),
+            ):
+                for flag in ('--private-out', '--dump'):
+                    report = audit_run(flag, 'x.json')
+                    self.assertEqual(report.code, 2)
+                    self.assertIn('refused under GitHub Actions', text(report.public))
+        self.assertEqual(asked, [])
 
 
 BOUNDARY_DRIVER = """
@@ -3507,7 +3629,7 @@ def leak():
     sys.stdout.flush()
     os.write(1, f'{SECRET}-fd1'.encode())
     os.write(2, f'{SECRET}-fd2'.encode())
-    fds = ' '.join(str(fd) for fd in range(3, 40))
+    fds = ' '.join(str(fd) for fd in range(3, 256))
     shell = (
         f'echo {SECRET}-child1; echo {SECRET}-child2 >&2; '
         f'for fd in {fds}; do (echo {SECRET}-child$fd >&$fd) 2>/dev/null; done'
@@ -3548,7 +3670,7 @@ listing = [
     {**t.FindingsOut.meta('canary-private-fork'), 'fork': True},
     *(t.FindingsOut.meta(n) for n in names),
 ]
-audit.gh = t.listing_gh(listing, other=lambda *_a: t.gh_ok({'visibility': 'public', 'private': False}))
+audit.gh = t.listing_gh(listing, other=t.settings_gh())
 audit.collect = collect
 audit.collect_first_party_majors = lambda *_a: None
 audit.collect_codeowners = codeowners
@@ -3681,6 +3803,18 @@ class PublicationBoundary(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in self.tmp.iterdir()), ['driver.py', 'private.txt', 'tee.txt']
         )
+
+    def test_a_private_sink_that_cannot_be_written_fails_the_run_and_leaves_no_file(self):
+        target = self.tmp / 'a-directory'
+        target.mkdir()
+        code, published = self.run_audit('grade', '--private-out', str(target), actions=False)
+        self.assertEqual(code, 2)
+        self.assert_private(published)
+        self.assertRegex(published, r'\noperator report not written: E[A-Z]+\n$')
+        self.assertEqual(
+            sorted(p.name for p in self.tmp.iterdir()), ['a-directory', 'driver.py', 'tee.txt']
+        )
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_no_subprocess_call_is_handed_a_descriptor(self):
         for name in ('audit.py', 'ghrest.py', 'owner.py', 'tracker_issue.py', 'trackerlib.py'):
@@ -3839,10 +3973,9 @@ class Codeowners(unittest.TestCase):
             )
         )
         fake = FakeIssues()
-        public = gh_ok({'visibility': 'public', 'private': False})
         with (
             unittest.mock.patch.dict(os.environ, RUN_ENV),
-            unittest.mock.patch.object(audit, 'gh', lambda *_args: public),
+            unittest.mock.patch.object(audit, 'gh', settings_gh()),
             fake,
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
@@ -3856,7 +3989,7 @@ class Codeowners(unittest.TestCase):
         listing = [FindingsOut.meta('httpx', public=True)]
         self.files = {'CODEOWNERS': '* @cplieger\n'}
 
-        fake_gh = listing_gh(listing, other=self.fake_gh)
+        fake_gh = listing_gh(listing, other=settings_gh(self.fake_gh))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
@@ -4336,6 +4469,11 @@ class FirstPartyMajors(unittest.TestCase):
         ]
         self.answers['users/cplieger'] = {'login': 'cplieger', 'type': 'User'}
         self.answers['user/repos?affiliation=owner&per_page=100&page=1'] = listing
+        self.answers['repos/cplieger/consumer'] = {
+            'visibility': 'public',
+            'private': False,
+            'id': repo_id('consumer'),
+        }
         for path in audit.CODEOWNERS_PATHS:
             self.answers[f'repos/cplieger/consumer/contents/{path}'] = 404
         self.serve({'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')}, {'httpx': ['v5.0.0']})
@@ -4357,6 +4495,7 @@ def public_repo(name: str = 'httpx') -> dict:
     s = main_only(name)
     s['visibility'] = 'public'
     s['license'] = audit.LICENSE_DEFAULT
+    s['repo_id'] = repo_id(name)
     return s
 
 

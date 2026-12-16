@@ -20,6 +20,7 @@ Their detail, and anything else the run writes to stdout or stderr, goes only to
 import argparse
 import base64
 import errno
+import fcntl
 import functools
 import importlib.util
 import json
@@ -1149,8 +1150,8 @@ def collect_gates(name, s, classic):
     read failed (already an [error]). 'caller' holds the construction problems
     of the branch's committed caller. `classic`: branch -> its classic
     protection body, None without one, or API_ERROR when its read failed
-    (already an [error]). A private repo's gate is not read: its findings would
-    print in this public repository's run summary."""
+    (already an [error]). A private repo's gate is not read: the gate rule
+    holds public repositories only."""
     s['gates'] = {}
     s['gate_workflow'] = s['actions_permissions'] = None
     if s['visibility'] != 'public':
@@ -1342,6 +1343,7 @@ def collect(meta):
         s.update({'visibility': 'unresolved', 'admin_visible': False})
         return s
     s['visibility'] = visibility_of(meta, repo)
+    s['repo_id'] = repo.get('id')
     if s['visibility'] == 'unresolved':
         s['errors'].append(VISIBILITY_UNRESOLVED)
         s['fatal'] = True
@@ -2330,10 +2332,12 @@ def fenced(lines):
 
 
 def run_url():
-    parts = [
-        os.environ.get(k, '') for k in ('GITHUB_SERVER_URL', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID')
-    ]
-    return '{}/{}/actions/runs/{}'.format(*parts) if all(parts) else 'a local run'
+    """The link to this run, written into public issues: only a run of this
+    public repository has one."""
+    server, run = os.environ.get('GITHUB_SERVER_URL'), os.environ.get('GITHUB_RUN_ID')
+    if server and run and os.environ.get('GITHUB_REPOSITORY') == CI:
+        return f'{server}/{CI}/actions/runs/{run}'
+    return 'a local run'
 
 
 ISSUE_INTRO = (
@@ -2383,13 +2387,15 @@ class OwnerOnly:
 
     def commit(self, lines):
         """Append `lines` and rename the file into place; the errno name of a
-        failure, else None."""
+        failure, else None. A failure removes the temp file."""
         try:
             write_lines(self.fd, lines)
-            os.close(self.fd)
             os.replace(self.tmp, self.target)
         except OSError as err:
+            Path(self.tmp).unlink(missing_ok=True)
             return errno_name(err)
+        finally:
+            os.close(self.fd)
         return None
 
 
@@ -2421,7 +2427,26 @@ def write_issue(name, mode, text):
             return 1, type(err).__name__
 
 
-FINDINGS_ROW_KEYS = {'name': str, 'hard': list, 'warnings': list}
+FINDINGS_ROW_KEYS = {
+    'name': str,
+    'repo_id': int,
+    'has_issues': bool,
+    'in_grace': bool,
+    'errors': bool,
+    'hard': list,
+    'warnings': list,
+}
+REPO_NAME = re.compile(r'[A-Za-z0-9._-]+')
+
+
+def findings_row_ok(r):
+    return (
+        isinstance(r, dict)
+        and r.get('visibility') == 'public'
+        and all(type(r.get(k)) is kind for k, kind in FINDINGS_ROW_KEYS.items())
+        and REPO_NAME.fullmatch(r['name']) is not None
+        and all(isinstance(line, str) for line in [*r['hard'], *r['warnings']])
+    )
 
 
 def load_findings(path, report):
@@ -2438,12 +2463,7 @@ def load_findings(path, report):
     if not isinstance(findings, dict) or not isinstance(findings.get('repos'), list):
         report.public.append('error: findings file has no repos list')
         return None
-    if not all(
-        isinstance(r, dict)
-        and r.get('visibility') == 'public'
-        and all(isinstance(r.get(k), kind) for k, kind in FINDINGS_ROW_KEYS.items())
-        for r in findings['repos']
-    ):
+    if not all(findings_row_ok(r) for r in findings['repos']):
         report.public.append(
             'error: findings file has a row that is not a public repository with its name and lists'
         )
@@ -2458,11 +2478,14 @@ def load_findings(path, report):
     return findings
 
 
-def still_public(name):
-    """Whether the repo's settings, read again now, still answer public. A repo
-    made private since the grading run is then neither named nor written."""
-    repo, error = repo_settings(name)
-    return error is None and answer_visibility(repo) == 'public'
+def still_public(row):
+    """True when the repo's settings, read again now, answer public for the same
+    repository the grading run read, False when they answer otherwise, None when
+    they cannot be read. Only a True row is named or written."""
+    repo, error = repo_settings(row['name'])
+    if error:
+        return None
+    return answer_visibility(repo) == 'public' and repo.get('id') == row['repo_id']
 
 
 def file_issues(path, dry_run):
@@ -2477,13 +2500,14 @@ def file_issues(path, dry_run):
         return report
     run = run_url()
     counts = dict.fromkeys(
-        ('upsert', 'close-when-clean', 'grace', 'errors', 'disabled', 'withheld'), 0
+        ('upsert', 'close-when-clean', 'grace', 'errors', 'disabled', 'withheld', 'unread'), 0
     )
     failed = []
     for row in findings['repos']:
         name = row['name']
-        if not still_public(name):
-            counts['withheld'] += 1
+        public = still_public(row)
+        if not public:
+            counts['withheld' if public is False else 'unread'] += 1
             continue
         if row.get('in_grace') is not False:
             counts['grace'] += 1
@@ -2528,9 +2552,10 @@ def file_issues(path, dry_run):
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
         f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
-        f' · {counts["withheld"]} withheld (not public when read again) · {len(failed)} failed'
+        f' · {counts["withheld"]} withheld (not public when read again)'
+        f' · {counts["unread"]} unread (their settings read failed) · {len(failed)} failed'
     )
-    if failed:
+    if failed or counts['unread']:
         report.code = 1
     return report
 
@@ -2547,6 +2572,10 @@ DISCOVERED = (
     'has_issues',
 )
 WORKER_FAILED = 'the audit of this repository failed (its traceback goes to --private-out)'
+VISIBILITY_CHANGED = (
+    'visibility changed during the run (the last settings read no longer gives the '
+    'same public repository), so the repository is not graded'
+)
 LEGEND = (
     'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
     'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
@@ -2572,27 +2601,54 @@ UNDER_SCOPED = (
 )
 
 
+def fatal_row(meta, error, visibility='unresolved'):
+    return {
+        'name': meta['name'],
+        'infra': meta['name'] in INFRA,
+        'errors': [error],
+        'fatal': True,
+        'visibility': visibility,
+        'admin_visible': False,
+    }
+
+
+def still_the_public_repo(meta, s):
+    """Whether a repo graded as public still is, by a settings read after its
+    last read, for the same repository: a value read after it turned private
+    must not reach a public line."""
+    repo, error = repo_settings(meta['name'])
+    return (
+        error is None
+        and visibility_of(meta, repo) == 'public'
+        and isinstance(s.get('repo_id'), int)
+        and repo.get('id') == s['repo_id']
+    )
+
+
 def audit_repo(meta, latest, owned):
-    """collect() and the cross-file checks for one repo. An exception becomes the
-    row's fixed error with its traceback kept for --private-out, since the check
-    it names is a fact about a repository that may be private."""
+    """(settings, (hard, warnings, accepted)) of one repo: its reads, the last
+    proof of a public repo's visibility, and its grading. An exception becomes
+    the row's fixed error with its traceback kept for --private-out, since the
+    check it names is a fact about a repository that may be private."""
     s = {'visibility': 'unresolved'}
     try:
         s = collect(meta)
         if not s.get('fatal'):
             collect_first_party_majors(s, latest, owned)
             collect_codeowners(s)
+        if s['visibility'] == 'public' and not s['fatal'] and not still_the_public_repo(meta, s):
+            s = fatal_row(meta, VISIBILITY_CHANGED)
+        return s, compliance(s)
     except Exception:  # one repo's failure must not stop the others
-        return {
-            'name': meta['name'],
-            'infra': meta['name'] in INFRA,
-            'errors': [WORKER_FAILED],
-            'fatal': True,
-            'visibility': s.get('visibility', 'unresolved'),
-            'admin_visible': False,
-            'crash': traceback.format_exc(),
-        }
-    return s
+        # A crashed repo stays named only if its first read proved a public
+        # repository with an id the filer can check again.
+        visibility = s.get('visibility', 'unresolved')
+        if visibility == 'public' and not isinstance(s.get('repo_id'), int):
+            visibility = 'unresolved'
+        crashed = fatal_row(meta, WORKER_FAILED, visibility)
+        crashed['repo_id'] = s.get('repo_id')
+        crashed['crash'] = traceback.format_exc()
+        return crashed, compliance(crashed)
 
 
 def repo_lines(s, hard, warn, errors):
@@ -2652,12 +2708,14 @@ def grade(args):
         audit_repo, latest=LatestMajors(), owned={m['name'] for m in all_metas}
     )
     with ThreadPoolExecutor(max_workers=8) as pool:
-        settings = list(pool.map(work, metas))
+        results = list(pool.map(work, metas))
+    settings = [s for s, _ in results]
 
-    if args.dump:
+    if args.dump is not None:
         error = write_owner_only(args.dump, json.dumps(settings, indent=2, sort_keys=True))
         if error:
             out.append(f'dump not written: {error}')
+            report.code = 2
 
     graded = [s for s in settings if not s['fatal']]
     # No graded repo exposing the merge-model fields means an under-scoped
@@ -2702,8 +2760,7 @@ def grade(args):
     now = datetime.now(UTC)
     rows = []
     totals = {True: dict.fromkeys(TOTALS, 0), False: dict.fromkeys(TOTALS, 0)}
-    for meta, s in zip(metas, settings, strict=True):
-        hard, warn, accepted = compliance(s)
+    for meta, (s, (hard, warn, accepted)) in zip(metas, results, strict=True):
         grace = False if s['fatal'] else in_grace(meta.get('created_at'), now)
         if grace is None:
             s.setdefault('errors', []).append(
@@ -2731,8 +2788,9 @@ def grade(args):
             rows.append(
                 {
                     'name': s['name'],
+                    'repo_id': s['repo_id'],
                     'visibility': 'public',
-                    'has_issues': meta.get('has_issues'),
+                    'has_issues': meta.get('has_issues') is True,
                     'in_grace': bool(grace),
                     'errors': bool(errors),
                     'hard': hard,
@@ -2764,8 +2822,11 @@ def grade(args):
             'repos': rows,
             'not_public': {k: hidden[k] for k in ('repos', 'hard', 'warnings', 'errors')},
         }
-        with open(args.findings_out, 'w') as fh:
-            json.dump(findings, fh, indent=2, sort_keys=True)
+        try:
+            Path(args.findings_out).write_text(json.dumps(findings, indent=2, sort_keys=True))
+        except OSError as err:
+            out.append(f'findings file not written: {errno_name(err)}')
+            report.code = 2
     if seen['hard'] or hidden['hard']:
         report.code = 1
     elif seen['errors'] or hidden['errors']:
@@ -2848,8 +2909,17 @@ def parse_args(argv):
         )
     if args.dry_run and not args.file_issues:
         raise UsageError('audit.py: error: --dry-run applies to --file-issues only\n')
+    paths = [
+        p
+        for p in (args.private_out, args.dump, args.findings_out, args.file_issues)
+        if p is not None
+    ]
+    if '' in paths:
+        raise UsageError('audit.py: error: an output or input path is empty\n')
+    if len({os.path.realpath(p) for p in paths}) != len(paths):
+        raise UsageError('audit.py: error: two of the file options name the same file\n')
     # A file written on a runner can reach an artifact or a later step's log.
-    if os.environ.get('GITHUB_ACTIONS') and (args.private_out or args.dump):
+    if 'GITHUB_ACTIONS' in os.environ and (args.private_out is not None or args.dump is not None):
         raise UsageError(
             'audit.py: error: --private-out and --dump write private detail, '
             'so they are refused under GitHub Actions\n'
@@ -2884,17 +2954,15 @@ def main():
     code or child process writes there stays private. Only the Report's public
     lines reach the original stdout, through a duplicate of it that no child
     process inherits (PEP 446)."""
-    sys.stdout.flush()
-    sys.stderr.flush()
-    public = os.dup(1)
+    # F_DUPFD_CLOEXEC from 3: with fd 2 closed, a plain dup would take 2.
+    public = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
     null = os.open(os.devnull, os.O_WRONLY)
     os.dup2(null, 1)
     os.dup2(null, 2)
-    os.close(null)
     sink = None
     try:
         args = parse_args(sys.argv[1:])
-        if args.private_out:
+        if args.private_out is not None:
             try:
                 sink = OwnerOnly(args.private_out)
             except OSError as err:
@@ -2909,8 +2977,12 @@ def main():
         report = Report([crash_line(err)], code=2)
     sys.stdout.flush()
     sys.stderr.flush()
-    if sink is not None and (error := sink.commit(report.private)):
-        report.public.append(f'operator report not written: {error}')
+    if sink is not None:
+        os.dup2(null, 1)
+        os.dup2(null, 2)
+        if error := sink.commit(report.private):
+            report.public.append(f'operator report not written: {error}')
+            report.code = max(report.code, 2)
     write_lines(public, report.public)
     sys.exit(report.code)
 
