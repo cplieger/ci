@@ -4,11 +4,12 @@ configs/eslint.config.base.mjs is synced beside every TypeScript project ts-ci
 lints. A project whose package.json lists @cplieger/ui gets ui's recommended
 rules from its own node_modules, a listed ui whose preset does not load fails
 the run, and a project without ui imports nothing. The named blocks let an
-exempt repo drop the preset and an app re-scope it.
+exempt repo drop the preset and an app re-scope it. knip, as ts-ci runs it,
+finds no ui dependency in a project that does not list ui.
 
-The lint runs need ESLINT_VERSION, ESLINT_JS_VERSION, TYPESCRIPT_ESLINT_VERSION
-and TYPESCRIPT6_VERSION, which self-ci.yaml's eslint-base job sets (node and the
-npm registry too); without them the test skips.
+The runs need ESLINT_VERSION, ESLINT_JS_VERSION, TYPESCRIPT_ESLINT_VERSION,
+TYPESCRIPT6_VERSION and KNIP_VERSION, which self-ci.yaml's eslint-base job sets
+(node and the npm registry too); without them the test skips.
 """
 
 from __future__ import annotations
@@ -29,7 +30,14 @@ VERSIONS = {
     'typescript-eslint': os.environ.get('TYPESCRIPT_ESLINT_VERSION', ''),
     'typescript': os.environ.get('TYPESCRIPT6_VERSION', '')
     and 'npm:@typescript/typescript6@' + os.environ['TYPESCRIPT6_VERSION'],
+    'knip': os.environ.get('KNIP_VERSION', ''),
 }
+
+# ts-ci.yaml's knip step.
+KNIP_ARGS = ('--include', 'cycles,unlisted,binaries,duplicates', '--no-config-hints')
+
+# What a linted project lists for the base's own imports.
+LINT_DEPS = {'eslint': '*', '@eslint/js': '*', 'typescript-eslint': '*'}
 
 # A stand-in for @cplieger/ui/eslint: one rule that reports an identifier
 # named `forbidden`, shaped as ui ships its plugin (configs.recommended names
@@ -85,6 +93,7 @@ class UiPreset(unittest.TestCase):
             check=True,
         )
         cls.eslint = cls.root / 'node_modules' / '.bin' / 'eslint'
+        cls.knip_bin = cls.root / 'node_modules' / '.bin' / 'knip'
 
     @classmethod
     def tearDownClass(cls):
@@ -139,6 +148,24 @@ class UiPreset(unittest.TestCase):
             ]
             run.stdout = '\n'.join(lines)
         return run
+
+    def knip(self, d):
+        return subprocess.run(
+            [str(self.knip_bin), *KNIP_ARGS], cwd=d, capture_output=True, text=True, check=False
+        )
+
+    def test_knip_finds_no_ui_dependency_without_ui(self):
+        run = self.knip(self.project('knip-plain', deps=LINT_DEPS, stub=False))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_knip_reads_the_base(self):
+        # The control: an unlisted import of the base is reported, so the pass
+        # above read the base rather than skipping it.
+        deps = {k: v for k, v in LINT_DEPS.items() if k != 'typescript-eslint'}
+        run = self.knip(self.project('knip-control', deps=deps, stub=False))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('typescript-eslint', run.stdout)
+        self.assertIn('eslint.config.base.mjs', run.stdout)
 
     def test_without_ui_imports_nothing(self):
         # The stub is installed, so a rule that fired would prove an import.

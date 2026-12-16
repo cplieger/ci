@@ -278,7 +278,8 @@ jobs:
 
   # The synced ESLint base against a stub @cplieger/ui: the preset loads only
   # where a project lists ui, fails when it cannot load, and its named blocks
-  # can be dropped or re-scoped. The pins follow a consumer's own.
+  # can be dropped or re-scoped; knip finds no ui dependency in a project
+  # without ui. The pins follow a consumer's own.
   eslint-base:
     runs-on: ubuntu-26.04
     timeout-minutes: 8
@@ -312,6 +313,8 @@ jobs:
           TYPESCRIPT_ESLINT_VERSION: 8.75.0
           # renovate: datasource=npm depName=@typescript/typescript6
           TYPESCRIPT6_VERSION: 6.0.2
+          # renovate: datasource=npm depName=knip
+          KNIP_VERSION: 6.55.0
         run: python3 -m unittest -v scripts.test_eslint_base
 
   # The copy-of checker's whole suite. The go-nested job runs it with no
