@@ -328,9 +328,9 @@ jobs:
           if [ -n "$WORK_DIR" ] && [ "$LEG_COUNT" -gt 1 ]; then
             work=$WORK_DIR-$LEG_INDEX
           fi
-          # crashload refuses a working directory that other users can read
-          # (filesafe.CheckPrivateDir), so both are made at 0700, not the umask.
-          sudo install -d -m 0700 "$work" "$work/record"
+          # crashload (filesafe.CheckPrivateDir) wants its working directory owned
+          # by its own user, root here, with no group or other bits.
+          sudo install -d -m 0700 -- "$work" "$work/record"
           zstd -dc "$RUNNER_TEMP/$ARTIFACT" | sudo tar --sparse -xf - -C "$work/record"
           sudo env PATH="$PATH" GOTOOLCHAIN="$(go env GOTOOLCHAIN)" GOWORK="$GOWORK" \
             go run ./internal/crashload replay -work "$work" -in "$work/record" -shard "$SHARD" "${args[@]}"
