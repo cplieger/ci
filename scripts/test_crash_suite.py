@@ -15,6 +15,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 import unittest.mock
@@ -207,8 +208,13 @@ class CrashSuite(unittest.TestCase):
     ) -> None:
         """Loaded the modules, unpacked the record into <work>/record, then replayed shard `shard`."""
         record = f'{work}/record'
-        ran = [['sudo', *MODULES], MODULES, ['sudo', 'mkdir', '-p', record]]
+        made = ['install', '-d', '-m', '0700', '--', work, record]
+        ran = [['sudo', *MODULES], MODULES, ['sudo', *made]]
         self.assertEqual(calls[: len(ran)], ran)
+        here = self.cwd / 'v2' / work
+        self.assertEqual(
+            [oct(d.stat().st_mode & 0o777) for d in (here, here / 'record')], ['0o700'] * 2
+        )
         unpack = ['tar', '--sparse', '-xf', '-', '-C', record]
         self.assertEqual(
             sorted(calls[len(ran) : len(ran) + 4]),
@@ -225,6 +231,15 @@ class CrashSuite(unittest.TestCase):
             calls[len(ran) + 4 :],
             self.crashload('replay', '-work', work, '-in', record, '-shard', shard, *args),
         )
+
+    def test_every_directory_a_job_makes_is_made_at_0700(self):
+        # crashload checks the directories it is handed as private.
+        runs = [s.get('run', '') for job in load()['jobs'].values() for s in job['steps']]
+        lines = [ln.strip() for run in runs for ln in run.splitlines()]
+        lines = [ln for ln in lines if not ln.startswith('#')]
+        makes = [ln for ln in lines if re.search(r'\bmkdir\b|\binstall\s+-d\b', ln)]
+        self.assertTrue(makes)
+        self.assertEqual([ln for ln in makes if ' -m 0700 ' not in ln], [])
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
