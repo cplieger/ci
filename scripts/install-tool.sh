@@ -105,11 +105,11 @@ COSIGN_SHA256_LINUX_AMD64=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee4
 COSIGN_SHA256_LINUX_ARM64=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 # v3.1.6
 
 # renovate: datasource=github-releases depName=cue-lang/cue
-CUE_VERSION=v0.18.0
+CUE_VERSION=v0.18.1
 # renovate: datasource=github-release-attachments depName=cue-lang/cue
-CUE_SHA256_LINUX_AMD64=6f763cc20c42174344fbead70737714d63a50c3fa7ec71179e67974c4f9c5f81 # v0.18.0
+CUE_SHA256_LINUX_AMD64=94ea726212617b7bcfaca76d93f4750828c5f4998e52f787d04f14ac159dde39 # v0.18.1
 # renovate: datasource=github-release-attachments depName=cue-lang/cue
-CUE_SHA256_LINUX_ARM64=20b99a70821f358413318d80c956d36214aa98f61307af19130d31c3490b8451 # v0.18.0
+CUE_SHA256_LINUX_ARM64=a1bf67ed18efb1d8ba1d76c15246bd8e948765860add6067b0bab383b1380be1 # v0.18.1
 
 # renovate: datasource=github-releases depName=go-gremlins/gremlins
 GREMLINS_VERSION=v0.9.1
