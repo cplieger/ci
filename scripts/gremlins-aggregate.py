@@ -36,7 +36,7 @@ REGRESSION_THRESHOLD_PCT = 5.0  # mean drops > 5% below rolling-mean → flag
 HISTORY_SENTINEL = 'gremlins-data'
 CENTRAL_CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'gremlins.yaml'
 
-# Every gremlins v0.9.0 mutator type and whether it runs when the config leaves
+# Every gremlins v0.9.1 mutator type and whether it runs when the config leaves
 # it out (internal/configuration/mutantenabled.go:23-35).
 GREMLINS_MUTATORS = {
     'arithmetic-base': True,
@@ -77,7 +77,7 @@ def load_config(text: str) -> object:
 
 
 def enabled_mutators(config: object) -> frozenset[str]:
-    """The mutator types gremlins v0.9.0 runs under a parsed .gremlins.yaml.
+    """The mutator types gremlins v0.9.1 runs under a parsed .gremlins.yaml.
 
     gremlins reads only the top-level `mutants.<type>.enabled` key
     (configuration.MutantTypeEnabledKey). A type with no enabled value (absent or null)
@@ -157,7 +157,7 @@ def badge_color(efficacy: float) -> str:
 def load_run(path: Path):
     """Parse one gremlins `--output` JSON into (mutants, summary).
 
-    gremlins v0.9.0 layout, whose mutants_total counts every mutant listed:
+    gremlins v0.9.1 layout, whose mutants_total counts every mutant listed:
         {"go_module": ..., "test_efficacy": 81.8, "mutations_coverage": 78.5,
          "mutants_total": 14, "mutants_killed": 9, "mutants_lived": 2,
          "mutants_not_viable": 0, "mutants_not_covered": 3,

@@ -107,7 +107,7 @@ def check(name: str, *, ok: bool, detail: str = '') -> None:
 
 
 def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
-    """Build a gremlins v0.9.0 --output document with self-consistent totals.
+    """Build a gremlins v0.9.1 --output document with self-consistent totals.
 
     files: [(file_name, [(status, mutator_type), ...]), ...]
 
@@ -834,7 +834,7 @@ def attempt_dir(art: Path, repo: str, attempt: int) -> Path:
 def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     """The recompute must reproduce a REAL gremlins document, not just ours.
 
-    The document is gremlins v0.9.0's own internal/report/testdata/normal_output.json:
+    The document is gremlins v0.9.1's own internal/report/testdata/normal_output.json:
     4 killed, 3 lived, 2 not viable, 3 not covered -> 57.142857% efficacy, 70%
     coverage, and 12 mutants in total, since #490 counts every mutant listed. If
     gremlins ever changes how it counts, this fails here rather than publishing a
@@ -859,7 +859,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
             ok=merged['mutants_total'] == 12,
             detail=str(merged['mutants_total']),
         )
-    # A total that leaves the unjudged mutants out is a document v0.9.0 never
+    # A total that leaves the unjudged mutants out is a document v0.9.1 never
     # writes, so the self-check refuses it rather than folding a wrong count.
     stale = {**upstream, 'mutants_total': 9}
     proc, merged = run_merge(tmp / 'stale', [('.', stale)], out_name='upstream.json')
@@ -872,7 +872,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     )
 
 
-# gremlins v0.9.0's internal/report/testdata/normal_output.json, verbatim.
+# gremlins v0.9.1's internal/report/testdata/normal_output.json, verbatim.
 UPSTREAM_V090_REPORT = r"""
 {
     "schema_version": 1,
@@ -2027,7 +2027,7 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
-# The keys gremlins v0.9.0 lets a config file set: internal/configuration/
+# The keys gremlins v0.9.1 lets a config file set: internal/configuration/
 # unknownkeys.go knownKeys, which is configuration.go's key constants less
 # UnleashMutantKey, plus MutantTypeEnabledKey per mutator.Types. unleash.mutant is
 # a flag only, so a config file setting it is refused and it stays out of this
@@ -2095,7 +2095,7 @@ def unread_keys(config: object, layout: dict, prefix: str = '') -> list[str]:
 def test_central_config_keys_are_read(tmp: Path) -> None:
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=PINNED_VERSION == 'v0.9.0',
+        ok=PINNED_VERSION == 'v0.9.1',
         detail=f'install-tool.sh pins {PINNED_VERSION}: re-check GREMLINS_LAYOUT and '
         'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
     )
@@ -10882,7 +10882,7 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
 
     A --coverage-elapsed would replace the per-package test times the profile's
     fingerprint carries, and every mutant would then take the whole run's timeout
-    (https://github.com/go-gremlins/gremlins/blob/v0.9.0/internal/coverage/coverage.go#L314-L328).
+    (https://github.com/go-gremlins/gremlins/blob/v0.9.1/internal/coverage/coverage.go#L314-L328).
     """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check(
@@ -15262,7 +15262,7 @@ def replace_sibling_tree(root: Path) -> Path:
 def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
     """The unmutated suite is judged where the mutation run runs it, and nowhere else.
 
-    v0.9.0 copies no module: a worker is handed an empty directory, the mutant's
+    v0.9.1 copies no module: a worker is handed an empty directory, the mutant's
     files are written there and `go test -overlay` lays them over the module, whose
     root is the cmd.Dir of every worker (internal/engine/workdir/workdir.go
     CachedDealer, internal/engine/executor.go:430-431). A layout of our own would
@@ -15353,8 +15353,8 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
     """CI pins the verdict the release gives a mutant only another package's test covers.
 
     Whole-module coverage admits it and the executor runs its own package alone:
-    v0.9.0 adds a mutant's dependents only under cross-package testing
-    (internal/engine/executor.go:716-724 packages), cmd/unleash.go:613 defaults
+    v0.9.1 adds a mutant's dependents only under cross-package testing
+    (internal/engine/executor.go:722-730 packages), cmd/unleash.go:613 defaults
     unleash.cross-package to false and scripts/gremlins-run.sh passes no such flag,
     so the pinned release reports LIVED where the module's suite kills it; the
     reproducer is upstream/h3-package-selection-false-lived. Every weekly score of a
@@ -15371,7 +15371,7 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
         and 'lib/add.go' in smoke
         and 'app/sum_test.go' in smoke
         and 'func TestSum' in smoke
-        and 'executor.go#L716-L724' in smoke,
+        and 'executor.go#L722-L730' in smoke,
         detail=str([line for line in smoke.splitlines() if 'executor.go' in line]),
     )
     runs = re.findall(r'^consumer_pass "\$\{(\w+)\}"', smoke, re.MULTILINE)
