@@ -76,9 +76,9 @@ jobs:
           go-version-file: ${{ inputs.go-version-file }}
           cache: true
 
-      # Before any step builds or runs code, since Setup Go restored the module
-      # cache from the Actions cache: a dependency changed since its download
-      # fails the job here, not after tests have run it.
+      # Before vet and the tests build anything: Setup Go may have restored the
+      # module cache from the Actions cache, and this checks the cached source
+      # of the module's build list against the hashes taken at download.
       - name: Verify modules
         run: go mod verify
 
