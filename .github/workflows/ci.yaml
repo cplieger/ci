@@ -945,8 +945,8 @@ jobs:
           tags: ci-smoke:latest
           build-args: ${{ steps.pkgrefresh.outputs.build-args }}
           cache-from: type=gha
-          # Cache producer for the shared `buildkit` scope (the advisory
-          # security scan reads from it). Keep exporting, but ignore-error so a
+          # Cache producer for the shared `buildkit` scope, which this job's
+          # later runs read. Keep exporting, but ignore-error so a
           # transient GHA cache-backend 504 on export can't fail the REQUIRED
           # build-ability gate — the image has already built by export time.
           cache-to: type=gha,mode=max,ignore-error=true
@@ -1089,8 +1089,8 @@ jobs:
           tags: ci-smoke-arm64:latest
           build-args: ${{ steps.pkgrefresh.outputs.build-args }}
           # Distinct cache scope: the default `buildkit` scope carries the
-          # amd64 layers (docker job + security scan); mixing arches in one
-          # scope would evict each other.
+          # docker job's amd64 layers; mixing arches in one scope would evict
+          # each other.
           cache-from: type=gha,scope=arm64
           cache-to: type=gha,mode=max,scope=arm64,ignore-error=true
 

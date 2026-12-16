@@ -187,7 +187,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Builds and measures the sha the dispatch chose, which need not be merged,
+  # so no step may read or write the Actions cache of this run's branch.
   measure:
+    cache-mode: none
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' }}
     permissions:
