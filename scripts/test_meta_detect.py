@@ -484,6 +484,14 @@ class GoWorkWiring(unittest.TestCase):
                 self.assertNotIn('workspace-dirs', flow[True]['workflow_call']['inputs'])
         self.assertNotIn('if', workflow_step(GO_CI, 'Verify modules'))
 
+    def test_modules_are_verified_hard_before_any_step_builds_code(self):
+        steps = yaml.safe_load(GO_CI.read_text())['jobs']['validate']['steps']
+        names = [s.get('name') for s in steps]
+        verify = workflow_step(GO_CI, 'Verify modules')
+        self.assertEqual(names.index('Verify modules'), names.index('Setup Go') + 1)
+        self.assertEqual(verify['run'].strip(), 'go mod verify')
+        self.assertNotIn('continue-on-error', verify)
+
     def test_the_workspace_job_lets_the_toolchain_follow_go_work(self):
         job = workflow()['jobs']['go-work']
         self.assertEqual(job['needs'], 'detect')

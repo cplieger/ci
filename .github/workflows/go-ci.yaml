@@ -76,6 +76,12 @@ jobs:
           go-version-file: ${{ inputs.go-version-file }}
           cache: true
 
+      # Before any step builds or runs code, since Setup Go restored the module
+      # cache from the Actions cache: a dependency changed since its download
+      # fails the job here, not after tests have run it.
+      - name: Verify modules
+        run: go mod verify
+
       - name: Install golangci-lint
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
@@ -210,11 +216,6 @@ jobs:
         continue-on-error: true
         run: ( govulncheck ./... ) || { echo "govulncheck" >> /tmp/_ci_failures; exit 1; }
 
-      - name: Verify modules
-        id: verify-modules
-        continue-on-error: true
-        run: ( go mod verify ) || { echo "go mod verify" >> /tmp/_ci_failures; exit 1; }
-
       # Regenerates wiregen output in the runner's tree and fails when the
       # committed files differ; a repository with no wiregen generator no-ops.
       # wiregen's output naming, `*.gen.*` plus `wiregen-manifest.json` at any
@@ -347,7 +348,6 @@ jobs:
             test-noui ${{ steps.test-noui.outcome }}
             test-tags ${{ steps.test-tags.outcome }}
             govulncheck ${{ steps.govulncheck.outcome }}
-            verify-modules ${{ steps.verify-modules.outcome }}
             wiregen-drift ${{ steps.wiregen-drift.outcome }}
         run: |
           set -euo pipefail
