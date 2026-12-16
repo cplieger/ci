@@ -6,7 +6,7 @@ failures and soft WARNINGS; compliance() owns the checks. ACCEPTED deviations ar
 counted, not listed, and a failed API read is an [error] line, never a finding.
 
 Exit codes: 0 compliant; 1 a HARD failure; 2 usage or infra (an under-scoped token,
-or API errors that prevented a full audit). Needs a CLASSIC PAT with the `repo`
+or audit errors that prevented a full audit). Needs a CLASSIC PAT with the `repo`
 scope: a fine-grained PAT does not serialize the merge-model fields, so it aborts.
 --file-issues files a full run's --findings-out file as one `repo-audit` issue per
 public repo; it exits 1 when a repo failed to file and 2 on an unusable file.
@@ -30,17 +30,20 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import gate_contract
 import ghrest
 import owner
 import release_channels
 import tracker_issue
 import workflow_commands
+import workflow_yaml
 
 OWNER = owner.module_owner()
 CI = f'{OWNER}/ci'
 PRESET = f'github>{OWNER}/.github'
-REUSABLE = f'{CI}/.github/workflows'
-INFRA = {'.github', 'ci'}  # they define the standard; CI-wiring check is N/A for them
+# They define the standard: they owe no synced CodeQL or security caller, and
+# they do not release through release.yaml.
+INFRA = {'.github', 'ci'}
 # The deploy orchestrator's host is private, so it comes from AUDIT_WEBHOOK_HOST;
 # unset, the webhook check is skipped so a local run does not fail every repo.
 WEBHOOK_HOST = os.environ.get('AUDIT_WEBHOOK_HOST', '').strip()
@@ -830,29 +833,409 @@ def collect_version_tags(name, s, now=None, *, main_channel):
             )
 
 
-# How many of the most recently updated pull requests lend their head's check
-# names to the phantom-required-context check.
-PR_HEAD_SAMPLE = 3
+# The required gate, graded from the committed caller: the contract is in
+# docs/workflows.md (the daily settings audit). The findings print in this public
+# repository's run summary, so a finding quotes no value read from a caller, and
+# the gate of a repo not proven public is not read.
+GATE_CONTEXT = 'ci / validate'
+# The workflow that calls the meta ci.yaml: the synced ci.yaml in every repo,
+# self-ci.yaml in ci itself, which calls its own ci.yaml at the same commit.
+CALLER = '.github/workflows/ci.yaml'
+SELF_CALLER = '.github/workflows/self-ci.yaml'
+SELF_USES = './.github/workflows/ci.yaml'
+CALLER_TEMPLATE = Path(__file__).resolve().parent.parent / '.github/workflow-templates/ci.yml'
+PIN = re.compile(rf'{re.escape(CI)}/\.github/workflows/ci\.yaml@([0-9a-f]{{40}})')
+# YAML 1.2 nulls and booleans, as the all-strings reader returns them.
+YAML_NULLS = {'', '~', 'null', 'Null', 'NULL'}
+YAML_TRUE = {'true', 'True', 'TRUE'}
+YAML_BOOLS = YAML_TRUE | {'false', 'False', 'FALSE'}
+YAML_NUMBER = re.compile(
+    r'[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?|0x[0-9a-fA-F]+|0o[0-7]+'
+)
+# GitHub's keys for a job that calls a reusable workflow, the other job keys,
+# and its pull_request filters: a finding may name these, and only counts any
+# other key.
+CALL_JOB_KEYS = {
+    'name',
+    'uses',
+    'with',
+    'secrets',
+    'needs',
+    'if',
+    'permissions',
+    'concurrency',
+    'strategy',
+}
+JOB_KEYS = CALL_JOB_KEYS | {
+    'runs-on',
+    'steps',
+    'env',
+    'defaults',
+    'timeout-minutes',
+    'continue-on-error',
+    'container',
+    'services',
+    'outputs',
+    'environment',
+}
+PULL_REQUEST_KEYS = {'types', 'branches', 'branches-ignore', 'paths', 'paths-ignore'}
 
 
-def newest_prs(name, n):
-    """The `n` most recently updated pull requests of the repository, fewer only
-    when it has fewer; API_ERROR when a page failed, is not a list of objects,
-    or the walk ran out of pages before `n`. GitHub may answer a page shorter
-    than it was asked for and still advertise the next."""
-    out = []
-    path = f'repos/{OWNER}/{name}/pulls?state=all&sort=updated&direction=desc'
-    try:
-        for url, resp in ghrest.walk_pages(gh_json_page, path, n, cap=n):
-            batch = page_list(url, resp)
-            if not all(isinstance(pr, dict) for pr in batch):
-                return API_ERROR
-            out.extend(batch)
-            if len(out) >= n:
-                return out[:n]
-    except ghrest.ApiError:
+@functools.cache
+def caller_template_job():
+    """jobs.ci of the synced caller this checkout ships."""
+    return workflow_yaml.load(CALLER_TEMPLATE.read_text())['jobs']['ci']
+
+
+def pull_request_problems(on, branch):
+    """Why the `on:` value does not run the workflow for every pull request into
+    `branch`: no trigger, an event-type or path filter, or a branch filter that
+    leaves it out. Valid forms are a name, a list of names and a mapping."""
+    if isinstance(on, str):
+        on = [on]
+    if isinstance(on, list):
+        if not all(isinstance(event, str) for event in on):
+            return ['on is a list with an entry that is not an event name']
+        return [] if 'pull_request' in on else ['no pull_request trigger']
+    if not isinstance(on, dict) or 'pull_request' not in on:
+        return ['no pull_request trigger']
+    pr = on['pull_request']
+    if isinstance(pr, str) and pr in YAML_NULLS:
+        return []
+    if not isinstance(pr, dict):
+        return ['on.pull_request is not a mapping']
+    problems = [
+        f'on.pull_request has {key}, so some pull requests get no check'
+        for key in sorted(set(pr) & PULL_REQUEST_KEYS - {'branches'})
+    ]
+    if set(pr) - PULL_REQUEST_KEYS:
+        problems.append(f'on.pull_request has {len(set(pr) - PULL_REQUEST_KEYS)} unknown keys')
+    branches = pr.get('branches')
+    if branches is None:
+        return problems
+    if not isinstance(branches, list) or not all(isinstance(b, str) for b in branches):
+        problems.append('on.pull_request.branches is not a list of branch names')
+    elif any(b.startswith('!') for b in branches):
+        problems.append('on.pull_request.branches has an exclusion pattern')
+    elif branch not in branches:
+        problems.append(f'on.pull_request.branches does not list {branch}')
+    return problems
+
+
+def with_problems(given, inputs, at):
+    """Why the `with:` value `given` does not fit the callee inputs `inputs`
+    declared by `at`: an input it does not take, a required one missing, or a
+    literal that is not of the declared boolean or number type. An expression
+    is GitHub's to evaluate at run time."""
+    if isinstance(given, str) and given in YAML_NULLS:
+        given = {}
+    if not isinstance(given, dict):
+        return ['jobs.ci with is not a mapping']
+    problems = []
+    if set(given) - set(inputs):
+        problems.append(f'jobs.ci passes {len(set(given) - set(inputs))} inputs {at} does not take')
+    for key, decl in sorted(inputs.items()):
+        decl = decl if isinstance(decl, dict) else {}
+        if key not in given:
+            if isinstance(decl.get('required'), str) and decl['required'] in YAML_TRUE:
+                problems.append(f'jobs.ci does not pass {key}, which {at} requires')
+            continue
+        value, kind = given[key], decl.get('type')
+        if not isinstance(value, str):
+            problems.append(f'jobs.ci passes {key} a list or mapping, which {at} does not take')
+        elif value.strip().startswith('${{') and value.strip().endswith('}}'):
+            continue
+        elif (kind == 'boolean' and value not in YAML_BOOLS) or (
+            kind == 'number' and not YAML_NUMBER.fullmatch(value)
+        ):
+            problems.append(f'jobs.ci passes {key} a value that is not the {kind} {at} declares')
+    return problems
+
+
+def ci_job_problems(name, doc, callee):
+    """Why jobs.ci in the parsed caller `doc` is not the standard call, or
+    API_ERROR when a read it needs failed. `callee(pin)` gives the inputs of the
+    ci.yaml the job calls (at the pin; at the caller's own commit in ci, where
+    `pin` is None), a problem line, or API_ERROR."""
+    jobs = doc.get('jobs')
+    job = jobs.get('ci') if isinstance(jobs, dict) else None
+    if not isinstance(job, dict):
+        return ['no jobs.ci mapping']
+    problems = []
+    # ci's self-ci.yaml also runs ci's own probes as jobs beside ci; ci's CI
+    # lints them. A synced caller has jobs.ci alone.
+    if name != 'ci' and len(jobs) > 1:
+        problems.append(f'jobs beside ci: {len(jobs) - 1} (the synced caller has jobs.ci alone)')
+    template = caller_template_job()
+    extra = set(job) - set(template)
+    problems += [
+        f'jobs.ci has {key}, which the standard call has not' for key in sorted(extra & JOB_KEYS)
+    ]
+    if extra - JOB_KEYS:
+        problems.append(f'jobs.ci has {len(extra - JOB_KEYS)} keys GitHub does not define')
+    if job.get('permissions') != template['permissions']:
+        problems.append(
+            f'jobs.ci permissions are not {template["permissions"]}, which the called jobs need'
+        )
+    uses = job.get('uses')
+    if name == 'ci':
+        if uses != SELF_USES:
+            return [*problems, f'jobs.ci uses is not {SELF_USES}']
+        pin, at = None, 'ci.yaml at this commit'
+    else:
+        m = PIN.fullmatch(uses) if isinstance(uses, str) else None
+        if not m:
+            return [*problems, f"jobs.ci uses is not {CI}'s ci.yaml at a full commit sha"]
+        pin = m.group(1)
+        at = f'ci.yaml at {pin[:12]}'
+    inputs = callee(pin)
+    if inputs is API_ERROR:
         return API_ERROR
+    if isinstance(inputs, str):
+        return [*problems, inputs]
+    return problems + with_problems(job.get('with', ''), inputs, at)
+
+
+def caller_problems(name, text, branch, callee):
+    """Every reason the committed caller `text` (ABSENT when there is none) on
+    `branch` does not give each pull request into it a GATE_CONTEXT check: []
+    when the construction holds, API_ERROR when a read it needs failed. `callee`
+    is ci_job_problems'."""
+    if text is ABSENT:
+        return ['absent']
+    try:
+        doc = workflow_yaml.load(text)
+    except workflow_yaml.RefusedError as err:
+        where = f' at line {err.line}' if err.line else ''
+        why = f' ({err.reason})' if err.reason else ''
+        return [f'not parseable by the audit{where}{why}, so the gate is not proven']
+    if not isinstance(doc, dict):
+        return ['not a workflow mapping']
+    job_problems = ci_job_problems(name, doc, callee)
+    if job_problems is API_ERROR:
+        return API_ERROR
+    return pull_request_problems(doc.get('on'), branch) + job_problems
+
+
+def callee_inputs_of(text):
+    """The `on.workflow_call.inputs` mapping of a called ci.yaml's text ({} when
+    it declares none), or a problem line when the audit cannot read it or it
+    breaks gate_contract, which is what makes its `validate` check fail on any
+    failed job it gates."""
+    try:
+        doc = workflow_yaml.load(text)
+    except workflow_yaml.RefusedError:
+        return 'is not a workflow the audit can read'
+    broken = gate_contract.problems(doc)
+    if broken:
+        return f'breaks the validate contract ({broken[0]})'
+    inputs = doc['on']['workflow_call'] or {}
+    inputs = inputs.get('inputs', '') if isinstance(inputs, dict) else ''
+    if isinstance(inputs, str) and inputs in YAML_NULLS:
+        return {}
+    return inputs if isinstance(inputs, dict) else 'declares inputs that are not a mapping'
+
+
+def callee_at(ref, at):
+    """callee_inputs_of ci's ci.yaml at `ref`, its problem line prefixed with
+    `at`, or API_ERROR on a failed read."""
+    text = present_file_text('ci', f'{CALLER}?ref={ref}')
+    if text is None:
+        return API_ERROR
+    if text is ABSENT:
+        return f'{at} is absent'
+    got = callee_inputs_of(text)
+    return f'{at} {got}' if isinstance(got, str) else got
+
+
+def own_callee(sha, _pin):
+    """ci's own ci.yaml at `sha`, which ci's caller calls."""
+    return callee_at(sha, 'ci.yaml at this commit')
+
+
+# What compare/main...<pin> may answer for a commit of ci.
+COMPARE_STATUSES = {'behind', 'identical', 'ahead', 'diverged'}
+# A workflow's states and a repo's Actions policies, as GitHub documents them:
+# https://docs.github.com/rest/actions/workflows#get-a-workflow
+# https://docs.github.com/rest/actions/permissions#get-github-actions-permissions-for-a-repository
+WORKFLOW_STATES = {
+    'active',
+    'deleted',
+    'disabled_fork',
+    'disabled_inactivity',
+    'disabled_manually',
+}
+ACTIONS_POLICIES = {'all', 'local_only', 'selected'}
+_callee_inputs = {}
+_callee_locks = {}
+_callee_guard = threading.Lock()
+
+
+def callee_inputs(pin):
+    """callee_at the pin when `pin` is on ci's main; a problem line when it is
+    not, or is no commit there; API_ERROR on a failed read, which is not kept.
+    Many repos share a pin, so each is read once per run, also when several
+    workers ask at once."""
+    with _callee_guard:
+        lock = _callee_locks.setdefault(pin, threading.Lock())
+    with lock:
+        if pin in _callee_inputs:
+            return _callee_inputs[pin]
+        cmp = gh_json_strict(f'repos/{CI}/compare/main...{pin}?per_page=1')
+        status = cmp.get('status') if isinstance(cmp, dict) else None
+        known = isinstance(status, str) and status in COMPARE_STATUSES
+        if cmp is not None and not known:
+            return API_ERROR
+        if cmp is None:
+            # Not ci's: the value may be anything, so the finding does not quote it.
+            got = f'jobs.ci uses a sha that is not a commit of {CI}'
+        elif status not in ('behind', 'identical'):
+            got = f'the pin {pin[:12]} is not on {CI} main'
+        else:
+            got = callee_at(pin, f'ci.yaml at {pin[:12]}')
+            if got is API_ERROR:
+                return API_ERROR
+        _callee_inputs[pin] = got
+        return got
+
+
+def required_contexts(classic, rules):
+    """context -> the app each of its requirements names, in the order first
+    required (None: any app, which GitHub also writes as -1), from a branch's
+    classic protection body and its effective ruleset rules. Each requirement
+    binds on its own, so a context can carry several. Lists, so the settings
+    dump stays JSON."""
+    out = {}
+
+    def add(ctx, app):
+        apps = out.setdefault(ctx, [])
+        app = None if app in (None, -1) else app
+        if app not in apps:
+            apps.append(app)
+
+    rsc = (classic or {}).get('required_status_checks') or {}
+    for c in rsc.get('checks') or []:
+        add(c.get('context'), c.get('app_id'))
+    for ctx in rsc.get('contexts') or []:
+        if ctx not in out:
+            out[ctx] = [None]
+    for rule in rules:
+        if rule.get('type') != 'required_status_checks':
+            continue
+        for c in (rule.get('parameters') or {}).get('required_status_checks') or []:
+            add(c.get('context'), c.get('integration_id'))
     return out
+
+
+def branch_head(name, branch):
+    """The head commit sha of `branch`, or None when the read failed or did not
+    give one."""
+    head = gh_json_strict(f'repos/{OWNER}/{name}/branches/{branch}')
+    commit = head.get('commit') if isinstance(head, dict) else None
+    sha = commit.get('sha') if isinstance(commit, dict) else None
+    return sha if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha) else None
+
+
+def collect_gates(name, s, classic):
+    """s['gates']: graded branch -> {'sha', 'contexts', 'caller'}, or None when a
+    read failed (already an [error]). 'caller' holds the construction problems
+    of the branch's committed caller. `classic`: branch -> its classic
+    protection body, None without one, or API_ERROR when its read failed
+    (already an [error]). A private repo's gate is not read: its findings would
+    print in this public repository's run summary."""
+    s['gates'] = {}
+    s['gate_workflow'] = s['actions_permissions'] = None
+    if s['visibility'] != 'public':
+        return
+    caller = SELF_CALLER if name == 'ci' else CALLER
+    for branch, prot in classic.items():
+        rules = gh_pages(f'repos/{OWNER}/{name}/rules/branches/{branch}')
+        if prot is API_ERROR or rules is API_ERROR:
+            if rules is API_ERROR:
+                s['errors'].append(f'{branch} rules unreadable (API), so its gate is not graded')
+            s['gates'][branch] = None
+            continue
+        sha = branch_head(name, branch)
+        text = present_file_text(name, f'{caller}?ref={sha}') if sha else None
+        problems = API_ERROR
+        if text is not None:
+            # ci's caller calls the ci.yaml of its own commit.
+            callee = functools.partial(own_callee, sha) if name == 'ci' else callee_inputs
+            problems = caller_problems(name, text, branch, callee)
+        if problems is API_ERROR:
+            s['errors'].append(f'{caller} on {branch} unreadable (API), so its gate is not graded')
+            s['gates'][branch] = None
+            continue
+        s['gates'][branch] = {
+            'sha': sha,
+            'contexts': required_contexts(prot, rules),
+            'caller': problems,
+        }
+    # Only a committed caller makes GitHub register the workflow.
+    if any(row and row['caller'] != ['absent'] for row in s['gates'].values()):
+        wf = gh_json_strict(f'repos/{OWNER}/{name}/actions/workflows/{caller.rsplit("/", 1)[1]}')
+        perms = gh_json_strict(f'repos/{OWNER}/{name}/actions/permissions')
+        state = wf.get('state') if isinstance(wf, dict) else None
+        enabled = perms.get('enabled') if isinstance(perms, dict) else None
+        policy = perms.get('allowed_actions') if isinstance(perms, dict) else None
+        if not (
+            isinstance(state, str)
+            and state in WORKFLOW_STATES
+            and isinstance(enabled, bool)
+            and (not enabled or (isinstance(policy, str) and policy in ACTIONS_POLICIES))
+        ):
+            s['errors'].append('Actions state unreadable (API), so the gate workflow is not graded')
+        else:
+            s['gate_workflow'] = wf.get('state')
+            s['actions_permissions'] = perms
+
+
+def gate_findings(s):
+    """HARD and WARN lines for each graded branch's required checks: the
+    standard gate proven by construction, and every other context a WARN to
+    check by hand. A repo not proven public has none (collect_gates)."""
+    hard, warn = [], []
+    if s['visibility'] != 'public':
+        return hard, warn
+    caller = SELF_CALLER if s['name'] == 'ci' else CALLER
+    rows = {branch: row for branch, row in (s.get('gates') or {}).items() if row is not None}
+    for branch, row in rows.items():
+        ctxs = row['contexts']
+        apps = set(ctxs.get(GATE_CONTEXT) or ()) if GATE_CONTEXT in ctxs else None
+        if apps is None:
+            hard.append(f"{branch} does not require '{GATE_CONTEXT}'")
+        elif apps - {ACTIONS_APP_ID, None}:
+            other = min(a for a in apps if a not in (ACTIONS_APP_ID, None))
+            hard.append(
+                f"required check '{GATE_CONTEXT}' on {branch} is pinned to app_id={other}, "
+                f'so the GitHub Actions check ({ACTIONS_APP_ID}) cannot satisfy it'
+            )
+        elif apps == {None}:
+            # A rule that pins the context to Actions binds every report of it,
+            # whatever another rule accepts, so only no pin at all is a finding.
+            hard.append(
+                f"required check '{GATE_CONTEXT}' on {branch} accepts any app "
+                f'(want {ACTIONS_APP_ID} = GitHub Actions)'
+            )
+        hard += [f'{caller} on {branch} at {row["sha"][:8]}: {p}' for p in row['caller']]
+        warn += [
+            f"required context '{ctx}' on {branch}: not verifiable, check by hand"
+            for ctx in sorted(set(ctxs) - {GATE_CONTEXT})
+        ]
+    if rows:
+        if s.get('gate_workflow') not in (None, 'active'):
+            hard.append(f'{caller} workflow is {s["gate_workflow"]} (want active)')
+        perms = s.get('actions_permissions') or {}
+        allowed = perms.get('allowed_actions')
+        if perms.get('enabled') is False:
+            hard.append('GitHub Actions is disabled, so no pull request gets a check')
+        elif allowed in ('local_only', 'selected'):
+            # Also for ci's own local call: the jobs it runs use actions.
+            warn.append(
+                f'Actions allows {allowed.replace("_", " ")} actions: '
+                f'check by hand that the call to {CI} is allowed'
+            )
+    return hard, warn
 
 
 def collect_rulesets(name, s):
@@ -886,6 +1269,54 @@ def collect_rulesets(name, s):
             )
 
 
+VISIBILITY_UNRESOLVED = (
+    'visibility unresolved (the listing and the settings do not give one answer), '
+    'so the repository is not graded'
+)
+
+
+def answer_visibility(answer):
+    """'public' for a listing row or settings answer giving visibility public
+    and private false, 'private' for one giving another visibility and private
+    true, 'unresolved' for anything else."""
+    visibility, private = answer.get('visibility'), answer.get('private')
+    if visibility == 'public' and private is False:
+        return 'public'
+    if visibility in ('private', 'internal') and private is True:
+        return 'private'
+    return 'unresolved'
+
+
+def visibility_of(meta, repo):
+    """The repo's visibility when the listing row `meta` and the settings
+    `repo` give the same one, else 'unresolved'. Which rules apply depends on
+    it, so an unresolved repo is not graded."""
+    listed, read = answer_visibility(meta), answer_visibility(repo)
+    return listed if listed == read else 'unresolved'
+
+
+SETTINGS_UNREADABLE = 'repo settings unreadable (API)'
+SETTINGS_DENIED = (
+    'repo settings refused (HTTP 401 or 403): the audit token cannot read this '
+    "repository; AUDIT_PAT must be a classic PAT with the 'repo' scope that reaches it"
+)
+SETTINGS_UNUSABLE = 'repo settings unusable (no settings object)'
+
+
+def repo_settings(name):
+    """(settings, None) when the repo's settings read answers a JSON object,
+    else (None, the fixed error that leaves the repo ungraded)."""
+    r, definitive = gh_retry(f'repos/{OWNER}/{name}')
+    if isinstance(r, ghrest.ApiError):
+        denied = definitive and r.status in (401, 403)
+        return None, SETTINGS_DENIED if denied else SETTINGS_UNREADABLE
+    try:
+        body = json.loads(r.body)
+    except ValueError:
+        body = None
+    return (body, None) if isinstance(body, dict) else (None, SETTINGS_UNUSABLE)
+
+
 def collect(meta):
     """Gather the full governance-relevant settings surface for one repo.
 
@@ -895,22 +1326,19 @@ def collect(meta):
     """
     name = meta['name']
     s = {'name': name, 'infra': name in INFRA, 'errors': [], 'fatal': False}
-    repo = gh_json(f'repos/{OWNER}/{name}')
-    if repo is API_ERROR:
+    repo, error = repo_settings(name)
+    if error:
         # Without the repo object there is nothing meaningful to audit.
-        s['errors'].append('repo settings unreadable (API)')
+        s['errors'].append(error)
         s['fatal'] = True
-        s.update(
-            {
-                'visibility': None,
-                'private': bool(meta.get('visibility') == 'private'),
-                'admin_visible': False,
-            }
-        )
+        s.update({'visibility': 'unresolved', 'admin_visible': False})
         return s
-    repo = repo or {}
-    s['visibility'] = repo.get('visibility')
-    s['private'] = bool(repo.get('private'))
+    s['visibility'] = visibility_of(meta, repo)
+    if s['visibility'] == 'unresolved':
+        s['errors'].append(VISIBILITY_UNRESOLVED)
+        s['fatal'] = True
+        s['admin_visible'] = False
+        return s
     branch = repo.get('default_branch') or 'main'
     s['default_branch'] = branch
     s['two_channel'] = release_channels.is_two_branch(repo)
@@ -960,24 +1388,22 @@ def collect(meta):
     else:
         s['private_vuln_reporting'] = bool((pvr or {}).get('enabled'))
 
-    prot = gh_json(f'repos/{OWNER}/{name}/branches/{branch}/protection')
+    # Strict: a 403 must not read as an unprotected branch.
+    prot = gh_json_strict(f'repos/{OWNER}/{name}/branches/{branch}/protection')
     if prot is API_ERROR:
         prot = None
         s['has_protection'] = None
         s['errors'].append('branch protection unreadable (API)')
     else:
         s['has_protection'] = isinstance(prot, dict) and 'url' in prot
+    # Branch -> classic protection body for the gate (collect_gates).
+    classic = {
+        branch: API_ERROR
+        if s['has_protection'] is None
+        else (prot if s['has_protection'] else None)
+    }
     if s['has_protection']:
         rsc = prot.get('required_status_checks') or {}
-        contexts = list(rsc.get('contexts') or [])
-        contexts += [
-            c.get('context') for c in (rsc.get('checks') or []) if c.get('context') not in contexts
-        ]
-        s['required_checks'] = contexts
-        # context -> app_id, for the validate gate's app pin.
-        s['required_check_apps'] = {
-            c.get('context'): c.get('app_id') for c in (rsc.get('checks') or [])
-        }
         s['strict'] = rsc.get('strict')
         s['enforce_admins'] = (prot.get('enforce_admins') or {}).get('enabled')
         s['allow_force_pushes'] = (prot.get('allow_force_pushes') or {}).get('enabled')
@@ -994,8 +1420,6 @@ def collect(meta):
         s['lock_branch'] = (prot.get('lock_branch') or {}).get('enabled')
         s['push_restrictions'] = prot.get('restrictions') is not None
     else:
-        s['required_checks'] = []
-        s['required_check_apps'] = {}
         s['strict'] = s['enforce_admins'] = s['allow_force_pushes'] = s['allow_deletions'] = None
         s['required_reviews_present'] = s['push_restrictions'] = False
         s['required_review_count'] = 0
@@ -1005,24 +1429,15 @@ def collect(meta):
     # A two-channel repo's main is governed by its ruleset alone.
     s['main_protection'] = None
     if s['main_channel']:
-        mprot = gh_json(f'repos/{OWNER}/{name}/branches/main/protection')
+        mprot = gh_json_strict(f'repos/{OWNER}/{name}/branches/main/protection')
         if mprot is API_ERROR:
             s['errors'].append('main branch protection unreadable (API)')
         else:
             s['main_protection'] = isinstance(mprot, dict) and 'url' in mprot
+        if branch != 'main':
+            classic['main'] = mprot if mprot is API_ERROR or s['main_protection'] else None
 
     collect_rulesets(name, s)
-
-    # With no classic protection, a two-channel repo's required contexts are
-    # the dev ruleset's, and the phantom check below grades those.
-    if s['two_channel'] and not s['has_protection']:
-        dev_rs = (s['rulesets_full'] or {}).get('dev') or {}
-        for rule in dev_rs.get('rules') or []:
-            if rule.get('type') != 'required_status_checks':
-                continue
-            checks = (rule.get('parameters') or {}).get('required_status_checks') or []
-            s['required_checks'] = [c.get('context') for c in checks if c.get('context')]
-            s['required_check_apps'] = {c.get('context'): c.get('integration_id') for c in checks}
 
     # The newest tags of each shape need the pipeline's receipt, or a hand-made
     # tag becomes git-cliff's version base.
@@ -1031,47 +1446,6 @@ def collect(meta):
     s['dev_tags_without_receipt'] = []
     if s['two_channel']:
         collect_version_tags(name, s, main_channel=s['main_channel'])
-
-    # Phantom required contexts: protection matches a context against check-run
-    # names ('ci / validate', or a plain job's bare name, never the UI's
-    # 'Workflow / job'), and one nothing reports blocks every PR as "Expected".
-    # Names come from the default-branch HEAD, then, while one is unseen, from
-    # the 3 newest PR heads (PR-only CI) and HEAD's combined status (a
-    # non-Actions integration).
-    s['observed_checks'] = []
-    s['observed_complete'] = True
-    if s['required_checks']:
-        names, complete = set(), True
-
-        def check_names(ref):
-            nonlocal complete
-            cr = gh_pages(f'repos/{OWNER}/{name}/commits/{ref}/check-runs', key='check_runs')
-            if not isinstance(cr, list):
-                complete = False
-                return set()
-            return {c.get('name') for c in cr if c.get('name')}
-
-        names |= check_names(branch)
-        if not set(s['required_checks']) <= names:
-            prs = newest_prs(name, PR_HEAD_SAMPLE)
-            if prs is API_ERROR:
-                complete = False
-            else:
-                for pr in prs:
-                    sha = (pr.get('head') or {}).get('sha')
-                    if sha:
-                        names |= check_names(sha)
-            st = gh_pages(f'repos/{OWNER}/{name}/commits/{branch}/status', key='statuses')
-            if not isinstance(st, list):
-                complete = False
-            else:
-                names |= {c.get('context') for c in st if c.get('context')}
-        s['observed_checks'] = sorted(names)
-        s['observed_complete'] = complete
-        if not complete and not set(s['required_checks']) <= names:
-            s['errors'].append(
-                'check-run names unreadable (API) — phantom-required-context check skipped'
-            )
 
     wperm = gh_json(f'repos/{OWNER}/{name}/actions/permissions/workflow')
     if wperm is API_ERROR:
@@ -1119,7 +1493,7 @@ def collect(meta):
     s['used_by_selectable'] = []
     s['used_by_attempted'] = False
     s['used_by_readable'] = False
-    if s['expected_package'] and not s['private']:
+    if s['expected_package'] and s['visibility'] == 'public':
         s['used_by_attempted'] = True
         pkg, selectable, definitive = used_by_package_scrape(name)
         s['used_by_readable'] = definitive
@@ -1153,7 +1527,7 @@ def collect(meta):
     # One README read serves every docs check; public repos only.
     s['readme_text'] = None
     s['compose_example'] = None
-    if not s['private']:
+    if s['visibility'] == 'public':
         rd = gh_json(f'repos/{OWNER}/{name}/contents/README.md')
         if rd is API_ERROR:
             s['errors'].append('README.md unreadable (API)')
@@ -1173,12 +1547,7 @@ def collect(meta):
             else:
                 s['compose_example'] = bool(comp)
 
-    ci_txt = file_text(name, '.github/workflows/ci.yaml')
-    if ci_txt is None:
-        s['ci_wired'] = None  # unknown — never report "not wired" on an API error
-        s['errors'].append('ci.yaml unreadable (API)')
-    else:
-        s['ci_wired'] = REUSABLE in ci_txt
+    collect_gates(name, s, classic)
 
     # Renovate reaches every repo through the inherited config in .github, so only
     # that file is graded, HARD: without it every repo runs with no preset.
@@ -1499,7 +1868,7 @@ def compliance(s):
         hard.append(
             f'default_branch=dev on a single-main repo (want main; {s["name"]} publishes from main directly)'
         )
-    elif s['default_branch'] == 'dev' and s['private']:
+    elif s['default_branch'] == 'dev' and s['visibility'] == 'private':
         hard.append(
             'default_branch=dev on a private repo (want main, because the two-branch model enrols public repos only)'
         )
@@ -1512,7 +1881,7 @@ def compliance(s):
     # nothing; one publishing through its own publish.yaml only lacks the listing.
     if (
         s['default_branch'] == 'main'
-        and not s['private']
+        and s['visibility'] == 'public'
         and s['name'] not in release_channels.SINGLE_MAIN_REPOS
     ):
         if s.get('release_caller'):
@@ -1527,7 +1896,7 @@ def compliance(s):
             )
 
     # Public repos only; the expected license is per repo (LICENSE_OVERRIDES).
-    if not s['private']:
+    if s['visibility'] == 'public':
         want = LICENSE_OVERRIDES.get(s['name'], LICENSE_DEFAULT)
         if s['license'] is None:
             hard.append('license missing')
@@ -1564,16 +1933,6 @@ def compliance(s):
                 hard.append(
                     f"ruleset '{rname}' differs from configs/rulesets/{rname}.json: {reason}"
                 )
-        if not s['has_protection'] and s.get('observed_complete'):
-            observed = set(s.get('observed_checks') or [])
-            for ctx in s['required_checks'] or []:
-                if ctx not in observed:
-                    hard.append(
-                        f"required context '{ctx}' never reported by any "
-                        'recent check run (phantom — blocks every PR as '
-                        "'Expected'; the context must equal the check-run "
-                        'name)'
-                    )
         for tag in s.get('stable_tags_without_release') or []:
             hard.append(
                 f'stable tag {tag} has no GitHub Release (the stable release run '
@@ -1608,35 +1967,6 @@ def compliance(s):
     elif s['has_protection'] is False:
         hard.append('no branch protection on default branch')
     elif s['has_protection']:
-        # 'ci / validate' from the meta workflow, or a bespoke CI's bare 'validate'.
-        validate_ctxs = [c for c in (s['required_checks'] or []) if 'validate' in (c or '')]
-        if not validate_ctxs:
-            hard.append(f"required checks={s['required_checks']} (want a 'validate' check)")
-        # An unpinned app (-1) or another app could satisfy the gate.
-        for ctx in validate_ctxs:
-            app = (s.get('required_check_apps') or {}).get(ctx)
-            if app != ACTIONS_APP_ID:
-                warn.append(
-                    f"required check '{ctx}' pinned to app_id={app} "
-                    f'(want {ACTIONS_APP_ID} = GitHub Actions)'
-                )
-        # The standard is the validate gate alone; deliberate extras go in ACCEPTED.
-        for ctx in s['required_checks'] or []:
-            if ctx not in validate_ctxs:
-                warn.append(
-                    f"unexpected extra required check '{ctx}' (standard is the validate gate alone)"
-                )
-        # A phantom context (see collect()), judged on complete reads only.
-        if s.get('observed_complete'):
-            observed = set(s.get('observed_checks') or [])
-            for ctx in s['required_checks'] or []:
-                if ctx not in observed:
-                    hard.append(
-                        f"required context '{ctx}' never reported by any "
-                        'recent check run (phantom — blocks every PR as '
-                        "'Expected'; the context must equal the check-run "
-                        "name, e.g. 'smoke', not 'Smoke / smoke')"
-                    )
         if s['strict']:
             warn.append('branch protection strict=on (want off)')
         if s['enforce_admins']:
@@ -1673,6 +2003,10 @@ def compliance(s):
             warn.append('push restrictions set (standard is none)')
         if s.get('lock_branch'):
             hard.append('branch locked (read-only — nothing can merge; want unlocked)')
+
+    gate_hard, gate_warn = gate_findings(s)
+    hard += gate_hard
+    warn += gate_warn
 
     if s.get('rulesets_full') is not None:
         actual = s['rulesets_full'].get(LEGACY_TAGS_RULESET)
@@ -1737,7 +2071,7 @@ def compliance(s):
     if s['vuln_alerts'] is False:
         hard.append('dependabot vulnerability alerts off (want on)')
     # Private vulnerability reporting is a public-repo feature; N/A on private.
-    if not s['private'] and s['private_vuln_reporting'] is False:
+    if s['visibility'] == 'public' and s['private_vuln_reporting'] is False:
         hard.append('private vulnerability reporting off (want on)')
     if s['dependabot_security_updates'] == 'enabled':
         hard.append('dependabot security UPDATES on (want off; Renovate owns deps)')
@@ -1758,14 +2092,21 @@ def compliance(s):
         )
 
     # Free on public repos, GHAS on private ones.
-    if not s['private']:
+    if s['visibility'] == 'public':
         if s['secret_scanning'] != 'enabled':  # noqa: S105 — API state, not a password
             warn.append('secret scanning off (want on)')
         if s['secret_scanning_push_protection'] != 'enabled':  # noqa: S105 — API state
             warn.append('secret scanning push protection off (want on)')
 
-    # Synced to CI-wired repos; CodeQL is public-only without GHAS.
-    if s['ci_wired'] and not s['infra'] and not s['private']:
+    # Synced to repos whose default branch calls the gate; CodeQL is public-only
+    # without GHAS.
+    default_gate = (s.get('gates') or {}).get(s['default_branch'])
+    if (
+        default_gate
+        and default_gate['caller'] == []
+        and not s['infra']
+        and s['visibility'] == 'public'
+    ):
         if s['has_codeql'] is False:
             warn.append('codeql.yml missing')
         if s['has_security_scan'] is False:
@@ -1780,10 +2121,6 @@ def compliance(s):
             'the Docker Hub login)'
         )
 
-    # ci_wired None is an unread file (already an [error]). A private repo may gate
-    # on a repo-local `validate` job instead of the reusable caller.
-    if not s['infra'] and not s['private'] and s['ci_wired'] is False:
-        hard.append(f'CI not wired to {CI}')
     if s['renovate_preset'] is False:
         hard.append(
             'org-inherited-config.json does not extend the preset '
@@ -1791,7 +2128,7 @@ def compliance(s):
         )
 
     # Public repos only; the house standard is 5-10 topics.
-    if not s['private']:
+    if s['visibility'] == 'public':
         if not s['desc_present']:
             warn.append('description empty')
         elif s['desc_len'] > 100:
@@ -1846,7 +2183,7 @@ def compliance(s):
     # README presence and the Hub markers are HARD (without the markers the Hub
     # page stops updating); the footer and License-last are warnings.
     # readme_text None is an unread file; '' is absent.
-    if not s['private'] and s.get('readme_text') is not None:
+    if s['visibility'] == 'public' and s.get('readme_text') is not None:
         txt = s['readme_text']
         if not txt.strip():
             hard.append('README.md missing')
@@ -1885,7 +2222,7 @@ def compliance(s):
         hooks = s.get('webhooks') or []
         # release.yaml refuses a private caller and INFRA does not release
         # through it, so their hooks fire on push@main.
-        if s['infra'] or s['private']:
+        if s['infra'] or s['visibility'] == 'private':
             want_event = 'push'
         elif two_channel and s['name'] in release_channels.DEPLOYED_IMAGE_REPOS:
             want_event = REGISTRY_EVENT
@@ -2038,6 +2375,15 @@ def load_findings(path):
     if not isinstance(findings, dict) or not isinstance(findings.get('repos'), list):
         sys.stderr.write('error: findings file has no repos list\n')
         return None
+    if not all(
+        isinstance(r, dict)
+        and isinstance(r.get('name'), str)
+        and isinstance(r.get('hard'), list)
+        and isinstance(r.get('warnings'), list)
+        for r in findings['repos']
+    ):
+        sys.stderr.write('error: findings file has a repo row without its name and lists\n')
+        return None
     # A scoped run's file names only some repos, and the bootstrap gate's
     # --repo run must never file.
     if findings.get('scope') is not None or findings.get('visibility') != 'all':
@@ -2067,6 +2413,12 @@ def file_issues(path, dry_run):
     failed = []
     for row in findings['repos']:
         name = row['name']
+        if row.get('visibility') == 'unresolved':
+            counts['errors'] += 1
+            workflow_commands.say(
+                t'{name}: skipped, its visibility is unresolved (its issue is left as it is)'
+            )
+            continue
         # Public repos only: the filing token is not known to write issues on
         # private ones.
         if row.get('visibility') != 'public':
@@ -2087,11 +2439,10 @@ def file_issues(path, dry_run):
         if row.get('errors') is not False:
             counts['errors'] += 1
             workflow_commands.say(
-                t"{name}: skipped, this run's read hit API errors (its issue is left as it is)"
+                t"{name}: skipped, this run's audit of it hit errors (its issue is left as it is)"
             )
             continue
-        hard = row.get('hard') or []
-        warn = row.get('warnings') or []
+        hard, warn = row['hard'], row['warnings']
         mode = 'upsert' if hard or warn else 'close-when-clean'
         counts[mode] += 1
         if not row.get('has_issues'):
@@ -2112,7 +2463,7 @@ def file_issues(path, dry_run):
     print(
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
-        f'{counts["errors"]} skipped on API errors · {counts["disabled"]} with issues disabled'
+        f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
         f' · {counts["private"]} not public · {len(failed)} failed'
     )
     if failed:
@@ -2126,6 +2477,7 @@ DISCOVERED = (
     'name',
     'archived',
     'fork',
+    'private',
     'visibility',
     'default_branch',
     'created_at',
@@ -2180,7 +2532,8 @@ def main():
         if not m['archived'] and not m.get('fork')
     ]
     if args.visibility != 'all':
-        metas = [m for m in metas if (m.get('visibility') or '').lower() == args.visibility]
+        # The listing's own answer scopes the run; collect() decides with both.
+        metas = [m for m in metas if answer_visibility(m) in (args.visibility, 'unresolved')]
     if args.repo:
         want = set(args.repo)
         known = {m['name'] for m in metas}
@@ -2211,17 +2564,10 @@ def main():
         with open(args.dump, 'w') as fh:
             json.dump(settings, fh, indent=2, sort_keys=True)
 
-    # No repo readable at all is an outage, not an under-scoped token.
-    if settings and all(s.get('fatal') for s in settings):
-        sys.stderr.write(
-            'ERROR: no repo could be read at all (API outage or network '
-            'failure). No compliance conclusions drawn.\n'
-        )
-        sys.exit(2)
-
-    # No repo exposing the merge-model fields means an under-scoped token: abort
-    # rather than flag every repo.
-    if settings and not any(s['admin_visible'] for s in settings):
+    graded = [s for s in settings if not s['fatal']]
+    # No graded repo exposing the merge-model fields means an under-scoped
+    # token: abort rather than flag every repo.
+    if graded and not any(s['admin_visible'] for s in graded):
         sys.stderr.write(
             'ERROR: no repo returned the merge-model fields (allow_merge_commit '
             'etc.). The audit token is under-scoped.\n'
@@ -2240,8 +2586,8 @@ def main():
         t'GOVERNANCE COMPLIANCE — {len(settings)} repos (visibility={args.visibility}{scope})'
     )
     print(
-        'Legend: [HARD] blocks compliance · [warn] advisory · [error] API '
-        'read failed (check skipped) · GHAS scanning N/A on free private '
+        'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
+        'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
         'repos · accepted deviations suppressed (see ACCEPTED)\n'
     )
 
@@ -2254,7 +2600,7 @@ def main():
         print()
     if not WEBHOOK_HOST:
         print('Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).\n')
-    elif not any(s['webhook_readable'] for s in settings):
+    elif graded and not any(s['webhook_readable'] for s in graded):
         print(
             "WARNING: AUDIT_WEBHOOK_HOST is set but no repo's webhooks were "
             'readable; the deploy-trigger webhook check was skipped. The audit '
@@ -2279,7 +2625,7 @@ def main():
     rows = []
     for meta, s in zip(metas, settings, strict=True):
         hard, warn, accepted = compliance(s)
-        grace = in_grace(meta.get('created_at'), now)
+        grace = False if s['fatal'] else in_grace(meta.get('created_at'), now)
         if grace is None:
             s.setdefault('errors', []).append(
                 'creation time unreadable (listing), so nothing filed'
@@ -2288,7 +2634,7 @@ def main():
         rows.append(
             {
                 'name': s['name'],
-                'visibility': meta.get('visibility'),
+                'visibility': s['visibility'],
                 'has_issues': meta.get('has_issues'),
                 'in_grace': bool(grace),
                 'errors': bool(errors),
@@ -2297,7 +2643,11 @@ def main():
             }
         )
         accepted_total += len(accepted)
-        tag = 'infra' if s['infra'] else ('priv' if s['private'] else 'pub')
+        tag = (
+            'infra'
+            if s['infra']
+            else {'public': 'pub', 'private': 'priv'}.get(s['visibility'], 'unresolved')
+        )
         if not hard and not warn and not errors:
             clean += 1
             continue
@@ -2316,7 +2666,7 @@ def main():
     print('-' * 60)
     print(
         f'{clean} clean · {hard_total} hard failures · {warn_total} warnings'
-        f' · {accepted_total} accepted deviations · {error_total} API errors'
+        f' · {accepted_total} accepted deviations · {error_total} audit errors'
         f' · {grace_total} version tags younger than {RECEIPT_GRACE // timedelta(hours=1)}h'
         ' not graded'
         f' · {sum(r["in_grace"] for r in rows)} repos in grace'

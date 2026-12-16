@@ -9,7 +9,6 @@
 (want '{want}' [+/vN]; unfetchable by Go
 (want exactly 1; duplicates double-fire the
 (want off — with auto-merge enabled
-PR as 'Expected'; the context must
 PRs (want absent; Renovate owns deps)
 a stale/decommissioned app; remove it
 anchor failed — treating all tracked
@@ -52,7 +51,6 @@ repo cannot self-approve; every PR blocks
 report diffs only; no push, no
 required_linear_history=on (want off; the merge model
 rulesets unreadable (API); rulesets not graded
-run (phantom — blocks every PR
 runs unreadable (API); version tags not
 start with {PREFIX!r}; the action's output
 suffix (want '{want}'; apps use the
@@ -66,7 +64,6 @@ the newest point; 0 means leave
 this tag (repeatable; unknown tags are
 trigger move-major-tag.yaml — neither is possible
 unreachable history) — treating all tracked
-unreadable (API) — phantom-required-context check skipped
 {remote[tag][:12]} on origin; refusing (stale or
 {s["desc_len"]} chars (>100; Docker Hub short-desc
 {tsconfig}: not found; cannot inherit compiler

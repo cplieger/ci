@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -66,6 +67,50 @@ def hook(events: list[str]) -> dict:
     }
 
 
+GATE_SHA = '1' * 40
+PIN = 'a' * 40
+SYNCED_CALLER = (
+    Path(__file__).resolve().parent.parent / '.github/workflow-templates/ci.yml'
+).read_text()
+CALLEE_INPUTS = {
+    'runner': {'type': 'string'},
+    'go-test-timeout': {'type': 'string'},
+    'install-gitleaks': {'type': 'boolean'},
+}
+# The jobs of a called ci.yaml that keeps gate_contract, and a callee taking
+# CALLEE_INPUTS.
+CALLEE_JOBS = (
+    b'jobs:\n  check:\n    runs-on: x\n    steps:\n      - run: "true"\n'
+    b'  validate:\n    needs: [check]\n    if: always()\n    runs-on: x\n    steps:\n'
+    b'      - run: test "$CHECK" = success\n        env:\n'
+    b'          CHECK: ${{ needs.check.result }}\n'
+)
+CALLEE_TEXT = (
+    b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n      go-test-timeout: {}\n'
+    b'      install-gitleaks:\n        type: boolean\n' + CALLEE_JOBS
+)
+
+
+def contents(text: str | bytes) -> dict:
+    """A contents-API answer for a file holding `text`."""
+    raw = text.encode() if isinstance(text, str) else text
+    return {'content': base64.b64encode(raw).decode(), 'encoding': 'base64'}
+
+
+def gate_row(contexts: dict, caller: list | None = None) -> dict:
+    """One protected branch's gate as collect_gates records it."""
+    return {'sha': GATE_SHA, 'contexts': contexts, 'caller': caller}
+
+
+def proven(s: dict, *branches: str) -> dict:
+    """`s` with each branch requiring ci / validate from GitHub Actions and its
+    committed caller proven by construction."""
+    s['gates'] = {b: gate_row({'ci / validate': [15368]}, []) for b in branches}
+    s['gate_workflow'] = 'active'
+    s['actions_permissions'] = {'enabled': True, 'allowed_actions': 'all'}
+    return s
+
+
 def base_settings(name: str, default_branch: str) -> dict:
     """A private repo (no docs, license or topic checks) that grades clean."""
     s = {
@@ -74,7 +119,6 @@ def base_settings(name: str, default_branch: str) -> dict:
         'errors': [],
         'fatal': False,
         'visibility': 'private',
-        'private': True,
         'admin_visible': True,
         'default_branch': default_branch,
         'two_channel': False,
@@ -90,8 +134,9 @@ def base_settings(name: str, default_branch: str) -> dict:
         'private_vuln_reporting': True,
         'has_protection': False,
         'main_protection': None,
-        'required_checks': [],
-        'required_check_apps': {},
+        'gates': {default_branch: gate_row({})},
+        'gate_workflow': None,
+        'actions_permissions': None,
         'strict': None,
         'enforce_admins': None,
         'allow_force_pushes': None,
@@ -103,8 +148,6 @@ def base_settings(name: str, default_branch: str) -> dict:
         'required_signatures': None,
         'lock_branch': None,
         'push_restrictions': False,
-        'observed_checks': ['ci / validate'],
-        'observed_complete': True,
         'custom_rulesets': [{'name': 'legacy-tags', 'enforcement': 'active'}],
         'ruleset_bypass_actors': [],
         'rulesets_full': {'legacy-tags': live(LEGACY_TAGS_RULESET)},
@@ -130,7 +173,6 @@ def base_settings(name: str, default_branch: str) -> dict:
         'synced_drift': [],
         'readme_text': None,
         'compose_example': None,
-        'ci_wired': True,
         'renovate_preset': None,
         'webhook_readable': True,
         'webhooks': [hook(['push'])],
@@ -146,7 +188,6 @@ def two_channel(name: str = 'httpx') -> dict:
     s.update(
         {
             'visibility': 'public',
-            'private': False,
             'license': audit.LICENSE_OVERRIDES.get(name, audit.LICENSE_DEFAULT),
         }
     )
@@ -171,8 +212,7 @@ def two_channel(name: str = 'httpx') -> dict:
         {'name': 'legacy-tags', 'enforcement': 'active'},
     ]
     s['ruleset_bypass_actors'] = [('main', 'RepositoryRole', 5, 'always')]
-    s['required_checks'] = ['ci / validate']
-    s['required_check_apps'] = {'ci / validate': 15368}
+    proven(s, *(('dev', 'main') if s['main_channel'] else ('dev',)))
     s['webhooks'] = []
     s['stable_tags_without_receipt'] = []
     s['renovate_json'] = RENOVATE_JSON
@@ -182,8 +222,7 @@ def two_channel(name: str = 'httpx') -> dict:
 def main_only(name: str = 'httpx') -> dict:
     s = base_settings(name, 'main')
     s['has_protection'] = True
-    s['required_checks'] = ['ci / validate']
-    s['required_check_apps'] = {'ci / validate': 15368}
+    proven(s, 'main')
     s['strict'] = False
     s['enforce_admins'] = False
     s['allow_force_pushes'] = False
@@ -364,12 +403,6 @@ class TwoChannel(unittest.TestCase):
         self.assertIn(
             'classic branch protection on main (two-channel repos use the main ruleset)', hard
         )
-
-    def test_phantom_context_from_the_dev_ruleset(self):
-        s = two_channel()
-        s['observed_checks'] = ['ci / go / validate']
-        hard, _, _ = audit.compliance(s)
-        self.assertTrue(any('phantom' in h for h in hard), hard)
 
     def test_deployed_repo_needs_registry_package_hook(self):
         s = two_channel('knell')
@@ -566,6 +599,17 @@ def legacy_reply(answer, args) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(['gh'], 0, stdout=out, stderr='')
 
 
+def collect_over_settings(meta: dict, reply: subprocess.CompletedProcess) -> dict:
+    """collect() for the listing row `meta` when its settings read, and any
+    read after it, answers `reply`."""
+    saved = (audit.gh, audit.REST.sleep)
+    audit.gh, audit.REST.sleep = (lambda *_args: reply), (lambda _seconds: None)
+    try:
+        return audit.collect(meta)
+    finally:
+        audit.gh, audit.REST.sleep = saved
+
+
 def audit_over_answers(module, scenario: dict) -> dict:
     """`module`'s collect() and compliance() for one repo whose every API path
     answers from scenario['answers'], or with the HTTP error scenario['statuses']
@@ -596,6 +640,7 @@ def audit_over_answers(module, scenario: dict) -> dict:
     module.used_by_package_scrape = lambda name: tuple(scenario['used_by'])
     module.WEBHOOK_HOST = HOST
     module._canonical_cache.clear()  # noqa: SLF001 (a cached canonical would leak across scenarios)
+    getattr(module, '_callee_inputs', {}).clear()  # the baseline module has none
     try:
         s = module.collect(scenario['meta'])
         hard, warn, accepted = module.compliance(s)
@@ -821,57 +866,6 @@ class DockerHubSecrets(unittest.TestCase):
     def test_a_repo_without_a_dockerfile_reads_nothing(self):
         s, reads = self.collect(gh_http(500), gh_http(500), image=False)
         self.assertEqual((s['dockerhub_secrets'], s['errors'], reads), (None, [], []))
-
-
-class NewestPullRequests(unittest.TestCase):
-    """The pull-request heads the phantom-context check samples: the newest
-    `n` by update, read across pages, since GitHub may answer a page shorter
-    than it was asked for."""
-
-    PATH = 'repos/cplieger/httpx/pulls?state=all&sort=updated&direction=desc&per_page=3'
-
-    def newest(self, replies: dict):
-        reads = []
-
-        def fake_gh(*args):
-            reads.append(gh_path(args))
-            return replies.get(gh_path(args), gh_http(404))
-
-        saved = (audit.gh, audit.REST.sleep)
-        audit.gh, audit.REST.sleep = fake_gh, lambda _seconds: None
-        try:
-            return audit.newest_prs('httpx', 3), reads
-        finally:
-            audit.gh, audit.REST.sleep = saved
-
-    def test_a_short_first_page_is_followed_to_the_sample(self):
-        first, second = f'{self.PATH}&page=1', f'{self.PATH}&after=t2'
-        third = f'{self.PATH}&after=t3'
-        got, reads = self.newest(
-            {
-                first: gh_paged([{'number': 1}], nxt=second),
-                second: gh_paged([{'number': 2}, {'number': 3}, {'number': 4}], nxt=third),
-            }
-        )
-        self.assertEqual([pr['number'] for pr in got], [1, 2, 3])
-        self.assertEqual(reads, [first, second])
-
-    def test_a_repository_with_fewer_pull_requests_answers_them_all(self):
-        got, _ = self.newest({f'{self.PATH}&page=1': gh_paged([{'number': 1}])})
-        self.assertEqual(got, [{'number': 1}])
-
-    def test_a_failed_or_malformed_page_is_a_failed_read(self):
-        first, second = f'{self.PATH}&page=1', f'{self.PATH}&after=t2'
-        for replies in (
-            {},
-            {first: gh_http(403)},
-            {first: gh_paged({'message': 'x'})},
-            {first: gh_paged(['not a pull request'])},
-            {first: gh_paged([{'number': 1}], nxt=second), second: gh_http(502)},
-        ):
-            with self.subTest(replies=replies):
-                got, _ = self.newest(replies)
-                self.assertIs(got, audit.API_ERROR)
 
 
 class TagProvenance(unittest.TestCase):
@@ -1882,13 +1876,11 @@ class MainOnly(unittest.TestCase):
     def test_a_required_smoke_check_is_drift_in_every_repo(self):
         for name in ('docker-radvd', 'web-terminal-server'):
             with self.subTest(repo=name):
-                s = main_only(name)
-                s['required_checks'] = ['ci / validate', 'smoke']
-                s['observed_checks'] = ['ci / validate', 'smoke']
+                s = self.public_main(name)
+                s['gates']['main']['contexts']['smoke'] = [15368]
                 _, warn, accepted = audit.compliance(s)
                 self.assertIn(
-                    "unexpected extra required check 'smoke' (standard is the validate gate alone)",
-                    warn,
+                    "required context 'smoke' on main: not verifiable, check by hand", warn
                 )
                 self.assertEqual(accepted, [])
 
@@ -1900,7 +1892,6 @@ class MainOnly(unittest.TestCase):
 
     def public_main(self, name: str = 'httpx', release_caller=True, own_publisher=False) -> dict:
         s = main_only(name)
-        s['private'] = False
         s['visibility'] = 'public'
         s['release_caller'] = release_caller
         s['own_publisher'] = own_publisher
@@ -1957,7 +1948,7 @@ class MainOnly(unittest.TestCase):
 
     def test_a_private_repo_on_main_is_not_named(self):
         s = self.public_main(own_publisher=True)
-        s['private'] = True
+        s['visibility'] = 'private'
         self.assertEqual(self.main_findings(s), ([], []))
 
     def test_a_two_channel_repo_is_not_named(self):
@@ -1992,7 +1983,6 @@ class MainOnly(unittest.TestCase):
 class ModulePath(unittest.TestCase):
     def public(self, name: str, module: str, image: bool) -> dict:
         s = main_only(name)
-        s['private'] = False
         s['visibility'] = 'public'
         s['has_dockerfile'] = image
         s['go_module'] = module
@@ -2209,8 +2199,9 @@ class MainDefaultIdentity(unittest.TestCase):
     """Main-default repos read the API as the baseline audit.py did, plus an image
     repo's organization secrets: each recorded scenario's findings, errors and
     reads, in order, are its `expected` (testdata/audit/main-default.json), with
-    its merge-model lines regraded squash-only. A public release.yaml caller
-    there is HARD."""
+    its merge-model lines regraded squash-only; the gate is read from the
+    committed caller now, so those reads replace the baseline's check-run
+    reads. A public release.yaml caller there is HARD."""
 
     SCENARIOS: ClassVar[list] = json.loads(MAIN_DEFAULT.read_text())['scenarios']
 
@@ -2233,22 +2224,92 @@ class MainDefaultIdentity(unittest.TestCase):
             with self.subTest(sc['name']):
                 self.assertEqual(audit_over_answers(audit, sc), self.squash_only(sc))
 
-    def test_a_required_check_whose_run_is_on_a_later_page_is_not_phantom(self):
-        """A required context reported by a check run on page two was graded a
-        phantom blocking every PR, with observed_complete still true, because
-        page one was taken for the repository's whole check-run set."""
-        sc = copy.deepcopy(self.SCENARIOS[0])
-        api = f'repos/cplieger/{sc["meta"]["name"]}'
-        first = f'{api}/commits/main/check-runs?per_page=100&page=1'
-        second = f'{api}/commits/main/check-runs?per_page=100&after=t2'
-        required = sc['answers'][first]['check_runs']
-        sc['answers'][first] = {'check_runs': [{'name': 'ci / unrelated'}]}
-        sc['answers'][second] = {'check_runs': required}
-        sc['links'] = {first: second}
-        got = audit_over_answers(audit, sc)
-        self.assertEqual(got['hard'], self.squash_only(sc)['hard'])
-        self.assertIn(second, got['reads'])
-        self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
+    def test_a_repo_is_public_only_when_the_listing_and_the_repo_both_say_so(self):
+        """A missing or conflicting visibility is unresolved: an error, no gate
+        read and no public rule graded. Both answers private is private."""
+        sc = next(sc for sc in self.SCENARIOS if sc['name'] == 'clean public library on main')
+        name = sc['meta']['name']
+        repo = f'repos/cplieger/{name}'
+        rules = f'{repo}/rules/branches/main?per_page=100&page=1'
+        self.assertIn(rules, audit_over_answers(audit, sc)['reads'])
+        for label, meta, detail in (
+            ('detail without private', None, lambda d: d.pop('private')),
+            ('detail private', None, lambda d: d.update(private=True)),
+            ('listing without visibility', lambda m: m.pop('visibility'), None),
+            ('listing private', lambda m: m.update(visibility='private'), None),
+            (
+                'listing says private beside visibility public',
+                lambda m: m.update(private=True),
+                None,
+            ),
+            ('listing without private', lambda m: m.pop('private'), None),
+        ):
+            with self.subTest(label):
+                case = copy.deepcopy(sc)
+                if meta:
+                    meta(case['meta'])
+                if detail:
+                    detail(case['answers'][repo])
+                got = audit_over_answers(audit, case)
+                self.assertNotIn(rules, got['reads'])
+                self.assertFalse([h for h in got['hard'] if 'ci.yaml' in h], got['hard'])
+                self.assertEqual(
+                    (got['hard'], got['warn'], got['errors']),
+                    ([], [], [audit.VISIBILITY_UNRESOLVED]),
+                )
+        case = copy.deepcopy(sc)
+        for answer in (case['meta'], case['answers'][repo]):
+            answer.update(visibility='private', private=True)
+        got = audit_over_answers(audit, case)
+        self.assertNotIn(rules, got['reads'])
+        self.assertNotIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
+
+    def test_a_repo_whose_settings_are_unreadable_or_unusable_is_fatal(self):
+        meta = {'name': 'httpx', 'visibility': 'public', 'private': False}
+        for reply, error in (
+            (gh_http(500), audit.SETTINGS_UNREADABLE),
+            (gh_http(404), audit.SETTINGS_UNREADABLE),
+            (gh_http(401), audit.SETTINGS_DENIED),
+            (gh_http(403), audit.SETTINGS_DENIED),
+            (gh_ok('{not json'), audit.SETTINGS_UNUSABLE),
+            (gh_ok('null'), audit.SETTINGS_UNUSABLE),
+            (gh_ok([]), audit.SETTINGS_UNUSABLE),
+        ):
+            with self.subTest(reply=reply.stdout):
+                s = collect_over_settings(meta, reply)
+                self.assertEqual(
+                    (s['fatal'], s['visibility'], s['errors']), (True, 'unresolved', [error])
+                )
+
+    def test_no_check_run_or_pull_request_is_read_for_the_gate(self):
+        for sc in self.SCENARIOS:
+            with self.subTest(sc['name']):
+                reads = audit_over_answers(audit, sc)['reads']
+                self.assertFalse(
+                    [r for r in reads if '/check-runs' in r or '/status' in r or '/pulls' in r],
+                    reads,
+                )
+
+    def test_a_gate_run_that_never_reported_grades_as_recorded(self):
+        for sc in self.SCENARIOS:
+            with self.subTest(sc['name']):
+                api = f'repos/cplieger/{sc["meta"]["name"]}'
+                runs = {'total_count': 0, 'check_runs': []}
+                sampled = {
+                    f'{api}/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1': [
+                        {'head': {'sha': 'c' * 40}}
+                    ],
+                    f'{api}/commits/main/check-runs?per_page=100&page=1': runs,
+                    f'{api}/commits/{"c" * 40}/check-runs?per_page=100&page=1': runs,
+                    f'{api}/commits/main/status?per_page=100&page=1': {'statuses': []},
+                }
+                got = audit_over_answers(audit, {**sc, 'answers': {**sc['answers'], **sampled}})
+                want = audit_over_answers(audit, sc)
+                self.assertFalse(set(sampled) & set(got['reads']), got['reads'])
+                self.assertEqual(
+                    [got[k] for k in ('hard', 'warn', 'errors')],
+                    [want[k] for k in ('hard', 'warn', 'errors')],
+                )
 
     def test_the_scenarios_cover_the_merge_model_squash_only_would_reject(self):
         repos = [sc['answers'][f'repos/cplieger/{sc["meta"]["name"]}'] for sc in self.SCENARIOS]
@@ -2327,13 +2388,16 @@ class PrivateOnDev(unittest.TestCase):
 
 
 def on_branch(path: str, branch: str) -> str:
-    """`path` with its default-branch segment (`/branches/main/`, `/commits/main/`,
-    `ref=main`) naming `branch`."""
+    """`path` with its default-branch segment (`/branches/main/`, a trailing
+    `/branches/main`, `/commits/main/`, `ref=main`) naming `branch`."""
     for a, b in (
         ('/branches/main/', f'/branches/{branch}/'),
+        ('/branches/main?', f'/branches/{branch}?'),
         ('/commits/main/', f'/commits/{branch}/'),
     ):
         path = path.replace(a, b)
+    if path.endswith('/branches/main'):
+        path = path.removesuffix('main') + branch
     return path.replace('ref=main', f'ref={branch}')
 
 
@@ -2685,8 +2749,8 @@ class Discovery(unittest.TestCase):
 
     def run_main(self, fake_gh, *argv: str, collect=None) -> tuple[int, list, list, str]:
         """(exit code, paths asked, metas collect() received, stderr) of main()
-        with no repo readable, so it stops right after the listing; `collect`
-        grades each meta, by default as unreadable."""
+        when `collect` grades each meta, by default as unreadable, so main()
+        reads nothing past the listing and exits 2 on those errors."""
         asked, metas = [], []
 
         def recorded(*args):
@@ -2697,13 +2761,24 @@ class Discovery(unittest.TestCase):
             metas.append(meta)
             if collect is not None:
                 return collect(meta)
-            return {'name': meta['name'], 'fatal': True, 'admin_visible': False}
+            return {
+                'name': meta['name'],
+                'infra': False,
+                'errors': ['repo settings unreadable (API)'],
+                'fatal': True,
+                'visibility': 'unresolved',
+                'admin_visible': False,
+            }
 
         saved = (audit.gh, audit.collect, audit.sys.argv)
         audit.gh, audit.collect, audit.sys.argv = recorded, fake_collect, ['audit.py', *argv]
         err = io.StringIO()
         try:
-            with self.assertRaises(SystemExit) as caught, redirect_stderr(err):
+            with (
+                self.assertRaises(SystemExit) as caught,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(err),
+            ):
                 audit.main()
         finally:
             audit.gh, audit.collect, audit.sys.argv = saved
@@ -2722,6 +2797,7 @@ class Discovery(unittest.TestCase):
                     'name': 'httpx',
                     'archived': False,
                     'fork': False,
+                    'private': False,
                     'visibility': 'public',
                     'default_branch': 'main',
                     'created_at': '2026-01-01T00:00:00Z',
@@ -2933,6 +3009,17 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('[warn] 0 topics', fake.issues['httpx'][0]['body'])
         self.assertNotIn('## HARD findings', fake.issues['httpx'][0]['body'])
 
+    def test_a_row_of_unresolved_visibility_leaves_its_issue_as_it_is(self):
+        fake = FakeIssues()
+        self.file(fake, self.findings(row('httpx', hard=['x'])))
+        unresolved = row('httpx', visibility='unresolved', errors=True)
+        code, out, _ = self.file(fake, self.findings(unresolved))
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
+        self.assertEqual(fake.comments, [])
+        self.assertIn('httpx: skipped, its visibility is unresolved', out)
+        self.assertIn('1 skipped on audit errors', out)
+
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
         fake = FakeIssues()
         self.file(fake, self.findings(row('httpx', hard=['x'])))
@@ -2972,7 +3059,7 @@ class IssueFiling(unittest.TestCase):
                 self.assertEqual((fake.reads, fake.writes), ([], []))
                 self.assertEqual(fake.issues['httpx'][0]['body'], 'b')
                 self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
-                self.assertIn('skipped on API errors', out)
+                self.assertIn('skipped on audit errors', out)
 
     def test_a_repo_with_issues_disabled_reaches_the_tracker_notice_and_writes_nothing(self):
         fake = FakeIssues(disabled={'httpx'})
@@ -2998,6 +3085,23 @@ class IssueFiling(unittest.TestCase):
                 bad.write_text(text)
                 self.assertEqual(self.file(FakeIssues(), str(bad))[0], 2)
         self.assertEqual(self.file(FakeIssues(), str(bad) + '.absent')[0], 2)
+
+    def test_a_row_without_its_name_or_lists_refuses_the_file_before_any_call(self):
+        fake = FakeIssues()
+        fake.issues['httpx'] = [
+            {'number': 1, 'state': 'open', 'title': TITLE, 'body': 'b', 'labels': []}
+        ]
+        clean = row('httpx')
+        for drop in ('name', 'hard', 'warnings'):
+            with self.subTest(drop=drop):
+                broken = {k: v for k, v in clean.items() if k != drop}
+                code, _, err = self.file(fake, self.findings(broken, row('other')))
+                self.assertEqual(code, 2)
+                self.assertIn('repo row without its name and lists', err)
+                self.assertEqual((fake.reads, fake.writes), ([], []))
+        code, _, _ = self.file(fake, self.findings({**clean, 'hard': None}))
+        self.assertEqual(code, 2)
+        self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
 
     def test_only_public_repos_are_filed_and_each_other_repo_says_so(self):
         fake = FakeIssues()
@@ -3083,9 +3187,9 @@ class FindingsOut(unittest.TestCase):
             patch = unittest.mock.patch.object(audit, phase)
             patch.start()
             self.addCleanup(patch.stop)
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         try:
-            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            with redirect_stdout(out), redirect_stderr(err):
                 try:
                     audit.main()
                     code = 0
@@ -3093,6 +3197,7 @@ class FindingsOut(unittest.TestCase):
                     code = stop.code
         finally:
             audit.gh, audit.collect, audit.sys.argv, audit.tracker_issue.main = saved
+        self.stderr = err.getvalue()
         self.assertEqual(filed, [], 'a grading run never files')
         findings = json.loads(out_path.read_text()) if out_path.exists() else None
         return code, out.getvalue(), findings
@@ -3138,6 +3243,176 @@ class FindingsOut(unittest.TestCase):
             ],
         )
         self.assertIn(' · 1 repos in grace (created < 24h, nothing filed)', out)
+
+    def test_a_repo_of_unresolved_visibility_is_never_clean(self):
+        listing = [{**self.meta('httpx'), 'private': False, 'visibility': 'public'}]
+        s = collect_over_settings(listing[0], gh_ok({'visibility': 'private', 'private': True}))
+        code, out, findings = self.run_main(listing, {'httpx': s})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('\n0 clean · ', out)
+        self.assertIn(f'[error] {audit.VISIBILITY_UNRESOLVED}', out)
+        [got] = findings['repos']
+        self.assertEqual((got['visibility'], got['errors']), ('unresolved', True))
+
+    FATAL = (
+        ('down', gh_http(500), audit.SETTINGS_UNREADABLE),
+        ('denied', gh_http(403), audit.SETTINGS_DENIED),
+        ('gone', gh_ok('null'), audit.SETTINGS_UNUSABLE),
+        ('odd', gh_ok({'visibility': 'public', 'private': False}), audit.VISIBILITY_UNRESOLVED),
+    )
+
+    def fatal_rows(self) -> dict:
+        """Each fatal cause, read through collect() from its settings answer."""
+        return {
+            name: collect_over_settings(self.meta(name), reply) for name, reply, _ in self.FATAL
+        }
+
+    def test_an_ungraded_repo_is_reported_beside_a_graded_one(self):
+        settings = {**self.fatal_rows(), 'kept': main_only('kept')}
+        listing = [self.meta(name) for name in settings]
+        with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("no repo's webhooks were readable", out)
+        rows = {r['name']: r for r in findings['repos']}
+        for name, _, error in self.FATAL:
+            with self.subTest(name=name):
+                self.assertIn(f'[error] {error}', out)
+                self.assertEqual(
+                    (rows[name]['hard'], rows[name]['warnings'], rows[name]['errors']),
+                    ([], [], True),
+                )
+        self.assertEqual(rows['kept']['errors'], False)
+
+    def test_a_run_with_no_graded_repo_reports_each_repo_s_error(self):
+        settings = self.fatal_rows()
+        listing = [self.meta(name) for name in settings]
+        listing[0]['created_at'] = 'not a time'
+        with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn('under-scoped', out + self.stderr)
+        self.assertNotIn("no repo's webhooks were readable", out)
+        self.assertEqual(out.count('  [error] '), len(self.FATAL), out)
+        for _, _, error in self.FATAL:
+            self.assertIn(f'[error] {error}', out)
+        self.assertEqual(
+            sorted(findings['repos'], key=lambda r: r['name']),
+            [row(name, visibility='unresolved', errors=True) for name in sorted(settings)],
+        )
+        self.assertIn(
+            f'\n0 clean · 0 hard failures · 0 warnings · 0 accepted deviations'
+            f' · {len(self.FATAL)} audit errors · ',
+            out,
+        )
+
+    def test_a_visibility_scope_keeps_the_rows_the_listing_leaves_unresolved(self):
+        listing = [
+            self.meta('secret'),
+            {**self.meta('inner'), 'visibility': 'internal'},
+            {**self.meta('odd'), 'visibility': None},
+            {**self.meta('mixed'), 'visibility': 'public'},
+            {**self.meta('typed'), 'visibility': 1},
+            {**self.meta('open'), 'private': False, 'visibility': 'public'},
+        ]
+        unresolved = ['mixed', 'odd', 'typed']
+        read = gh_ok({'visibility': 'private', 'private': True})
+        settings = {
+            'secret': main_only('secret'),
+            'inner': main_only('inner'),
+            'open': public_repo('open'),
+            **{r['name']: collect_over_settings(r, read) for r in listing[2:5]},
+        }
+        for scope, want in (
+            ('private', {'inner': 'private', 'secret': 'private'}),
+            ('public', {'open': 'public'}),
+        ):
+            want.update(dict.fromkeys(unresolved, 'unresolved'))
+            with self.subTest(scope=scope):
+                _, _, findings = self.run_main(listing, settings, '--visibility', scope)
+                self.assertEqual({r['name']: r['visibility'] for r in findings['repos']}, want)
+                self.assertEqual(
+                    sorted(r['name'] for r in findings['repos'] if r['errors']), unresolved
+                )
+
+    def test_a_private_repo_s_gate_is_neither_read_nor_printed(self):
+        """The run summary is public: nothing of a private repo's gate is read or
+        printed, whatever its protection, rules and caller hold (each answer
+        below would print a value of it if the gate were graded)."""
+        head, pin = 'c0ffee5eed' * 4, 'deadbeef42' * 4
+        api = 'repos/cplieger/canary'
+        caller = SYNCED_CALLER.replace(audit.PIN.search(SYNCED_CALLER).group(1), pin)
+        rule = {'context': 'canary-rule-context', 'integration_id': 626262}
+        answers = {
+            f'{api}/rules/branches/main?per_page=100&page=1': [
+                {
+                    'type': 'required_status_checks',
+                    'parameters': {'required_status_checks': [rule]},
+                }
+            ],
+            f'{api}/branches/main': {'commit': {'sha': head}},
+            f'{api}/contents/.github/workflows/ci.yaml?ref={head}': contents(caller),
+            f'{api}/actions/workflows/ci.yaml': {'state': 'disabled_manually'},
+            f'{api}/actions/permissions': {'enabled': True, 'allowed_actions': 'all'},
+        }
+        prot = {
+            'required_status_checks': {
+                'checks': [
+                    {'context': 'ci / validate', 'app_id': 515151},
+                    {'context': 'canary-classic-context', 'app_id': 424242},
+                ]
+            }
+        }
+
+        def fake_gh(*args):
+            path = gh_path(args)
+            return gh_paged(answers[path]) if path in answers else gh_http(404)
+
+        reads = []
+
+        def recorded(*args):
+            reads.append(gh_path(args))
+            return fake_gh(*args)
+
+        s = main_only('canary')
+        s['errors'] = []
+        saved = (audit.gh, audit.REST.sleep)
+        audit.gh, audit.REST.sleep = recorded, lambda _seconds: None
+        audit._callee_inputs.clear()  # noqa: SLF001 (the pin is read afresh)
+        try:
+            audit.collect_gates('canary', s, {'main': prot})
+        finally:
+            audit.gh, audit.REST.sleep = saved
+        self.assertEqual((reads, s['gates'], s['errors']), ([], {}, []))
+        code, out, findings = self.run_main([self.meta('canary')], {'canary': s})
+        self.assertEqual(code, 0, out)
+        public = out + self.stderr + json.dumps(findings)
+        # Rows a grader would print from, had they been collected.
+        s['gates'] = {
+            'main': {
+                'sha': head,
+                'contexts': {'ci / validate': [515151], 'canary-classic-context': [424242]},
+                'caller': [f'jobs.ci uses is not {pin}'],
+            }
+        }
+        s['gate_workflow'] = 'disabled_manually'
+        s['actions_permissions'] = {'enabled': True, 'allowed_actions': 'selected'}
+        code, out, findings = self.run_main([self.meta('canary')], {'canary': s})
+        self.assertEqual(code, 0, out)
+        public += out + self.stderr + json.dumps(findings)
+        self.assertNotIn('ci.yaml', public)
+        self.assertNotIn('disabled_manually', public)
+        for value in (
+            'canary-rule-context',
+            'canary-classic-context',
+            '626262',
+            '424242',
+            '515151',
+        ):
+            self.assertNotIn(value, public)
+        for sha in (head, pin):
+            prefixes = {sha[i : i + 7] for i in range(len(sha) - 6)}
+            self.assertFalse([p for p in prefixes if p in public], sha)
 
     def test_an_unreadable_creation_time_is_an_error_so_nothing_is_filed(self):
         meta = self.meta('a')
@@ -3376,12 +3651,12 @@ class Context(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, env):
             spec.loader.exec_module(module)
         self.assertEqual(
-            (module.OWNER, module.CI, module.PRESET, module.REUSABLE),
+            (module.OWNER, module.CI, module.PRESET, module.PIN.pattern),
             (
                 'escarcelle',
                 'escarcelle/ci',
                 'github>escarcelle/.github',
-                'escarcelle/ci/.github/workflows',
+                r'escarcelle/ci/\.github/workflows/ci\.yaml@([0-9a-f]{40})',
             ),
         )
         self.assertEqual(
@@ -3391,9 +3666,8 @@ class Context(unittest.TestCase):
         self.assertTrue(
             module.ISSUE_INTRO.startswith('Findings of the governance audit in escarcelle/ci.')
         )
-        s = main_only()
-        s.update({'private': False, 'visibility': 'public', 'ci_wired': False})
-        self.assertIn('CI not wired to escarcelle/ci', module.compliance(s)[0])
+        problems = module.caller_problems('httpx', SYNCED_CALLER, 'main', lambda _pin: {})
+        self.assertTrue(any("not escarcelle/ci's ci.yaml" in p for p in problems), problems)
 
     def test_the_script_refuses_a_third_owner_or_none_before_any_call(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('GITHUB_')}
@@ -3817,7 +4091,6 @@ class FirstPartyMajors(unittest.TestCase):
 
 def public_repo(name: str = 'httpx') -> dict:
     s = main_only(name)
-    s['private'] = False
     s['visibility'] = 'public'
     s['license'] = audit.LICENSE_DEFAULT
     return s
@@ -3850,29 +4123,560 @@ class VisibilityDerivedRules(unittest.TestCase):
         hard, _, _ = audit.compliance(s)
         self.assertTrue(any("lack 'release'" in h for h in hard), hard)
 
-    def test_ci_wiring_is_hard_only_for_a_public_non_infra_repo(self):
-        cases = [
-            (public_repo('httpx'), False, True),
-            (public_repo('httpx'), None, False),
-            (main_only('notes'), False, False),
-            (public_repo('ci'), False, False),
-        ]
-        for s, wired, want in cases:
+    def test_a_broken_caller_is_hard_in_every_public_repo_and_never_graded_in_a_private_one(
+        self,
+    ):
+        """A private repo's gate findings would print in this public repository's
+        run summary, so its gate is not graded, whatever its rows hold."""
+        bespoke = main_only('notes')
+        bespoke['gates'] = {'main': gate_row({'validate': [15368]}, ['absent'])}
+        cases = [public_repo('httpx'), public_repo('ci'), main_only('notes'), bespoke]
+        for s in cases:
             s['infra'] = s['name'] in audit.INFRA
-            s['ci_wired'] = wired
-            with self.subTest(repo=s['name'], private=s['private'], wired=wired):
-                hard, _, _ = audit.compliance(s)
-                self.assertEqual('CI not wired to cplieger/ci' in hard, want, hard)
+            s['gates']['main']['caller'] = ['absent']
+            with self.subTest(repo=s['name'], visibility=s['visibility']):
+                hard, warn, _ = audit.compliance(s)
+                caller = audit.SELF_CALLER if s['name'] == 'ci' else audit.CALLER
+                gate = [line for line in hard + warn if caller in line or 'validate' in line]
+                if s['visibility'] != 'public':
+                    self.assertEqual(gate, [])
+                else:
+                    self.assertIn(f'{caller} on main at 11111111: absent', hard)
 
-    def test_a_public_repo_without_a_license_is_hard_whether_or_not_ci_is_wired(self):
-        for wired in (True, False):
+    def test_a_public_repo_without_a_license_is_hard_whether_or_not_its_gate_is_proven(self):
+        for caller in ([], ['absent']):
             s = public_repo()
             s['license'] = None
-            s['ci_wired'] = wired
-            with self.subTest(wired=wired):
+            s['gates']['main']['caller'] = caller
+            with self.subTest(caller=caller):
                 hard, warn, _ = audit.compliance(s)
                 self.assertIn('license missing', hard)
                 self.assertNotIn('license missing', warn)
+
+
+class GateByConstruction(unittest.TestCase):
+    """The required gate is graded from the committed caller at each graded
+    branch's head: the default branch, and main where a repo releases from main
+    beside it (ci#1476: a gate run still in progress read as a phantom)."""
+
+    def problems(self, text: str, branch: str = 'dev', name: str = 'httpx', inputs=None) -> list:
+        given = CALLEE_INPUTS if inputs is None else inputs
+        return audit.caller_problems(name, text, branch, lambda _pin: given)
+
+    def edited(self, old: str, new: str) -> str:
+        self.assertEqual(SYNCED_CALLER.count(old), 1, old)
+        return SYNCED_CALLER.replace(old, new)
+
+    def test_the_synced_caller_and_ci_s_own_caller_are_proven(self):
+        self.assertEqual(self.problems(SYNCED_CALLER, 'dev'), [])
+        self.assertEqual(self.problems(SYNCED_CALLER, 'main'), [])
+        own = (Path(audit.__file__).resolve().parent.parent / audit.SELF_CALLER).read_text()
+        self.assertEqual(self.problems(own, 'main', name='ci'), [])
+
+    def test_each_broken_property_is_named(self):
+        pr = '  pull_request:\n    branches: [dev, main]\n'
+        uses = 'uses: cplieger/ci/.github/workflows/ci.yaml@'
+        cases = [
+            (pr, '  pull_request:\n    types: [opened]\n', 'on.pull_request has types'),
+            (pr, '  pull_request:\n    paths: [src/**]\n', 'on.pull_request has paths'),
+            (
+                pr,
+                '  pull_request:\n    branches-ignore: [dev]\n',
+                'on.pull_request has branches-ignore',
+            ),
+            (pr, "  pull_request:\n    branches: [dev, '!dev']\n", 'has an exclusion pattern'),
+            (pr, '  pull_request:\n    branches: dev\n', 'is not a list of branch names'),
+            (pr, '  pull_request:\n    branches: [main]\n', 'does not list dev'),
+            (pr, '', 'no pull_request trigger'),
+            ('  ci:\n', '  ci:\n    if: false\n', 'jobs.ci has if'),
+            ('  ci:\n', '  ci:\n    name: CI\n', 'jobs.ci has name'),
+            ('  ci:\n', '  ci:\n    needs: missing-job\n', 'jobs.ci has needs'),
+            (
+                '  ci:\n',
+                '  ci:\n    strategy:\n      matrix:\n        a: [1, 2]\n',
+                'jobs.ci has strategy',
+            ),
+            ('  ci:\n', '  ci:\n    runs-on: ubuntu-26.04\n', 'jobs.ci has runs-on'),
+            ('jobs:\n', 'jobs:\n  other:\n    uses: ./x.yaml\n', 'jobs beside ci: 1'),
+            ('      security-events: write\n', '', 'jobs.ci permissions are not'),
+            (uses, 'uses: cplieger/ci/.github/workflows/ci.yaml@v3 # ', 'not cplieger/ci'),
+            ('  push:\n', '  push:\n  push:\n', 'duplicate key'),
+            ('permissions:\n  contents: read\n', 'permissions: &p\n  contents: read\n', 'anchors'),
+            ('name: CI\n', 'name: [CI\n', 'not parseable by the audit'),
+        ]
+        for old, new, want in cases:
+            with self.subTest(want=want, new=new):
+                got = self.problems(self.edited(old, new))
+                self.assertTrue(any(want in p for p in got), got)
+
+    def test_the_trigger_may_be_a_name_a_list_or_a_mapping(self):
+        start = SYNCED_CALLER.index('on:\n')
+        end = SYNCED_CALLER.index('permissions:\n')
+        for on in ('on: pull_request\n', 'on: [push, pull_request]\n', 'on:\n  pull_request:\n'):
+            with self.subTest(on=on):
+                text = SYNCED_CALLER[:start] + on + '\n' + SYNCED_CALLER[end:]
+                self.assertEqual(self.problems(text), [])
+
+    def test_the_call_must_fit_the_callee_at_its_pin(self):
+        fewer = {k: v for k, v in CALLEE_INPUTS.items() if k != 'install-gitleaks'}
+        got = self.problems(SYNCED_CALLER, inputs=fewer)
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(
+            got[0],
+            r'^jobs.ci passes 1 inputs ci.yaml at [0-9a-f]{12} does not take$',
+        )
+        got = self.problems(SYNCED_CALLER, inputs={**CALLEE_INPUTS, 'token': {'required': 'true'}})
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(
+            got[0], r'^jobs.ci does not pass token, which ci.yaml at [0-9a-f]{12} requires$'
+        )
+        got = self.problems(SYNCED_CALLER, inputs='the pin 3a60c8b020d0 is not on cplieger/ci main')
+        self.assertEqual(got, ['the pin 3a60c8b020d0 is not on cplieger/ci main'])
+        self.assertIs(
+            audit.caller_problems('httpx', SYNCED_CALLER, 'dev', lambda _pin: audit.API_ERROR),
+            audit.API_ERROR,
+        )
+
+    def test_a_callee_pin_is_read_once_and_must_be_on_ci_main(self):
+        pin = 'b' * 40
+        answers = {
+            f'repos/cplieger/ci/compare/main...{pin}?per_page=1': {'status': 'behind'},
+            f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
+                b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n' + CALLEE_JOBS
+            ),
+        }
+        for status, want in (
+            ('behind', {'runner': {}}),
+            ('identical', {'runner': {}}),
+            ('ahead', f'the pin {pin[:12]} is not on cplieger/ci main'),
+            ('diverged', f'the pin {pin[:12]} is not on cplieger/ci main'),
+            (None, 'jobs.ci uses a sha that is not a commit of cplieger/ci'),
+        ):
+            with self.subTest(status=status):
+                sc = {'answers': dict(answers)}
+                key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+                if status is None:
+                    del sc['answers'][key]
+                else:
+                    sc['answers'][key] = {'status': status}
+                got, reads = self.over(
+                    sc, lambda: [audit.callee_inputs(pin), audit.callee_inputs(pin)]
+                )
+                self.assertEqual(got, [want, want])
+                self.assertEqual(reads.count(key), 1, reads)
+
+    def over(self, sc: dict, call):
+        reads = []
+
+        def fake_gh(*args):
+            path = gh_path(args)
+            reads.append(path)
+            if path in sc.get('slow', ()):
+                time.sleep(0.3)  # the other workers ask while this read is open
+            if path in sc.get('statuses', {}):
+                return gh_http(sc['statuses'][path])
+            if path not in sc['answers']:
+                return gh_http(404)
+            return gh_paged(sc['answers'][path])
+
+        saved = (audit.gh, audit.REST.sleep)
+        audit.gh, audit.REST.sleep = fake_gh, lambda _seconds: None
+        audit._callee_inputs.clear()  # noqa: SLF001 (each case reads afresh)
+        try:
+            return call(), reads
+        finally:
+            audit.gh, audit.REST.sleep = saved
+
+    def test_required_contexts_join_classic_protection_and_every_active_rule(self):
+        classic = {
+            'required_status_checks': {
+                'contexts': ['ci / validate', 'smoke'],
+                'checks': [{'context': 'ci / validate', 'app_id': 15368}],
+            }
+        }
+        rules = [
+            {'type': 'deletion'},
+            {
+                'type': 'required_status_checks',
+                'parameters': {
+                    'required_status_checks': [
+                        {'context': 'ci / validate', 'integration_id': -1},
+                        {'context': 'lint'},
+                    ]
+                },
+            },
+        ]
+        self.assertEqual(
+            audit.required_contexts(classic, rules),
+            {'ci / validate': [15368, None], 'smoke': [None], 'lint': [None]},
+        )
+
+    def test_the_context_is_graded_exactly_with_its_source(self):
+        cases = [
+            ({'ci / validator': [15368]}, "main does not require 'ci / validate'", 'hard'),
+            ({'ci / validate': [99]}, 'is pinned to app_id=99', 'hard'),
+            ({'ci / validate': [None]}, 'accepts any app (want 15368', 'hard'),
+            # A rule pinning the context to Actions binds an any-app rule beside it.
+            ({'ci / validate': [15368, None]}, None, None),
+            ({'ci / validate': [15368]}, None, None),
+        ]
+        for contexts, want, kind in cases:
+            with self.subTest(contexts=contexts):
+                s = public_repo()
+                s['release_caller'] = False
+                s['gates']['main']['contexts'] = contexts
+                hard, warn, _ = audit.compliance(s)
+                got = {'hard': hard, 'warn': warn}
+                if want is None:
+                    self.assertEqual((hard, warn), ([], []))
+                else:
+                    self.assertTrue(any(want in line for line in got[kind]), got)
+
+    def test_an_extra_context_on_main_is_a_check_by_hand_beside_a_healthy_dev(self):
+        s = two_channel()
+        s['gates']['main']['contexts']['smoke'] = [15368]
+        hard, warn, _ = audit.compliance(s)
+        self.assertEqual(hard, [])
+        self.assertEqual(warn, ["required context 'smoke' on main: not verifiable, check by hand"])
+
+    def test_a_gate_whose_run_never_reported_is_clean_when_its_caller_is_proven(self):
+        """ci#1476: no check run is read, so an unfinished gate run cannot grade."""
+        for base in (two_channel, dev_only, public_repo):
+            with self.subTest(base=base.__name__):
+                s = base()
+                s['release_caller'] = s['two_channel']
+                hard, _, _ = audit.compliance(s)
+                self.assertEqual(hard, [])
+
+    def test_actions_state_is_part_of_the_gate(self):
+        cases = [
+            (
+                {'gate_workflow': 'disabled_manually'},
+                'hard',
+                'workflow is disabled_manually (want active)',
+            ),
+            ({'actions_permissions': {'enabled': False}}, 'hard', 'GitHub Actions is disabled'),
+            (
+                {'actions_permissions': {'enabled': True, 'allowed_actions': 'local_only'}},
+                'warn',
+                'allows local only actions: check by hand that the call to cplieger/ci',
+            ),
+            (
+                {'actions_permissions': {'enabled': True, 'allowed_actions': 'selected'}},
+                'warn',
+                'allows selected actions: check by hand',
+            ),
+        ]
+        for change, kind, want in cases:
+            with self.subTest(change=change):
+                s = public_repo()
+                s.update(change)
+                hard, warn, _ = audit.compliance(s)
+                self.assertTrue(
+                    any(want in line for line in {'hard': hard, 'warn': warn}[kind]), (hard, warn)
+                )
+        for allowed in ('local_only', 'selected'):
+            with self.subTest(own_call=allowed):
+                # ci's call is local, but the jobs it runs use actions.
+                s = proven(base_settings('ci', 'main'), 'main')
+                s['visibility'] = 'public'
+                s['actions_permissions'] = {'enabled': True, 'allowed_actions': allowed}
+                hard, warn = audit.gate_findings(s)
+                self.assertEqual(hard, [])
+                self.assertEqual(len(warn), 1, warn)
+
+    def answers(self, callee: bytes = b''):
+        """Every read collect_gates makes for httpx's main, answered healthy, and
+        main's classic protection."""
+        callee = callee or CALLEE_TEXT
+        api = 'repos/cplieger/httpx'
+        base = {
+            f'{api}/rules/branches/main?per_page=100&page=1': [],
+            f'{api}/branches/main': {'commit': {'sha': GATE_SHA}},
+            f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}': contents(SYNCED_CALLER),
+            f'{api}/actions/workflows/ci.yaml': {'state': 'active'},
+            f'{api}/actions/permissions': {'enabled': True, 'allowed_actions': 'all'},
+        }
+        prot = {
+            'required_status_checks': {'checks': [{'context': 'ci / validate', 'app_id': 15368}]}
+        }
+        for pin in audit.PIN.findall(SYNCED_CALLER):
+            base[f'repos/cplieger/ci/compare/main...{pin}?per_page=1'] = {'status': 'behind'}
+            base[f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}'] = contents(
+                callee
+            )
+        return base, prot
+
+    def test_the_gate_is_collected_and_a_failed_read_grades_nothing(self):
+        api = 'repos/cplieger/httpx'
+        base, prot = self.answers()
+        s = {'visibility': 'public', 'errors': []}
+        self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
+        self.assertEqual(s['errors'], [])
+        want = {'sha': GATE_SHA, 'contexts': {'ci / validate': [15368]}, 'caller': []}
+        self.assertEqual(s['gates'], {'main': want})
+        self.assertEqual(s['gate_workflow'], 'active')
+        json.dumps(s)  # the settings dump writes this state as JSON
+        for failed in (
+            f'{api}/rules/branches/main?per_page=100&page=1',
+            f'{api}/branches/main',
+            f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}',
+        ):
+            with self.subTest(failed=failed):
+                s = {'visibility': 'public', 'errors': []}
+                sc = {'answers': base, 'statuses': {failed: 502}}
+                self.over(sc, lambda s=s: audit.collect_gates('httpx', s, {'main': prot}))
+                self.assertIsNone(s['gates']['main'])
+                self.assertEqual(len(s['errors']), 1, s['errors'])
+                self.assertEqual(audit.gate_findings({**s, 'name': 'httpx'}), ([], []))
+
+    def test_every_read_the_gate_needs_must_succeed_and_be_well_formed(self):
+        """A failed or malformed read is an [error] and grades no gate finding: an
+        unreadable caller must not read as absent, nor missing Actions state as
+        healthy."""
+        api = 'repos/cplieger/httpx'
+        base, prot = self.answers()
+        pin = audit.PIN.findall(SYNCED_CALLER)[0]
+        caller = f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}'
+        failed = [
+            (path, status)
+            for path in (
+                f'{api}/rules/branches/main?per_page=100&page=1',
+                f'{api}/branches/main',
+                caller,
+                f'repos/cplieger/ci/compare/main...{pin}?per_page=1',
+                f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}',
+                f'{api}/actions/workflows/ci.yaml',
+                f'{api}/actions/permissions',
+            )
+            for status in (403, 502)
+        ]
+        failed += [(f'{api}/branches/main', 404), (f'{api}/actions/workflows/ci.yaml', 404)]
+        failed += [(f'{api}/actions/permissions', 404)]
+        malformed = [
+            (caller, {'content': '%%%', 'encoding': 'base64'}),
+            (caller, {'content': base64.b64encode(b'on: push\n').decode()}),
+            (f'{api}/branches/main', {'commit': None}),
+            (f'repos/cplieger/ci/compare/main...{pin}?per_page=1', []),
+            (f'{api}/actions/permissions', []),
+            (f'{api}/actions/workflows/ci.yaml', {}),
+            (f'{api}/actions/workflows/ci.yaml', {'state': 'paused-by-someone'}),
+            (f'{api}/actions/permissions', {}),
+            (f'{api}/actions/permissions', {'enabled': True}),
+            (f'{api}/actions/permissions', {'enabled': True, 'allowed_actions': 'some'}),
+        ]
+        cases = [({'answers': base, 'statuses': {p: st}}, (p, st)) for p, st in failed]
+        cases += [({'answers': {**base, p: body}}, (p, body)) for p, body in malformed]
+        for sc, label in cases:
+            with self.subTest(label=label):
+                s = {'visibility': 'public', 'errors': []}
+                self.over(sc, lambda s=s, sc=sc: audit.collect_gates('httpx', s, {'main': prot}))
+                self.assertEqual(len(s['errors']), 1, s['errors'])
+                self.assertEqual(audit.gate_findings({**s, 'name': 'httpx'}), ([], []))
+
+    def test_an_unreadable_protection_is_an_error_and_no_gate_finding(self):
+        """A 403 on classic protection is no unprotected branch: it is an [error],
+        which keeps the repo's issue as it is (FindingsOut)."""
+        for sc in MainDefaultIdentity.SCENARIOS:
+            name = sc['meta']['name']
+            path = f'repos/cplieger/{name}/branches/main/protection'
+            if path not in sc['answers']:
+                continue
+            with self.subTest(sc['name']):
+                sc = {**sc, 'statuses': {**sc.get('statuses', {}), path: 403}}
+                got = audit_over_answers(audit, sc)
+                self.assertIn('branch protection unreadable (API)', got['errors'])
+                self.assertFalse(
+                    [h for h in got['hard'] if 'protection' in h or 'ci / validate' in h],
+                    got['hard'],
+                )
+
+    def test_no_value_read_from_a_caller_reaches_a_finding(self):
+        """A private repo's findings print in this public repository's run summary."""
+        secret = 'ghp_' + 'Z' * 36
+        uses = 'uses: cplieger/ci/.github/workflows/ci.yaml@'
+        cases = [
+            (uses, f'uses: {secret} # '),
+            (uses, f'uses: cplieger/ci/.github/workflows/ci.yaml@{secret} # '),
+            ('    with:\n', f'    with:\n      {secret}: x\n'),
+            ('    with:\n', f'    {secret}: x\n    with:\n'),
+            ('jobs:\n', f'jobs:\n  {secret}:\n    uses: ./x.yaml\n'),
+            ('  pull_request:\n', f'  pull_request:\n    {secret}: x\n'),
+            ('name: CI\n', f'name: [{secret}\n'),
+            ('name: CI\n', f'name: CI\n{secret}: &a x\n'),
+        ]
+        for old, new in cases:
+            with self.subTest(new=new):
+                got = self.problems(self.edited(old, new))
+                self.assertTrue(got)
+                self.assertFalse([p for p in got if 'Z' * 8 in p], got)
+
+    def test_a_with_value_and_a_trigger_entry_must_have_their_type(self):
+        given = "      install-gitleaks: ${{ vars.CI_INSTALL_GITLEAKS == 'true' }}\n"
+        start = SYNCED_CALLER.index('on:\n')
+        end = SYNCED_CALLER.index('permissions:\n')
+        block = SYNCED_CALLER[SYNCED_CALLER.index('    with:\n') :]
+        cases = [
+            (given, '      install-gitleaks: 123\n', 'not the boolean'),
+            (given, '      install-gitleaks: [true]\n', 'a list or mapping'),
+            (block, '    with: []\n', 'with is not a mapping'),
+        ]
+        for old, new, want in cases:
+            with self.subTest(new=new):
+                got = self.problems(self.edited(old, new))
+                self.assertTrue(any(want in p for p in got), got)
+        for value in ('true', 'FALSE', '${{ inputs.x }}'):
+            with self.subTest(value=value):
+                text = self.edited(given, f'      install-gitleaks: {value}\n')
+                self.assertEqual(self.problems(text), [])
+        text = SYNCED_CALLER[:start] + 'on: [pull_request, {}]\n\n' + SYNCED_CALLER[end:]
+        self.assertIn('on is a list with an entry that is not an event name', self.problems(text))
+
+    def test_the_callee_must_keep_the_validate_contract(self):
+        """The audit applies gate_contract to the callee at each pin (ci's own
+        test applies it to ci.yaml, test_gate_contract.py)."""
+        jobs = CALLEE_JOBS.decode()
+        for text, want in (
+            ('on:\n  workflow_call:\n    inputs:\n      runner: {}\n' + jobs, {'runner': {}}),
+            ('on:\n  workflow_call:\n' + jobs, {}),
+            ('on:\n  workflow_call:\n    inputs: ~\n' + jobs, {}),
+            (
+                'on:\n  workflow_call:\n    inputs: [runner]\n' + jobs,
+                'declares inputs that are not a mapping',
+            ),
+            (
+                'on:\n  push:\n' + jobs,
+                'breaks the validate contract (not a workflow_call with jobs)',
+            ),
+            (
+                'on:\n  workflow_call:\n' + jobs.replace('    if: always()\n', ''),
+                'breaks the validate contract (validate does not run with if: always())',
+            ),
+            ('on: [workflow_call\n', 'is not a workflow the audit can read'),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(audit.callee_inputs_of(text), want)
+        base, prot = self.answers(b'on:\n  push:\n')
+        s = {'visibility': 'public', 'errors': []}
+        self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
+        self.assertEqual(len(s['gates']['main']['caller']), 1, s['gates'])
+        self.assertRegex(
+            s['gates']['main']['caller'][0],
+            r'^ci.yaml at [0-9a-f]{12} breaks the validate contract \(not a workflow_call',
+        )
+
+    def test_an_empty_caller_is_no_absent_one_and_a_bad_declaration_no_crash(self):
+        self.assertEqual(self.problems(''), ['not a workflow mapping'])
+        self.assertEqual(audit.caller_problems('httpx', audit.ABSENT, 'dev', None), ['absent'])
+        inputs = {**CALLEE_INPUTS, 'token': {'required': ['true']}}
+        self.assertEqual(self.problems(SYNCED_CALLER, inputs=inputs), [])
+
+    def test_ci_s_own_caller_is_graded_against_its_own_ci_yaml(self):
+        root = Path(audit.__file__).resolve().parent.parent
+        own = (root / audit.SELF_CALLER).read_text()
+        callee = (root / audit.CALLER).read_bytes()
+        api = 'repos/cplieger/ci'
+        here = f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}'
+        base = {
+            f'{api}/rules/branches/main?per_page=100&page=1': [],
+            f'{api}/branches/main': {'commit': {'sha': GATE_SHA}},
+            f'{api}/contents/.github/workflows/self-ci.yaml?ref={GATE_SHA}': contents(own),
+            here: contents(callee),
+            f'{api}/actions/workflows/self-ci.yaml': {'state': 'active'},
+            f'{api}/actions/permissions': {'enabled': True, 'allowed_actions': 'all'},
+        }
+        prot = {
+            'required_status_checks': {'checks': [{'context': 'ci / validate', 'app_id': 15368}]}
+        }
+        own_with = own.replace(
+            '    uses: ./.github/workflows/ci.yaml\n',
+            '    uses: ./.github/workflows/ci.yaml\n    with:\n      runner: x\n',
+        )
+        self.assertNotEqual(own_with, own)
+        for answers, want in (
+            (base, []),
+            (
+                {
+                    **base,
+                    f'{api}/contents/.github/workflows/self-ci.yaml?ref={GATE_SHA}': contents(
+                        own_with
+                    ),
+                },
+                [],
+            ),
+            ({k: v for k, v in base.items() if k != here}, ['ci.yaml at this commit is absent']),
+        ):
+            with self.subTest(want=want, with_=answers is not base):
+                s = {'visibility': 'public', 'errors': []}
+                _, reads = self.over(
+                    {'answers': answers}, lambda s=s: audit.collect_gates('ci', s, {'main': prot})
+                )
+                self.assertEqual(s['errors'], [])
+                self.assertEqual(s['gates']['main']['caller'], want)
+                self.assertIn(here, reads)
+
+    def test_a_pin_asked_for_at_once_by_several_workers_is_read_once(self):
+        pin = 'd' * 40
+        key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+        sc = {
+            'answers': {
+                key: {'status': 'behind'},
+                f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
+                    CALLEE_TEXT
+                ),
+            },
+            'slow': {key},
+        }
+        start = threading.Barrier(4)
+
+        def ask():
+            start.wait()
+            return audit.callee_inputs(pin)
+
+        def run():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return list(pool.map(lambda _i: ask(), range(4)))
+
+        got, reads = self.over(sc, run)
+        self.assertEqual(got, [audit.callee_inputs_of(CALLEE_TEXT.decode())] * 4)
+        self.assertEqual(reads.count(key), 1, reads)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_a_pin_that_is_no_ci_commit_is_not_quoted(self):
+        """A 40-hex value in the sha position may be a credential, not a commit."""
+        pin = 'e' * 40
+        key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+        got, _ = self.over({'answers': {}}, lambda: audit.callee_inputs(pin))
+        self.assertEqual(got, 'jobs.ci uses a sha that is not a commit of cplieger/ci')
+        for body in ({}, {'status': 'unknown'}, {'status': []}, []):
+            with self.subTest(body=body):
+                got, _ = self.over({'answers': {key: body}}, lambda: audit.callee_inputs(pin))
+                self.assertIs(got, audit.API_ERROR)
+                self.assertNotIn(pin, audit._callee_inputs)  # noqa: SLF001 (a failed read is not kept)
+
+
+class WorkflowYaml(unittest.TestCase):
+    """Workflow text read as GitHub reads it, or refused."""
+
+    def test_every_scalar_stays_a_string(self):
+        self.assertEqual(
+            audit.workflow_yaml.load('on: push\nyes: 1\nx: ~\n'),
+            {'on': 'push', 'yes': '1', 'x': '~'},
+        )
+
+    def test_what_it_cannot_read_as_github_does_is_refused(self):
+        for text, want in (
+            ('a: 1\na: 2\n', 'duplicate key'),
+            ('a: &x 1\nb: *x\n', 'anchors and aliases'),
+            ('a: !!str 1\n', 'explicit tags'),
+            ('a: 1\n---\nb: 2\n', 'another document'),
+            ('? [a]\n: 1\n', 'not a scalar'),
+            ('a: [1\n', 'line 2'),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(audit.workflow_yaml.RefusedError) as caught:
+                    audit.workflow_yaml.load(text)
+                self.assertIn(want, str(caught.exception))
 
 
 class Topics(unittest.TestCase):
