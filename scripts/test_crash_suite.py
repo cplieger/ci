@@ -207,8 +207,14 @@ class CrashSuite(unittest.TestCase):
     ) -> None:
         """Loaded the modules, unpacked the record into <work>/record, then replayed shard `shard`."""
         record = f'{work}/record'
-        ran = [['sudo', *MODULES], MODULES, ['sudo', 'mkdir', '-p', record]]
+        made = ['install', '-d', '-m', '0700', work, record]
+        ran = [['sudo', *MODULES], MODULES, ['sudo', *made]]
         self.assertEqual(calls[: len(ran)], ran)
+        # crashload's CheckPrivateDir refuses a working directory others can read.
+        here = self.cwd / 'v2' / work
+        self.assertEqual(
+            [oct(d.stat().st_mode & 0o777) for d in (here, here / 'record')], ['0o700'] * 2
+        )
         unpack = ['tar', '--sparse', '-xf', '-', '-C', record]
         self.assertEqual(
             sorted(calls[len(ran) : len(ran) + 4]),
@@ -225,6 +231,11 @@ class CrashSuite(unittest.TestCase):
             calls[len(ran) + 4 :],
             self.crashload('replay', '-work', work, '-in', record, '-shard', shard, *args),
         )
+
+    def test_no_job_makes_a_directory_with_mkdir(self):
+        # A directory crashload checks as private must be made at 0700.
+        runs = [s.get('run', '') for job in load()['jobs'].values() for s in job['steps']]
+        self.assertEqual([r for r in runs if 'mkdir' in r], [])
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
