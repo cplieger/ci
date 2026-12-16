@@ -122,7 +122,7 @@ class GateContract(unittest.TestCase):
 class Aggregation(Harness):
     """The real aggregation step fails whenever any job validate needs failed."""
 
-    def run_step(self, failed: str | None = None):
+    def aggregate(self, failed: str | None = None):
         job = workflow_yaml.load(META.read_text())['jobs']['validate']
         step = next(s for s in job['steps'] if s.get('name') == AGGREGATE)
         keys = gate_contract.results_read(step)
@@ -136,11 +136,11 @@ class Aggregation(Harness):
         return self.run_body(step['run'], self.tmp, env), job['needs']
 
     def test_each_needed_job_s_failure_fails_validate(self):
-        run, needs = self.run_step()
+        run, needs = self.aggregate()
         self.assertEqual(run.rc, 0, run.out)
         for job in needs:
             with self.subTest(job=job):
-                run, _ = self.run_step(job)
+                run, _ = self.aggregate(job)
                 self.assertNotEqual(run.rc, 0, run.out)
 
 
