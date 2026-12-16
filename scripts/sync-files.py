@@ -595,7 +595,11 @@ def main():
     ap.add_argument(
         '--dry-run', action='store_true', help='report diffs only; no push, no PR, no close'
     )
-    ap.add_argument('--only', default='', help='comma/space-separated repo names to limit the run')
+    ap.add_argument(
+        '--only',
+        default=os.environ.get('SYNC_ONLY', ''),
+        help='comma/space-separated repo names to limit the run (default: $SYNC_ONLY)',
+    )
     ap.add_argument(
         '--allow-forks', action='store_true', help='sync forks too (default: forks are skipped)'
     )
