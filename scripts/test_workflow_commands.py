@@ -603,7 +603,11 @@ class PlainWriters(unittest.TestCase):
         no_bench = self.tmp / f'{INJECT}.txt'
         no_bench.write_text('PASS\n')
         rows = {
-            'audit': lambda: self.call(lambda: load(SCRIPTS / 'audit.py').load_findings(nothing)),
+            'audit': lambda: '\n'.join(
+                load(SCRIPTS / 'audit.py').repo_lines(
+                    {'name': INJECT, 'infra': False, 'visibility': 'public'}, [INJECT], [], []
+                )
+            ),
             'bench-aggregate': lambda: self.py(
                 'bench-aggregate.py',
                 *('--repo', INJECT, '--repo-url', 'u', '--data-file', nothing),
