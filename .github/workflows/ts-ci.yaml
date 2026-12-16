@@ -412,6 +412,11 @@ jobs:
           cache: ${{ needs.package.outputs.sse-fixture-sum != '' }}
           cache-dependency-path: ${{ needs.package.outputs.sse-fixture-sum }}
 
+      - name: Verify modules (sseFixture)
+        if: ${{ needs.package.outputs.sse-fixture != '' }}
+        working-directory: ${{ needs.package.outputs.sse-fixture }}
+        run: go mod verify
+
       - name: Build the sseFixture test server
         if: ${{ needs.package.outputs.sse-fixture != '' }}
         timeout-minutes: 10
@@ -911,6 +916,11 @@ jobs:
           go-version-file: ${{ needs.package.outputs.sse-fixture }}/go.mod
           cache: ${{ needs.package.outputs.sse-fixture-sum != '' }}
           cache-dependency-path: ${{ needs.package.outputs.sse-fixture-sum }}
+
+      - name: Verify modules (sseFixture)
+        if: ${{ needs.package.outputs.sse-fixture != '' }}
+        working-directory: ${{ needs.package.outputs.sse-fixture }}
+        run: go mod verify
 
       - name: Build the sseFixture test server
         if: ${{ needs.package.outputs.sse-fixture != '' }}

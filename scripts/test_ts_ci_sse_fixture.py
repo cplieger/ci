@@ -13,6 +13,7 @@ from test_ts_ci_shards import INSTALL_STEP, SHARDED, TS_CI, counted, evaluate, t
 
 READ_STEP = 'Read sseFixture and sseFixtureTags'
 SETUP_STEP = 'Setup Go (sseFixture)'
+VERIFY_STEP = 'Verify modules (sseFixture)'
 BUILD_STEP = 'Build the sseFixture test server'
 
 # Logs where it ran and its arguments, and writes the -o file unless
@@ -299,18 +300,18 @@ class FixtureSteps(unittest.TestCase):
                 # The install's last step is the .deb cache save after it.
                 at = names.index(INSTALL_STEP) + 1
                 self.assertEqual(names[at], 'Save the browser libraries')
-                self.assertEqual(names[at + 1 : at + 3], [SETUP_STEP, BUILD_STEP])
+                self.assertEqual(names[at + 1 : at + 4], [SETUP_STEP, VERIFY_STEP, BUILD_STEP])
                 self.assertFalse(
-                    [s for s in steps[: at + 3] if s.get('continue-on-error')], 'a setup step'
+                    [s for s in steps[: at + 4] if s.get('continue-on-error')], 'a setup step'
                 )
-                self.assertLess(at + 2, names.index(SHARDED[job]))
-                for name in (SETUP_STEP, BUILD_STEP):
+                self.assertLess(at + 3, names.index(SHARDED[job]))
+                for name in (SETUP_STEP, VERIFY_STEP, BUILD_STEP):
                     self.assertEqual(
                         workflow_step(TS_CI, job, name), workflow_step(TS_CI, 'validate', name)
                     )
 
     def test_only_a_package_that_names_a_directory_sets_up_go_and_builds(self):
-        for name in (SETUP_STEP, BUILD_STEP):
+        for name in (SETUP_STEP, VERIFY_STEP, BUILD_STEP):
             step = workflow_step(TS_CI, 'validate', name)
             for fixture, want in (('', False), ('.', True), ('0', True), ('server', True)):
                 with self.subTest(step=name, fixture=fixture):
@@ -360,6 +361,7 @@ class FixtureSteps(unittest.TestCase):
                 'Restore the browser libraries',
                 INSTALL_STEP,
                 SETUP_STEP,
+                VERIFY_STEP,
                 BUILD_STEP,
                 'Test (vitest)',
                 'Check results',

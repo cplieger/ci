@@ -76,6 +76,7 @@ RUNNER_STEPS = [
 INTEGRATION_STEPS = [
     'Detect the integration tests',
     'Setup Go',
+    'Verify modules',
     'Run the integration tests',
 ]
 
@@ -148,13 +149,17 @@ class DockerJob(unittest.TestCase):
         )
         self.assertEqual(self.ran(outcomes={'Image test suite': 'failure'}), everything)
 
-    def test_the_integration_tests_wait_on_the_runner_images_go_and_a_suite(self):
+    def test_the_integration_tests_wait_on_the_runner_images_go_verified_and_a_suite(self):
         build_red = {'Build the runner images (no push)': 'failure'}
         self.assertEqual(self.ran(outcomes=build_red), APP_STEPS + RUNNER_STEPS)
         self.assertEqual(self.ran(found='false'), APP_STEPS + RUNNER_STEPS + INTEGRATION_STEPS[:1])
         go_red = {'Setup Go': 'failure'}
         self.assertEqual(
             self.ran(outcomes=go_red), APP_STEPS + RUNNER_STEPS + INTEGRATION_STEPS[:2]
+        )
+        verify_red = {'Verify modules': 'failure'}
+        self.assertEqual(
+            self.ran(outcomes=verify_red), APP_STEPS + RUNNER_STEPS + INTEGRATION_STEPS[:3]
         )
 
     def test_go_comes_from_the_root_go_mod_at_go_ci_s_pin(self):

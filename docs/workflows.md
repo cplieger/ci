@@ -60,7 +60,7 @@ After the `amd64` build, the `docker` job runs two optional image tests. The sha
 
 In a repository with runner images, the `docker` job then builds each one on `amd64` in the release's order. It loads each into the runner's Docker daemon as `ghcr.io/<owner>/<image>-runner:<name>-dev` and `<name>-ci`. A test therefore reads the images this commit builds, never a published copy.
 
-The integration tests run when that build passes and the repository has a root `go.mod` and a tracked `*_integration_test.go` file. The job sets up Go from that `go.mod` and runs `go test -tags integration -count=1 -timeout 45m ./...` at the root. They run whatever the app image's tests said, and they reach the daemon at `/var/run/docker.sock`. The job's time limit is 120 minutes with runner images and 15 minutes without. A repository with integration tests but no runner images does not run them here.
+The integration tests run when that build passes and the repository has a root `go.mod` and a tracked `*_integration_test.go` file. The job sets up Go from that `go.mod`, runs `go mod verify` and then `go test -tags integration -count=1 -timeout 45m ./...` at the root. They run whatever the app image's tests said, and they reach the daemon at `/var/run/docker.sock`. The job's time limit is 120 minutes with runner images and 15 minutes without. A repository with integration tests but no runner images does not run them here.
 
 ## Choosing the runner
 
@@ -91,7 +91,7 @@ The jobs that move install their tools into `$RUNNER_TEMP/bin` with no `sudo`, a
 | Workflow | What it runs |
 | --- | --- |
 | `go-ci.yaml` | `go vet`, golangci-lint, `go test -race`, `go vet`, golangci-lint and `go test` again under `-tags noui` when that tag changes the module's build, the same three under the tags a module's `.go-test-tags` names, govulncheck, `go mod verify`, a wiregen drift check, dependency review on public pull requests |
-| `go-os-ci.yaml` | on the `runner` input's Windows or macOS runner: `go vet`, golangci-lint, `go test -race`, run once more when it dies of the Windows runtime crash of [golang/go#81238](https://github.com/golang/go/issues/81238), and `go vet` for Linux and each operating system the `goos` input names, on amd64 and arm64; `ci.yaml` passes the operating systems a module's `.go-os` names as `goos` |
+| `go-os-ci.yaml` | on the `runner` input's Windows or macOS runner: `go mod verify`, `go vet`, golangci-lint, `go test -race`, run once more when it dies of the Windows runtime crash of [golang/go#81238](https://github.com/golang/go/issues/81238), and `go vet` for Linux and each operating system the `goos` input names, on amd64 and arm64; `ci.yaml` passes the operating systems a module's `.go-os` names as `goos` |
 | `ts-ci.yaml` | `npm ci`, ESLint, `tsc`, knip for import cycles and undeclared dependencies, vitest (after building the Go test server a package names in `sseFixture`), fast-check fuzz tests, Prettier, `package.json` and `jsr.json` version parity, a publish-surface check, dependency review |
 | `ts-ci.yaml` with `web-lint: true` | the above, plus Stylelint, html-validate and an import-map coverage check |
 | `shell-ci.yaml` | shellcheck, shfmt, hadolint on the `dockerfile` input and every `images/<name>/Dockerfile` unless the input is empty, and `tests/shell/run.sh` when the repository has one |

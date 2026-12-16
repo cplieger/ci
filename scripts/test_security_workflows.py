@@ -54,6 +54,9 @@ PUBLISHED = ('dev', 'workflow_dispatch', 'refs/heads/main')
 # job, and cosign-installer, which a pool runner cannot run, became a download.
 MOVED = 'Resolve profile'
 RENAMED = {'Install Cosign': 'Install cosign'}
+# HEAD's scan build read the Actions cache, which any run on the branch can
+# write; this one reads none.
+UNCACHED = 'Build image (no push)'
 
 
 class Scope(workflow_replay.Scope):
@@ -169,6 +172,10 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
                     self.assertTrue(got.pop('run').startswith(step['run']))
                     got.pop('env')
                     step = {k: v for k, v in step.items() if k != 'run'}
+                if step['name'] == UNCACHED:
+                    self.assertNotIn('cache-from', got['with'])
+                    with_ = {k: v for k, v in step['with'].items() if k != 'cache-from'}
+                    step = {**step, 'with': with_}
                 self.assertEqual(
                     {k: v for k, v in got.items() if k != 'if'},
                     {k: v for k, v in step.items() if k != 'if'},

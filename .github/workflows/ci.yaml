@@ -622,7 +622,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ fromJSON(needs.detect.outputs.go_work_dirs)[0] }}/go.mod
-          cache-dependency-path: '**/go.sum'
+          # No cache: in a workspace go mod verify looks each sibling pin up on the
+          # proxy and fails on one not yet published, so a restore goes unchecked.
+          cache: false
 
       # go.work's go line is the highest module's, which can sit above the
       # toolchain setup-go installed from the first module (setup-go exports
@@ -1022,8 +1024,17 @@ jobs:
           cache: true
 
       # GOWORK is off as in go-ci.yaml: the module builds as go.mod pins it.
-      - name: Run the integration tests
+      # Before any step builds code: Setup Go may have restored the module cache
+      # from the Actions cache, and this checks the cached source against go.sum.
+      - name: Verify modules
+        id: integration-verify
         if: ${{ !cancelled() && steps.integration-go.outcome == 'success' }}
+        env:
+          GOWORK: 'off'
+        run: go mod verify
+
+      - name: Run the integration tests
+        if: ${{ !cancelled() && steps.integration-verify.outcome == 'success' }}
         env:
           GOWORK: 'off'
         run: |

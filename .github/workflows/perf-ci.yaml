@@ -176,6 +176,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Before any step builds code: Setup Go may have restored the module cache
+      # from the Actions cache, and this checks the cached source against go.sum.
+      - name: Verify modules
+        if: ${{ hashFiles('go.mod') != '' }}
+        run: go mod verify
+
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
