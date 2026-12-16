@@ -76,7 +76,7 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/-]+')
 # The run job's steps outside gremlins-run.sh (checkout, Python, clone, image
 # pull, merge, upload) took 90 s to 2 min per shard in run 42584241747.
 JOB_OVERHEAD_SECS = 120
-# The tail v0.9.0 ends every per-mutant line with: the mutant's own id in
+# The tail v0.9.1 ends every per-mutant line with: the mutant's own id in
 # brackets, ' [path:decl:TYPE#n]' (internal/report/report.go:657-661, over the id
 # internal/engine/mutantid.go:71-76 gives every mutant), so a real line reads
 #         KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]
