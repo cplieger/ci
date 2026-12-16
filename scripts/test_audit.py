@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -76,6 +77,18 @@ CALLEE_INPUTS = {
     'go-test-timeout': {'type': 'string'},
     'install-gitleaks': {'type': 'boolean'},
 }
+# The validate job a called ci.yaml must define, and a callee taking CALLEE_INPUTS.
+VALIDATE_JOB = b'jobs:\n  validate:\n    runs-on: ubuntu-26.04\n'
+CALLEE_TEXT = (
+    b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n      go-test-timeout: {}\n'
+    b'      install-gitleaks:\n        type: boolean\n' + VALIDATE_JOB
+)
+
+
+def contents(text: str | bytes) -> dict:
+    """A contents-API answer for a file holding `text`."""
+    raw = text.encode() if isinstance(text, str) else text
+    return {'content': base64.b64encode(raw).decode(), 'encoding': 'base64'}
 
 
 def gate_row(contexts: dict, caller: list | None = None) -> dict:
@@ -2209,6 +2222,30 @@ class MainDefaultIdentity(unittest.TestCase):
                     reads,
                 )
 
+    def test_a_gate_run_that_never_reported_grades_as_recorded(self):
+        """ci#1476, replayed: every read the old audit sampled answers with no
+        check run and no status, which it graded a missing gate (a HARD). The
+        gate is proven from the caller now, so the audit reads none of it."""
+        for sc in self.SCENARIOS:
+            with self.subTest(sc['name']):
+                api = f'repos/cplieger/{sc["meta"]["name"]}'
+                runs = {'total_count': 0, 'check_runs': []}
+                sampled = {
+                    f'{api}/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1': [
+                        {'head': {'sha': 'c' * 40}}
+                    ],
+                    f'{api}/commits/main/check-runs?per_page=100&page=1': runs,
+                    f'{api}/commits/{"c" * 40}/check-runs?per_page=100&page=1': runs,
+                    f'{api}/commits/main/status?per_page=100&page=1': {'statuses': []},
+                }
+                got = audit_over_answers(audit, {**sc, 'answers': {**sc['answers'], **sampled}})
+                want = audit_over_answers(audit, sc)
+                self.assertFalse(set(sampled) & set(got['reads']), got['reads'])
+                self.assertEqual(
+                    [got[k] for k in ('hard', 'warn', 'errors')],
+                    [want[k] for k in ('hard', 'warn', 'errors')],
+                )
+
     def test_the_scenarios_cover_the_merge_model_squash_only_would_reject(self):
         repos = [sc['answers'][f'repos/cplieger/{sc["meta"]["name"]}'] for sc in self.SCENARIOS]
         self.assertTrue(any(r['allow_rebase_merge'] for r in repos))
@@ -3889,7 +3926,7 @@ class GateByConstruction(unittest.TestCase):
                 'jobs.ci has strategy',
             ),
             ('  ci:\n', '  ci:\n    runs-on: ubuntu-26.04\n', 'jobs.ci has runs-on'),
-            ('jobs:\n', 'jobs:\n  other:\n    uses: ./x.yaml\n', 'jobs beside ci (other)'),
+            ('jobs:\n', 'jobs:\n  other:\n    uses: ./x.yaml\n', 'jobs beside ci: 1'),
             ('      security-events: write\n', '', 'jobs.ci permissions are not'),
             (uses, 'uses: cplieger/ci/.github/workflows/ci.yaml@v3 # ', 'not cplieger/ci'),
             ('  push:\n', '  push:\n  push:\n', 'duplicate key'),
@@ -3915,7 +3952,7 @@ class GateByConstruction(unittest.TestCase):
         self.assertEqual(len(got), 1, got)
         self.assertRegex(
             got[0],
-            r'^jobs.ci passes install-gitleaks, which ci.yaml at [0-9a-f]{12} does not take$',
+            r'^jobs.ci passes 1 inputs ci.yaml at [0-9a-f]{12} does not take$',
         )
         got = self.problems(SYNCED_CALLER, inputs={**CALLEE_INPUTS, 'token': {'required': 'true'}})
         self.assertEqual(len(got), 1, got)
@@ -3933,11 +3970,9 @@ class GateByConstruction(unittest.TestCase):
         pin = 'b' * 40
         answers = {
             f'repos/cplieger/ci/compare/main...{pin}?per_page=1': {'status': 'behind'},
-            f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': {
-                'content': base64.b64encode(
-                    b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n'
-                ).decode()
-            },
+            f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
+                b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n' + VALIDATE_JOB
+            ),
         }
         for status, want in (
             ('behind', {'runner': {}}),
@@ -4008,6 +4043,8 @@ class GateByConstruction(unittest.TestCase):
             ({'ci / validator': [15368]}, "main does not require 'ci / validate'", 'hard'),
             ({'ci / validate': [99]}, 'is pinned to app_id=99', 'hard'),
             ({'ci / validate': [None]}, 'accepts any app (want 15368', 'warn'),
+            # A rule pinning the context to Actions binds an any-app rule beside it.
+            ({'ci / validate': [15368, None]}, None, None),
             ({'ci / validate': [15368]}, None, None),
         ]
         for contexts, want, kind in cases:
@@ -4048,13 +4085,13 @@ class GateByConstruction(unittest.TestCase):
             ({'actions_permissions': {'enabled': False}}, 'hard', 'GitHub Actions is disabled'),
             (
                 {'actions_permissions': {'enabled': True, 'allowed_actions': 'local_only'}},
-                'hard',
-                'local actions only',
+                'warn',
+                'allows local only actions: check by hand that the call to cplieger/ci',
             ),
             (
                 {'actions_permissions': {'enabled': True, 'allowed_actions': 'selected'}},
                 'warn',
-                'selected actions only',
+                'allows selected actions: check by hand',
             ),
         ]
         for change, kind, want in cases:
@@ -4065,28 +4102,37 @@ class GateByConstruction(unittest.TestCase):
                 self.assertTrue(
                     any(want in line for line in {'hard': hard, 'warn': warn}[kind]), (hard, warn)
                 )
+        for allowed in ('local_only', 'selected'):
+            with self.subTest(own_call=allowed):
+                s = proven(base_settings('ci', 'main'), 'main')
+                s['actions_permissions'] = {'enabled': True, 'allowed_actions': allowed}
+                self.assertEqual(audit.gate_findings(s), ([], []))
 
-    def test_the_gate_is_collected_and_a_failed_read_grades_nothing(self):
+    def answers(self, callee: bytes = b''):
+        """Every read collect_gates makes for httpx's main, answered healthy, and
+        main's classic protection."""
+        callee = callee or CALLEE_TEXT
         api = 'repos/cplieger/httpx'
         base = {
             f'{api}/rules/branches/main?per_page=100&page=1': [],
             f'{api}/branches/main': {'commit': {'sha': GATE_SHA}},
-            f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}': {
-                'content': base64.b64encode(SYNCED_CALLER.encode()).decode()
-            },
+            f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}': contents(SYNCED_CALLER),
             f'{api}/actions/workflows/ci.yaml': {'state': 'active'},
             f'{api}/actions/permissions': {'enabled': True, 'allowed_actions': 'all'},
         }
         prot = {
             'required_status_checks': {'checks': [{'context': 'ci / validate', 'app_id': 15368}]}
         }
-        callee = b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n'
-        callee += b'      go-test-timeout: {}\n      install-gitleaks: {}\n'
         for pin in audit.PIN.findall(SYNCED_CALLER):
             base[f'repos/cplieger/ci/compare/main...{pin}?per_page=1'] = {'status': 'behind'}
-            base[f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}'] = {
-                'content': base64.b64encode(callee).decode()
-            }
+            base[f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}'] = contents(
+                callee
+            )
+        return base, prot
+
+    def test_the_gate_is_collected_and_a_failed_read_grades_nothing(self):
+        api = 'repos/cplieger/httpx'
+        base, prot = self.answers()
         s = {'private': False, 'errors': []}
         self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
         self.assertEqual(s['errors'], [])
@@ -4106,6 +4152,188 @@ class GateByConstruction(unittest.TestCase):
                 self.assertIsNone(s['gates']['main'])
                 self.assertEqual(len(s['errors']), 1, s['errors'])
                 self.assertEqual(audit.gate_findings({**s, 'name': 'httpx'}), ([], []))
+
+    def test_every_read_the_gate_needs_must_succeed_and_be_well_formed(self):
+        """A failed or malformed read is an [error] and grades no gate finding: an
+        unreadable caller must not read as absent, nor missing Actions state as
+        healthy."""
+        api = 'repos/cplieger/httpx'
+        base, prot = self.answers()
+        pin = audit.PIN.findall(SYNCED_CALLER)[0]
+        caller = f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}'
+        failed = [
+            (path, status)
+            for path in (
+                f'{api}/rules/branches/main?per_page=100&page=1',
+                f'{api}/branches/main',
+                caller,
+                f'repos/cplieger/ci/compare/main...{pin}?per_page=1',
+                f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}',
+                f'{api}/actions/workflows/ci.yaml',
+                f'{api}/actions/permissions',
+            )
+            for status in (403, 502)
+        ]
+        failed += [(f'{api}/branches/main', 404), (f'{api}/actions/workflows/ci.yaml', 404)]
+        failed += [(f'{api}/actions/permissions', 404)]
+        malformed = [
+            (caller, {'content': '%%%', 'encoding': 'base64'}),
+            (caller, {'content': base64.b64encode(b'on: push\n').decode()}),
+            (f'{api}/branches/main', {'commit': None}),
+            (f'repos/cplieger/ci/compare/main...{pin}?per_page=1', []),
+            (f'{api}/actions/permissions', []),
+        ]
+        cases = [({'answers': base, 'statuses': {p: st}}, (p, st)) for p, st in failed]
+        cases += [({'answers': {**base, p: body}}, (p, body)) for p, body in malformed]
+        for sc, label in cases:
+            with self.subTest(label=label):
+                s = {'private': False, 'errors': []}
+                self.over(sc, lambda s=s, sc=sc: audit.collect_gates('httpx', s, {'main': prot}))
+                self.assertEqual(len(s['errors']), 1, s['errors'])
+                self.assertEqual(audit.gate_findings({**s, 'name': 'httpx'}), ([], []))
+
+    def test_an_unreadable_protection_is_an_error_and_files_nothing(self):
+        """A 403 on classic protection is no unprotected branch."""
+        for sc in MainDefaultIdentity.SCENARIOS:
+            name = sc['meta']['name']
+            path = f'repos/cplieger/{name}/branches/main/protection'
+            if path not in sc['answers']:
+                continue
+            with self.subTest(sc['name']):
+                sc = {**sc, 'statuses': {**sc.get('statuses', {}), path: 403}}
+                got = audit_over_answers(audit, sc)
+                self.assertIn('branch protection unreadable (API)', got['errors'])
+                self.assertFalse(
+                    [h for h in got['hard'] if 'protection' in h or 'ci / validate' in h],
+                    got['hard'],
+                )
+
+    def test_no_value_read_from_a_caller_reaches_a_finding(self):
+        """A private repo's findings print in this public repository's run summary."""
+        secret = 'ghp_' + 'Z' * 36
+        uses = 'uses: cplieger/ci/.github/workflows/ci.yaml@'
+        cases = [
+            (uses, f'uses: {secret} # '),
+            (uses, f'uses: cplieger/ci/.github/workflows/ci.yaml@{secret} # '),
+            ('    with:\n', f'    with:\n      {secret}: x\n'),
+            ('    with:\n', f'    {secret}: x\n    with:\n'),
+            ('jobs:\n', f'jobs:\n  {secret}:\n    uses: ./x.yaml\n'),
+            ('  pull_request:\n', f'  pull_request:\n    {secret}: x\n'),
+            ('name: CI\n', f'name: [{secret}\n'),
+            ('name: CI\n', f'name: CI\n{secret}: &a x\n'),
+        ]
+        for old, new in cases:
+            with self.subTest(new=new):
+                got = self.problems(self.edited(old, new))
+                self.assertTrue(got)
+                self.assertFalse([p for p in got if 'Z' * 8 in p], got)
+
+    def test_a_with_value_and_a_trigger_entry_must_have_their_type(self):
+        given = "      install-gitleaks: ${{ vars.CI_INSTALL_GITLEAKS == 'true' }}\n"
+        start = SYNCED_CALLER.index('on:\n')
+        end = SYNCED_CALLER.index('permissions:\n')
+        block = SYNCED_CALLER[SYNCED_CALLER.index('    with:\n') :]
+        cases = [
+            (given, '      install-gitleaks: 123\n', 'not the boolean'),
+            (given, '      install-gitleaks: [true]\n', 'a list or mapping'),
+            (block, '    with: []\n', 'with is not a mapping'),
+        ]
+        for old, new, want in cases:
+            with self.subTest(new=new):
+                got = self.problems(self.edited(old, new))
+                self.assertTrue(any(want in p for p in got), got)
+        for value in ('true', 'FALSE', '${{ inputs.x }}'):
+            with self.subTest(value=value):
+                text = self.edited(given, f'      install-gitleaks: {value}\n')
+                self.assertEqual(self.problems(text), [])
+        text = SYNCED_CALLER[:start] + 'on: [pull_request, {}]\n\n' + SYNCED_CALLER[end:]
+        self.assertIn('on is a list with an entry that is not an event name', self.problems(text))
+
+    def test_the_callee_must_define_the_validate_job_once_under_its_id(self):
+        head = b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n'
+        for jobs, want in (
+            (VALIDATE_JOB, {'runner': {}}),
+            (b'', None),
+            (b'jobs:\n  check:\n    runs-on: x\n', None),
+            (b'jobs:\n  validate:\n    name: Validate\n    runs-on: x\n', None),
+            (b'jobs:\n  validate:\n    strategy:\n      matrix:\n        a: [1]\n', None),
+        ):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(audit.callee_inputs_of((head + jobs).decode()), want)
+        base, prot = self.answers(head + b'jobs:\n  check:\n    runs-on: x\n')
+        s = {'private': False, 'errors': []}
+        self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
+        self.assertEqual(len(s['gates']['main']['caller']), 1, s['gates'])
+        self.assertIn('is not a workflow_call with a validate job', s['gates']['main']['caller'][0])
+
+    def test_ci_s_own_caller_is_graded_against_its_own_ci_yaml(self):
+        root = Path(audit.__file__).resolve().parent.parent
+        own = (root / audit.SELF_CALLER).read_text()
+        callee = (root / audit.CALLER).read_bytes()
+        api = 'repos/cplieger/ci'
+        here = f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}'
+        base = {
+            f'{api}/rules/branches/main?per_page=100&page=1': [],
+            f'{api}/branches/main': {'commit': {'sha': GATE_SHA}},
+            f'{api}/contents/.github/workflows/self-ci.yaml?ref={GATE_SHA}': contents(own),
+            here: contents(callee),
+            f'{api}/actions/workflows/self-ci.yaml': {'state': 'active'},
+            f'{api}/actions/permissions': {'enabled': True, 'allowed_actions': 'all'},
+        }
+        prot = {
+            'required_status_checks': {'checks': [{'context': 'ci / validate', 'app_id': 15368}]}
+        }
+        own_with = own.replace(
+            '    uses: ./.github/workflows/ci.yaml\n',
+            '    uses: ./.github/workflows/ci.yaml\n    with:\n      runner: x\n',
+        )
+        self.assertNotEqual(own_with, own)
+        for answers, want in (
+            (base, []),
+            (
+                {
+                    **base,
+                    f'{api}/contents/.github/workflows/self-ci.yaml?ref={GATE_SHA}': contents(
+                        own_with
+                    ),
+                },
+                [],
+            ),
+            ({k: v for k, v in base.items() if k != here}, ['ci.yaml at this commit is absent']),
+        ):
+            with self.subTest(want=want, with_=answers is not base):
+                s = {'private': False, 'errors': []}
+                _, reads = self.over(
+                    {'answers': answers}, lambda s=s: audit.collect_gates('ci', s, {'main': prot})
+                )
+                self.assertEqual(s['errors'], [])
+                self.assertEqual(s['gates']['main']['caller'], want)
+                self.assertIn(here, reads)
+
+    def test_a_pin_asked_for_at_once_by_several_workers_is_read_once(self):
+        pin = 'd' * 40
+        key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+        sc = {
+            'answers': {
+                key: {'status': 'behind'},
+                f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
+                    CALLEE_TEXT
+                ),
+            }
+        }
+        start = threading.Barrier(4)
+
+        def ask():
+            start.wait()
+            return audit.callee_inputs(pin)
+
+        def run():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return list(pool.map(lambda _i: ask(), range(4)))
+
+        got, reads = self.over(sc, run)
+        self.assertEqual(len({json.dumps(g, sort_keys=True) for g in got}), 1, got)
+        self.assertEqual(reads.count(key), 1, reads)
 
 
 class WorkflowYaml(unittest.TestCase):

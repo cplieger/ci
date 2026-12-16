@@ -832,10 +832,14 @@ def collect_version_tags(name, s, now=None, *, main_channel):
             )
 
 
-# The required gate, graded by construction. A protected branch of a public repo
-# must require GATE_CONTEXT from GitHub Actions, and its committed caller must give
-# every pull request into it that check: the audit proves this from the caller at
-# the branch's head, and never from which check runs happen to exist.
+# The required gate, graded by construction. The default branch of a public repo,
+# and main where a repo releases from main beside it, must require GATE_CONTEXT
+# from GitHub Actions, and the caller committed at the branch's head must give
+# every pull request into it that check: the audit proves this from that commit,
+# and never from which check runs happen to exist. No value read from a caller
+# reaches a finding, since a private repo's findings print in this public
+# repository's run summary: a finding names the field, the expected form, or a
+# count.
 GATE_CONTEXT = 'ci / validate'
 # The workflow that calls the meta ci.yaml: the synced ci.yaml in every repo,
 # self-ci.yaml in ci itself, which calls its own ci.yaml at the same commit.
@@ -844,8 +848,40 @@ SELF_CALLER = '.github/workflows/self-ci.yaml'
 SELF_USES = './.github/workflows/ci.yaml'
 CALLER_TEMPLATE = Path(__file__).resolve().parent.parent / '.github/workflow-templates/ci.yml'
 PIN = re.compile(rf'{re.escape(CI)}/\.github/workflows/ci\.yaml@([0-9a-f]{{40}})')
-# YAML 1.2 nulls, as the all-strings reader returns them.
+# YAML 1.2 nulls and booleans, as the all-strings reader returns them.
 YAML_NULLS = {'', '~', 'null', 'Null', 'NULL'}
+YAML_TRUE = {'true', 'True', 'TRUE'}
+YAML_BOOLS = YAML_TRUE | {'false', 'False', 'FALSE'}
+YAML_NUMBER = re.compile(
+    r'[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?|0x[0-9a-fA-F]+|0o[0-7]+'
+)
+# GitHub's keys for a job that calls a reusable workflow, the other job keys,
+# and its pull_request filters: a finding may name these, and only counts any
+# other key.
+CALL_JOB_KEYS = {
+    'name',
+    'uses',
+    'with',
+    'secrets',
+    'needs',
+    'if',
+    'permissions',
+    'concurrency',
+    'strategy',
+}
+JOB_KEYS = CALL_JOB_KEYS | {
+    'runs-on',
+    'steps',
+    'env',
+    'defaults',
+    'timeout-minutes',
+    'continue-on-error',
+    'container',
+    'services',
+    'outputs',
+    'environment',
+}
+PULL_REQUEST_KEYS = {'types', 'branches', 'branches-ignore', 'paths', 'paths-ignore'}
 
 
 @functools.cache
@@ -861,6 +897,8 @@ def pull_request_problems(on, branch):
     if isinstance(on, str):
         on = [on]
     if isinstance(on, list):
+        if not all(isinstance(event, str) for event in on):
+            return ['on is a list with an entry that is not an event name']
         return [] if 'pull_request' in on else ['no pull_request trigger']
     if not isinstance(on, dict) or 'pull_request' not in on:
         return ['no pull_request trigger']
@@ -869,9 +907,12 @@ def pull_request_problems(on, branch):
         return []
     if not isinstance(pr, dict):
         return ['on.pull_request is not a mapping']
-    problems = []
-    for key in sorted(set(pr) - {'branches'}):
-        problems.append(f'on.pull_request has {key}, so some pull requests get no check')
+    problems = [
+        f'on.pull_request has {key}, so some pull requests get no check'
+        for key in sorted(set(pr) & PULL_REQUEST_KEYS - {'branches'})
+    ]
+    if set(pr) - PULL_REQUEST_KEYS:
+        problems.append(f'on.pull_request has {len(set(pr) - PULL_REQUEST_KEYS)} unknown keys')
     branches = pr.get('branches')
     if branches is None:
         return problems
@@ -884,85 +925,119 @@ def pull_request_problems(on, branch):
     return problems
 
 
-def ci_job_problems(name, doc, inputs_at):
-    """Why jobs.ci in the parsed caller `doc` is not the standard call, and the
-    pin it calls (None when it names none). `inputs_at(pin)` gives the callee's
-    workflow_call inputs at that commit, a problem line, or API_ERROR."""
+def with_problems(given, inputs, at):
+    """Why the `with:` value `given` does not fit the callee inputs `inputs`
+    declared by `at`: an input it does not take, a required one missing, or a
+    literal that is not of the declared boolean or number type. An expression
+    is GitHub's to evaluate at run time."""
+    if isinstance(given, str) and given in YAML_NULLS:
+        given = {}
+    if not isinstance(given, dict):
+        return ['jobs.ci with is not a mapping']
+    problems = []
+    if set(given) - set(inputs):
+        problems.append(f'jobs.ci passes {len(set(given) - set(inputs))} inputs {at} does not take')
+    for key, decl in sorted(inputs.items()):
+        decl = decl if isinstance(decl, dict) else {}
+        if key not in given:
+            if decl.get('required') in YAML_TRUE:
+                problems.append(f'jobs.ci does not pass {key}, which {at} requires')
+            continue
+        value, kind = given[key], decl.get('type')
+        if not isinstance(value, str):
+            problems.append(f'jobs.ci passes {key} a list or mapping, which {at} does not take')
+        elif value.strip().startswith('${{') and value.strip().endswith('}}'):
+            continue
+        elif (kind == 'boolean' and value not in YAML_BOOLS) or (
+            kind == 'number' and not YAML_NUMBER.fullmatch(value)
+        ):
+            problems.append(f'jobs.ci passes {key} a value that is not the {kind} {at} declares')
+    return problems
+
+
+def ci_job_problems(name, doc, callee):
+    """Why jobs.ci in the parsed caller `doc` is not the standard call, or
+    API_ERROR when a read it needs failed. `callee(pin)` gives the inputs of the
+    ci.yaml the job calls (at the pin; at the caller's own commit in ci, where
+    `pin` is None), a problem line, or API_ERROR."""
     jobs = doc.get('jobs')
     job = jobs.get('ci') if isinstance(jobs, dict) else None
     if not isinstance(job, dict):
-        return ['no jobs.ci mapping'], None
+        return ['no jobs.ci mapping']
     problems = []
     # ci's self-ci.yaml also runs ci's own probes as jobs beside ci; ci's CI
     # lints them. A synced caller has jobs.ci alone.
-    if name != 'ci' and set(jobs) != {'ci'}:
-        problems.append(f'jobs beside ci ({", ".join(sorted(set(jobs) - {"ci"}))})')
+    if name != 'ci' and len(jobs) > 1:
+        problems.append(f'jobs beside ci: {len(jobs) - 1} (the synced caller has jobs.ci alone)')
     template = caller_template_job()
-    allowed = set(template) if name != 'ci' else set(template) - {'with'}
-    for key in sorted(set(job) - allowed):
-        problems.append(f'jobs.ci has {key}, which the standard call has not')
+    extra = set(job) - set(template)
+    problems += [
+        f'jobs.ci has {key}, which the standard call has not' for key in sorted(extra & JOB_KEYS)
+    ]
+    if extra - JOB_KEYS:
+        problems.append(f'jobs.ci has {len(extra - JOB_KEYS)} keys GitHub does not define')
     if job.get('permissions') != template['permissions']:
         problems.append(
             f'jobs.ci permissions are not {template["permissions"]}, which the called jobs need'
         )
-    uses, pin = job.get('uses'), None
+    uses = job.get('uses')
     if name == 'ci':
         if uses != SELF_USES:
-            problems.append(f'jobs.ci uses {uses!r}, not {SELF_USES}')
-        return problems, None
-    m = PIN.fullmatch(uses) if isinstance(uses, str) else None
-    if not m:
-        problems.append(f"jobs.ci uses {uses!r}, not {CI}'s ci.yaml at a full commit sha")
-        return problems, None
-    pin = m.group(1)
-    inputs = inputs_at(pin)
+            return [*problems, f'jobs.ci uses is not {SELF_USES}']
+        pin, at = None, 'ci.yaml at this commit'
+    else:
+        m = PIN.fullmatch(uses) if isinstance(uses, str) else None
+        if not m:
+            return [*problems, f"jobs.ci uses is not {CI}'s ci.yaml at a full commit sha"]
+        pin = m.group(1)
+        at = f'ci.yaml at {pin[:12]}'
+    inputs = callee(pin)
     if inputs is API_ERROR:
-        return problems, API_ERROR
+        return API_ERROR
     if isinstance(inputs, str):
-        problems.append(inputs)
-        return problems, pin
-    given = job.get('with') or {}
-    if not isinstance(given, dict):
-        problems.append('jobs.ci with is not a mapping')
-        return problems, pin
-    for key in sorted(set(given) - set(inputs)):
-        problems.append(f'jobs.ci passes {key}, which ci.yaml at {pin[:12]} does not take')
-    for key in sorted(
-        k for k, v in inputs.items() if isinstance(v, dict) and v.get('required') == 'true'
-    ):
-        if key not in given:
-            problems.append(f'jobs.ci does not pass {key}, which ci.yaml at {pin[:12]} requires')
-    return problems, pin
+        return [*problems, inputs]
+    return problems + with_problems(job.get('with', ''), inputs, at)
 
 
-def caller_problems(name, text, branch, inputs_at):
+def caller_problems(name, text, branch, callee):
     """Every reason the committed caller `text` on `branch` does not give each
     pull request into it a GATE_CONTEXT check: [] when the construction holds,
-    API_ERROR when a read it needs failed."""
+    API_ERROR when a read it needs failed. `callee` is ci_job_problems'."""
     if not text:
         return ['absent']
     try:
         doc = workflow_yaml.load(text)
     except workflow_yaml.RefusedError as err:
-        return [f'not parseable by the audit ({err}), so the gate is not proven']
+        where = f' at line {err.line}' if err.line else ''
+        why = f' ({err.reason})' if err.reason else ''
+        return [f'not parseable by the audit{where}{why}, so the gate is not proven']
     if not isinstance(doc, dict):
         return ['not a workflow mapping']
-    problems = pull_request_problems(doc.get('on'), branch)
-    job_problems, pin = ci_job_problems(name, doc, inputs_at)
-    if pin is API_ERROR:
+    job_problems = ci_job_problems(name, doc, callee)
+    if job_problems is API_ERROR:
         return API_ERROR
-    return problems + job_problems
+    return pull_request_problems(doc.get('on'), branch) + job_problems
 
 
-def workflow_call_inputs(text):
-    """The `on.workflow_call.inputs` mapping of a called workflow's text ({}
-    when it declares none); None when the text is no workflow_call this reader
-    can judge."""
+def callee_inputs_of(text):
+    """The `on.workflow_call.inputs` mapping of a called ci.yaml's text ({} when
+    it declares none); None when the text is no workflow_call with the
+    `validate` job that reports GATE_CONTEXT, under its id and once."""
     try:
         doc = workflow_yaml.load(text)
     except workflow_yaml.RefusedError:
         return None
-    on = doc.get('on') if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        return None
+    jobs = doc.get('jobs')
+    validate = jobs.get('validate') if isinstance(jobs, dict) else None
+    if (
+        not isinstance(validate, dict)
+        or validate.get('name', 'validate') != 'validate'
+        or 'strategy' in validate
+    ):
+        return None
+    on = doc.get('on')
     call = on.get('workflow_call') if isinstance(on, dict) else None
     if isinstance(call, str) and call in YAML_NULLS:
         return {}
@@ -974,30 +1049,53 @@ def workflow_call_inputs(text):
     return inputs if isinstance(inputs, dict) else None
 
 
+def callee_at(ref, at):
+    """callee_inputs_of ci's ci.yaml at `ref`, a problem line naming `at` when it
+    is absent or not such a workflow, or API_ERROR on a failed read."""
+    text = present_file_text('ci', f'{CALLER}?ref={ref}')
+    if text is None:
+        return API_ERROR
+    if text is ABSENT:
+        return f'{at} is absent'
+    got = callee_inputs_of(text)
+    if got is None:
+        return f'{at} is not a workflow_call with a validate job the audit can read'
+    return got
+
+
+def own_callee(sha, _pin):
+    """ci's own ci.yaml at `sha`, which ci's caller calls."""
+    return callee_at(sha, 'ci.yaml at this commit')
+
+
 _callee_inputs = {}
+_callee_locks = {}
+_callee_guard = threading.Lock()
 
 
 def callee_inputs(pin):
-    """The workflow_call inputs of ci's ci.yaml at `pin` when `pin` is on ci's
-    main; a problem line when it is not, or is no commit there; API_ERROR on a
-    failed read. Many repos share a pin, so each is read once per run."""
-    if pin not in _callee_inputs:
+    """callee_at the pin when `pin` is on ci's main; a problem line when it is
+    not, or is no commit there; API_ERROR on a failed read, which is not kept.
+    Many repos share a pin, so each is read once per run, also when several
+    workers ask at once."""
+    with _callee_guard:
+        lock = _callee_locks.setdefault(pin, threading.Lock())
+    with lock:
+        if pin in _callee_inputs:
+            return _callee_inputs[pin]
         cmp = gh_json_strict(f'repos/{CI}/compare/main...{pin}?per_page=1')
-        if cmp is API_ERROR:
+        if cmp is API_ERROR or (cmp is not None and not isinstance(cmp, dict)):
             return API_ERROR
         if cmp is None:
             got = f'the pin {pin[:12]} is not a commit of {CI}'
         elif cmp.get('status') not in ('behind', 'identical'):
             got = f'the pin {pin[:12]} is not on {CI} main'
         else:
-            text = file_text('ci', f'{CALLER}?ref={pin}')
-            if text is None:
+            got = callee_at(pin, f'ci.yaml at {pin[:12]}')
+            if got is API_ERROR:
                 return API_ERROR
-            got = workflow_call_inputs(text)
-            if got is None:
-                got = f'ci.yaml at {pin[:12]} is not a workflow_call the audit can read'
         _callee_inputs[pin] = got
-    return _callee_inputs[pin]
+        return got
 
 
 def required_contexts(classic, rules):
@@ -1028,17 +1126,26 @@ def required_contexts(classic, rules):
 
 
 def gate_enrolled(s, contexts):
-    """Whether a branch must carry the standard gate: every public repo's
-    protected branches do, and any branch that requires GATE_CONTEXT, whose
-    caller then has to be the standard one. A private repo may gate on a
-    repo-local check instead."""
+    """Whether a branch must carry the standard gate: every graded branch of a
+    public repo does, and any branch that requires GATE_CONTEXT, whose caller
+    then has to be the standard one. A private repo may gate on a repo-local
+    check instead."""
     return not s['private'] or GATE_CONTEXT in contexts
 
 
+def branch_head(name, branch):
+    """The head commit sha of `branch`, or None when the read failed or did not
+    give one."""
+    head = gh_json_strict(f'repos/{OWNER}/{name}/branches/{branch}')
+    commit = head.get('commit') if isinstance(head, dict) else None
+    sha = commit.get('sha') if isinstance(commit, dict) else None
+    return sha if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha) else None
+
+
 def collect_gates(name, s, classic):
-    """s['gates']: protected branch -> {'sha', 'contexts', 'caller'}, or None
-    when a read failed (already an [error]). 'caller' holds the construction
-    problems of an enrolled branch's committed caller and is None on any other.
+    """s['gates']: graded branch -> {'sha', 'contexts', 'caller'}, or None when a
+    read failed (already an [error]). 'caller' holds the construction problems
+    of an enrolled branch's committed caller and is None on any other.
     `classic`: branch -> its classic protection body, None without one, or
     API_ERROR when its read failed (already an [error])."""
     s['gates'] = {}
@@ -1052,11 +1159,14 @@ def collect_gates(name, s, classic):
             continue
         row = {'sha': None, 'contexts': required_contexts(prot, rules), 'caller': None}
         if gate_enrolled(s, row['contexts']):
-            head = gh_json_strict(f'repos/{OWNER}/{name}/branches/{branch}')
-            sha = ((head or {}).get('commit') or {}).get('sha') if head is not API_ERROR else None
-            text = file_text(name, f'{caller}?ref={sha}') if sha else None
-            problems = None if text is None else caller_problems(name, text, branch, callee_inputs)
-            if problems is None or problems is API_ERROR:
+            sha = branch_head(name, branch)
+            text = present_file_text(name, f'{caller}?ref={sha}') if sha else None
+            problems = API_ERROR
+            if text is not None:
+                # ci's caller calls the ci.yaml of its own commit.
+                callee = functools.partial(own_callee, sha) if name == 'ci' else callee_inputs
+                problems = caller_problems(name, '' if text is ABSENT else text, branch, callee)
+            if problems is API_ERROR:
                 s['errors'].append(
                     f'{caller} on {branch} unreadable (API), so its gate is not graded'
                 )
@@ -1065,19 +1175,19 @@ def collect_gates(name, s, classic):
             row['sha'], row['caller'] = sha, problems
         s['gates'][branch] = row
     s['gate_workflow'] = s['actions_permissions'] = None
-    if any(row and row['caller'] is not None for row in s['gates'].values()):
+    # Only a committed caller makes GitHub register the workflow.
+    if any(row and row['caller'] not in (None, ['absent']) for row in s['gates'].values()):
         wf = gh_json_strict(f'repos/{OWNER}/{name}/actions/workflows/{caller.rsplit("/", 1)[1]}')
         perms = gh_json_strict(f'repos/{OWNER}/{name}/actions/permissions')
-        if wf is API_ERROR or perms is API_ERROR:
+        if not isinstance(wf, dict) or not isinstance(perms, dict):
             s['errors'].append('Actions state unreadable (API), so the gate workflow is not graded')
         else:
-            # A workflow GitHub has not registered is a caller the rows call absent.
-            s['gate_workflow'] = (wf or {}).get('state')
-            s['actions_permissions'] = perms or {}
+            s['gate_workflow'] = wf.get('state')
+            s['actions_permissions'] = perms
 
 
 def gate_findings(s):
-    """HARD and WARN lines for each protected branch's required checks: the
+    """HARD and WARN lines for each graded branch's required checks: the
     standard gate proven by construction on an enrolled branch, and every
     context the audit cannot prove a WARN to check by hand."""
     hard, warn = [], []
@@ -1098,7 +1208,9 @@ def gate_findings(s):
                     f"required check '{GATE_CONTEXT}' on {branch} is pinned to app_id={other}, "
                     f'so the GitHub Actions check ({ACTIONS_APP_ID}) cannot satisfy it'
                 )
-            elif None in apps:
+            elif apps == {None}:
+                # Rules layer: one rule pinning the context to Actions binds every
+                # report of it, whatever another rule accepts.
                 warn.append(
                     f"required check '{GATE_CONTEXT}' on {branch} accepts any app "
                     f'(want {ACTIONS_APP_ID} = GitHub Actions)'
@@ -1117,12 +1229,15 @@ def gate_findings(s):
         if s.get('gate_workflow') not in (None, 'active'):
             hard.append(f'{caller} workflow is {s["gate_workflow"]} (want active)')
         perms = s.get('actions_permissions') or {}
+        allowed = perms.get('allowed_actions')
         if perms.get('enabled') is False:
             hard.append('GitHub Actions is disabled, so no pull request gets a check')
-        elif perms.get('allowed_actions') == 'local_only':
-            hard.append(f'Actions allows local actions only, so the call to {CI} is refused')
-        elif perms.get('allowed_actions') == 'selected':
-            warn.append(f'Actions allows selected actions only: check by hand that {CI} is allowed')
+        elif allowed in ('local_only', 'selected') and s['name'] != 'ci':
+            # ci calls its own ci.yaml, which every policy allows.
+            warn.append(
+                f'Actions allows {allowed.replace("_", " ")} actions: '
+                f'check by hand that the call to {CI} is allowed'
+            )
     return hard, warn
 
 
@@ -1231,7 +1346,8 @@ def collect(meta):
     else:
         s['private_vuln_reporting'] = bool((pvr or {}).get('enabled'))
 
-    prot = gh_json(f'repos/{OWNER}/{name}/branches/{branch}/protection')
+    # Strict: a 403 must not read as an unprotected branch.
+    prot = gh_json_strict(f'repos/{OWNER}/{name}/branches/{branch}/protection')
     if prot is API_ERROR:
         prot = None
         s['has_protection'] = None
@@ -1271,7 +1387,7 @@ def collect(meta):
     # A two-channel repo's main is governed by its ruleset alone.
     s['main_protection'] = None
     if s['main_channel']:
-        mprot = gh_json(f'repos/{OWNER}/{name}/branches/main/protection')
+        mprot = gh_json_strict(f'repos/{OWNER}/{name}/branches/main/protection')
         if mprot is API_ERROR:
             s['errors'].append('main branch protection unreadable (API)')
         else:
