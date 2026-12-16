@@ -1081,7 +1081,7 @@ def collect(meta):
         if complete and unseen and not settled:
             complete = False
             s['errors'].append(
-                'no sampled head has finished its CI — phantom-required-context check skipped'
+                'no sampled head has finished its CI, so the phantom-required-context check is skipped'
             )
         elif not complete and unseen:
             s['errors'].append(

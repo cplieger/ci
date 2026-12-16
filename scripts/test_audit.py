@@ -2271,7 +2271,9 @@ class MainDefaultIdentity(unittest.TestCase):
     def test_a_required_check_whose_ci_has_not_finished_anywhere_is_unjudged(self):
         """Backed-up runners: the gate job that reports the context waits on
         its needs, so its check run does not exist yet at any sampled head."""
-        unjudged = 'no sampled head has finished its CI — phantom-required-context check skipped'
+        unjudged = (
+            'no sampled head has finished its CI, so the phantom-required-context check is skipped'
+        )
         cases = {
             'check runs still going': (
                 (['completed', 'queued'], ['in_progress']),
