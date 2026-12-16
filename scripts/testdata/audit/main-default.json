@@ -7,7 +7,7 @@
           "status": "behind"
         },
         "repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIHZhbGlkYXRlOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgo=",
+          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIGNoZWNrOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgogIHZhbGlkYXRlOgogICAgbmVlZHM6IFtjaGVja10KICAgIGlmOiBhbHdheXMoKQogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46IHRlc3QgIiRDSEVDSyIgPSBzdWNjZXNzCiAgICAgICAgZW52OgogICAgICAgICAgQ0hFQ0s6ICR7eyBuZWVkcy5jaGVjay5yZXN1bHQgfX0K",
           "encoding": "base64"
         },
         "repos/cplieger/httpx": {
@@ -172,7 +172,8 @@
         "warn": []
       },
       "meta": {
-        "name": "httpx"
+        "name": "httpx",
+        "visibility": "public"
       },
       "name": "clean public library on main",
       "used_by": [
@@ -187,7 +188,7 @@
           "status": "behind"
         },
         "repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIHZhbGlkYXRlOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgo=",
+          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIGNoZWNrOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgogIHZhbGlkYXRlOgogICAgbmVlZHM6IFtjaGVja10KICAgIGlmOiBhbHdheXMoKQogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46IHRlc3QgIiRDSEVDSyIgPSBzdWNjZXNzCiAgICAgICAgZW52OgogICAgICAgICAgQ0hFQ0s6ICR7eyBuZWVkcy5jaGVjay5yZXN1bHQgfX0K",
           "encoding": "base64"
         },
         "repos/cplieger/httpx": {
@@ -357,7 +358,8 @@
         ]
       },
       "meta": {
-        "name": "httpx"
+        "name": "httpx",
+        "visibility": "public"
       },
       "name": "rebase off, merge commits on, PR_TITLE squash title: graded as today",
       "used_by": [
@@ -372,7 +374,7 @@
           "status": "behind"
         },
         "repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIHZhbGlkYXRlOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgo=",
+          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIGNoZWNrOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgogIHZhbGlkYXRlOgogICAgbmVlZHM6IFtjaGVja10KICAgIGlmOiBhbHdheXMoKQogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46IHRlc3QgIiRDSEVDSyIgPSBzdWNjZXNzCiAgICAgICAgZW52OgogICAgICAgICAgQ0hFQ0s6ICR7eyBuZWVkcy5jaGVjay5yZXN1bHQgfX0K",
           "encoding": "base64"
         },
         "repos/cplieger/httpx": {
@@ -607,7 +609,8 @@
         ]
       },
       "meta": {
-        "name": "httpx"
+        "name": "httpx",
+        "visibility": "public"
       },
       "name": "custom rulesets with bypass actors on a main-default repo",
       "used_by": [
@@ -622,7 +625,7 @@
           "status": "behind"
         },
         "repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIHZhbGlkYXRlOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgo=",
+          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIGNoZWNrOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgogIHZhbGlkYXRlOgogICAgbmVlZHM6IFtjaGVja10KICAgIGlmOiBhbHdheXMoKQogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46IHRlc3QgIiRDSEVDSyIgPSBzdWNjZXNzCiAgICAgICAgZW52OgogICAgICAgICAgQ0hFQ0s6ICR7eyBuZWVkcy5jaGVjay5yZXN1bHQgfX0K",
           "encoding": "base64"
         },
         "repos/cplieger/ci/contents/configs/collect-licenses.sh": {
@@ -826,7 +829,8 @@
         ]
       },
       "meta": {
-        "name": "knell"
+        "name": "knell",
+        "visibility": "public"
       },
       "name": "image repo: secrets, markers, synced drift and a registry hook",
       "used_by": [
@@ -844,7 +848,7 @@
           "status": "behind"
         },
         "repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIHZhbGlkYXRlOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgo=",
+          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIGNoZWNrOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgogIHZhbGlkYXRlOgogICAgbmVlZHM6IFtjaGVja10KICAgIGlmOiBhbHdheXMoKQogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46IHRlc3QgIiRDSEVDSyIgPSBzdWNjZXNzCiAgICAgICAgZW52OgogICAgICAgICAgQ0hFQ0s6ICR7eyBuZWVkcy5jaGVjay5yZXN1bHQgfX0K",
           "encoding": "base64"
         },
         "repos/cplieger/tool-catalog": {
@@ -1005,7 +1009,8 @@
         "warn": []
       },
       "meta": {
-        "name": "tool-catalog"
+        "name": "tool-catalog",
+        "visibility": "public"
       },
       "name": "single-main repo on main (tool-catalog)",
       "used_by": [
@@ -1119,13 +1124,13 @@
           "repos/cplieger/notes/contents/package.json",
           "repos/cplieger/notes/contents/Dockerfile",
           "repos/cplieger/notes/contents/.github/dependabot.yml",
-          "repos/cplieger/notes/rules/branches/main?per_page=100&page=1",
           "repos/cplieger/notes/hooks?per_page=100&page=1"
         ],
         "warn": []
       },
       "meta": {
-        "name": "notes"
+        "name": "notes",
+        "visibility": "private"
       },
       "name": "private repo without protection",
       "used_by": [
@@ -1269,7 +1274,7 @@
           "status": "behind"
         },
         "repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIHZhbGlkYXRlOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgo=",
+          "content": "b246CiAgd29ya2Zsb3dfY2FsbDoKICAgIGlucHV0czoKICAgICAgcnVubmVyOgogICAgICAgIHR5cGU6IHN0cmluZwogICAgICBnby10ZXN0LXRpbWVvdXQ6CiAgICAgICAgdHlwZTogc3RyaW5nCiAgICAgIGluc3RhbGwtZ2l0bGVha3M6CiAgICAgICAgdHlwZTogYm9vbGVhbgpqb2JzOgogIGNoZWNrOgogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46ICJ0cnVlIgogIHZhbGlkYXRlOgogICAgbmVlZHM6IFtjaGVja10KICAgIGlmOiBhbHdheXMoKQogICAgcnVucy1vbjogdWJ1bnR1LTI2LjA0CiAgICBzdGVwczoKICAgICAgLSBydW46IHRlc3QgIiRDSEVDSyIgPSBzdWNjZXNzCiAgICAgICAgZW52OgogICAgICAgICAgQ0hFQ0s6ICR7eyBuZWVkcy5jaGVjay5yZXN1bHQgfX0K",
           "encoding": "base64"
         }
       },
@@ -1307,7 +1312,8 @@
         ]
       },
       "meta": {
-        "name": "animap"
+        "name": "animap",
+        "visibility": "public"
       },
       "name": "a stale used-by selection and a rebase-off single-main repo",
       "used_by": [

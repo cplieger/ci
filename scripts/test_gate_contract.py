@@ -1,65 +1,18 @@
-"""The contract the governance audit relies on for the meta ci.yaml.
-
-audit.py proves a repo's required gate from its committed caller, which calls
-this ci.yaml at a commit on main. It reads only the inputs at that pin and
-trusts the rest, because every commit on main passed this test: the caller's
-`ci / validate` check is the job `validate` here, it runs whatever the jobs it
-needs did, it needs at least one job, and it reads the result of each job it needs.
-"""
+"""gate_contract on the meta ci.yaml, the file every caller's pin points at."""
 
 from __future__ import annotations
 
-import re
 import unittest
-from pathlib import Path
 
+import gate_contract
 import workflow_yaml
+from test_deadset_steps import META, Harness
 
-META = Path(__file__).resolve().parent.parent / '.github' / 'workflows' / 'ci.yaml'
-RESULT = re.compile(r'\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}')
+AGGREGATE = 'Aggregate CI dispatch results'
 
 
 def contract_problems(text):
-    """Every way the workflow `text` breaks the contract; [] when it holds."""
-    doc = workflow_yaml.load(text)
-    on = doc.get('on') if isinstance(doc, dict) else None
-    call = on.get('workflow_call') if isinstance(on, dict) else None
-    jobs = doc.get('jobs') if isinstance(doc, dict) else None
-    # A bare `workflow_call:` (an empty scalar) declares nothing.
-    if call == '':
-        call = {}
-    if not isinstance(call, dict) or not isinstance(jobs, dict):
-        return ['not a workflow_call with jobs']
-    problems = []
-    secrets = call.get('secrets') or {}
-    if not isinstance(secrets, dict) or any(
-        not isinstance(d, dict) or d.get('required', 'false') != 'false' for d in secrets.values()
-    ):
-        problems.append('a secret the standard call does not pass may be required')
-    validate = jobs.get('validate')
-    if not isinstance(validate, dict):
-        return [*problems, 'no validate job']
-    # The check is named `<caller job> / <job name>`: a name, a matrix or a nested
-    # call would report it under another name.
-    problems += [f'validate has {key}' for key in ('name', 'strategy', 'uses') if key in validate]
-    if validate.get('if') != 'always()':
-        # A job skipped because a job it needs failed reports success to a
-        # required check.
-        problems.append('validate does not run with if: always()')
-    if 'runs-on' not in validate or not validate.get('steps'):
-        problems.append('validate runs no steps')
-    # Which jobs gate is ci's own design (a report-only job such as go-work is
-    # left out, and the wiring tests pin each one); none at all gates nothing.
-    needs = validate.get('needs')
-    if not isinstance(needs, list) or not needs:
-        problems.append('validate needs no job')
-        needs = []
-    read = set()
-    for step in validate.get('steps') or []:
-        for value in (step.get('env') or {}).values() if isinstance(step, dict) else ():
-            read.update(RESULT.findall(value) if isinstance(value, str) else ())
-    problems += [f'validate does not read the result of {job}' for job in sorted(set(needs) - read)]
-    return problems
+    return gate_contract.problems(workflow_yaml.load(text))
 
 
 class GateContract(unittest.TestCase):
@@ -71,6 +24,10 @@ class GateContract(unittest.TestCase):
         start = text.index('\n  validate:\n')
         head, tail = text[:start], text[start:]
         needs = next(line + '\n' for line in tail.splitlines() if line.startswith('    needs: '))
+        runs_on = next(
+            line + '\n' for line in tail.splitlines() if line.startswith('    runs-on: ')
+        )
+        step = f'      - name: {AGGREGATE}\n'
         cases = [
             ('    if: always()\n', '', 'validate does not run with if: always()'),
             (
@@ -84,13 +41,20 @@ class GateContract(unittest.TestCase):
                 '    if: always()\n    strategy:\n      matrix:\n        a: [1]\n',
                 'validate has strategy',
             ),
-            (needs, '    needs: []\n', 'validate needs no job'),
             ('    if: always()\n', '    if: always()\n    uses: ./x.yaml\n', 'validate has uses'),
             (
-                "    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}\n",
-                '',
-                'validate runs no steps',
+                '    if: always()\n',
+                '    if: always()\n    continue-on-error: true\n',
+                'validate has continue-on-error',
             ),
+            (step, f'{step}        if: success()\n', 'a validate step has if or continue-on-error'),
+            (
+                step,
+                f'{step}        continue-on-error: true\n',
+                'a validate step has if or continue-on-error',
+            ),
+            (needs, '    needs: []\n', 'validate does not need a list of its own jobs'),
+            (runs_on, '', 'validate runs no steps'),
             (
                 '          DETECT: ${{ needs.detect.result }}\n',
                 '',
@@ -100,8 +64,7 @@ class GateContract(unittest.TestCase):
         for old, new, want in cases:
             with self.subTest(want=want, new=new):
                 self.assertEqual(tail.count(old), 1, old)
-                got = contract_problems(head + tail.replace(old, new))
-                self.assertIn(want, got)
+                self.assertIn(want, contract_problems(head + tail.replace(old, new)))
         secret = text.replace(
             '  workflow_call:\n',
             '  workflow_call:\n    secrets:\n      token:\n        required: true\n',
@@ -111,6 +74,31 @@ class GateContract(unittest.TestCase):
         self.assertIn(
             'a secret the standard call does not pass may be required', contract_problems(secret)
         )
+
+
+class Aggregation(Harness):
+    """The real aggregation step fails whenever any job validate needs failed."""
+
+    def run_step(self, failed: str | None = None):
+        job = workflow_yaml.load(META.read_text())['jobs']['validate']
+        step = next(s for s in job['steps'] if s.get('name') == AGGREGATE)
+        keys = gate_contract.results_read(step)
+        # Every other input says which kind of repo the step runs in (ci, go, a
+        # two-branch repo, a sync target), and each makes more jobs count: all
+        # true, so every job validate needs counts at once.
+        env = {k: 'true' for k in step['env'] if k not in keys.values() and k != 'CI_TOOLS'}
+        env.update(dict.fromkeys(keys.values(), 'success'))
+        if failed:
+            env[keys[failed]] = 'failure'
+        return self.run_body(step['run'], self.tmp, env), job['needs']
+
+    def test_each_needed_job_s_failure_fails_validate(self):
+        run, needs = self.run_step()
+        self.assertEqual(run.rc, 0, run.out)
+        for job in needs:
+            with self.subTest(job=job):
+                run, _ = self.run_step(job)
+                self.assertNotEqual(run.rc, 0, run.out)
 
 
 if __name__ == '__main__':

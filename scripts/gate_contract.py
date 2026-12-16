@@ -1,0 +1,77 @@
+"""The contract a called ci.yaml keeps so that its caller's check from the
+`validate` job fails whenever a job it gates failed: the check keeps its name,
+runs after any failure of the jobs it needs, cannot be turned green by a step
+condition, and reads every one of those jobs' results. The audit applies it to
+the callee at each pin a caller names; ci's own test applies it to ci.yaml.
+"""
+
+import re
+
+# How the aggregation step reads a job it needs.
+RESULT = re.compile(r'\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}')
+YAML_FALSE = {'false', 'False', 'FALSE'}
+
+
+def results_read(step):
+    """job id -> the env key a validate step reads that job's result under."""
+    env = step.get('env')
+    if not isinstance(env, dict):
+        return {}
+    return {
+        job: key
+        for key, value in env.items()
+        if isinstance(value, str)
+        for job in RESULT.findall(value)
+    }
+
+
+def problems(doc):
+    """Every way the parsed workflow `doc` (workflow_yaml.load's result) breaks
+    the contract, [] when it holds. A line names a field or a job id of the
+    callee, which is ci's own public file."""
+    on = doc.get('on') if isinstance(doc, dict) else None
+    call = on.get('workflow_call') if isinstance(on, dict) else None
+    jobs = doc.get('jobs') if isinstance(doc, dict) else None
+    if call == '':
+        call = {}  # a bare `workflow_call:` declares nothing
+    if not isinstance(call, dict) or not isinstance(jobs, dict):
+        return ['not a workflow_call with jobs']
+    found = []
+    secrets = call.get('secrets') or {}
+    if not isinstance(secrets, dict) or any(
+        not isinstance(d, dict) or d.get('required', 'false') not in YAML_FALSE
+        for d in secrets.values()
+    ):
+        found.append('a secret the standard call does not pass may be required')
+    validate = jobs.get('validate')
+    if not isinstance(validate, dict):
+        return [*found, 'no validate job']
+    # The check is named `<caller job> / <job name>`: a name, a matrix or a nested
+    # call would report it under another name.
+    found += [
+        f'validate has {key}'
+        for key in ('name', 'strategy', 'uses', 'continue-on-error')
+        if key in validate
+    ]
+    if validate.get('if') != 'always()':
+        # A job skipped because a job it needs failed reports success to a
+        # required check.
+        found.append('validate does not run with if: always()')
+    steps = validate.get('steps')
+    if (
+        'runs-on' not in validate
+        or not isinstance(steps, list)
+        or not steps
+        or not all(isinstance(step, dict) for step in steps)
+    ):
+        return [*found, 'validate runs no steps']
+    if any('if' in step or 'continue-on-error' in step for step in steps):
+        found.append('a validate step has if or continue-on-error')
+    # Which jobs gate is ci's own design (a report-only job is left out); none
+    # at all gates nothing.
+    needs = validate.get('needs')
+    if not isinstance(needs, list) or not needs or not all(n in jobs for n in needs):
+        return [*found, 'validate does not need a list of its own jobs']
+    read = {job for step in steps for job in results_read(step)}
+    found += [f'validate does not read the result of {job}' for job in needs if job not in read]
+    return found
