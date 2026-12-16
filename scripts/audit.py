@@ -1037,9 +1037,8 @@ def collect(meta):
     # 'Workflow / job'), and one nothing reports blocks every PR as "Expected".
     # Names come from the default-branch HEAD, then, while one is unseen, from
     # the 3 newest PR heads (PR-only CI) and HEAD's combined status (a
-    # non-Actions integration). A context missing from a head whose runs are
-    # still going may simply not have started (a gate job waits on its needs),
-    # so absence counts only once a head with every run completed was read.
+    # non-Actions integration). A gate job's run exists only once its needs
+    # end, so absence counts only after a head whose CI has finished.
     s['observed_checks'] = []
     s['observed_complete'] = True
     if s['required_checks']:
@@ -1052,7 +1051,14 @@ def collect(meta):
                 complete = False
                 return set()
             if cr and all(c.get('status') == 'completed' for c in cr):
-                settled = True
+                sha = cr[0].get('head_sha')
+                runs = sha and gh_pages(
+                    f'repos/{OWNER}/{name}/actions/runs?head_sha={sha}', key='workflow_runs'
+                )
+                if not isinstance(runs, list):
+                    complete = False
+                elif all(r.get('status') == 'completed' for r in runs):
+                    settled = True
             return {c.get('name') for c in cr if c.get('name')}
 
         names |= check_names(branch)
@@ -1075,8 +1081,7 @@ def collect(meta):
         if complete and unseen and not settled:
             complete = False
             s['errors'].append(
-                'check runs still in progress at every sampled head'
-                ' — phantom-required-context check skipped'
+                'no sampled head has finished its CI — phantom-required-context check skipped'
             )
         elif not complete and unseen:
             s['errors'].append(

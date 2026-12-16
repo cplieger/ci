@@ -2250,41 +2250,50 @@ class MainDefaultIdentity(unittest.TestCase):
         self.assertIn(second, got['reads'])
         self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
 
-    def phantom_read(self, head_runs, pr_runs):
-        """The first scenario with HEAD answering `head_runs` and its one pull
-        request's head `pr_runs`, neither naming the required context."""
+    def phantom_read(self, head, pr):
         sc = copy.deepcopy(self.SCENARIOS[0])
         api = f'repos/cplieger/{sc["meta"]["name"]}'
-        sc['answers'][f'{api}/commits/main/check-runs?per_page=100&page=1'] = {
-            'check_runs': head_runs
-        }
+        for ref, sha, (checks, workflows) in (('main', 'm1', head), ('abc', 'abc', pr)):
+            sc['answers'][f'{api}/commits/{ref}/check-runs?per_page=100&page=1'] = {
+                'check_runs': [
+                    {'name': 'ci / detect', 'status': st, 'head_sha': sha} for st in checks
+                ]
+            }
+            sc['answers'][f'{api}/actions/runs?head_sha={sha}&per_page=100&page=1'] = {
+                'workflow_runs': [{'status': st} for st in workflows]
+            }
         sc['answers'][f'{api}/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1'] = [
             {'number': 7, 'head': {'sha': 'abc'}}
         ]
-        sc['answers'][f'{api}/commits/abc/check-runs?per_page=100&page=1'] = {'check_runs': pr_runs}
         sc['answers'][f'{api}/commits/main/status?per_page=100&page=1'] = {'statuses': []}
         return audit_over_answers(audit, sc)
 
-    def test_a_required_check_not_yet_started_at_any_head_is_unjudged(self):
+    def test_a_required_check_whose_ci_has_not_finished_anywhere_is_unjudged(self):
         """Backed-up runners: the gate job that reports the context waits on
-        its needs, so every sampled head lacks it while its runs are going."""
-        running = [
-            {'name': 'ci / detect', 'status': 'completed'},
-            {'name': 'ci / go', 'status': 'queued'},
-        ]
-        got = self.phantom_read(running, [{'name': 'ci / detect', 'status': 'in_progress'}])
-        self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
-        self.assertIn(
-            'check runs still in progress at every sampled head'
-            ' — phantom-required-context check skipped',
-            got['errors'],
-        )
+        its needs, so its check run does not exist yet at any sampled head."""
+        unjudged = 'no sampled head has finished its CI — phantom-required-context check skipped'
+        cases = {
+            'check runs still going': (
+                (['completed', 'queued'], ['in_progress']),
+                (['in_progress'], ['in_progress']),
+            ),
+            'an unrelated check done, its workflow queued': (
+                (['completed'], ['completed', 'queued']),
+                (['completed'], ['queued']),
+            ),
+            'no check runs': (([], []), ([], [])),
+        }
+        for case, (head, pr) in cases.items():
+            with self.subTest(case):
+                got = self.phantom_read(head, pr)
+                self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
+                self.assertEqual(got['errors'], [unjudged])
 
-    def test_a_settled_head_without_the_required_check_is_phantom(self):
-        running = [{'name': 'ci / detect', 'status': 'in_progress'}]
-        done = [{'name': 'ci / detect', 'status': 'completed'}]
+    def test_a_finished_head_without_the_required_check_is_phantom(self):
+        done = (['completed'], ['completed'])
+        running = (['completed'], ['in_progress'])
         for head, pr in ((done, running), (running, done)):
-            with self.subTest(head=head[0]['status']):
+            with self.subTest(main_finished=head is done):
                 got = self.phantom_read(head, pr)
                 self.assertTrue([h for h in got['hard'] if 'phantom' in h], got['hard'])
                 self.assertEqual(got['errors'], [])
