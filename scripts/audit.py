@@ -833,14 +833,10 @@ def collect_version_tags(name, s, now=None, *, main_channel):
             )
 
 
-# The required gate, graded by construction. The default branch of a public repo,
-# and main where a repo releases from main beside it, must require GATE_CONTEXT
-# from GitHub Actions, and the caller committed at the branch's head must give
-# every pull request into it that check: the audit proves this from that commit,
-# and never from which check runs happen to exist. The findings print in this
-# public repository's run summary, so a finding quotes no value read from a
-# caller (it names a field, an expected form, a count, or a pin proven to be a
-# commit of ci), and a private repo's gate is not graded at all.
+# The required gate, graded from the committed caller: the contract is in
+# docs/workflows.md (the daily settings audit). The findings print in this public
+# repository's run summary, so a finding quotes no value read from a caller, and
+# the gate of a repo not proven public is not read.
 GATE_CONTEXT = 'ci / validate'
 # The workflow that calls the meta ci.yaml: the synced ci.yaml in every repo,
 # self-ci.yaml in ci itself, which calls its own ci.yaml at the same commit.
@@ -1149,7 +1145,7 @@ def collect_gates(name, s, classic):
     print in this public repository's run summary."""
     s['gates'] = {}
     s['gate_workflow'] = s['actions_permissions'] = None
-    if s['private']:
+    if s['visibility'] != 'public':
         return
     caller = SELF_CALLER if name == 'ci' else CALLER
     for branch, prot in classic.items():
@@ -1197,9 +1193,9 @@ def collect_gates(name, s, classic):
 def gate_findings(s):
     """HARD and WARN lines for each graded branch's required checks: the
     standard gate proven by construction, and every other context a WARN to
-    check by hand. A private repo has none (collect_gates)."""
+    check by hand. A repo not proven public has none (collect_gates)."""
     hard, warn = [], []
-    if s['private']:
+    if s['visibility'] != 'public':
         return hard, warn
     caller = SELF_CALLER if s['name'] == 'ci' else CALLER
     rows = {branch: row for branch, row in (s.get('gates') or {}).items() if row is not None}
@@ -1215,9 +1211,9 @@ def gate_findings(s):
                 f'so the GitHub Actions check ({ACTIONS_APP_ID}) cannot satisfy it'
             )
         elif apps == {None}:
-            # Rules layer: one rule pinning the context to Actions binds every
-            # report of it, whatever another rule accepts.
-            warn.append(
+            # A rule that pins the context to Actions binds every report of it,
+            # whatever another rule accepts, so only no pin at all is a finding.
+            hard.append(
                 f"required check '{GATE_CONTEXT}' on {branch} accepts any app "
                 f'(want {ACTIONS_APP_ID} = GitHub Actions)'
             )
@@ -1273,6 +1269,31 @@ def collect_rulesets(name, s):
             )
 
 
+VISIBILITY_UNRESOLVED = (
+    'visibility unresolved (the listing and the settings do not give one answer), '
+    'so neither the public nor the private rules are graded'
+)
+
+
+def visibility_of(meta, repo):
+    """'public' when the listing row `meta` and the settings `repo` both give
+    visibility public and private false, 'private' when both give a visibility
+    that is not public and private true, and 'unresolved' otherwise. Only a
+    public repo is graded on the public rules and has its gate read, and only a
+    private one on the private rules."""
+
+    def one(answer):
+        visibility, private = answer.get('visibility'), answer.get('private')
+        if visibility == 'public' and private is False:
+            return 'public'
+        if visibility in ('private', 'internal') and private is True:
+            return 'private'
+        return 'unresolved'
+
+    listed, read = one(meta), one(repo)
+    return listed if listed == read else 'unresolved'
+
+
 def collect(meta):
     """Gather the full governance-relevant settings surface for one repo.
 
@@ -1283,27 +1304,19 @@ def collect(meta):
     name = meta['name']
     s = {'name': name, 'infra': name in INFRA, 'errors': [], 'fatal': False}
     repo = gh_json(f'repos/{OWNER}/{name}')
-    if repo is API_ERROR:
+    if repo is API_ERROR or not isinstance(repo, dict):
         # Without the repo object there is nothing meaningful to audit.
-        s['errors'].append('repo settings unreadable (API)')
-        s['fatal'] = True
-        s.update(
-            {
-                'visibility': None,
-                # No detail was read, so the repo is not proven public.
-                'private': True,
-                'admin_visible': False,
-            }
+        s['errors'].append(
+            'repo settings unreadable (API)'
+            if repo is API_ERROR
+            else 'repo settings unusable (no settings object)'
         )
+        s['fatal'] = True
+        s.update({'visibility': 'unresolved', 'admin_visible': False})
         return s
-    repo = repo or {}
-    s['visibility'] = repo.get('visibility')
-    # Public only when the listing and the repo both say so: a missing or
-    # conflicting field counts as private, whose gate detail stays unread.
-    s['private'] = not all(
-        answer.get('visibility') == 'public' and answer.get('private') is False
-        for answer in (meta, repo)
-    )
+    s['visibility'] = visibility_of(meta, repo)
+    if s['visibility'] == 'unresolved':
+        s['errors'].append(VISIBILITY_UNRESOLVED)
     branch = repo.get('default_branch') or 'main'
     s['default_branch'] = branch
     s['two_channel'] = release_channels.is_two_branch(repo)
@@ -1458,7 +1471,7 @@ def collect(meta):
     s['used_by_selectable'] = []
     s['used_by_attempted'] = False
     s['used_by_readable'] = False
-    if s['expected_package'] and not s['private']:
+    if s['expected_package'] and s['visibility'] == 'public':
         s['used_by_attempted'] = True
         pkg, selectable, definitive = used_by_package_scrape(name)
         s['used_by_readable'] = definitive
@@ -1492,7 +1505,7 @@ def collect(meta):
     # One README read serves every docs check; public repos only.
     s['readme_text'] = None
     s['compose_example'] = None
-    if not s['private']:
+    if s['visibility'] == 'public':
         rd = gh_json(f'repos/{OWNER}/{name}/contents/README.md')
         if rd is API_ERROR:
             s['errors'].append('README.md unreadable (API)')
@@ -1833,7 +1846,7 @@ def compliance(s):
         hard.append(
             f'default_branch=dev on a single-main repo (want main; {s["name"]} publishes from main directly)'
         )
-    elif s['default_branch'] == 'dev' and s['private']:
+    elif s['default_branch'] == 'dev' and s['visibility'] == 'private':
         hard.append(
             'default_branch=dev on a private repo (want main, because the two-branch model enrols public repos only)'
         )
@@ -1846,7 +1859,7 @@ def compliance(s):
     # nothing; one publishing through its own publish.yaml only lacks the listing.
     if (
         s['default_branch'] == 'main'
-        and not s['private']
+        and s['visibility'] == 'public'
         and s['name'] not in release_channels.SINGLE_MAIN_REPOS
     ):
         if s.get('release_caller'):
@@ -1861,7 +1874,7 @@ def compliance(s):
             )
 
     # Public repos only; the expected license is per repo (LICENSE_OVERRIDES).
-    if not s['private']:
+    if s['visibility'] == 'public':
         want = LICENSE_OVERRIDES.get(s['name'], LICENSE_DEFAULT)
         if s['license'] is None:
             hard.append('license missing')
@@ -2036,7 +2049,7 @@ def compliance(s):
     if s['vuln_alerts'] is False:
         hard.append('dependabot vulnerability alerts off (want on)')
     # Private vulnerability reporting is a public-repo feature; N/A on private.
-    if not s['private'] and s['private_vuln_reporting'] is False:
+    if s['visibility'] == 'public' and s['private_vuln_reporting'] is False:
         hard.append('private vulnerability reporting off (want on)')
     if s['dependabot_security_updates'] == 'enabled':
         hard.append('dependabot security UPDATES on (want off; Renovate owns deps)')
@@ -2057,7 +2070,7 @@ def compliance(s):
         )
 
     # Free on public repos, GHAS on private ones.
-    if not s['private']:
+    if s['visibility'] == 'public':
         if s['secret_scanning'] != 'enabled':  # noqa: S105 — API state, not a password
             warn.append('secret scanning off (want on)')
         if s['secret_scanning_push_protection'] != 'enabled':  # noqa: S105 — API state
@@ -2066,7 +2079,12 @@ def compliance(s):
     # Synced to repos whose default branch calls the gate; CodeQL is public-only
     # without GHAS.
     default_gate = (s.get('gates') or {}).get(s['default_branch'])
-    if default_gate and default_gate['caller'] == [] and not s['infra'] and not s['private']:
+    if (
+        default_gate
+        and default_gate['caller'] == []
+        and not s['infra']
+        and s['visibility'] == 'public'
+    ):
         if s['has_codeql'] is False:
             warn.append('codeql.yml missing')
         if s['has_security_scan'] is False:
@@ -2088,7 +2106,7 @@ def compliance(s):
         )
 
     # Public repos only; the house standard is 5-10 topics.
-    if not s['private']:
+    if s['visibility'] == 'public':
         if not s['desc_present']:
             warn.append('description empty')
         elif s['desc_len'] > 100:
@@ -2143,7 +2161,7 @@ def compliance(s):
     # README presence and the Hub markers are HARD (without the markers the Hub
     # page stops updating); the footer and License-last are warnings.
     # readme_text None is an unread file; '' is absent.
-    if not s['private'] and s.get('readme_text') is not None:
+    if s['visibility'] == 'public' and s.get('readme_text') is not None:
         txt = s['readme_text']
         if not txt.strip():
             hard.append('README.md missing')
@@ -2178,11 +2196,16 @@ def compliance(s):
 
     # Each hook defect here is silent and stops deploys; NO_DEPLOY_HOOK repos have
     # no orchestrator, and an unreadable token is a global skip in main().
-    if WEBHOOK_HOST and s['webhook_readable'] and s['name'] not in NO_DEPLOY_HOOK:
+    if (
+        WEBHOOK_HOST
+        and s['webhook_readable']
+        and s['name'] not in NO_DEPLOY_HOOK
+        and s['visibility'] != 'unresolved'
+    ):
         hooks = s.get('webhooks') or []
         # release.yaml refuses a private caller and INFRA does not release
         # through it, so their hooks fire on push@main.
-        if s['infra'] or s['private']:
+        if s['infra'] or s['visibility'] == 'private':
             want_event = 'push'
         elif two_channel and s['name'] in release_channels.DEPLOYED_IMAGE_REPOS:
             want_event = REGISTRY_EVENT
@@ -2364,6 +2387,12 @@ def file_issues(path, dry_run):
     failed = []
     for row in findings['repos']:
         name = row['name']
+        if row.get('visibility') == 'unresolved':
+            counts['errors'] += 1
+            workflow_commands.say(
+                t'{name}: skipped, its visibility is unresolved (its issue is left as it is)'
+            )
+            continue
         # Public repos only: the filing token is not known to write issues on
         # private ones.
         if row.get('visibility') != 'public':
@@ -2586,7 +2615,7 @@ def main():
         rows.append(
             {
                 'name': s['name'],
-                'visibility': meta.get('visibility'),
+                'visibility': s['visibility'],
                 'has_issues': meta.get('has_issues'),
                 'in_grace': bool(grace),
                 'errors': bool(errors),
@@ -2595,7 +2624,11 @@ def main():
             }
         )
         accepted_total += len(accepted)
-        tag = 'infra' if s['infra'] else ('priv' if s['private'] else 'pub')
+        tag = (
+            'infra'
+            if s['infra']
+            else {'public': 'pub', 'private': 'priv'}.get(s['visibility'], 'unresolved')
+        )
         if not hard and not warn and not errors:
             clean += 1
             continue

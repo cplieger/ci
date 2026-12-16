@@ -8,23 +8,27 @@ the callee at each pin a caller names; ci's own test applies it to ci.yaml.
 
 import re
 
-# How the aggregation step reads a job it needs.
-RESULT = re.compile(r'\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}')
+# Whitespace between expression tokens: the ASCII set, as YAML gives a scalar.
+_WS = r'[ \t\r\n]*'
+# How the aggregation step reads a job it needs: the env value is that result
+# and nothing else.
+RESULT = re.compile(rf'\$\{{\{{{_WS}needs\.([A-Za-z0-9_-]+)\.result{_WS}\}}\}}')
 YAML_FALSE = {'false', 'False', 'FALSE'}
 # `always()`, bare or in an expression wrapper, as GitHub accepts a job's `if`.
-ALWAYS = re.compile(r'\s*(\$\{\{\s*always\(\)\s*\}\}|always\(\))\s*')
+_CALL = rf'always{_WS}\({_WS}\)'
+ALWAYS = re.compile(rf'{_WS}(\$\{{\{{{_WS}{_CALL}{_WS}\}}\}}|{_CALL}){_WS}')
 
 
 def results_read(step):
-    """job id -> the env key a validate step reads that job's result under."""
+    """job id -> the env key whose value, in a validate step, is exactly that
+    job's result expression."""
     env = step.get('env')
     if not isinstance(env, dict):
         return {}
     return {
-        job: key
+        match.group(1): key
         for key, value in env.items()
-        if isinstance(value, str)
-        for job in RESULT.findall(value)
+        if isinstance(value, str) and (match := RESULT.fullmatch(value))
     }
 
 
@@ -51,8 +55,8 @@ def problems(doc):
     validate = jobs.get('validate')
     if not isinstance(validate, dict):
         return [*found, 'no validate job']
-    # The check is named `<caller job> / <job name>`: a name, a matrix or a nested
-    # call would report it under another name.
+    # Without a name the check is `<caller job> / validate`, after the job id; a
+    # name, a matrix or a nested call can report it under another one.
     found += [
         f'validate has {key}'
         for key in ('name', 'strategy', 'uses', 'continue-on-error')

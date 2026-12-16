@@ -56,6 +56,11 @@ class GateContract(unittest.TestCase):
             (needs, '    needs: []\n', 'validate does not need a list of its own jobs'),
             (runs_on, '', 'validate runs no steps'),
             (
+                '          MARKDOWN: ${{ needs.markdown.result }}\n',
+                '          MARKDOWN: markdown-${{ needs.markdown.result }}\n',
+                'validate does not read the result of markdown',
+            ),
+            (
                 '          DETECT: ${{ needs.detect.result }}\n',
                 '',
                 'validate does not read the result of detect',
@@ -65,7 +70,13 @@ class GateContract(unittest.TestCase):
             with self.subTest(want=want, new=new):
                 self.assertEqual(tail.count(old), 1, old)
                 self.assertIn(want, contract_problems(head + tail.replace(old, new)))
-        for cond in ('${{ always() }}', '${{always()}}', ' always() '):
+        for cond in (
+            '${{ always() }}',
+            '${{always()}}',
+            ' always() ',
+            'always( )',
+            '${{ always ( ) }}',
+        ):
             with self.subTest(cond=cond):
                 wrapped = head + tail.replace('    if: always()\n', f"    if: '{cond}'\n")
                 self.assertEqual(contract_problems(wrapped), [])
@@ -74,6 +85,11 @@ class GateContract(unittest.TestCase):
             (
                 '    if: always()\n',
                 '    if: [always()]\n',
+                'validate does not run with if: always()',
+            ),
+            (
+                '    if: always()\n',
+                '    if: "always(\\x1c)"\n',
                 'validate does not run with if: always()',
             ),
         ):

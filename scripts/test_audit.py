@@ -119,7 +119,6 @@ def base_settings(name: str, default_branch: str) -> dict:
         'errors': [],
         'fatal': False,
         'visibility': 'private',
-        'private': True,
         'admin_visible': True,
         'default_branch': default_branch,
         'two_channel': False,
@@ -189,7 +188,6 @@ def two_channel(name: str = 'httpx') -> dict:
     s.update(
         {
             'visibility': 'public',
-            'private': False,
             'license': audit.LICENSE_OVERRIDES.get(name, audit.LICENSE_DEFAULT),
         }
     )
@@ -1883,7 +1881,6 @@ class MainOnly(unittest.TestCase):
 
     def public_main(self, name: str = 'httpx', release_caller=True, own_publisher=False) -> dict:
         s = main_only(name)
-        s['private'] = False
         s['visibility'] = 'public'
         s['release_caller'] = release_caller
         s['own_publisher'] = own_publisher
@@ -1940,7 +1937,7 @@ class MainOnly(unittest.TestCase):
 
     def test_a_private_repo_on_main_is_not_named(self):
         s = self.public_main(own_publisher=True)
-        s['private'] = True
+        s['visibility'] = 'private'
         self.assertEqual(self.main_findings(s), ([], []))
 
     def test_a_two_channel_repo_is_not_named(self):
@@ -1975,7 +1972,6 @@ class MainOnly(unittest.TestCase):
 class ModulePath(unittest.TestCase):
     def public(self, name: str, module: str, image: bool) -> dict:
         s = main_only(name)
-        s['private'] = False
         s['visibility'] = 'public'
         s['has_dockerfile'] = image
         s['go_module'] = module
@@ -2218,8 +2214,8 @@ class MainDefaultIdentity(unittest.TestCase):
                 self.assertEqual(audit_over_answers(audit, sc), self.squash_only(sc))
 
     def test_a_repo_is_public_only_when_the_listing_and_the_repo_both_say_so(self):
-        """A missing or conflicting visibility counts as private, so its gate is
-        not read and nothing of it prints."""
+        """A missing or conflicting visibility is unresolved: an error, no gate
+        read and no public rule graded. Both answers private is private."""
         sc = next(sc for sc in self.SCENARIOS if sc['name'] == 'clean public library on main')
         name = sc['meta']['name']
         repo = f'repos/cplieger/{name}'
@@ -2246,21 +2242,35 @@ class MainDefaultIdentity(unittest.TestCase):
                 got = audit_over_answers(audit, case)
                 self.assertNotIn(rules, got['reads'])
                 self.assertFalse([h for h in got['hard'] if 'ci.yaml' in h], got['hard'])
+                self.assertIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
+        case = copy.deepcopy(sc)
+        for answer in (case['meta'], case['answers'][repo]):
+            answer.update(visibility='private', private=True)
+        got = audit_over_answers(audit, case)
+        self.assertNotIn(rules, got['reads'])
+        self.assertNotIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
 
-    def test_a_repo_whose_settings_are_unreadable_is_not_proven_public(self):
+    def test_a_repo_whose_settings_are_unreadable_or_unusable_is_fatal(self):
         saved = audit.gh_json
-        audit.gh_json = lambda _path: audit.API_ERROR
-        try:
-            s = audit.collect({'name': 'httpx', 'visibility': 'public', 'private': False})
-        finally:
-            audit.gh_json = saved
-        self.assertTrue(s['fatal'])
-        self.assertTrue(s['private'])
+        meta = {'name': 'httpx', 'visibility': 'public', 'private': False}
+        for answer, error in (
+            (audit.API_ERROR, 'repo settings unreadable (API)'),
+            (None, 'repo settings unusable (no settings object)'),
+            ([], 'repo settings unusable (no settings object)'),
+        ):
+            with self.subTest(answer=answer):
+                audit.gh_json = lambda _path, answer=answer: answer
+                try:
+                    s = audit.collect(meta)
+                finally:
+                    audit.gh_json = saved
+                self.assertEqual(
+                    (s['fatal'], s['visibility'], s['errors']), (True, 'unresolved', [error])
+                )
 
     def test_no_check_run_or_pull_request_is_read_for_the_gate(self):
-        """ci#1476: the audit graded a HARD phantom on a repo whose gate run had
-        not finished. The gate is graded from the committed caller alone now,
-        so no scenario reads a check run, a status or a pull request."""
+        """The gate is graded from the committed caller alone, so no scenario
+        reads a check run, a status or a pull request."""
         for sc in self.SCENARIOS:
             with self.subTest(sc['name']):
                 reads = audit_over_answers(audit, sc)['reads']
@@ -2270,9 +2280,9 @@ class MainDefaultIdentity(unittest.TestCase):
                 )
 
     def test_a_gate_run_that_never_reported_grades_as_recorded(self):
-        """ci#1476, replayed: every read the old audit sampled answers with no
-        check run and no status, which it graded a missing gate (a HARD). The
-        gate is proven from the caller now, so the audit reads none of it."""
+        """A gate run that never reported changes nothing: every read a grader
+        of check runs would sample answers with no check run and no status, and
+        the audit reads none of it."""
         for sc in self.SCENARIOS:
             with self.subTest(sc['name']):
                 api = f'repos/cplieger/{sc["meta"]["name"]}'
@@ -2980,6 +2990,17 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('[warn] 0 topics', fake.issues['httpx'][0]['body'])
         self.assertNotIn('## HARD findings', fake.issues['httpx'][0]['body'])
 
+    def test_a_row_of_unresolved_visibility_leaves_its_issue_as_it_is(self):
+        fake = FakeIssues()
+        self.file(fake, self.findings(row('httpx', hard=['x'])))
+        unresolved = row('httpx', visibility='unresolved', errors=True)
+        code, out, _ = self.file(fake, self.findings(unresolved))
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
+        self.assertEqual(fake.comments, [])
+        self.assertIn('httpx: skipped, its visibility is unresolved', out)
+        self.assertIn('1 skipped on API errors', out)
+
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
         fake = FakeIssues()
         self.file(fake, self.findings(row('httpx', hard=['x'])))
@@ -3186,6 +3207,18 @@ class FindingsOut(unittest.TestCase):
             ],
         )
         self.assertIn(' · 1 repos in grace (created < 24h, nothing filed)', out)
+
+    def test_a_repo_of_unresolved_visibility_is_never_clean(self):
+        s = public_repo('httpx')
+        s['visibility'] = 'unresolved'
+        s['errors'] = [audit.VISIBILITY_UNRESOLVED]
+        listing = [{**self.meta('httpx'), 'private': False, 'visibility': 'public'}]
+        code, out, findings = self.run_main(listing, {'httpx': s})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('\n0 clean · ', out)
+        self.assertIn(f'[error] {audit.VISIBILITY_UNRESOLVED}', out)
+        [got] = findings['repos']
+        self.assertEqual((got['visibility'], got['errors']), ('unresolved', True))
 
     def test_a_private_repo_s_gate_is_neither_read_nor_printed(self):
         """The run summary is public: nothing of a private repo's gate is read or
@@ -3943,7 +3976,6 @@ class FirstPartyMajors(unittest.TestCase):
 
 def public_repo(name: str = 'httpx') -> dict:
     s = main_only(name)
-    s['private'] = False
     s['visibility'] = 'public'
     s['license'] = audit.LICENSE_DEFAULT
     return s
@@ -3987,11 +4019,11 @@ class VisibilityDerivedRules(unittest.TestCase):
         for s in cases:
             s['infra'] = s['name'] in audit.INFRA
             s['gates']['main']['caller'] = ['absent']
-            with self.subTest(repo=s['name'], private=s['private']):
+            with self.subTest(repo=s['name'], visibility=s['visibility']):
                 hard, warn, _ = audit.compliance(s)
                 caller = audit.SELF_CALLER if s['name'] == 'ci' else audit.CALLER
                 gate = [line for line in hard + warn if caller in line or 'validate' in line]
-                if s['private']:
+                if s['visibility'] != 'public':
                     self.assertEqual(gate, [])
                 else:
                     self.assertIn(f'{caller} on main at 11111111: absent', hard)
@@ -4168,7 +4200,7 @@ class GateByConstruction(unittest.TestCase):
         cases = [
             ({'ci / validator': [15368]}, "main does not require 'ci / validate'", 'hard'),
             ({'ci / validate': [99]}, 'is pinned to app_id=99', 'hard'),
-            ({'ci / validate': [None]}, 'accepts any app (want 15368', 'warn'),
+            ({'ci / validate': [None]}, 'accepts any app (want 15368', 'hard'),
             # A rule pinning the context to Actions binds an any-app rule beside it.
             ({'ci / validate': [15368, None]}, None, None),
             ({'ci / validate': [15368]}, None, None),
@@ -4232,7 +4264,7 @@ class GateByConstruction(unittest.TestCase):
             with self.subTest(own_call=allowed):
                 # ci's call is local, but the jobs it runs use actions.
                 s = proven(base_settings('ci', 'main'), 'main')
-                s['private'] = False
+                s['visibility'] = 'public'
                 s['actions_permissions'] = {'enabled': True, 'allowed_actions': allowed}
                 hard, warn = audit.gate_findings(s)
                 self.assertEqual(hard, [])
@@ -4263,7 +4295,7 @@ class GateByConstruction(unittest.TestCase):
     def test_the_gate_is_collected_and_a_failed_read_grades_nothing(self):
         api = 'repos/cplieger/httpx'
         base, prot = self.answers()
-        s = {'private': False, 'errors': []}
+        s = {'visibility': 'public', 'errors': []}
         self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
         self.assertEqual(s['errors'], [])
         want = {'sha': GATE_SHA, 'contexts': {'ci / validate': [15368]}, 'caller': []}
@@ -4276,7 +4308,7 @@ class GateByConstruction(unittest.TestCase):
             f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}',
         ):
             with self.subTest(failed=failed):
-                s = {'private': False, 'errors': []}
+                s = {'visibility': 'public', 'errors': []}
                 sc = {'answers': base, 'statuses': {failed: 502}}
                 self.over(sc, lambda s=s: audit.collect_gates('httpx', s, {'main': prot}))
                 self.assertIsNone(s['gates']['main'])
@@ -4322,7 +4354,7 @@ class GateByConstruction(unittest.TestCase):
         cases += [({'answers': {**base, p: body}}, (p, body)) for p, body in malformed]
         for sc, label in cases:
             with self.subTest(label=label):
-                s = {'private': False, 'errors': []}
+                s = {'visibility': 'public', 'errors': []}
                 self.over(sc, lambda s=s, sc=sc: audit.collect_gates('httpx', s, {'main': prot}))
                 self.assertEqual(len(s['errors']), 1, s['errors'])
                 self.assertEqual(audit.gate_findings({**s, 'name': 'httpx'}), ([], []))
@@ -4410,7 +4442,7 @@ class GateByConstruction(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(audit.callee_inputs_of(text), want)
         base, prot = self.answers(b'on:\n  push:\n')
-        s = {'private': False, 'errors': []}
+        s = {'visibility': 'public', 'errors': []}
         self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
         self.assertEqual(len(s['gates']['main']['caller']), 1, s['gates'])
         self.assertRegex(
@@ -4460,7 +4492,7 @@ class GateByConstruction(unittest.TestCase):
             ({k: v for k, v in base.items() if k != here}, ['ci.yaml at this commit is absent']),
         ):
             with self.subTest(want=want, with_=answers is not base):
-                s = {'private': False, 'errors': []}
+                s = {'visibility': 'public', 'errors': []}
                 _, reads = self.over(
                     {'answers': answers}, lambda s=s: audit.collect_gates('ci', s, {'main': prot})
                 )
