@@ -1037,18 +1037,22 @@ def collect(meta):
     # 'Workflow / job'), and one nothing reports blocks every PR as "Expected".
     # Names come from the default-branch HEAD, then, while one is unseen, from
     # the 3 newest PR heads (PR-only CI) and HEAD's combined status (a
-    # non-Actions integration).
+    # non-Actions integration). A context missing from a head whose runs are
+    # still going may simply not have started (a gate job waits on its needs),
+    # so absence counts only once a head with every run completed was read.
     s['observed_checks'] = []
     s['observed_complete'] = True
     if s['required_checks']:
-        names, complete = set(), True
+        names, complete, settled = set(), True, False
 
         def check_names(ref):
-            nonlocal complete
+            nonlocal complete, settled
             cr = gh_pages(f'repos/{OWNER}/{name}/commits/{ref}/check-runs', key='check_runs')
             if not isinstance(cr, list):
                 complete = False
                 return set()
+            if cr and all(c.get('status') == 'completed' for c in cr):
+                settled = True
             return {c.get('name') for c in cr if c.get('name')}
 
         names |= check_names(branch)
@@ -1067,11 +1071,18 @@ def collect(meta):
             else:
                 names |= {c.get('context') for c in st if c.get('context')}
         s['observed_checks'] = sorted(names)
-        s['observed_complete'] = complete
-        if not complete and not set(s['required_checks']) <= names:
+        unseen = not set(s['required_checks']) <= names
+        if complete and unseen and not settled:
+            complete = False
+            s['errors'].append(
+                'check runs still in progress at every sampled head'
+                ' — phantom-required-context check skipped'
+            )
+        elif not complete and unseen:
             s['errors'].append(
                 'check-run names unreadable (API) — phantom-required-context check skipped'
             )
+        s['observed_complete'] = complete
 
     wperm = gh_json(f'repos/{OWNER}/{name}/actions/permissions/workflow')
     if wperm is API_ERROR:

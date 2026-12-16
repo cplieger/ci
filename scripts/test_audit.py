@@ -2250,6 +2250,45 @@ class MainDefaultIdentity(unittest.TestCase):
         self.assertIn(second, got['reads'])
         self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
 
+    def phantom_read(self, head_runs, pr_runs):
+        """The first scenario with HEAD answering `head_runs` and its one pull
+        request's head `pr_runs`, neither naming the required context."""
+        sc = copy.deepcopy(self.SCENARIOS[0])
+        api = f'repos/cplieger/{sc["meta"]["name"]}'
+        sc['answers'][f'{api}/commits/main/check-runs?per_page=100&page=1'] = {
+            'check_runs': head_runs
+        }
+        sc['answers'][f'{api}/pulls?state=all&sort=updated&direction=desc&per_page=3&page=1'] = [
+            {'number': 7, 'head': {'sha': 'abc'}}
+        ]
+        sc['answers'][f'{api}/commits/abc/check-runs?per_page=100&page=1'] = {'check_runs': pr_runs}
+        sc['answers'][f'{api}/commits/main/status?per_page=100&page=1'] = {'statuses': []}
+        return audit_over_answers(audit, sc)
+
+    def test_a_required_check_not_yet_started_at_any_head_is_unjudged(self):
+        """Backed-up runners: the gate job that reports the context waits on
+        its needs, so every sampled head lacks it while its runs are going."""
+        running = [
+            {'name': 'ci / detect', 'status': 'completed'},
+            {'name': 'ci / go', 'status': 'queued'},
+        ]
+        got = self.phantom_read(running, [{'name': 'ci / detect', 'status': 'in_progress'}])
+        self.assertFalse([h for h in got['hard'] if 'phantom' in h], got['hard'])
+        self.assertIn(
+            'check runs still in progress at every sampled head'
+            ' — phantom-required-context check skipped',
+            got['errors'],
+        )
+
+    def test_a_settled_head_without_the_required_check_is_phantom(self):
+        running = [{'name': 'ci / detect', 'status': 'in_progress'}]
+        done = [{'name': 'ci / detect', 'status': 'completed'}]
+        for head, pr in ((done, running), (running, done)):
+            with self.subTest(head=head[0]['status']):
+                got = self.phantom_read(head, pr)
+                self.assertTrue([h for h in got['hard'] if 'phantom' in h], got['hard'])
+                self.assertEqual(got['errors'], [])
+
     def test_the_scenarios_cover_the_merge_model_squash_only_would_reject(self):
         repos = [sc['answers'][f'repos/cplieger/{sc["meta"]["name"]}'] for sc in self.SCENARIOS]
         self.assertTrue(any(r['allow_rebase_merge'] for r in repos))
