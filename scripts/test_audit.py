@@ -9,6 +9,7 @@ import io
 import itertools
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import threading
@@ -2770,19 +2771,14 @@ class Discovery(unittest.TestCase):
                 'admin_visible': False,
             }
 
-        saved = (audit.gh, audit.collect, audit.sys.argv)
-        audit.gh, audit.collect, audit.sys.argv = recorded, fake_collect, ['audit.py', *argv]
-        err = io.StringIO()
+        saved = (audit.gh, audit.collect)
+        audit.gh, audit.collect = recorded, fake_collect
         try:
-            with (
-                self.assertRaises(SystemExit) as caught,
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(err),
-            ):
-                audit.main()
+            report = audit_run(*argv)
         finally:
-            audit.gh, audit.collect, audit.sys.argv = saved
-        return caught.exception.code, asked, metas, err.getvalue()
+            audit.gh, audit.collect = saved
+        self.public = text(report.public)
+        return report.code, asked, metas, text(report.private)
 
     def test_the_listing_is_rest_and_drops_archived_repos_and_forks(self):
         code, asked, metas, _ = self.run_main(listing_gh(self.REPOS))
@@ -2813,15 +2809,17 @@ class Discovery(unittest.TestCase):
 
     def test_a_listing_row_naming_no_owner_fails_the_audit_before_any_repo(self):
         row = {k: v for k, v in self.REPOS[0].items() if k != 'owner'}
-        code, asked, metas, err = self.run_main(listing_gh([row]))
+        code, asked, metas, private = self.run_main(listing_gh([row]))
         self.assertEqual((code, len(asked), metas), (2, 2, []))
-        self.assertIn('repo listing failed: a repository row names no owner login', err)
+        self.assertEqual(self.public, 'repo listing failed: OwnerError\n')
+        self.assertIn('repo listing failed: a repository row names no owner login', private)
 
     def test_a_name_the_owner_does_not_have_is_refused_naming_the_owner(self):
-        code, _, metas, err = self.run_main(listing_gh(self.REPOS), '--repo', 'theirs')
+        code, _, metas, private = self.run_main(listing_gh(self.REPOS), '--repo', 'theirs')
         self.assertEqual((code, metas), (2, []))
-        self.assertIn('cplieger has no such repo', err)
-        self.assertIn(': theirs', err)
+        self.assertIn('is not an audited repository of cplieger', self.public)
+        self.assertNotIn('theirs', self.public, 'a --repo name is never echoed')
+        self.assertIn('unknown --repo: theirs', private)
 
     def test_two_owners_each_audit_only_their_own_repository(self):
         """collect() runs for real over a `gh` that answers both owners' rows in
@@ -2850,9 +2848,9 @@ class Discovery(unittest.TestCase):
 
     def test_a_third_owner_is_refused_before_any_call(self):
         with unittest.mock.patch.object(audit, 'OWNER', 'evil'):
-            code, asked, metas, err = self.run_main(listing_gh(self.REPOS))
+            code, asked, metas, private = self.run_main(listing_gh(self.REPOS))
         self.assertEqual((code, asked, metas), (2, [], []))
-        self.assertIn("'evil'", err)
+        self.assertIn("'evil'", private)
 
 
 RUN_ENV: dict = {
@@ -2931,6 +2929,18 @@ class FakeIssues:
             p.stop()
 
 
+def audit_run(*argv: str) -> audit.Report:
+    """The Report main() publishes for `argv`, without main()'s descriptor boundary."""
+    try:
+        return audit.run(audit.parse_args(list(argv)))
+    except audit.UsageError as stop:
+        return audit.Report([stop.text], code=stop.code)
+
+
+def text(lines: list) -> str:
+    return '\n'.join(lines) + '\n'
+
+
 def row(name: str, hard=(), warnings=(), **over) -> dict:
     return {
         'name': name,
@@ -2953,25 +2963,40 @@ class IssueFiling(unittest.TestCase):
         env = unittest.mock.patch.dict(os.environ, RUN_ENV)
         env.start()
         self.addCleanup(env.stop)
+        # The settings each repo answers when the filer reads its visibility again.
+        self.made_private: set[str] = set()
+        self.reread: list[str] = []
+        gh = unittest.mock.patch.object(audit, 'gh', self.settings_gh)
+        gh.start()
+        self.addCleanup(gh.stop)
 
-    def findings(self, *rows, scope=None, visibility='all') -> str:
+    def settings_gh(self, *args):
+        name = gh_path(args).removeprefix('repos/cplieger/')
+        self.reread.append(name)
+        if name in self.made_private:
+            return gh_ok({'visibility': 'private', 'private': True})
+        return gh_ok({'visibility': 'public', 'private': False})
+
+    def findings(self, *rows, scoped=False, visibility='all') -> str:
         path = Path(self.tmp.name) / 'findings.json'
         path.write_text(
             json.dumps(
                 {
-                    'scope': scope,
+                    'scoped': scoped,
                     'visibility': visibility,
                     'repos': list(rows),
+                    'not_public': {'repos': 0, 'hard': 0, 'warnings': 0, 'errors': 0},
                 }
             )
         )
         return str(path)
 
     def file(self, fake: FakeIssues, path: str, *, dry_run=False) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        with fake, redirect_stdout(out), redirect_stderr(err):
-            code = audit.file_issues(path, dry_run)
-        return code, out.getvalue(), err.getvalue()
+        """(exit code, the published text, what the tracker wrote to the operator sink)."""
+        sink = io.StringIO()
+        with fake, redirect_stdout(sink), redirect_stderr(sink):
+            report = audit.file_issues(path, dry_run)
+        return report.code, text(report.public), sink.getvalue()
 
     def open_issues(self, fake: FakeIssues, name: str) -> list[dict]:
         return [i for i in fake.issues.get(name, []) if i['state'] == 'open']
@@ -3009,16 +3034,36 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('[warn] 0 topics', fake.issues['httpx'][0]['body'])
         self.assertNotIn('## HARD findings', fake.issues['httpx'][0]['body'])
 
-    def test_a_row_of_unresolved_visibility_leaves_its_issue_as_it_is(self):
+    def test_a_repo_made_private_since_grading_is_neither_named_nor_written(self):
         fake = FakeIssues()
-        self.file(fake, self.findings(row('httpx', hard=['x'])))
-        unresolved = row('httpx', visibility='unresolved', errors=True)
-        code, out, _ = self.file(fake, self.findings(unresolved))
+        fake.issues['hidden'] = [
+            {'number': 1, 'state': 'open', 'title': TITLE, 'body': 'b', 'labels': []}
+        ]
+        self.made_private.add('hidden')
+        path = self.findings(
+            row('hidden', hard=['x']), row('young', in_grace=True), row('open', hard=['y'])
+        )
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                self.reread.clear()
+                code, out, sink = self.file(fake, path, dry_run=dry_run)
+                self.assertEqual(code, 0)
+                self.assertEqual(self.reread, ['hidden', 'young', 'open'])
+                self.assertNotIn('hidden', out + sink)
+                self.assertIn('young: skipped, created less than 24h ago', out)
+                self.assertIn('1 withheld (not public when read again)', out)
+        self.assertLessEqual({fake.repo_of(p) for p in fake.reads}, {'open'})
+        self.assertEqual({fake.repo_of(p) for _, p in fake.writes}, {'open'})
+        self.assertEqual(fake.issues['hidden'][0]['body'], 'b')
+
+    def test_a_failed_visibility_read_withholds_the_row(self):
+        fake = FakeIssues()
+        with unittest.mock.patch.object(audit, 'gh', lambda *_args: gh_http(500)):
+            code, out, _ = self.file(fake, self.findings(row('httpx', hard=['x'])))
         self.assertEqual(code, 0)
-        self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
-        self.assertEqual(fake.comments, [])
-        self.assertIn('httpx: skipped, its visibility is unresolved', out)
-        self.assertIn('1 skipped on audit errors', out)
+        self.assertEqual((fake.reads, fake.writes), ([], []))
+        self.assertNotIn('httpx', out)
+        self.assertIn('1 withheld', out)
 
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
         fake = FakeIssues()
@@ -3063,20 +3108,21 @@ class IssueFiling(unittest.TestCase):
 
     def test_a_repo_with_issues_disabled_reaches_the_tracker_notice_and_writes_nothing(self):
         fake = FakeIssues(disabled={'httpx'})
-        code, _, err = self.file(fake, self.findings(row('httpx', hard=['x'], has_issues=False)))
+        code, out, sink = self.file(fake, self.findings(row('httpx', hard=['x'], has_issues=False)))
         self.assertEqual(code, 0)
         self.assertEqual(fake.writes, [])
-        self.assertIn('::notice::cplieger/httpx has issues disabled', err)
+        self.assertIn('::notice::cplieger/httpx has issues disabled', sink)
+        self.assertIn('1 with issues disabled', out)
 
     def test_a_scoped_findings_file_is_refused_before_any_call(self):
         fake = FakeIssues()
-        for scope, visibility in ((['httpx'], 'all'), (None, 'public')):
-            with self.subTest(scope=scope, visibility=visibility):
-                path = self.findings(row('httpx', hard=['x']), scope=scope, visibility=visibility)
-                code, _, err = self.file(fake, path)
+        for scoped, visibility in ((True, 'all'), (False, 'public'), (None, 'all')):
+            with self.subTest(scoped=scoped, visibility=visibility):
+                path = self.findings(row('httpx', hard=['x']), scoped=scoped, visibility=visibility)
+                code, out, _ = self.file(fake, path)
                 self.assertEqual(code, 2)
-                self.assertIn('scoped run', err)
-                self.assertEqual((fake.reads, fake.writes), ([], []))
+                self.assertIn('scoped run', out)
+                self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
 
     def test_an_unusable_findings_file_exits_2(self):
         bad = Path(self.tmp.name) / 'bad.json'
@@ -3092,50 +3138,36 @@ class IssueFiling(unittest.TestCase):
             {'number': 1, 'state': 'open', 'title': TITLE, 'body': 'b', 'labels': []}
         ]
         clean = row('httpx')
-        for drop in ('name', 'hard', 'warnings'):
+        for drop in ('name', 'hard', 'warnings', 'visibility'):
             with self.subTest(drop=drop):
                 broken = {k: v for k, v in clean.items() if k != drop}
-                code, _, err = self.file(fake, self.findings(broken, row('other')))
+                code, out, _ = self.file(fake, self.findings(broken, row('other')))
                 self.assertEqual(code, 2)
-                self.assertIn('repo row without its name and lists', err)
-                self.assertEqual((fake.reads, fake.writes), ([], []))
+                self.assertIn('a row that is not a public repository with its name and lists', out)
+                self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
         code, _, _ = self.file(fake, self.findings({**clean, 'hard': None}))
         self.assertEqual(code, 2)
         self.assertEqual(fake.issues['httpx'][0]['state'], 'open')
 
-    def test_only_public_repos_are_filed_and_each_other_repo_says_so(self):
+    def test_a_row_that_is_not_public_refuses_the_file_before_any_call(self):
         fake = FakeIssues()
-        fake.issues['secret'] = [
-            {'number': 1, 'state': 'open', 'title': TITLE, 'body': 'b', 'labels': []}
-        ]
-        path = self.findings(
-            row('open', hard=['x']),
-            row('secret', visibility='private'),
-            row('hidden', hard=['y'], visibility='private'),
-            row('legacy', hard=['z'], visibility=None),
-        )
-        for dry_run in (True, False):
-            with self.subTest(dry_run=dry_run):
-                code, out, err = self.file(fake, path, dry_run=dry_run)
-                self.assertEqual(code, 0, err)
-                for name in ('secret', 'hidden', 'legacy'):
-                    self.assertIn(f'::notice::{name}: not public', out)
-                    self.assertNotIn(f'{name}: would', out)
-                self.assertIn('3 not public', out)
-                self.assertLessEqual({fake.repo_of(p) for p in fake.reads}, {'open'})
-                self.assertLessEqual({fake.repo_of(p) for _, p in fake.writes}, {'open'})
-        self.assertEqual({fake.repo_of(p) for _, p in fake.writes}, {'open'})
-        self.assertEqual(fake.issues['secret'][0]['state'], 'open')
-        self.assertEqual(fake.issues.get('hidden', []), [])
-        self.assertEqual(len(self.open_issues(fake, 'open')), 1)
+        for visibility in ('private', 'unresolved', None):
+            with self.subTest(visibility=visibility):
+                path = self.findings(row('open', hard=['x']), row('secret', visibility=visibility))
+                code, out, _ = self.file(fake, path)
+                self.assertEqual(code, 2)
+                self.assertNotIn('secret', out)
+                self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
 
     def test_one_repo_failing_to_file_does_not_stop_the_others_and_exits_1(self):
         fake = FakeIssues(fail={'a'})
         path = self.findings(row('a', hard=['x']), row('b', hard=['y']))
-        code, _, err = self.file(fake, path)
+        code, out, _ = self.file(fake, path)
         self.assertEqual(code, 1)
         self.assertEqual(len(self.open_issues(fake, 'b')), 1)
-        self.assertIn('filing failed for a', err)
+        self.assertIn('- a: filing failed (exit 1)\n', out)
+        self.assertNotIn('Bad Gateway', out, "the tracker's message goes to the sink")
+        self.assertIn(' · 1 failed', out)
 
     def test_a_dry_run_reads_and_writes_nothing(self):
         fake = FakeIssues()
@@ -3178,81 +3210,96 @@ class FindingsOut(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
         filed = []
-        saved = (audit.gh, audit.collect, audit.sys.argv, audit.tracker_issue.main)
+        saved = (audit.gh, audit.collect, audit.tracker_issue.main)
         audit.gh = listing_gh(listing)
         audit.collect = lambda meta: copy.deepcopy(settings[meta['name']])
-        audit.sys.argv = ['audit.py', '--findings-out', str(out_path), *argv]
         audit.tracker_issue.main = lambda *a, **k: filed.append(a) or 0
         for phase in ('collect_first_party_majors', 'collect_codeowners'):
             patch = unittest.mock.patch.object(audit, phase)
             patch.start()
             self.addCleanup(patch.stop)
-        out, err = io.StringIO(), io.StringIO()
         try:
-            with redirect_stdout(out), redirect_stderr(err):
-                try:
-                    audit.main()
-                    code = 0
-                except SystemExit as stop:
-                    code = stop.code
+            report = audit_run('--findings-out', str(out_path), *argv)
         finally:
-            audit.gh, audit.collect, audit.sys.argv, audit.tracker_issue.main = saved
-        self.stderr = err.getvalue()
+            audit.gh, audit.collect, audit.tracker_issue.main = saved
+        self.private = text(report.private)
         self.assertEqual(filed, [], 'a grading run never files')
         findings = json.loads(out_path.read_text()) if out_path.exists() else None
-        return code, out.getvalue(), findings
+        return report.code, text(report.public), findings
 
     @staticmethod
-    def meta(name: str, branch: str = 'main', age: timedelta = timedelta(days=30)) -> dict:
+    def meta(
+        name: str, branch: str = 'main', age: timedelta = timedelta(days=30), *, public=False
+    ) -> dict:
         created = datetime.now(UTC) - age
         return owner_fixture.repo_row(
             'cplieger',
             name,
-            private=True,
-            visibility='private',
+            private=not public,
+            visibility='public' if public else 'private',
             default_branch=branch,
             created_at=created.isoformat().replace('+00:00', 'Z'),
             has_issues=True,
         )
 
-    def test_each_graded_repo_is_recorded_with_its_lines_grace_and_errors(self):
-        broken, failing = main_only('broken'), main_only('failing')
+    def test_each_graded_public_repo_is_recorded_with_its_lines_grace_and_errors(self):
+        broken, failing = clean_public('broken'), clean_public('failing')
         broken['has_protection'] = False
         failing['errors'] = ['vulnerability-alerts unreadable (API)']
         listing = [
-            self.meta('broken'),
-            self.meta('failing'),
-            {**self.meta('young', age=timedelta(hours=23, minutes=59)), 'has_issues': False},
+            self.meta('broken', public=True),
+            self.meta('failing', public=True),
+            {
+                **self.meta('young', age=timedelta(hours=23, minutes=59), public=True),
+                'has_issues': False,
+            },
+            self.meta('secret'),
         ]
-        settings = {'broken': broken, 'failing': failing, 'young': main_only('young')}
+        secret = main_only('secret')
+        secret['has_protection'] = False
+        settings = {
+            'broken': broken,
+            'failing': failing,
+            'young': clean_public('young'),
+            'secret': secret,
+        }
         code, out, findings = self.run_main(listing, settings)
         self.assertEqual(code, 1)
-        self.assertEqual(findings['scope'], None)
-        self.assertEqual(findings['visibility'], 'all')
+        self.assertEqual((findings['scoped'], findings['visibility']), (False, 'all'))
         self.assertNotIn('adoption', findings)
         self.assertEqual(
             findings['repos'],
             [
-                row(
-                    'broken',
-                    hard=['no branch protection on default branch'],
-                    visibility='private',
-                ),
-                row('failing', errors=True, visibility='private'),
-                row('young', in_grace=True, has_issues=False, visibility='private'),
+                row('broken', hard=['no branch protection on default branch']),
+                row('failing', errors=True),
+                row('young', in_grace=True, has_issues=False),
             ],
         )
+        self.assertEqual(
+            findings['not_public'], {'repos': 1, 'hard': 1, 'warnings': 0, 'errors': 0}
+        )
         self.assertIn(' · 1 repos in grace (created < 24h, nothing filed)', out)
+        self.assertIn(
+            '\n1 clean · 1 hard failures · 0 warnings · 0 accepted deviations · 1 audit', out
+        )
+        self.assertIn(
+            '\n1 repositories not proven public: 1 HARD, 0 warnings, 0 audit errors (', out
+        )
+        self.assertNotIn('secret', out)
+        self.assertIn('- secret  (priv)\n-   [HARD] no branch protection', self.private)
 
     def test_a_repo_of_unresolved_visibility_is_never_clean(self):
-        listing = [{**self.meta('httpx'), 'private': False, 'visibility': 'public'}]
+        listing = [self.meta('httpx', public=True)]
         s = collect_over_settings(listing[0], gh_ok({'visibility': 'private', 'private': True}))
         code, out, findings = self.run_main(listing, {'httpx': s})
         self.assertNotEqual(code, 0, out)
         self.assertIn('\n0 clean · ', out)
-        self.assertIn(f'[error] {audit.VISIBILITY_UNRESOLVED}', out)
-        [got] = findings['repos']
-        self.assertEqual((got['visibility'], got['errors']), ('unresolved', True))
+        self.assertNotIn('httpx', out)
+        self.assertIn(f'[error] {audit.VISIBILITY_UNRESOLVED}', self.private)
+        self.assertEqual(findings['repos'], [])
+        self.assertEqual(
+            findings['not_public'], {'repos': 1, 'hard': 0, 'warnings': 0, 'errors': 1}
+        )
 
     FATAL = (
         ('down', gh_http(500), audit.SETTINGS_UNREADABLE),
@@ -3267,22 +3314,25 @@ class FindingsOut(unittest.TestCase):
             name: collect_over_settings(self.meta(name), reply) for name, reply, _ in self.FATAL
         }
 
-    def test_an_ungraded_repo_is_reported_beside_a_graded_one(self):
-        settings = {**self.fatal_rows(), 'kept': main_only('kept')}
-        listing = [self.meta(name) for name in settings]
+    def test_an_ungraded_repo_is_counted_beside_a_graded_one(self):
+        kept = clean_public('kept')
+        kept['webhooks'] = [hook(['release'])]
+        settings = {**self.fatal_rows(), 'kept': kept}
+        listing = [*(self.meta(name) for name in self.fatal_rows()), self.meta('kept', public=True)]
         with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
             code, out, findings = self.run_main(listing, settings)
         self.assertEqual(code, 2, out)
         self.assertNotIn("no repo's webhooks were readable", out)
-        rows = {r['name']: r for r in findings['repos']}
         for name, _, error in self.FATAL:
             with self.subTest(name=name):
-                self.assertIn(f'[error] {error}', out)
-                self.assertEqual(
-                    (rows[name]['hard'], rows[name]['warnings'], rows[name]['errors']),
-                    ([], [], True),
-                )
-        self.assertEqual(rows['kept']['errors'], False)
+                self.assertIn(f'- {name}  (unresolved)\n-   [error] {error}\n', self.private)
+                self.assertNotIn(name, out)
+        self.assertEqual(findings['repos'], [row('kept')])
+        self.assertEqual(
+            findings['not_public'],
+            {'repos': len(self.FATAL), 'hard': 0, 'warnings': 0, 'errors': len(self.FATAL)},
+        )
+        self.assertIn('\n1 clean · 0 hard failures · 0 warnings · ', out)
 
     def test_a_run_with_no_graded_repo_reports_each_repo_s_error(self):
         settings = self.fatal_rows()
@@ -3291,20 +3341,18 @@ class FindingsOut(unittest.TestCase):
         with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
             code, out, findings = self.run_main(listing, settings)
         self.assertEqual(code, 2, out)
-        self.assertNotIn('under-scoped', out + self.stderr)
+        self.assertNotIn('under-scoped', out)
         self.assertNotIn("no repo's webhooks were readable", out)
-        self.assertEqual(out.count('  [error] '), len(self.FATAL), out)
+        self.assertEqual(self.private.count('  [error] '), len(self.FATAL), self.private)
         for _, _, error in self.FATAL:
-            self.assertIn(f'[error] {error}', out)
-        self.assertEqual(
-            sorted(findings['repos'], key=lambda r: r['name']),
-            [row(name, visibility='unresolved', errors=True) for name in sorted(settings)],
-        )
+            self.assertIn(f'[error] {error}', self.private)
+        self.assertEqual(findings['repos'], [])
         self.assertIn(
-            f'\n0 clean · 0 hard failures · 0 warnings · 0 accepted deviations'
-            f' · {len(self.FATAL)} audit errors · ',
+            f'\n{len(self.FATAL)} repositories not proven public: 0 HARD, 0 warnings,'
+            f' {len(self.FATAL)} audit errors (',
             out,
         )
+        self.assertIn('\n0 clean · 0 hard failures · 0 warnings · 0 accepted deviations', out)
 
     def test_a_visibility_scope_keeps_the_rows_the_listing_leaves_unresolved(self):
         listing = [
@@ -3323,17 +3371,24 @@ class FindingsOut(unittest.TestCase):
             'open': public_repo('open'),
             **{r['name']: collect_over_settings(r, read) for r in listing[2:5]},
         }
-        for scope, want in (
-            ('private', {'inner': 'private', 'secret': 'private'}),
-            ('public', {'open': 'public'}),
+        for scope, public, hidden in (
+            ('private', [], ['inner', 'secret']),
+            ('public', ['open'], []),
         ):
-            want.update(dict.fromkeys(unresolved, 'unresolved'))
             with self.subTest(scope=scope):
                 _, _, findings = self.run_main(listing, settings, '--visibility', scope)
-                self.assertEqual({r['name']: r['visibility'] for r in findings['repos']}, want)
+                self.assertEqual([r['name'] for r in findings['repos']], public)
                 self.assertEqual(
-                    sorted(r['name'] for r in findings['repos'] if r['errors']), unresolved
+                    findings['not_public'],
+                    {
+                        'repos': len(hidden) + len(unresolved),
+                        'hard': 0,
+                        'warnings': 0,
+                        'errors': len(unresolved),
+                    },
                 )
+                for name in unresolved:
+                    self.assertIn(f'- {name}  (unresolved)\n-   [error] ', self.private)
 
     def test_a_private_repo_s_gate_is_neither_read_nor_printed(self):
         """The run summary is public: nothing of a private repo's gate is read or
@@ -3386,7 +3441,7 @@ class FindingsOut(unittest.TestCase):
         self.assertEqual((reads, s['gates'], s['errors']), ([], {}, []))
         code, out, findings = self.run_main([self.meta('canary')], {'canary': s})
         self.assertEqual(code, 0, out)
-        public = out + self.stderr + json.dumps(findings)
+        public = out + json.dumps(findings)
         # Rows a grader would print from, had they been collected.
         s['gates'] = {
             'main': {
@@ -3399,7 +3454,7 @@ class FindingsOut(unittest.TestCase):
         s['actions_permissions'] = {'enabled': True, 'allowed_actions': 'selected'}
         code, out, findings = self.run_main([self.meta('canary')], {'canary': s})
         self.assertEqual(code, 0, out)
-        public += out + self.stderr + json.dumps(findings)
+        public += out + json.dumps(findings)
         self.assertNotIn('ci.yaml', public)
         self.assertNotIn('disabled_manually', public)
         for value in (
@@ -3415,23 +3470,236 @@ class FindingsOut(unittest.TestCase):
             self.assertFalse([p for p in prefixes if p in public], sha)
 
     def test_an_unreadable_creation_time_is_an_error_so_nothing_is_filed(self):
-        meta = self.meta('a')
+        meta = self.meta('a', public=True)
         meta['created_at'] = None
-        code, out, findings = self.run_main([meta], {'a': main_only('a')})
+        code, out, findings = self.run_main([meta], {'a': clean_public('a')})
         self.assertEqual(code, 2)
         self.assertEqual(findings['repos'][0]['errors'], True)
         self.assertIn('[error] creation time unreadable', out)
 
     def test_file_issues_takes_no_audit_option(self):
-        saved = audit.sys.argv
-        audit.sys.argv = ['audit.py', '--file-issues', 'x.json', '--repo', 'a']
-        try:
-            with self.assertRaises(SystemExit) as stop, redirect_stderr(io.StringIO()) as err:
-                audit.main()
-        finally:
-            audit.sys.argv = saved
-        self.assertEqual(stop.exception.code, 2)
-        self.assertIn('takes no audit option', err.getvalue())
+        report = audit_run('--file-issues', 'x.json', '--repo', 'a')
+        self.assertEqual(report.code, 2)
+        self.assertIn('takes no audit option', text(report.public))
+
+
+BOUNDARY_DRIVER = """
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import test_audit as t
+
+import audit
+
+SECRET = 'canary-secret-value'
+mode, names = sys.argv[2], sys.argv[3].split(',')
+
+
+def leak():
+    # Every way a value can reach a descriptor: Python's streams, fds 1 and 2,
+    # and child processes writing to every descriptor they inherited, one started
+    # by subprocess (which closes all but 0 to 2) and one by os.system (which
+    # closes none).
+    print(f'{SECRET}-print')
+    print(f'{SECRET}-stderr', file=sys.stderr)
+    sys.stdout.flush()
+    os.write(1, f'{SECRET}-fd1'.encode())
+    os.write(2, f'{SECRET}-fd2'.encode())
+    fds = ' '.join(str(fd) for fd in range(3, 40))
+    shell = (
+        f'echo {SECRET}-child1; echo {SECRET}-child2 >&2; '
+        f'for fd in {fds}; do (echo {SECRET}-child$fd >&$fd) 2>/dev/null; done'
+    )
+    subprocess.run(['sh', '-c', shell], check=False)
+    os.system(shell.replace('child', 'system'))
+
+
+def collect(meta):
+    leak()
+    name = meta['name']
+    if name == names[0]:
+        raise RuntimeError(f'{SECRET} in {name}')
+    s = t.clean_public(name) if name.startswith('open') else t.main_only(name)
+    s['has_protection'] = False
+    s['version_tags_deferred'] = not name.startswith('open')
+    return s
+
+
+def codeowners(s):
+    if s['name'] == 'open-crash':
+        raise RuntimeError(f'{SECRET} in a public worker')
+
+
+def owned_repos(*_args):
+    leak()
+    raise RuntimeError(SECRET)
+
+
+def file(argv, **_kw):
+    leak()
+    return 0
+
+
+listing = [
+    t.FindingsOut.meta('open', public=True),
+    t.FindingsOut.meta('open-crash', public=True),
+    {**t.FindingsOut.meta('canary-private-fork'), 'fork': True},
+    *(t.FindingsOut.meta(n) for n in names),
+]
+audit.gh = t.listing_gh(listing, other=lambda *_a: t.gh_ok({'visibility': 'public', 'private': False}))
+audit.collect = collect
+audit.collect_first_party_majors = lambda *_a: None
+audit.collect_codeowners = codeowners
+audit.tracker_issue.main = file
+if mode == 'crash':
+    audit.owner.owned_repos = owned_repos
+sys.argv = ['audit.py', *sys.argv[4:]]
+audit.main()
+"""
+SECRET = 'canary-secret-value'
+HIDDEN = ('canary-private-one', 'canary-private-two', 'canary-private-fork')
+LEAKS = ('print', 'stderr', 'fd1', 'fd2', 'child1', 'child2', 'system1', 'system2')
+
+
+class PublicationBoundary(unittest.TestCase):
+    """main() run as audit.yaml runs it: a subprocess whose stdout and stderr go
+    through `2>&1 | tee`. What any code, child process or traceback writes never
+    reaches the published bytes; only the Report's public lines do."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.driver = self.tmp / 'driver.py'
+        self.driver.write_text(BOUNDARY_DRIVER)
+
+    def run_audit(self, mode, *argv, names=HIDDEN[:2], actions=True) -> tuple[int, str]:
+        """(exit code, the published bytes) of one run; the bytes `tee` kept are
+        the bytes the step printed."""
+        env = {k: v for k, v in os.environ.items() if k != 'GITHUB_ACTIONS'}
+        if actions:
+            env['GITHUB_ACTIONS'] = 'true'
+        tee = self.tmp / 'tee.txt'
+        done = subprocess.run(
+            [
+                'bash',
+                '-c',
+                'set -o pipefail; python3 "$@" 2>&1 | tee "$TEE"',
+                'bash',
+                str(self.driver),
+                str(Path(__file__).resolve().parent),
+                mode,
+                ','.join(names),
+                *argv,
+            ],
+            env={**env, 'TEE': str(tee)},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        self.assertEqual(done.stderr, '')
+        self.assertEqual(tee.read_text(), done.stdout)
+        return done.returncode, done.stdout
+
+    def assert_private(self, published):
+        for value in (SECRET, *HIDDEN):
+            self.assertNotIn(value, published)
+
+    def test_a_grading_run_publishes_only_its_public_report(self):
+        findings = self.tmp / 'findings.json'
+        code, published = self.run_audit('grade', '--findings-out', str(findings))
+        self.assert_private(published)
+        self.assert_private(findings.read_text())
+        self.assertEqual(code, 1)
+        self.assertIn(
+            '- open  (pub)\n-   [HARD] no branch protection on default branch\n', published
+        )
+        self.assertIn(
+            '- open-crash  (pub)\n-   [error] the audit of this repository failed (its '
+            'traceback goes to --private-out)\n',
+            published,
+        )
+        self.assertIn('\nNote: 1 fork(s) skipped (upstream governance applies)\n', published)
+        self.assertNotIn('Note: version tags not graded', published)
+        self.assertIn(
+            '2 repositories not proven public: 1 HARD, 0 warnings, 1 audit errors (', published
+        )
+        code, filed = self.run_audit('file', '--file-issues', str(findings))
+        self.assert_private(filed)
+        self.assertEqual(code, 0, filed)
+        self.assertIn('1 upsert · ', filed)
+
+    def test_the_public_report_does_not_depend_on_private_names_or_their_order(self):
+        runs = {
+            self.run_audit('grade', names=names)
+            for names in (HIDDEN[:2], HIDDEN[1::-1], ('zz-one', 'aa-two'))
+        }
+        self.assertEqual(len(runs), 1, runs)
+
+    def test_a_crash_publishes_its_class_and_code_positions_only(self):
+        code, published = self.run_audit('crash')
+        self.assertEqual(code, 2)
+        self.assert_private(published)
+        self.assertRegex(published, r'^audit failed: RuntimeError( <- scripts/audit\.py:\d+)+\n$')
+
+    def test_an_argument_error_echoes_no_argument(self):
+        for argv in (['--repo'], ['--bogus', HIDDEN[0]], ['--priv', HIDDEN[0]]):
+            with self.subTest(argv=argv):
+                code, published = self.run_audit('grade', *argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    published, 'audit.py: error: invalid arguments (run with --help)\n'
+                )
+
+    def test_the_private_sinks_are_refused_under_actions_before_any_read(self):
+        for flag in ('--private-out', '--dump'):
+            with self.subTest(flag=flag):
+                code, published = self.run_audit('grade', flag, str(self.tmp / 'x.json'))
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    published,
+                    'audit.py: error: --private-out and --dump write private detail, '
+                    'so they are refused under GitHub Actions\n',
+                )
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ['driver.py', 'tee.txt'])
+
+    def test_outside_actions_the_private_detail_goes_to_a_0600_file(self):
+        sink = self.tmp / 'private.txt'
+        sink.write_text('an older report')
+        code, published = self.run_audit('grade', '--private-out', str(sink), actions=False)
+        self.assertEqual(code, 1)
+        self.assert_private(published)
+        self.assertEqual(stat.S_IMODE(sink.stat().st_mode), 0o600)
+        detail = sink.read_text()
+        self.assertNotIn('an older report', detail)
+        for leak in LEAKS:
+            self.assertIn(f'{SECRET}-{leak}', detail)
+        self.assertIn(f'forks skipped: {HIDDEN[2]}', detail)
+        self.assertIn(f'RuntimeError: {SECRET} in {HIDDEN[0]}', detail)
+        self.assertIn(f'- {HIDDEN[1]}  (priv)\n-   [HARD] no branch protection', detail)
+        self.assertEqual(
+            sorted(p.name for p in self.tmp.iterdir()), ['driver.py', 'private.txt', 'tee.txt']
+        )
+
+    def test_no_subprocess_call_is_handed_a_descriptor(self):
+        for name in ('audit.py', 'ghrest.py', 'owner.py', 'tracker_issue.py', 'trackerlib.py'):
+            with self.subTest(name=name):
+                source = (Path(__file__).resolve().parent / name).read_text()
+                self.assertNotIn('pass_fds', source)
+                self.assertNotIn('close_fds', source)
+
+    def test_the_workflow_passes_no_private_sink(self):
+        workflow = AuditWorkflow.WORKFLOW.read_text()
+        runs = [
+            s['run']
+            for s in yaml.safe_load(workflow)['jobs']['audit']['steps']
+            if 'scripts/audit.py' in s.get('run', '')
+        ]
+        self.assertEqual(len(runs), 2)
+        for run in runs:
+            self.assertNotIn('--private-out', run)
+            self.assertNotIn('--dump', run)
 
 
 CODEOWNERS_LINE = (
@@ -3564,45 +3832,44 @@ class Codeowners(unittest.TestCase):
         path.write_text(
             json.dumps(
                 {
-                    'scope': None,
+                    'scoped': False,
                     'visibility': 'all',
                     'repos': [row('httpx', warnings=[CODEOWNERS_LINE])],
                 }
             )
         )
         fake = FakeIssues()
+        public = gh_ok({'visibility': 'public', 'private': False})
         with (
             unittest.mock.patch.dict(os.environ, RUN_ENV),
+            unittest.mock.patch.object(audit, 'gh', lambda *_args: public),
             fake,
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
-            code = audit.file_issues(str(path), dry_run=False)
+            code = audit.file_issues(str(path), dry_run=False).code
         self.assertEqual(code, 0)
         [issue] = fake.issues['httpx']
         self.assertIn(f'[warn] {CODEOWNERS_LINE}', issue['body'])
 
     def test_main_reads_each_graded_repo_and_prints_the_line(self):
-        listing = [{**FindingsOut.meta('httpx'), 'visibility': 'public'}]
+        listing = [FindingsOut.meta('httpx', public=True)]
         self.files = {'CODEOWNERS': '* @cplieger\n'}
 
         fake_gh = listing_gh(listing, other=self.fake_gh)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
-        saved = (audit.gh, audit.collect, audit.sys.argv)
-        audit.gh, audit.collect = fake_gh, lambda meta: main_only(meta['name'])
-        audit.sys.argv = ['audit.py', '--findings-out', str(out_path)]
+        saved = (audit.gh, audit.collect)
+        audit.gh, audit.collect = fake_gh, lambda meta: clean_public(meta['name'])
         patch = unittest.mock.patch.object(audit, 'collect_first_party_majors')
         patch.start()
         self.addCleanup(patch.stop)
-        out = io.StringIO()
         try:
-            with redirect_stdout(out):
-                audit.main()
+            report = audit_run('--findings-out', str(out_path))
         finally:
-            audit.gh, audit.collect, audit.sys.argv = saved
-        self.assertIn(f'- httpx  (priv)\n-   [warn] {CODEOWNERS_LINE}\n', out.getvalue())
+            audit.gh, audit.collect = saved
+        self.assertIn(f'- httpx  (pub)\n-   [warn] {CODEOWNERS_LINE}\n', text(report.public))
         self.assertEqual(
             json.loads(out_path.read_text())['repos'][0]['warnings'], [CODEOWNERS_LINE]
         )
@@ -4064,7 +4331,7 @@ class FirstPartyMajors(unittest.TestCase):
 
     def test_main_runs_the_check_for_every_repo_and_prints_its_warnings(self):
         listing = [
-            {**FindingsOut.meta('consumer'), 'visibility': 'public'},
+            FindingsOut.meta('consumer', public=True),
             {**FindingsOut.meta('httpx'), 'archived': True},
         ]
         self.answers['users/cplieger'] = {'login': 'cplieger', 'type': 'User'}
@@ -4075,17 +4342,14 @@ class FirstPartyMajors(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
-        saved = (audit.collect, audit.sys.argv)
-        audit.collect = lambda meta: main_only(meta['name'])
-        audit.sys.argv = ['audit.py', '--findings-out', str(out_path)]
-        out = io.StringIO()
+        saved = audit.collect
+        audit.collect = lambda meta: clean_public(meta['name'])
         try:
-            with redirect_stdout(out):
-                audit.main()
+            report = audit_run('--findings-out', str(out_path))
         finally:
-            audit.collect, audit.sys.argv = saved
+            audit.collect = saved
         line = 'go.mod: requires github.com/cplieger/httpx/v4, latest is v5'
-        self.assertIn(f'- consumer  (priv)\n-   [warn] {line}\n', out.getvalue())
+        self.assertIn(f'- consumer  (pub)\n-   [warn] {line}\n', text(report.public))
         self.assertEqual(json.loads(out_path.read_text())['repos'][0]['warnings'], [line])
 
 
@@ -4093,6 +4357,13 @@ def public_repo(name: str = 'httpx') -> dict:
     s = main_only(name)
     s['visibility'] = 'public'
     s['license'] = audit.LICENSE_DEFAULT
+    return s
+
+
+def clean_public(name: str = 'httpx') -> dict:
+    """A public main-default repo that grades clean."""
+    s = public_repo(name)
+    s['release_caller'] = False
     return s
 
 

@@ -73,21 +73,27 @@ def say(msg: Template, *, file: TextIO | None = None) -> None:
     (actions/runner ActionCommand.TryParse), so every `##[` is broken, the script's own
     text included.
     """
-    _write_line(render(msg, escape_line), file)
+    print(line(msg), file=file)
+
+
+def line(msg: Template) -> str:
+    """The line say writes for MSG."""
+    return inert(SAY_PREFIX + render(msg, escape_line))
+
+
+def lines(text: str) -> list[str]:
+    """The lines say_lines writes for TEXT."""
+    return [inert(SAY_PREFIX + escape_line(each)) for each in text.splitlines()]
 
 
 def say_lines(text: str, *, file: TextIO | None = None) -> None:
-    for line in text.splitlines():
-        _write_line(escape_line(line), file)
+    for each in lines(text):
+        print(each, file=file)
 
 
 def inert(text: str) -> str:
     """TEXT, already line-escaped, with every `##[` broken (see say)."""
     return text.replace('##[', '#%23[')
-
-
-def _write_line(text: str, file: TextIO | None) -> None:
-    print(inert(SAY_PREFIX + text), file=file)
 
 
 def run_main(main: Callable[[], int | None]) -> int:

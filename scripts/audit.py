@@ -10,10 +10,16 @@ or audit errors that prevented a full audit). Needs a CLASSIC PAT with the `repo
 scope: a fine-grained PAT does not serialize the merge-model fields, so it aborts.
 --file-issues files a full run's --findings-out file as one `repo-audit` issue per
 public repo; it exits 1 when a repo failed to file and 2 on an unusable file.
+
+The run's output is public (the Actions log and job summary), so main() publishes
+only a Report: public repos in full, every other repo only inside fixed totals.
+Their detail, and anything else the run writes to stdout or stderr, goes only to
+--private-out, which GitHub Actions runs refuse.
 """
 
 import argparse
 import base64
+import errno
 import functools
 import importlib.util
 import json
@@ -24,9 +30,11 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -2343,9 +2351,61 @@ def issue_body(hard, warn, run):
     return '\n'.join([*lines, f'Run: {run}', ''])
 
 
+@dataclass
+class Report:
+    """One run's output: `public` is every line the run publishes, `private`
+    what only --private-out receives, and `code` its exit code."""
+
+    public: list = field(default_factory=list)
+    private: list = field(default_factory=list)
+    code: int = 0
+
+
+class UsageError(Exception):
+    """An argument refusal, or --help: the text to publish and the exit code."""
+
+    def __init__(self, text, code=2):
+        super().__init__(text)
+        self.text, self.code = text, code
+
+
+def errno_name(err):
+    return errno.errorcode.get(err.errno, type(err).__name__)
+
+
+class OwnerOnly:
+    """A fresh mode-0600 file beside `path`, renamed onto it by commit(), so a
+    reader still holding an older file at `path` never sees the new text."""
+
+    def __init__(self, path):
+        self.target = Path(path)
+        self.fd, self.tmp = tempfile.mkstemp(dir=self.target.parent, prefix=f'.{self.target.name}.')
+
+    def commit(self, lines):
+        """Append `lines` and rename the file into place; the errno name of a
+        failure, else None."""
+        try:
+            write_lines(self.fd, lines)
+            os.close(self.fd)
+            os.replace(self.tmp, self.target)
+        except OSError as err:
+            return errno_name(err)
+        return None
+
+
+def write_owner_only(path, text):
+    """Write `text` to `path` through OwnerOnly; the errno name of a failure,
+    else None."""
+    try:
+        return OwnerOnly(path).commit(text.splitlines())
+    except OSError as err:
+        return errno_name(err)
+
+
 def write_issue(name, mode, text):
-    """tracker_issue's exit code for one repo's `mode` (upsert or
-    close-when-clean) with `text` as the body or the closing comment."""
+    """(tracker_issue's exit code, the class of the error that stopped it or
+    None) for one repo's `mode` (upsert or close-when-clean) with `text` as
+    the body or the closing comment."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'text.md'
         path.write_text(text)
@@ -2355,91 +2415,91 @@ def write_issue(name, mode, text):
             *('--mode', mode, flag, str(path)),
         ]
         try:
-            return tracker_issue.main(argv, allow_reserved=True)
+            return tracker_issue.main(argv, allow_reserved=True), None
         except Exception as err:  # one repo's failure must not stop the others
-            print(workflow_commands.command('error', f'{name}: {err}'), file=sys.stderr)
-            return 1
+            traceback.print_exc()
+            return 1, type(err).__name__
 
 
-def load_findings(path):
-    """The findings dict --findings-out wrote; None, with the reason on stderr,
-    when it is unreadable or from a scoped run."""
+FINDINGS_ROW_KEYS = {'name': str, 'hard': list, 'warnings': list}
+
+
+def load_findings(path, report):
+    """The findings dict a full run's --findings-out wrote; None, with the
+    reason in `report`, for any other file."""
     try:
         findings = json.loads(Path(path).read_text())
     except OSError as err:
-        workflow_commands.say(t'error: findings file unreadable: {err}', file=sys.stderr)
+        report.public.append(f'error: findings file unreadable ({type(err).__name__})')
         return None
-    except ValueError as err:
-        workflow_commands.say(t'error: findings file is not JSON: {err}', file=sys.stderr)
+    except ValueError:
+        report.public.append('error: findings file is not JSON')
         return None
     if not isinstance(findings, dict) or not isinstance(findings.get('repos'), list):
-        sys.stderr.write('error: findings file has no repos list\n')
+        report.public.append('error: findings file has no repos list')
         return None
     if not all(
         isinstance(r, dict)
-        and isinstance(r.get('name'), str)
-        and isinstance(r.get('hard'), list)
-        and isinstance(r.get('warnings'), list)
+        and r.get('visibility') == 'public'
+        and all(isinstance(r.get(k), kind) for k, kind in FINDINGS_ROW_KEYS.items())
         for r in findings['repos']
     ):
-        sys.stderr.write('error: findings file has a repo row without its name and lists\n')
+        report.public.append(
+            'error: findings file has a row that is not a public repository with its name and lists'
+        )
         return None
-    # A scoped run's file names only some repos, and the bootstrap gate's
-    # --repo run must never file.
-    if findings.get('scope') is not None or findings.get('visibility') != 'all':
-        sys.stderr.write(
+    # The bootstrap gate's --repo run must never file.
+    if findings.get('scoped') is not False or findings.get('visibility') != 'all':
+        report.public.append(
             'error: the findings come from a scoped run (--repo or --visibility). '
-            'Only a full run files issues.\n'
+            'Only a full run files issues.'
         )
         return None
     return findings
 
 
+def still_public(name):
+    """Whether the repo's settings, read again now, still answer public. A repo
+    made private since the grading run is then neither named nor written."""
+    repo, error = repo_settings(name)
+    return error is None and answer_visibility(repo) == 'public'
+
+
 def file_issues(path, dry_run):
-    """Open, update or close each graded repo's audit issue from a findings
-    file. Exit code: 0 done, 1 some repo failed to file, 2 unusable file."""
-    findings = load_findings(path)
+    """The Report of opening, updating or closing each graded repo's audit issue
+    from a findings file. Exit code: 0 done, 1 some repo failed to file, 2 an
+    unusable file."""
+    report = Report()
+    say = report.public.append
+    findings = load_findings(path, report)
     if findings is None:
-        return 2
+        report.code = 2
+        return report
     run = run_url()
-    counts = {
-        'upsert': 0,
-        'close-when-clean': 0,
-        'grace': 0,
-        'errors': 0,
-        'disabled': 0,
-        'private': 0,
-    }
+    counts = dict.fromkeys(
+        ('upsert', 'close-when-clean', 'grace', 'errors', 'disabled', 'withheld'), 0
+    )
     failed = []
     for row in findings['repos']:
         name = row['name']
-        if row.get('visibility') == 'unresolved':
-            counts['errors'] += 1
-            workflow_commands.say(
-                t'{name}: skipped, its visibility is unresolved (its issue is left as it is)'
-            )
-            continue
-        # Public repos only: the filing token is not known to write issues on
-        # private ones.
-        if row.get('visibility') != 'public':
-            counts['private'] += 1
-            print(
-                workflow_commands.command(
-                    'notice', f'{name}: not public, so its findings stay in the run summary'
-                )
-            )
+        if not still_public(name):
+            counts['withheld'] += 1
             continue
         if row.get('in_grace') is not False:
             counts['grace'] += 1
-            workflow_commands.say(
-                t'{name}: skipped, created less than {GRACE // timedelta(hours=1)}h ago'
+            say(
+                workflow_commands.line(
+                    t'{name}: skipped, created less than {GRACE // timedelta(hours=1)}h ago'
+                )
             )
             continue
         # A partial read never opens, edits or closes an issue.
         if row.get('errors') is not False:
             counts['errors'] += 1
-            workflow_commands.say(
-                t"{name}: skipped, this run's audit of it hit errors (its issue is left as it is)"
+            say(
+                workflow_commands.line(
+                    t"{name}: skipped, this run's audit of it hit errors (its issue is left as it is)"
+                )
             )
             continue
         hard, warn = row['hard'], row['warnings']
@@ -2449,8 +2509,10 @@ def file_issues(path, dry_run):
             counts['disabled'] += 1
         if dry_run:
             note = '' if row.get('has_issues') else ' (issues disabled, so the tracker skips it)'
-            workflow_commands.say(
-                t'{name}: would {mode} ({len(hard)} HARD, {len(warn)} warnings){note}'
+            say(
+                workflow_commands.line(
+                    t'{name}: would {mode} ({len(hard)} HARD, {len(warn)} warnings){note}'
+                )
             )
             continue
         text = (
@@ -2458,18 +2520,19 @@ def file_issues(path, dry_run):
             if mode == 'upsert'
             else f'The governance audit found nothing to report in {run}.\n'
         )
-        if write_issue(name, mode, text) != 0:
+        code, error = write_issue(name, mode, text)
+        if code != 0:
             failed.append(name)
-    print(
+            say(workflow_commands.line(t'{name}: filing failed ({error or f"exit {code}"})'))
+    say(
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
         f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
-        f' · {counts["private"]} not public · {len(failed)} failed'
+        f' · {counts["withheld"]} withheld (not public when read again) · {len(failed)} failed'
     )
     if failed:
-        workflow_commands.say(t'error: filing failed for {", ".join(failed)}', file=sys.stderr)
-        return 1
-    return 0
+        report.code = 1
+    return report
 
 
 # The listing fields a repo's meta carries into collect() and the summary.
@@ -2483,47 +2546,85 @@ DISCOVERED = (
     'created_at',
     'has_issues',
 )
+WORKER_FAILED = 'the audit of this repository failed (its traceback goes to --private-out)'
+LEGEND = (
+    'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
+    'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
+    'repos · accepted deviations suppressed (see ACCEPTED)'
+)
+WEBHOOKS_UNREADABLE = (
+    "WARNING: AUDIT_WEBHOOK_HOST is set but no repo's webhooks were "
+    'readable; the deploy-trigger webhook check was skipped. The audit '
+    "token needs the classic 'repo' scope (or admin:repo_hook)."
+)
+USED_BY_UNREADABLE = (
+    'Note: used-by counter check skipped (github.com dependents '
+    'pages unreadable from this network).'
+)
+UNDER_SCOPED = (
+    'ERROR: no repo returned the merge-model fields (allow_merge_commit '
+    'etc.). The audit token is under-scoped.\n'
+    "These fields are only exposed to a CLASSIC PAT with the 'repo' "
+    'scope. A fine-grained PAT does NOT serialize them, even with '
+    'Administration:read and an owner role. Set the AUDIT_PAT secret to '
+    "a classic PAT with 'repo' scope. The default GITHUB_TOKEN also "
+    'cannot read these fields.'
+)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=f'governance audit of the {OWNER} repositories')
-    ap.add_argument('--visibility', choices=['all', 'public', 'private'], default='all')
-    ap.add_argument(
-        '--repo',
-        action='append',
-        metavar='NAME',
-        help='audit only this repo. Pass it more than once for several repos',
-    )
-    ap.add_argument('--dump', metavar='PATH', help='write raw collected settings as JSON')
-    ap.add_argument(
-        '--findings-out',
-        metavar='PATH',
-        help="write each graded repo's findings as JSON, for --file-issues",
-    )
-    ap.add_argument(
-        '--file-issues',
-        metavar='PATH',
-        help="open, update or close each repo's audit issue from a full run's "
-        '--findings-out file, then exit (needs a token that writes issues)',
-    )
-    ap.add_argument(
-        '--dry-run',
-        action='store_true',
-        help="with --file-issues: print each repo's planned action, write nothing",
-    )
-    args = ap.parse_args()
-    if args.file_issues:
-        if args.repo or args.dump or args.findings_out or args.visibility != 'all':
-            ap.error('--file-issues reads its findings file and takes no audit option')
-        sys.exit(file_issues(args.file_issues, args.dry_run))
-    if args.dry_run:
-        ap.error('--dry-run applies to --file-issues only')
+def audit_repo(meta, latest, owned):
+    """collect() and the cross-file checks for one repo. An exception becomes the
+    row's fixed error with its traceback kept for --private-out, since the check
+    it names is a fact about a repository that may be private."""
+    s = {'visibility': 'unresolved'}
+    try:
+        s = collect(meta)
+        if not s.get('fatal'):
+            collect_first_party_majors(s, latest, owned)
+            collect_codeowners(s)
+    except Exception:  # one repo's failure must not stop the others
+        return {
+            'name': meta['name'],
+            'infra': meta['name'] in INFRA,
+            'errors': [WORKER_FAILED],
+            'fatal': True,
+            'visibility': s.get('visibility', 'unresolved'),
+            'admin_visible': False,
+            'crash': traceback.format_exc(),
+        }
+    return s
 
+
+def repo_lines(s, hard, warn, errors):
+    """The repo's heading and finding lines; [] when it audits clean."""
+    if not hard and not warn and not errors:
+        return []
+    tag = (
+        'infra'
+        if s['infra']
+        else {'public': 'pub', 'private': 'priv'}.get(s['visibility'], 'unresolved')
+    )
+    return [
+        workflow_commands.line(t'{s["name"]}  ({tag})'),
+        *(workflow_commands.line(t'  [HARD] {h}') for h in hard),
+        *(workflow_commands.line(t'  [warn] {w}') for w in warn),
+        *(workflow_commands.line(t'  [error] {e}') for e in errors),
+        '',
+    ]
+
+
+def grade(args):
+    """The Report of grading the repos `args` selects. A repo not proven public
+    is published only inside fixed totals; its lines go to `private`."""
+    report = Report()
+    out = report.public
     try:
         all_metas = owner.owned_repos(REST, OWNER)
     except (ghrest.ApiError, owner.OwnerError) as err:
-        workflow_commands.say(t'repo listing failed: {err}', file=sys.stderr)
-        sys.exit(2)
+        out.append(f'repo listing failed: {type(err).__name__}')
+        report.private.append(workflow_commands.line(t'repo listing failed: {err}'))
+        report.code = 2
+        return report
     # Forks keep upstream's governance, so they are listed and skipped.
     forks = sorted(m['name'] for m in all_metas if m.get('fork') and not m['archived'])
     metas = [
@@ -2536,93 +2637,71 @@ def main():
         metas = [m for m in metas if answer_visibility(m) in (args.visibility, 'unresolved')]
     if args.repo:
         want = set(args.repo)
-        known = {m['name'] for m in metas}
-        unknown = sorted(want - known)
+        unknown = sorted(want - {m['name'] for m in metas})
         if unknown:
-            workflow_commands.say(
-                t'error: {OWNER} has no such repo (or it is archived, a fork or filtered '
-                t'out): {", ".join(unknown)}',
-                file=sys.stderr,
+            out.append(
+                f'error: a --repo name is not an audited repository of {OWNER} '
+                '(archived, a fork, filtered out or absent)'
             )
-            sys.exit(2)
+            report.private.append(workflow_commands.line(t'unknown --repo: {", ".join(unknown)}'))
+            report.code = 2
+            return report
         metas = [m for m in metas if m['name'] in want]
     metas.sort(key=lambda m: m['name'])
-    latest = LatestMajors()
-    owned = {m['name'] for m in all_metas}
-
-    def audit_repo(meta):
-        s = collect(meta)
-        if not s.get('fatal'):
-            collect_first_party_majors(s, latest, owned)
-            collect_codeowners(s)
-        return s
-
+    work = functools.partial(
+        audit_repo, latest=LatestMajors(), owned={m['name'] for m in all_metas}
+    )
     with ThreadPoolExecutor(max_workers=8) as pool:
-        settings = list(pool.map(audit_repo, metas))
+        settings = list(pool.map(work, metas))
 
     if args.dump:
-        with open(args.dump, 'w') as fh:
-            json.dump(settings, fh, indent=2, sort_keys=True)
+        error = write_owner_only(args.dump, json.dumps(settings, indent=2, sort_keys=True))
+        if error:
+            out.append(f'dump not written: {error}')
 
     graded = [s for s in settings if not s['fatal']]
     # No graded repo exposing the merge-model fields means an under-scoped
     # token: abort rather than flag every repo.
     if graded and not any(s['admin_visible'] for s in graded):
-        sys.stderr.write(
-            'ERROR: no repo returned the merge-model fields (allow_merge_commit '
-            'etc.). The audit token is under-scoped.\n'
-            "These fields are only exposed to a CLASSIC PAT with the 'repo' "
-            'scope. A fine-grained PAT does NOT serialize them, even with '
-            'Administration:read and an owner role. Set the AUDIT_PAT secret to '
-            "a classic PAT with 'repo' scope. The default GITHUB_TOKEN also "
-            'cannot read these fields.\n'
+        out.extend(UNDER_SCOPED.splitlines())
+        report.code = 2
+        return report
+
+    shown = [s for s in settings if s['visibility'] == 'public']
+    named = f', {len(set(args.repo))} named repos' if args.repo else ''
+    out.append(
+        workflow_commands.line(
+            t'GOVERNANCE COMPLIANCE — {len(settings)} repos (visibility={args.visibility}{named})'
         )
-        sys.exit(2)
-
-    hard_total, warn_total, accepted_total, error_total, clean = 0, 0, 0, 0, 0
-    grace_total = sum(s.get('tags_in_grace') or 0 for s in settings)
-    scope = f', repos={",".join(sorted(set(args.repo)))}' if args.repo else ''
-    workflow_commands.say(
-        t'GOVERNANCE COMPLIANCE — {len(settings)} repos (visibility={args.visibility}{scope})'
     )
-    print(
-        'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
-        'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
-        'repos · accepted deviations suppressed (see ACCEPTED)\n'
-    )
-
+    out += [LEGEND, '']
+    if forks:
+        out += [f'Note: {len(forks)} fork(s) skipped (upstream governance applies)', '']
+        report.private.append(workflow_commands.line(t'forks skipped: {", ".join(forks)}'))
+    if not WEBHOOK_HOST:
+        out += ['Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).', '']
     # A set host with no readable hooks anywhere is an under-scoped token (it
     # needs the classic 'repo' scope or admin:repo_hook).
-    if forks:
-        workflow_commands.say(
-            t'Note: {len(forks)} fork(s) skipped (upstream governance applies): {", ".join(forks)}'
-        )
-        print()
-    if not WEBHOOK_HOST:
-        print('Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).\n')
     elif graded and not any(s['webhook_readable'] for s in graded):
-        print(
-            "WARNING: AUDIT_WEBHOOK_HOST is set but no repo's webhooks were "
-            'readable; the deploy-trigger webhook check was skipped. The audit '
-            "token needs the classic 'repo' scope (or admin:repo_hook).\n"
-        )
+        out += [WEBHOOKS_UNREADABLE, '']
     # Every dependents page unreadable means github.com HTML is unreachable here.
     attempted = [s for s in settings if s.get('used_by_attempted')]
     if attempted and not any(s['used_by_readable'] for s in attempted):
-        print(
-            'Note: used-by counter check skipped (github.com dependents '
-            'pages unreadable from this network).\n'
-        )
-    deferred = sorted(s['name'] for s in settings if s.get('version_tags_deferred'))
+        out += [USED_BY_UNREADABLE, '']
+    deferred = sorted(s['name'] for s in shown if s.get('version_tags_deferred'))
     if deferred:
-        workflow_commands.say(
-            t'Note: version tags not graded on {len(deferred)} repo(s) with a workflow '
-            t'run live or ended within {RECEIPT_GRACE // timedelta(hours=1)}h: '
-            t'{", ".join(deferred)}'
-        )
-        print()
+        out += [
+            workflow_commands.line(
+                t'Note: version tags not graded on {len(deferred)} repo(s) with a workflow '
+                t'run live or ended within {RECEIPT_GRACE // timedelta(hours=1)}h: '
+                t'{", ".join(deferred)}'
+            ),
+            '',
+        ]
+
     now = datetime.now(UTC)
     rows = []
+    totals = {True: dict.fromkeys(TOTALS, 0), False: dict.fromkeys(TOTALS, 0)}
     for meta, s in zip(metas, settings, strict=True):
         hard, warn, accepted = compliance(s)
         grace = False if s['fatal'] else in_grace(meta.get('created_at'), now)
@@ -2631,60 +2710,209 @@ def main():
                 'creation time unreadable (listing), so nothing filed'
             )
         errors = s.get('errors') or []
-        rows.append(
-            {
-                'name': s['name'],
-                'visibility': s['visibility'],
-                'has_issues': meta.get('has_issues'),
-                'in_grace': bool(grace),
-                'errors': bool(errors),
-                'hard': hard,
-                'warnings': warn,
-            }
-        )
-        accepted_total += len(accepted)
-        tag = (
-            'infra'
-            if s['infra']
-            else {'public': 'pub', 'private': 'priv'}.get(s['visibility'], 'unresolved')
-        )
-        if not hard and not warn and not errors:
-            clean += 1
-            continue
-        workflow_commands.say(t'{s["name"]}  ({tag})')
-        for h in hard:
-            workflow_commands.say(t'  [HARD] {h}')
-            hard_total += 1
-        for w in warn:
-            workflow_commands.say(t'  [warn] {w}')
-            warn_total += 1
-        for e in errors:
-            workflow_commands.say(t'  [error] {e}')
-            error_total += 1
-        print()
+        public = s['visibility'] == 'public'
+        lines = repo_lines(s, hard, warn, errors)
+        for key, n in (
+            ('repos', 1),
+            ('clean', not lines),
+            ('hard', len(hard)),
+            ('warnings', len(warn)),
+            ('errors', len(errors)),
+            ('accepted', len(accepted)),
+            ('tags_in_grace', s.get('tags_in_grace') or 0),
+            ('in_grace', bool(grace)),
+        ):
+            totals[public][key] += n
+        if s.get('crash'):
+            report.private += [workflow_commands.line(t'{s["name"]}: worker traceback'), '']
+            report.private += workflow_commands.lines(s['crash'])
+        (out if public else report.private).extend(lines)
+        if public:
+            rows.append(
+                {
+                    'name': s['name'],
+                    'visibility': 'public',
+                    'has_issues': meta.get('has_issues'),
+                    'in_grace': bool(grace),
+                    'errors': bool(errors),
+                    'hard': hard,
+                    'warnings': warn,
+                }
+            )
 
-    print('-' * 60)
-    print(
-        f'{clean} clean · {hard_total} hard failures · {warn_total} warnings'
-        f' · {accepted_total} accepted deviations · {error_total} audit errors'
-        f' · {grace_total} version tags younger than {RECEIPT_GRACE // timedelta(hours=1)}h'
-        ' not graded'
-        f' · {sum(r["in_grace"] for r in rows)} repos in grace'
+    seen, hidden = totals[True], totals[False]
+    if hidden['repos']:
+        out.append(
+            f'{hidden["repos"]} repositories not proven public: {hidden["hard"]} HARD, '
+            f'{hidden["warnings"]} warnings, {hidden["errors"]} audit errors '
+            '(their detail goes only to --private-out, outside GitHub Actions)'
+        )
+        out.append('')
+    out.append('-' * 60)
+    out.append(
+        f'{seen["clean"]} clean · {seen["hard"]} hard failures · {seen["warnings"]} warnings'
+        f' · {seen["accepted"]} accepted deviations · {seen["errors"]} audit errors'
+        f' · {seen["tags_in_grace"]} version tags younger than '
+        f'{RECEIPT_GRACE // timedelta(hours=1)}h not graded'
+        f' · {seen["in_grace"]} repos in grace'
         f' (created < {GRACE // timedelta(hours=1)}h, nothing filed)'
     )
     if args.findings_out:
         findings = {
-            'scope': sorted(set(args.repo)) if args.repo else None,
+            'scoped': bool(args.repo),
             'visibility': args.visibility,
             'repos': rows,
+            'not_public': {k: hidden[k] for k in ('repos', 'hard', 'warnings', 'errors')},
         }
         with open(args.findings_out, 'w') as fh:
             json.dump(findings, fh, indent=2, sort_keys=True)
-    if hard_total:
-        sys.exit(1)
-    if error_total:
+    if seen['hard'] or hidden['hard']:
+        report.code = 1
+    elif seen['errors'] or hidden['errors']:
         # Exit 2: some checks could not be verified, which is infra, not drift.
-        sys.exit(2)
+        report.code = 2
+    return report
+
+
+TOTALS = (
+    'repos',
+    'clean',
+    'hard',
+    'warnings',
+    'errors',
+    'accepted',
+    'tags_in_grace',
+    'in_grace',
+)
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse that publishes only text this script wrote. argparse's own error
+    messages quote the arguments given, which may name a private repo, so they
+    go to the operator sink."""
+
+    def print_help(self, file=None):  # noqa: ARG002 (argparse's signature)
+        raise UsageError(self.format_help(), 0)
+
+    def error(self, message):
+        print(f'{self.prog}: error: {message}', file=sys.stderr)
+        raise UsageError(f'{self.prog}: error: invalid arguments (run with --help)\n')
+
+
+def parse_args(argv):
+    ap = Parser(
+        prog='audit.py',
+        description=f'governance audit of the {OWNER} repositories',
+        allow_abbrev=False,
+    )
+    ap.add_argument('--visibility', choices=['all', 'public', 'private'], default='all')
+    ap.add_argument(
+        '--repo',
+        action='append',
+        metavar='NAME',
+        help='audit only this repo. Pass it more than once for several repos',
+    )
+    ap.add_argument(
+        '--dump',
+        metavar='PATH',
+        help='outside GitHub Actions: write raw collected settings as JSON (mode 0600)',
+    )
+    ap.add_argument(
+        '--private-out',
+        metavar='PATH',
+        help='outside GitHub Actions: write the detail of every repo not proven public, '
+        'and everything the run wrote to stdout and stderr, to PATH (mode 0600)',
+    )
+    ap.add_argument(
+        '--findings-out',
+        metavar='PATH',
+        help="write each graded public repo's findings as JSON, for --file-issues",
+    )
+    ap.add_argument(
+        '--file-issues',
+        metavar='PATH',
+        help="open, update or close each repo's audit issue from a full run's "
+        '--findings-out file, then exit (needs a token that writes issues)',
+    )
+    ap.add_argument(
+        '--dry-run',
+        action='store_true',
+        help="with --file-issues: print each repo's planned action, write nothing",
+    )
+    args = ap.parse_args(argv)
+    if args.file_issues and (
+        args.repo or args.dump or args.findings_out or args.visibility != 'all'
+    ):
+        raise UsageError(
+            'audit.py: error: --file-issues reads its findings file and takes no audit option\n'
+        )
+    if args.dry_run and not args.file_issues:
+        raise UsageError('audit.py: error: --dry-run applies to --file-issues only\n')
+    # A file written on a runner can reach an artifact or a later step's log.
+    if os.environ.get('GITHUB_ACTIONS') and (args.private_out or args.dump):
+        raise UsageError(
+            'audit.py: error: --private-out and --dump write private detail, '
+            'so they are refused under GitHub Actions\n'
+        )
+    return args
+
+
+def run(args):
+    return file_issues(args.file_issues, args.dry_run) if args.file_issues else grade(args)
+
+
+def crash_line(err):
+    """A run-level crash as publishable text: its class and the positions in this
+    repository's code it passed through, never its message."""
+    frames = [
+        f'{Path(f.filename).relative_to(REPO_ROOT)}:{f.lineno}'
+        for f in traceback.extract_tb(err.__traceback__)
+        if Path(f.filename).is_relative_to(REPO_ROOT)
+    ]
+    return ' <- '.join([f'audit failed: {type(err).__name__}', *reversed(frames)])
+
+
+def write_lines(fd, lines):
+    data = ''.join(f'{line}\n' for line in lines).encode()
+    while data:
+        data = data[os.write(fd, data) :]
+
+
+def main():
+    """The publication boundary. Before anything else runs, fds 1 and 2 point at
+    /dev/null, or at the --private-out file once it is parsed, so whatever any
+    code or child process writes there stays private. Only the Report's public
+    lines reach the original stdout, through a duplicate of it that no child
+    process inherits (PEP 446)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    public = os.dup(1)
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    os.dup2(null, 2)
+    os.close(null)
+    sink = None
+    try:
+        args = parse_args(sys.argv[1:])
+        if args.private_out:
+            try:
+                sink = OwnerOnly(args.private_out)
+            except OSError as err:
+                raise UsageError(f'operator report not written: {errno_name(err)}') from None
+            os.dup2(sink.fd, 1)
+            os.dup2(sink.fd, 2)
+        report = run(args)
+    except UsageError as stop:
+        report = Report([stop.text.rstrip('\n')], code=stop.code)
+    except Exception as err:
+        traceback.print_exc()
+        report = Report([crash_line(err)], code=2)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if sink is not None and (error := sink.commit(report.private)):
+        report.public.append(f'operator report not written: {error}')
+    write_lines(public, report.public)
+    sys.exit(report.code)
 
 
 if __name__ == '__main__':
