@@ -490,6 +490,9 @@ def canonical_text(path):
     against what is actually on ci's default branch, so a run from a feature
     branch or a stale checkout cannot report every repo as drifted against an
     unpublished canonical.
+
+    ci is public, and a private ci is unsupported: this text and the callee
+    inputs read from ci reach public lines with no visibility proof of their own.
     """
     if path not in _canonical_cache:
         _canonical_cache[path] = file_text('ci', path)
