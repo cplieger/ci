@@ -1022,7 +1022,9 @@ def caller_problems(name, text, branch, callee):
 def callee_inputs_of(text):
     """The `on.workflow_call.inputs` mapping of a called ci.yaml's text ({} when
     it declares none); None when the text is no workflow_call with the
-    `validate` job that reports GATE_CONTEXT, under its id and once."""
+    `validate` job that reports GATE_CONTEXT, under its id and once, as a job
+    that runs steps itself (a nested call reports under a deeper name), or when
+    it requires a secret, which the standard call passes none of."""
     try:
         doc = workflow_yaml.load(text)
     except workflow_yaml.RefusedError:
@@ -1035,6 +1037,8 @@ def callee_inputs_of(text):
         not isinstance(validate, dict)
         or validate.get('name', 'validate') != 'validate'
         or 'strategy' in validate
+        or 'uses' in validate
+        or not isinstance(validate.get('steps'), list)
     ):
         return None
     on = doc.get('on')
@@ -1042,6 +1046,12 @@ def callee_inputs_of(text):
     if isinstance(call, str) and call in YAML_NULLS:
         return {}
     if not isinstance(call, dict):
+        return None
+    secrets = call.get('secrets', '')
+    if not (isinstance(secrets, str) and secrets in YAML_NULLS) and (
+        not isinstance(secrets, dict)
+        or any(isinstance(d, dict) and d.get('required') in YAML_TRUE for d in secrets.values())
+    ):
         return None
     inputs = call.get('inputs', '')
     if isinstance(inputs, str) and inputs in YAML_NULLS:
@@ -1059,7 +1069,7 @@ def callee_at(ref, at):
         return f'{at} is absent'
     got = callee_inputs_of(text)
     if got is None:
-        return f'{at} is not a workflow_call with a validate job the audit can read'
+        return f'{at} is not a workflow_call the standard call fits, with a validate job'
     return got
 
 
@@ -1068,6 +1078,8 @@ def own_callee(sha, _pin):
     return callee_at(sha, 'ci.yaml at this commit')
 
 
+# What compare/main...<pin> may answer for a commit of ci.
+COMPARE_STATUSES = {'behind', 'identical', 'ahead', 'diverged'}
 _callee_inputs = {}
 _callee_locks = {}
 _callee_guard = threading.Lock()
@@ -1084,10 +1096,12 @@ def callee_inputs(pin):
         if pin in _callee_inputs:
             return _callee_inputs[pin]
         cmp = gh_json_strict(f'repos/{CI}/compare/main...{pin}?per_page=1')
-        if cmp is API_ERROR or (cmp is not None and not isinstance(cmp, dict)):
+        known = isinstance(cmp, dict) and cmp.get('status') in COMPARE_STATUSES
+        if cmp is not None and not known:
             return API_ERROR
         if cmp is None:
-            got = f'the pin {pin[:12]} is not a commit of {CI}'
+            # Not ci's: the value may be anything, so the finding does not quote it.
+            got = f'jobs.ci uses a sha that is not a commit of {CI}'
         elif cmp.get('status') not in ('behind', 'identical'):
             got = f'the pin {pin[:12]} is not on {CI} main'
         else:
@@ -1179,7 +1193,12 @@ def collect_gates(name, s, classic):
     if any(row and row['caller'] not in (None, ['absent']) for row in s['gates'].values()):
         wf = gh_json_strict(f'repos/{OWNER}/{name}/actions/workflows/{caller.rsplit("/", 1)[1]}')
         perms = gh_json_strict(f'repos/{OWNER}/{name}/actions/permissions')
-        if not isinstance(wf, dict) or not isinstance(perms, dict):
+        if not (
+            isinstance(wf, dict)
+            and isinstance(wf.get('state'), str)
+            and isinstance(perms, dict)
+            and isinstance(perms.get('enabled'), bool)
+        ):
             s['errors'].append('Actions state unreadable (API), so the gate workflow is not graded')
         else:
             s['gate_workflow'] = wf.get('state')
@@ -1232,8 +1251,8 @@ def gate_findings(s):
         allowed = perms.get('allowed_actions')
         if perms.get('enabled') is False:
             hard.append('GitHub Actions is disabled, so no pull request gets a check')
-        elif allowed in ('local_only', 'selected') and s['name'] != 'ci':
-            # ci calls its own ci.yaml, which every policy allows.
+        elif allowed in ('local_only', 'selected'):
+            # Also for ci's own local call: the jobs it runs use actions.
             warn.append(
                 f'Actions allows {allowed.replace("_", " ")} actions: '
                 f'check by hand that the call to {CI} is allowed'

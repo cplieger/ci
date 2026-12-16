@@ -78,7 +78,7 @@ CALLEE_INPUTS = {
     'install-gitleaks': {'type': 'boolean'},
 }
 # The validate job a called ci.yaml must define, and a callee taking CALLEE_INPUTS.
-VALIDATE_JOB = b'jobs:\n  validate:\n    runs-on: ubuntu-26.04\n'
+VALIDATE_JOB = b'jobs:\n  validate:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: "true"\n'
 CALLEE_TEXT = (
     b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n      go-test-timeout: {}\n'
     b'      install-gitleaks:\n        type: boolean\n' + VALIDATE_JOB
@@ -3979,7 +3979,7 @@ class GateByConstruction(unittest.TestCase):
             ('identical', {'runner': {}}),
             ('ahead', f'the pin {pin[:12]} is not on cplieger/ci main'),
             ('diverged', f'the pin {pin[:12]} is not on cplieger/ci main'),
-            (None, f'the pin {pin[:12]} is not a commit of cplieger/ci'),
+            (None, 'jobs.ci uses a sha that is not a commit of cplieger/ci'),
         ):
             with self.subTest(status=status):
                 sc = {'answers': dict(answers)}
@@ -4000,6 +4000,8 @@ class GateByConstruction(unittest.TestCase):
         def fake_gh(*args):
             path = gh_path(args)
             reads.append(path)
+            if path in sc.get('slow', ()):
+                time.sleep(0.3)  # the other workers ask while this read is open
             if path in sc.get('statuses', {}):
                 return gh_http(sc['statuses'][path])
             if path not in sc['answers']:
@@ -4104,9 +4106,12 @@ class GateByConstruction(unittest.TestCase):
                 )
         for allowed in ('local_only', 'selected'):
             with self.subTest(own_call=allowed):
+                # ci's call is local, but the jobs it runs use actions.
                 s = proven(base_settings('ci', 'main'), 'main')
                 s['actions_permissions'] = {'enabled': True, 'allowed_actions': allowed}
-                self.assertEqual(audit.gate_findings(s), ([], []))
+                hard, warn = audit.gate_findings(s)
+                self.assertEqual(hard, [])
+                self.assertEqual(len(warn), 1, warn)
 
     def answers(self, callee: bytes = b''):
         """Every read collect_gates makes for httpx's main, answered healthy, and
@@ -4182,6 +4187,8 @@ class GateByConstruction(unittest.TestCase):
             (f'{api}/branches/main', {'commit': None}),
             (f'repos/cplieger/ci/compare/main...{pin}?per_page=1', []),
             (f'{api}/actions/permissions', []),
+            (f'{api}/actions/workflows/ci.yaml', {}),
+            (f'{api}/actions/permissions', {}),
         ]
         cases = [({'answers': base, 'statuses': {p: st}}, (p, st)) for p, st in failed]
         cases += [({'answers': {**base, p: body}}, (p, body)) for p, body in malformed]
@@ -4257,14 +4264,24 @@ class GateByConstruction(unittest.TestCase):
             (b'jobs:\n  check:\n    runs-on: x\n', None),
             (b'jobs:\n  validate:\n    name: Validate\n    runs-on: x\n', None),
             (b'jobs:\n  validate:\n    strategy:\n      matrix:\n        a: [1]\n', None),
+            (b'jobs:\n  validate:\n    uses: ./.github/workflows/inner.yaml\n', None),
+            (b'jobs:\n  validate: {}\n', None),
         ):
             with self.subTest(jobs=jobs):
                 self.assertEqual(audit.callee_inputs_of((head + jobs).decode()), want)
+        secret = b'    secrets:\n      token:\n        required: true\n'
+        self.assertIsNone(audit.callee_inputs_of((head + secret + VALIDATE_JOB).decode()))
+        optional = secret.replace(b'true', b'false')
+        self.assertEqual(
+            audit.callee_inputs_of((head + optional + VALIDATE_JOB).decode()), {'runner': {}}
+        )
         base, prot = self.answers(head + b'jobs:\n  check:\n    runs-on: x\n')
         s = {'private': False, 'errors': []}
         self.over({'answers': base}, lambda: audit.collect_gates('httpx', s, {'main': prot}))
         self.assertEqual(len(s['gates']['main']['caller']), 1, s['gates'])
-        self.assertIn('is not a workflow_call with a validate job', s['gates']['main']['caller'][0])
+        self.assertIn(
+            'is not a workflow_call the standard call fits', s['gates']['main']['caller'][0]
+        )
 
     def test_ci_s_own_caller_is_graded_against_its_own_ci_yaml(self):
         root = Path(audit.__file__).resolve().parent.parent
@@ -4319,7 +4336,8 @@ class GateByConstruction(unittest.TestCase):
                 f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
                     CALLEE_TEXT
                 ),
-            }
+            },
+            'slow': {key},
         }
         start = threading.Barrier(4)
 
@@ -4332,8 +4350,21 @@ class GateByConstruction(unittest.TestCase):
                 return list(pool.map(lambda _i: ask(), range(4)))
 
         got, reads = self.over(sc, run)
-        self.assertEqual(len({json.dumps(g, sort_keys=True) for g in got}), 1, got)
+        self.assertEqual(got, [audit.callee_inputs_of(CALLEE_TEXT.decode())] * 4)
         self.assertEqual(reads.count(key), 1, reads)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_a_pin_that_is_no_ci_commit_is_not_quoted(self):
+        """A 40-hex value in the sha position may be a credential, not a commit."""
+        pin = 'e' * 40
+        key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+        got, _ = self.over({'answers': {}}, lambda: audit.callee_inputs(pin))
+        self.assertEqual(got, 'jobs.ci uses a sha that is not a commit of cplieger/ci')
+        for body in ({}, {'status': 'unknown'}, []):
+            with self.subTest(body=body):
+                got, _ = self.over({'answers': {key: body}}, lambda: audit.callee_inputs(pin))
+                self.assertIs(got, audit.API_ERROR)
+                self.assertNotIn(pin, audit._callee_inputs)  # noqa: SLF001 (a failed read is not kept)
 
 
 class WorkflowYaml(unittest.TestCase):
