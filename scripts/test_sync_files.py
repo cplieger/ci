@@ -670,6 +670,26 @@ class TwoBranch(unittest.TestCase):
         self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), 2)
         self.assertIn('2 target(s)', got['stdout'])
 
+    def test_sync_only_in_the_environment_limits_the_run_as_only_does(self):
+        context = {
+            'GITHUB_REPOSITORY_OWNER': 'cplieger',
+            'GITHUB_REPOSITORY': 'cplieger/ci',
+        }
+        for only, rc, clones in (('edge', 0, 2), ('', 0, 4), ('edge,edgy', 1, 0), (' , ', 1, 0)):
+            with self.subTest(only=only):
+                got = run_sync(
+                    SCRIPTS / 'sync-files.py',
+                    TWO_BRANCH_MANIFEST,
+                    TWO_BRANCH_FIXTURE,
+                    '--dry-run',
+                    context={**context, 'SYNC_ONLY': only},
+                )
+                self.assertEqual(got['rc'], rc, got['stderr'])
+                self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), clones)
+                if rc:
+                    self.assertIn('--only names no target: ', got['stderr'])
+                    self.assertNotIn("'edge'", got['stderr'])
+
 
 class Mapping(unittest.TestCase):
     def setUp(self):
@@ -838,13 +858,12 @@ class Concurrent(unittest.TestCase):
                     sync = load_sync()
                     argv = ['sync-files.py', '--manifest', str(manifest), '--only', 'none']
                     argv += ['--allow-forks', '--workers', workers]
-                    out = io.StringIO()
                     with (
                         unittest.mock.patch.object(sys, 'argv', argv),
-                        contextlib.redirect_stdout(out),
+                        self.assertRaises(SystemExit) as stop,
                     ):
                         sync.main()
-                    self.assertIn('nothing to sync', out.getvalue())
+                    self.assertIn("names no target: 'none'", stop.exception.code)
                     self.assertEqual(sync.PACER.gap, gap)
 
 
@@ -1825,6 +1844,18 @@ class Workflow(unittest.TestCase):
         on = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())[True]
         self.assertEqual(set(on), {'schedule', 'workflow_dispatch'})
         self.assertEqual(on['schedule'], [{'cron': '17 */3 * * *'}])
+        self.assertEqual(set(on['workflow_dispatch']['inputs']), {'only'})
+        self.assertEqual(on['workflow_dispatch']['inputs']['only']['type'], 'string')
+
+    def test_a_dispatch_s_repo_list_reaches_the_sync_step_only_by_env(self):
+        doc = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())
+        steps = {s.get('name'): s for s in doc['jobs']['sync']['steps']}
+        sync = steps['Sync files to consumer repos']
+        self.assertEqual(sync['env']['SYNC_ONLY'], '${{ inputs.only }}')
+        self.assertNotIn('${{', sync['run'])
+        self.assertNotIn('SYNC_ONLY', steps['Enable auto-merge on sync PRs'].get('env', {}))
+        # A scoped run did not sync what it left out, so it never closes the tracker.
+        self.assertEqual(doc['jobs']['notify']['with']['scope'], '${{ inputs.only }}')
 
     def test_the_sweep_is_the_engines(self):
         body = sweep_body()

@@ -13,11 +13,17 @@ name: Sync shared files
 # A run writes a pull request into every repository, and each one starts that
 # repository's CI, so a run per push to main would queue one fleet-wide wave per
 # merge on the account's shared runners. Every 3 hours collects a day's merges
-# into a few waves; a fix that cannot wait is dispatched by hand.
+# into a few waves; a fix that cannot wait is dispatched by hand, and a
+# dispatch naming repositories syncs only those, so a wave can go in batches.
 on:
   schedule:
     - cron: "17 */3 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: Repository names to sync, space or comma separated (empty syncs every repository)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -92,6 +98,7 @@ jobs:
       - name: Sync files to consumer repos
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SYNC_ONLY: ${{ inputs.only }}
         run: python3 scripts/sync-files.py --manifest .github/sync.yml
         timeout-minutes: 15
 
@@ -125,3 +132,4 @@ jobs:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       details: ${{ needs.sync.outputs.stuck }}
+      scope: ${{ inputs.only }}
