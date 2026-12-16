@@ -1,8 +1,8 @@
 """Workflow YAML read the way a check must read it to judge what GitHub runs.
 
-GitHub reads workflows as YAML 1.2, where `on:` is a key and not a boolean, so
-every scalar stays a string here and a check compares the text it holds. This
-reads a subset of what GitHub accepts: a duplicate key, an anchor, an alias, a
+GitHub reads `on:` as a key, where a YAML 1.1 reader makes it the boolean true.
+This reader keeps every scalar a string, so `on` stays a key and a check
+compares the text a value holds as written. It reads a subset of what GitHub accepts: a duplicate key, an anchor, an alias, a
 tag or a second document is refused instead of guessed, since a check that
 cannot be sure how GitHub reads a file must say so, not grade what it guessed.
 """
@@ -65,3 +65,6 @@ def load(text):
         raise RefusedError(f'{where}{err.problem or err.context}', line) from None
     except yaml.YAMLError as err:
         raise RefusedError(str(err)) from None
+    except RecursionError:
+        reason = 'nesting too deep'
+        raise RefusedError(reason, None, reason) from None
