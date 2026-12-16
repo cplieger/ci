@@ -3387,6 +3387,7 @@ class Context(unittest.TestCase):
         self.assertEqual(
             (module.GO_FIRST_PARTY, module.NPM_SCOPE), ('github.com/escarcelle/', '@escarcelle/')
         )
+        self.assertNotIn('@escarcelle/sse', module.NPM_LANE_HALVES)
         self.assertTrue(
             module.ISSUE_INTRO.startswith('Findings of the governance audit in escarcelle/ci.')
         )

@@ -1230,9 +1230,9 @@ NPM_DEPENDENCY_KEYS = (
     'peerDependencies',
     'optionalDependencies',
 )
-# The TS halves of the go monorepo's lanes: the package at <lane>/web, which
+# The TS halves of cplieger/go's lanes: the package at <lane>/web, which
 # release.yaml publishes at the lane's version, so its lane's tags grade it.
-NPM_LANE_HALVES = {name: ('go', name) for name in ('httpwire', 'keyenc', 'sse')}
+NPM_LANE_HALVES = {f'@cplieger/{name}': ('go', name) for name in ('httpwire', 'keyenc', 'sse')}
 MANIFESTS = ('go.mod', 'package.json')
 # Go skips testdata and directories starting with '.' or '_' when it walks a
 # module tree; vendor and node_modules hold other modules' manifests.
@@ -1391,8 +1391,7 @@ def manifest_targets(path, text, s, repos):
         for dep, spec in deps:
             major = npm_major(spec)
             if major is not None:
-                name = dep[len(NPM_SCOPE) :]
-                home = NPM_LANE_HALVES.get(name, (name, ''))
+                home = NPM_LANE_HALVES.get(dep, (dep[len(NPM_SCOPE) :], ''))
                 targets.append((f'{dep} {spec}', *home, major))
     known = []
     for target in targets:
