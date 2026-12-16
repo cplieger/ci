@@ -173,7 +173,8 @@
       },
       "meta": {
         "name": "httpx",
-        "visibility": "public"
+        "visibility": "public",
+        "private": false
       },
       "name": "clean public library on main",
       "used_by": [
@@ -359,7 +360,8 @@
       },
       "meta": {
         "name": "httpx",
-        "visibility": "public"
+        "visibility": "public",
+        "private": false
       },
       "name": "rebase off, merge commits on, PR_TITLE squash title: graded as today",
       "used_by": [
@@ -610,7 +612,8 @@
       },
       "meta": {
         "name": "httpx",
-        "visibility": "public"
+        "visibility": "public",
+        "private": false
       },
       "name": "custom rulesets with bypass actors on a main-default repo",
       "used_by": [
@@ -830,7 +833,8 @@
       },
       "meta": {
         "name": "knell",
-        "visibility": "public"
+        "visibility": "public",
+        "private": false
       },
       "name": "image repo: secrets, markers, synced drift and a registry hook",
       "used_by": [
@@ -1010,7 +1014,8 @@
       },
       "meta": {
         "name": "tool-catalog",
-        "visibility": "public"
+        "visibility": "public",
+        "private": false
       },
       "name": "single-main repo on main (tool-catalog)",
       "used_by": [
@@ -1130,7 +1135,8 @@
       },
       "meta": {
         "name": "notes",
-        "visibility": "private"
+        "visibility": "private",
+        "private": true
       },
       "name": "private repo without protection",
       "used_by": [
@@ -1313,7 +1319,8 @@
       },
       "meta": {
         "name": "animap",
-        "visibility": "public"
+        "visibility": "public",
+        "private": false
       },
       "name": "a stale used-by selection and a rebase-off single-main repo",
       "used_by": [

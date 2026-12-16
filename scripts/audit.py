@@ -1290,7 +1290,8 @@ def collect(meta):
         s.update(
             {
                 'visibility': None,
-                'private': meta.get('visibility') != 'public',
+                # No detail was read, so the repo is not proven public.
+                'private': True,
                 'admin_visible': False,
             }
         )
@@ -1299,10 +1300,9 @@ def collect(meta):
     s['visibility'] = repo.get('visibility')
     # Public only when the listing and the repo both say so: a missing or
     # conflicting field counts as private, whose gate detail stays unread.
-    s['private'] = not (
-        meta.get('visibility') == 'public'
-        and repo.get('visibility') == 'public'
-        and repo.get('private') is False
+    s['private'] = not all(
+        answer.get('visibility') == 'public' and answer.get('private') is False
+        for answer in (meta, repo)
     )
     branch = repo.get('default_branch') or 'main'
     s['default_branch'] = branch
@@ -2423,6 +2423,7 @@ DISCOVERED = (
     'name',
     'archived',
     'fork',
+    'private',
     'visibility',
     'default_branch',
     'created_at',

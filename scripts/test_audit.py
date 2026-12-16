@@ -2230,6 +2230,12 @@ class MainDefaultIdentity(unittest.TestCase):
             ('detail private', None, lambda d: d.update(private=True)),
             ('listing without visibility', lambda m: m.pop('visibility'), None),
             ('listing private', lambda m: m.update(visibility='private'), None),
+            (
+                'listing says private beside visibility public',
+                lambda m: m.update(private=True),
+                None,
+            ),
+            ('listing without private', lambda m: m.pop('private'), None),
         ):
             with self.subTest(label):
                 case = copy.deepcopy(sc)
@@ -2240,6 +2246,16 @@ class MainDefaultIdentity(unittest.TestCase):
                 got = audit_over_answers(audit, case)
                 self.assertNotIn(rules, got['reads'])
                 self.assertFalse([h for h in got['hard'] if 'ci.yaml' in h], got['hard'])
+
+    def test_a_repo_whose_settings_are_unreadable_is_not_proven_public(self):
+        saved = audit.gh_json
+        audit.gh_json = lambda _path: audit.API_ERROR
+        try:
+            s = audit.collect({'name': 'httpx', 'visibility': 'public', 'private': False})
+        finally:
+            audit.gh_json = saved
+        self.assertTrue(s['fatal'])
+        self.assertTrue(s['private'])
 
     def test_no_check_run_or_pull_request_is_read_for_the_gate(self):
         """ci#1476: the audit graded a HARD phantom on a repo whose gate run had
@@ -2752,6 +2768,7 @@ class Discovery(unittest.TestCase):
                     'name': 'httpx',
                     'archived': False,
                     'fork': False,
+                    'private': False,
                     'visibility': 'public',
                     'default_branch': 'main',
                     'created_at': '2026-01-01T00:00:00Z',
@@ -3222,7 +3239,21 @@ class FindingsOut(unittest.TestCase):
         code, out, findings = self.run_main([self.meta('canary')], {'canary': s})
         self.assertEqual(code, 0, out)
         public = out + self.stderr + json.dumps(findings)
+        # Rows a grader would print from, had they been collected.
+        s['gates'] = {
+            'main': {
+                'sha': head,
+                'contexts': {'ci / validate': [515151], 'canary-classic-context': [424242]},
+                'caller': [f'jobs.ci uses is not {pin}'],
+            }
+        }
+        s['gate_workflow'] = 'disabled_manually'
+        s['actions_permissions'] = {'enabled': True, 'allowed_actions': 'selected'}
+        code, out, findings = self.run_main([self.meta('canary')], {'canary': s})
+        self.assertEqual(code, 0, out)
+        public += out + self.stderr + json.dumps(findings)
         self.assertNotIn('ci.yaml', public)
+        self.assertNotIn('disabled_manually', public)
         for value in (
             'canary-rule-context',
             'canary-classic-context',

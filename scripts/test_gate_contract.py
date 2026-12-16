@@ -65,6 +65,28 @@ class GateContract(unittest.TestCase):
             with self.subTest(want=want, new=new):
                 self.assertEqual(tail.count(old), 1, old)
                 self.assertIn(want, contract_problems(head + tail.replace(old, new)))
+        for cond in ('${{ always() }}', '${{always()}}', ' always() '):
+            with self.subTest(cond=cond):
+                wrapped = head + tail.replace('    if: always()\n', f"    if: '{cond}'\n")
+                self.assertEqual(contract_problems(wrapped), [])
+        for old, new, want in (
+            (needs, '    needs: [[detect]]\n', 'validate does not need a list of its own jobs'),
+            (
+                '    if: always()\n',
+                '    if: [always()]\n',
+                'validate does not run with if: always()',
+            ),
+        ):
+            with self.subTest(malformed=new):
+                self.assertIn(want, contract_problems(head + tail.replace(old, new)))
+        listed = text.replace(
+            '  workflow_call:\n',
+            '  workflow_call:\n    secrets:\n      token:\n        required: []\n',
+            1,
+        )
+        self.assertIn(
+            'a secret the standard call does not pass may be required', contract_problems(listed)
+        )
         secret = text.replace(
             '  workflow_call:\n',
             '  workflow_call:\n    secrets:\n      token:\n        required: true\n',

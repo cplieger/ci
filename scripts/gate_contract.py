@@ -1,5 +1,6 @@
 """The contract a called ci.yaml keeps so that its caller's check from the
-`validate` job fails whenever a job it gates failed: the check keeps its name,
+`validate` job fails whenever a job it needs failed in a repo where that job
+counts (which job counts where is ci's design): the check keeps its name,
 runs after any failure of the jobs it needs, cannot be turned green by a step
 condition, and reads every one of those jobs' results. The audit applies it to
 the callee at each pin a caller names; ci's own test applies it to ci.yaml.
@@ -10,6 +11,8 @@ import re
 # How the aggregation step reads a job it needs.
 RESULT = re.compile(r'\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}')
 YAML_FALSE = {'false', 'False', 'FALSE'}
+# `always()`, bare or in an expression wrapper, as GitHub accepts a job's `if`.
+ALWAYS = re.compile(r'\s*(\$\{\{\s*always\(\)\s*\}\}|always\(\))\s*')
 
 
 def results_read(step):
@@ -39,7 +42,9 @@ def problems(doc):
     found = []
     secrets = call.get('secrets') or {}
     if not isinstance(secrets, dict) or any(
-        not isinstance(d, dict) or d.get('required', 'false') not in YAML_FALSE
+        not isinstance(d, dict)
+        or not isinstance(d.get('required', 'false'), str)
+        or d.get('required', 'false') not in YAML_FALSE
         for d in secrets.values()
     ):
         found.append('a secret the standard call does not pass may be required')
@@ -53,7 +58,8 @@ def problems(doc):
         for key in ('name', 'strategy', 'uses', 'continue-on-error')
         if key in validate
     ]
-    if validate.get('if') != 'always()':
+    cond = validate.get('if')
+    if not (isinstance(cond, str) and ALWAYS.fullmatch(cond)):
         # A job skipped because a job it needs failed reports success to a
         # required check.
         found.append('validate does not run with if: always()')
@@ -70,7 +76,11 @@ def problems(doc):
     # Which jobs gate is ci's own design (a report-only job is left out); none
     # at all gates nothing.
     needs = validate.get('needs')
-    if not isinstance(needs, list) or not needs or not all(n in jobs for n in needs):
+    if (
+        not isinstance(needs, list)
+        or not needs
+        or not all(isinstance(n, str) and n in jobs for n in needs)
+    ):
         return [*found, 'validate does not need a list of its own jobs']
     read = {job for step in steps for job in results_read(step)}
     found += [f'validate does not read the result of {job}' for job in needs if job not in read]
