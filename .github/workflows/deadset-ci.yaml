@@ -45,6 +45,7 @@ env:
 
 jobs:
   analyze:
+    cache-mode: none
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     # A hang detector, not a budget: the largest target, marotte's root, measures 14 to 16 minutes,
     # and a cap just above that cancels healthy runs on runner variance alone.
@@ -111,18 +112,11 @@ jobs:
           jq -n --arg kind "$kind" --argjson languages "$central_languages" \
             '{target: {kind: $kind}} + if $languages == [] then {} else {analysis: {languages: $languages}} end' \
             > "$work/central.json"
-          prefix=""
-          if [ "$TARGET" != . ]; then prefix="$TARGET/"; fi
           go_mod=false
-          go_sum=""
-          if [ -f go.mod ]; then
-            go_mod=true
-            if [ -f go.sum ]; then go_sum="${prefix}go.sum"; fi
-          fi
+          if [ -f go.mod ]; then go_mod=true; fi
           {
             echo "work=$work"
             echo "go_mod=$go_mod"
-            echo "go_sum=$go_sum"
           } >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
@@ -130,8 +124,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ inputs.target }}/go.mod
-          cache: ${{ steps.target.outputs.go_sum != '' }}
-          cache-dependency-path: ${{ steps.target.outputs.go_sum }}
+          cache: false
 
       - name: Setup Go (deadset only)
         if: ${{ steps.target.outputs.go_mod != 'true' }}
@@ -260,8 +253,6 @@ jobs:
             gha_annotate error 'TypeScript is in scope at %s (%s), but no package-lock.json is tracked under it, so its dependencies cannot be installed for deadset-ts. Commit the lockfile, or add a root deadset.json whose analysis.languages leaves ts out.' "$TARGET" "$(from ts)"
             exit 1
           fi
-          prefix=""
-          if [ "$TARGET" != . ]; then prefix="$TARGET/"; fi
           {
             echo "analyze=true"
             echo "go=$go"
@@ -272,29 +263,16 @@ jobs:
             echo "npm_dirs<<NPM_DIRS_END"
             for d in "${npm_dirs[@]}"; do printf '%s\n' "$d"; done
             echo "NPM_DIRS_END"
-            echo "lockfiles<<LOCKFILES_END"
-            for d in "${npm_dirs[@]}"; do
-              if [ "$d" = . ]; then
-                printf '%spackage-lock.json\n' "$prefix"
-              else
-                printf '%s%s/package-lock.json\n' "$prefix" "$d"
-              fi
-            done
-            echo "LOCKFILES_END"
           } >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         if: ${{ steps.census.outputs.ts == 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Automatic caching off, so an empty cache below caches nothing:
-          # setup-node otherwise caches npm when package.json names it.
+          # This job holds a write token, so it restores no cache, and setup-node
+          # otherwise caches npm when package.json names it.
           package-manager-cache: false
           node-version: '26'
-          # setup-node throws on a cache with no lockfile:
-          # https://github.com/actions/setup-node/blob/949feb2413d6458794dcd2491c4babbbce0c15c1/src/cache-restore.ts#L84-L87
-          cache: ${{ steps.census.outputs.lockfiles != '' && 'npm' || '' }}
-          cache-dependency-path: ${{ steps.census.outputs.lockfiles }}
 
       # deadset-go loads packages with GOPROXY=off, and deadset-ts resolves
       # imports through each project's node_modules.

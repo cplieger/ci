@@ -103,6 +103,12 @@ jobs:
           go-version-file: ${{ inputs.go-version-file }}
           cache: true
 
+      # Before any step builds code: Setup Go may have restored the module cache
+      # from the Actions cache, and this checks the cached source against the
+      # hashes recorded when each module was downloaded.
+      - name: Verify modules
+        run: go mod verify
+
       - name: Install golangci-lint
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts

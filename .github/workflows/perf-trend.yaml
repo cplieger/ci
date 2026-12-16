@@ -187,7 +187,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Builds and measures the sha the dispatch chose, which need not be merged,
+  # so no step may read or write the Actions cache of this run's branch.
   measure:
+    cache-mode: none
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' }}
     permissions:
@@ -205,6 +208,7 @@ jobs:
   # Reads the measure artifacts as data and runs none of the measured code, so
   # it is the one job that holds contents: write, to push the perf-trend branch.
   record:
+    cache-mode: none
     needs: [plan, measure]
     if: ${{ !cancelled() && needs.measure.result == 'success' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
@@ -328,6 +332,7 @@ jobs:
 
   # Sends the record job's actions, or on a skipped run the plan job's repair.
   issues:
+    cache-mode: none
     needs: [plan, record]
     if: >-
       ${{ !cancelled() && (needs.record.result == 'success'

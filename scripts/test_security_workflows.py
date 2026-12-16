@@ -33,7 +33,6 @@ _spec.loader.exec_module(workflow_replay)
 PUBLISHED_JOBS = ('published-image', 'trivy-published', 'govulncheck', 'summary')
 BUILD_STEPS = (
     'Set up Docker Buildx',
-    'Resolve OS package refresh key',
     'Build image (no push)',
     'Trivy image scan (advisory)',
 )
@@ -54,6 +53,11 @@ PUBLISHED = ('dev', 'workflow_dispatch', 'refs/heads/main')
 # job, and cosign-installer, which a pool runner cannot run, became a download.
 MOVED = 'Resolve profile'
 RENAMED = {'Install Cosign': 'Install cosign'}
+# HEAD's scan build read the Actions cache, which any run on the branch can
+# write; this one reads none, so the package refresh key that busted that cache
+# went with it.
+UNCACHED = 'Build image (no push)'
+DROPPED = 'Resolve OS package refresh key'
 
 
 class Scope(workflow_replay.Scope):
@@ -154,14 +158,15 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
                     got = profile(new['profile'], ctx, dockerfile=dockerfile)
                     want = profile(old, ctx, dockerfile=dockerfile)
                     self.assertEqual(got, {**want, 'published': 'false', 'build': want['image']})
-                    head = [RENAMED.get(n, n) for n in running(old, ctx, want) if n != MOVED]
+                    ran = running(old, ctx, want)
+                    head = [RENAMED.get(n, n) for n in ran if n not in (MOVED, DROPPED)]
                     self.assertEqual(running(new['trivy'], ctx, got), head)
 
     def test_every_head_step_is_unchanged_but_for_its_condition(self):
         new = {s['name']: s for s in self.wf['jobs']['trivy']['steps']}
         moved = {s['name']: s for s in self.wf['jobs']['profile']['steps']}
         for step in self.head['trivy']['steps']:
-            if step['name'] in RENAMED:
+            if step['name'] in RENAMED or step['name'] == DROPPED:
                 continue
             with self.subTest(step=step['name']):
                 got = dict((moved if step['name'] == MOVED else new)[step['name']])
@@ -169,6 +174,12 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
                     self.assertTrue(got.pop('run').startswith(step['run']))
                     got.pop('env')
                     step = {k: v for k, v in step.items() if k != 'run'}
+                if step['name'] == UNCACHED:
+                    self.assertNotIn('cache-from', got['with'])
+                    self.assertNotIn('build-args', got['with'])
+                    gone = ('cache-from', 'build-args')
+                    with_ = {k: v for k, v in step['with'].items() if k not in gone}
+                    step = {**step, 'with': with_}
                 self.assertEqual(
                     {k: v for k, v in got.items() if k != 'if'},
                     {k: v for k, v in step.items() if k != 'if'},
@@ -179,7 +190,7 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
             [
                 RENAMED.get(s['name'], s['name'])
                 for s in self.head['trivy']['steps']
-                if s['name'] != MOVED
+                if s['name'] not in (MOVED, DROPPED)
             ],
         )
         self.assertEqual(list(moved), ['Checkout', MOVED])
@@ -187,6 +198,7 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
     def test_the_trivy_job_only_gains_its_runner_choice_and_the_history_scan_is_untouched(self):
         job = {k: v for k, v in self.wf['jobs']['trivy'].items() if k != 'steps'}
         self.assertEqual(job.pop('needs'), 'profile')
+        self.assertEqual(job.pop('cache-mode'), 'none')
         runs_on = job.pop('runs-on')
         for image in ('true', 'false'):
             with self.subTest(image=image):
@@ -200,6 +212,7 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
             dict(self.head['gitleaks-history']),
         )
         self.assertEqual(history.pop('runs-on'), "${{ inputs.runner || 'ubuntu-26.04' }}")
+        self.assertEqual(history.pop('cache-mode'), 'none')
         self.assertEqual(head.pop('runs-on'), 'ubuntu-26.04')
         self.assertEqual(history, head)
         self.assertEqual(

@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   audit:
+    cache-mode: none
     runs-on: ubuntu-26.04
     # Room for one rate-limit wait (scripts/ghrest.py's max_wait) beside the reads.
     timeout-minutes: 30

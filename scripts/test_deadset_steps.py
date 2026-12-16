@@ -545,7 +545,7 @@ class ResolveTarget(Harness):
     def test_the_step_writes_the_central_file_and_names_no_language(self):
         run = self.resolve({'go.mod': 'module x\n', 'cmd/tool/main.go': 'package main\n'})
         self.assertEqual(self.central(run), {'target': {'kind': 'library'}})
-        self.assertEqual(set(run.outputs), {'work', 'go_mod', 'go_sum'})
+        self.assertEqual(set(run.outputs), {'work', 'go_mod'})
 
     def test_a_dockerfile_makes_an_application(self):
         run = self.resolve({'go.mod': 'module x\n', 'Dockerfile': 'FROM scratch\n'})
@@ -567,21 +567,21 @@ class ResolveTarget(Harness):
         self.assertEqual(
             self.central(run), {'target': {'kind': 'library'}, 'analysis': {'languages': ['go']}}
         )
-        self.assertEqual((run.outputs['go_mod'], run.outputs['go_sum']), ('true', 'yamlenv/go.sum'))
+        self.assertEqual(run.outputs['go_mod'], 'true')
 
-    def test_the_go_toolchain_and_cache_key_on_the_target_go_mod(self):
-        run = self.resolve({'go.mod': 'module x\n', 'go.sum': ''})
-        self.assertEqual((run.outputs['go_mod'], run.outputs['go_sum']), ('true', 'go.sum'))
-        run = self.resolve({'go.mod': 'module x\n'})
-        self.assertEqual((run.outputs['go_mod'], run.outputs['go_sum']), ('true', ''))
-        run = self.resolve({'package-lock.json': '{}', 'tsconfig.json': '{}', 'go.sum': ''})
-        self.assertEqual((run.outputs['go_mod'], run.outputs['go_sum']), ('false', ''))
+    def test_the_go_toolchain_on_the_target_go_mod_and_no_module_cache(self):
+        for files, go_mod in (
+            ({'go.mod': 'module x\n', 'go.sum': ''}, 'true'),
+            ({'go.mod': 'module x\n'}, 'true'),
+            ({'package-lock.json': '{}', 'tsconfig.json': '{}', 'go.sum': ''}, 'false'),
+        ):
+            with self.subTest(files=sorted(files)):
+                self.assertEqual(self.resolve(files).outputs['go_mod'], go_mod)
         setup = analyze_step('Setup Go')
         self.assertEqual(setup['if'], "${{ steps.target.outputs.go_mod == 'true' }}")
-        self.assertEqual(setup['with']['cache'], "${{ steps.target.outputs.go_sum != '' }}")
-        self.assertEqual(
-            setup['with']['cache-dependency-path'], '${{ steps.target.outputs.go_sum }}'
-        )
+        # The job holds a write token, so it restores no Actions cache.
+        self.assertIs(setup['with']['cache'], False)  # noqa: FBT003
+        self.assertNotIn('cache-dependency-path', setup['with'])
         self.assertEqual(
             analyze_step('Setup Go (deadset only)')['if'],
             "${{ steps.target.outputs.go_mod != 'true' }}",
@@ -595,12 +595,8 @@ class ResolveTarget(Harness):
         )
         node = analyze_step('Setup Node.js')
         self.assertEqual(node['if'], "${{ steps.census.outputs.ts == 'true' }}")
-        self.assertEqual(
-            node['with']['cache-dependency-path'], '${{ steps.census.outputs.lockfiles }}'
-        )
-        self.assertEqual(
-            node['with']['cache'], "${{ steps.census.outputs.lockfiles != '' && 'npm' || '' }}"
-        )
+        self.assertIs(node['with']['package-manager-cache'], False)  # noqa: FBT003
+        self.assertFalse({'cache', 'cache-dependency-path'} & set(node['with']))
 
 
 class Census(Harness):
@@ -748,7 +744,7 @@ class Census(Harness):
     def test_javascript_without_an_npm_project_installs_nothing(self):
         run = self.ask({'go.mod': 'module x\n', 'tests/stub.mjs': ''}, census('go', 'ts'))
         self.assertEqual(self.installs(run), ('true', 'true', 'true'))
-        self.assertEqual((run.outputs['npm_dirs'], run.outputs['lockfiles']), ('', ''))
+        self.assertEqual(run.outputs['npm_dirs'], '')
         vendored = {
             'tsconfig.json': '{}',
             'node_modules/x/package.json': '{}',
@@ -784,7 +780,6 @@ class Census(Harness):
         }
         run = self.ask(files, census('go', 'ts'))
         self.assertEqual(run.outputs['npm_dirs'], 'web')
-        self.assertEqual(run.outputs['lockfiles'], 'web/package-lock.json')
         untracked = self.tmp / 'repo' / 'ui' / 'package-lock.json'
         untracked.parent.mkdir()
         untracked.write_text('{}')
@@ -795,19 +790,18 @@ class Census(Harness):
         )
         self.assertEqual(run.outputs['npm_dirs'], 'web')
 
-    def test_a_root_project_caches_on_its_own_lockfile(self):
+    def test_a_root_project_installs_at_the_root(self):
         run = self.ask({'package-lock.json': '{}', 'tsconfig.json': '{}'}, census('ts'))
-        self.assertEqual(
-            (run.outputs['npm_dirs'], run.outputs['lockfiles']), ('.', 'package-lock.json')
-        )
+        self.assertEqual(run.outputs['npm_dirs'], '.')
+        self.assertNotIn('lockfiles', run.outputs)
 
     def test_no_npm_project_is_installed_when_deadset_ts_does_not_run(self):
         files = {'go.mod': 'module x\n', 'web/tsconfig.json': '{}', 'web/package-lock.json': '{}'}
         run = self.ask(files, census('go', provenance='repository: deadset.json'))
         self.assertEqual(self.installs(run), ('true', 'true', 'false'))
-        self.assertEqual((run.outputs['npm_dirs'], run.outputs['lockfiles']), ('', ''))
+        self.assertEqual(run.outputs['npm_dirs'], '')
 
-    def test_a_nested_target_names_its_lockfiles_from_the_repository_root(self):
+    def test_a_nested_target_names_its_npm_projects_from_the_target(self):
         files = {
             'go.mod': 'module x\n',
             'yamlenv/go.mod': 'module x/yamlenv\n',
@@ -816,7 +810,6 @@ class Census(Harness):
         }
         run = self.ask(files, census('go', 'ts'), target='yamlenv')
         self.assertEqual(run.outputs['npm_dirs'], 'web')
-        self.assertEqual(run.outputs['lockfiles'], 'yamlenv/web/package-lock.json')
 
     def test_every_later_step_waits_for_the_census(self):
         names = step_names(DEADSET_CI, 'analyze')

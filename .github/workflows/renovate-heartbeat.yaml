@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   check:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

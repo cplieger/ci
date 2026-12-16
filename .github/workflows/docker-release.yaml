@@ -669,6 +669,7 @@ jobs:
   # unchanged. A failed or inconclusive gate leaves skip unset or false, so the
   # image publishes.
   build:
+    cache-mode: none
     needs: [prepare, rebuild-gate]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true'
@@ -747,13 +748,9 @@ jobs:
           # the finished index at promotion, never a build.
           outputs: |
             type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.name }}
-          # ignore-error: the per-arch image is already pushed by digest (see
-          # `outputs` above) before the cache export runs, so a transient GHA
-          # cache-backend 504 on export must not fail the release. The cache is
-          # a build-speed optimization, never a release deliverable. Per-arch
-          # scope keeps the amd64/arm64 builds from clobbering each other.
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }},ignore-error=true
+          # No cache-from or cache-to: this job pushes, signs and attests with
+          # write tokens, so it runs with cache-mode none and its token may
+          # neither read nor write the Actions cache.
 
       - name: Export digest
         env:
@@ -864,6 +861,7 @@ jobs:
   # Every runner image for one platform, in build order, pushed by digest
   # like the app image's build.
   runner-build:
+    cache-mode: none
     needs: [prepare, rebuild-gate]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true'
@@ -938,6 +936,7 @@ jobs:
   # build prepare found for a promotion, unchanged), with finalize's per-image
   # steps: scan, SBOM, signature and SBOM attestation. No channel tag moves here.
   runner-publish:
+    cache-mode: none
     needs: [prepare, rebuild-gate, runner-build]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true'
@@ -1160,6 +1159,7 @@ jobs:
   # Runs whether or not `build` did (a promotion has no build; a stable push
   # with nothing to publish still refreshes the Docker Hub description).
   finalize:
+    cache-mode: none
     needs: [prepare, rebuild-gate, build, image-test, runner-publish]
     # A run cancelled before build starts (while the gate builds, say) leaves build
     # skipped, not cancelled, so cancelled() names that cancel. A timed-out gate is
@@ -2056,6 +2056,7 @@ jobs:
   # pipeline's mark. A failed POST leaves the claim unproven, and the
   # commit's next attempt reuses it (the caller's claim job).
   dev-receipt:
+    cache-mode: none
     needs: [prepare, verify-publish]
     if: ${{ always() && needs.verify-publish.result == 'success' && inputs.channel == 'dev' }}
     runs-on: ubuntu-slim
@@ -2094,6 +2095,7 @@ jobs:
   # because consumers verify them against this workflow's identity. The
   # SBOM is the one attested to the published image, not a regeneration.
   repair-assets:
+    cache-mode: none
     needs: caller
     if: ${{ inputs.repair-tag != '' }}
     runs-on: ubuntu-26.04
@@ -2191,6 +2193,7 @@ jobs:
   # back; release.yaml's next run repairs any stable tag that lacks this
   # receipt before publishing anything newer.
   receipt:
+    cache-mode: none
     needs: [prepare, finalize, verify-publish]
     if: |
       always() && needs.verify-publish.result == 'success' && !inputs.defer-receipt

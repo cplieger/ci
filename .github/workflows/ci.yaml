@@ -622,7 +622,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ fromJSON(needs.detect.outputs.go_work_dirs)[0] }}/go.mod
-          cache-dependency-path: '**/go.sum'
+          # No cache: in a workspace go mod verify looks each sibling pin up on the
+          # proxy and fails on one not yet published, so a restore goes unchecked.
+          cache: false
 
       # go.work's go line is the highest module's, which can sit above the
       # toolchain setup-go installed from the first module (setup-go exports
@@ -943,8 +945,8 @@ jobs:
           tags: ci-smoke:latest
           build-args: ${{ steps.pkgrefresh.outputs.build-args }}
           cache-from: type=gha
-          # Cache producer for the shared `buildkit` scope (the advisory
-          # security scan reads from it). Keep exporting, but ignore-error so a
+          # Cache producer for the shared `buildkit` scope, which this job's
+          # later runs read. Keep exporting, but ignore-error so a
           # transient GHA cache-backend 504 on export can't fail the REQUIRED
           # build-ability gate — the image has already built by export time.
           cache-to: type=gha,mode=max,ignore-error=true
@@ -1022,8 +1024,18 @@ jobs:
           cache: true
 
       # GOWORK is off as in go-ci.yaml: the module builds as go.mod pins it.
-      - name: Run the integration tests
+      # Before any step builds code: Setup Go may have restored the module cache
+      # from the Actions cache, and this checks the cached source against the
+      # hashes recorded when each module was downloaded.
+      - name: Verify modules
+        id: integration-verify
         if: ${{ !cancelled() && steps.integration-go.outcome == 'success' }}
+        env:
+          GOWORK: 'off'
+        run: go mod verify
+
+      - name: Run the integration tests
+        if: ${{ !cancelled() && steps.integration-verify.outcome == 'success' }}
         env:
           GOWORK: 'off'
         run: |
@@ -1077,8 +1089,8 @@ jobs:
           tags: ci-smoke-arm64:latest
           build-args: ${{ steps.pkgrefresh.outputs.build-args }}
           # Distinct cache scope: the default `buildkit` scope carries the
-          # amd64 layers (docker job + security scan); mixing arches in one
-          # scope would evict each other.
+          # docker job's amd64 layers; mixing arches in one scope would evict
+          # each other.
           cache-from: type=gha,scope=arm64
           cache-to: type=gha,mode=max,scope=arm64,ignore-error=true
 
@@ -1309,13 +1321,17 @@ jobs:
       # newest and main has been untouched since 2026-04-19, so a version bump
       # is not the fix. The regex is scoped to those two labels, so a typo in
       # any other label still fails. Delete the flag once a release ships #682.
+      # It does not know the `cache-mode` key either (GitHub's dependency-caching
+      # reference; no actionlint release or main commit parses it). The regex is
+      # scoped to that key in a workflow or job; delete it once a release does.
       - name: Workflows (actionlint)
         id: workflows-actionlint
         continue-on-error: true
         run: |
           (
             actionlint -color \
-              -ignore 'label "ubuntu-26\.04(-arm)?" is unknown'
+              -ignore 'label "ubuntu-26\.04(-arm)?" is unknown' \
+              -ignore 'unexpected key "cache-mode" for "(workflow|job)" section'
           ) || { echo "Workflows (actionlint)" >> /tmp/_ci_failures; exit 1; }
 
       # Workflow SECURITY audit; actionlint above is a correctness linter and

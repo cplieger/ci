@@ -63,6 +63,7 @@ jobs:
   # The inputs become every artifact's key here, before any job reads them:
   # all calls of one caller run share its artifact namespace.
   setup:
+    cache-mode: none
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
@@ -807,6 +808,7 @@ jobs:
   # blocks the other. scripts/gremlins-aggregate.py computes the efficacy. A
   # one-module call publishes neither, because both describe the whole repo.
   badge:
+    cache-mode: none
     needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
@@ -888,6 +890,7 @@ jobs:
           bash actions/publish-badge/publish-badge.sh "${FULL}" "$TOKEN" mutation.json "$(cat "$badge")"
 
   aggregate:
+    cache-mode: none
     needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}

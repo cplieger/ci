@@ -203,6 +203,7 @@ jobs:
           fi
 
   fanout:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
@@ -581,6 +582,7 @@ jobs:
   # Writes each repo's medians to its `benchmarks` branch, from the artifact
   # its run entry uploaded, in a job that runs no benchmarked code.
   publish:
+    cache-mode: none
     needs: [fanout, run]
     if: ${{ !cancelled() && needs.fanout.result == 'success' && needs.fanout.outputs.matrix != '[]' }}
     strategy:
@@ -755,6 +757,7 @@ jobs:
   # so fuzz's per-finding shape would never auto-close. It reads each module's
   # data.js on the consumer's `benchmarks` branch, the durable full series.
   aggregate:
+    cache-mode: none
     needs: [fanout, run, publish]
     if: ${{ always() && needs.fanout.outputs.matrix != '[]' }}
     runs-on: ubuntu-26.04

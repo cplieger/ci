@@ -37,6 +37,7 @@ jobs:
   # budget and the shard arithmetic, so a module is sized here exactly as the
   # weekly run sizes it.
   plan:
+    cache-mode: none
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
@@ -85,6 +86,7 @@ jobs:
           echo "shards: $(jq 'length' <<<"$rows")"
 
   fuzz:
+    cache-mode: none
     name: fuzz (${{ matrix.slug }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
     needs: plan
     if: ${{ needs.plan.outputs.shard_matrix != '[]' }}
@@ -158,6 +160,7 @@ jobs:
   # Runs no target code, so this is the job that holds the token: it reads the
   # findings the shards uploaded and this repository's own tree.
   report:
+    cache-mode: none
     needs: [plan, fuzz]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.shard_matrix != '[]' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}

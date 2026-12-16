@@ -191,6 +191,7 @@ jobs:
   # else. promote-digest.sh reads that repository's tree and the registry, so
   # the digest is derived here rather than taken from the plan file.
   create:
+    cache-mode: none
     needs: [snapshot, apply]
     if: ${{ !cancelled() && needs.apply.result == 'success' && !inputs.dry_run }}
     runs-on: ubuntu-26.04
@@ -238,6 +239,7 @@ jobs:
           python3 scripts/promote.py --work-dir "$RUNNER_TEMP/promote" create --repo "$REPO" --main "$MAIN" --target "$TARGET" --plan-file "$RUNNER_TEMP/plan.json"
 
   tag:
+    cache-mode: none
     needs: [snapshot, create]
     # A failed preview is an ancestor too, so the implicit success() must not apply.
     if: >-
@@ -270,6 +272,7 @@ jobs:
 
   # An image lane moves main only after its tag job succeeded.
   move:
+    cache-mode: none
     needs: [snapshot, create, tag]
     if: >-
       ${{ !cancelled() && needs.create.result == 'success' && needs.create.outputs.r != ''

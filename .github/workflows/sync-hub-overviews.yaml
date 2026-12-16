@@ -27,6 +27,7 @@ concurrency:
 
 jobs:
   sync:
+    cache-mode: none
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
