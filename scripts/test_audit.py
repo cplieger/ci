@@ -3089,6 +3089,45 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('httpx', out)
         self.assertIn(' · 0 withheld (not public when read again) · 1 unread (', out)
 
+    def test_a_re_read_with_no_usable_answer_is_unread_and_fails_the_step(self):
+        for answer in (
+            {'id': repo_id('httpx')},
+            {'visibility': 'public', 'private': False},
+            {'visibility': 'public', 'private': False, 'id': str(repo_id('httpx'))},
+            {'visibility': 'public', 'private': None, 'id': repo_id('httpx')},
+        ):
+            with self.subTest(answer=answer):
+                fake = FakeIssues()
+                with unittest.mock.patch.object(audit, 'gh', lambda *_a, ans=answer: gh_ok(ans)):
+                    code, out, _ = self.file(fake, self.findings(row('httpx', hard=['x'])))
+                self.assertEqual(code, 1)
+                self.assertEqual((fake.reads, fake.writes), ([], []))
+                self.assertNotIn('httpx', out)
+                self.assertIn(' · 0 withheld (not public when read again) · 1 unread (', out)
+
+    def test_a_replay_file_without_its_not_public_totals_is_refused(self):
+        fake = FakeIssues()
+        path = Path(self.findings(row('open', hard=['x'])))
+        good = json.loads(path.read_text())
+        for totals in (
+            None,
+            {},
+            {'repos': -1, 'hard': 0, 'warnings': 0, 'errors': 0},
+            {'repos': '1', 'hard': 0, 'warnings': 0, 'errors': 0},
+            {'repos': 0, 'hard': 0, 'warnings': 0, 'errors': 0, 'names': 0},
+        ):
+            with self.subTest(totals=totals):
+                data = dict(good)
+                if totals is None:
+                    del data['not_public']
+                else:
+                    data['not_public'] = totals
+                path.write_text(json.dumps(data))
+                code, out, _ = self.file(fake, str(path))
+                self.assertEqual(code, 2)
+                self.assertIn('error: findings file has no not_public totals', out)
+        self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
+
     def test_another_repository_under_the_graded_name_is_withheld(self):
         fake = FakeIssues()
         self.ids['httpx'] = repo_id('httpx') + 1
@@ -3182,12 +3221,18 @@ class IssueFiling(unittest.TestCase):
             {**clean, 'hard': [1]},
             {**clean, 'in_grace': 0},
             {**clean, 'repo_id': True},
+            {**clean, 'repo_id': 0},
+            {**clean, 'repo_id': -1},
+            {**clean, 'name': '..'},
+            {**clean, 'name': 'a' * 101},
         ]
         for broken in broken_rows:
             with self.subTest(broken=broken):
                 code, out, _ = self.file(fake, self.findings(broken, row('other')))
                 self.assertEqual(code, 2)
-                self.assertIn('a row that is not a public repository with its name and lists', out)
+                self.assertIn(
+                    'a row that is not a public repository with its name, id and lists', out
+                )
                 self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
         code, _, _ = self.file(fake, self.findings({**clean, 'hard': None}))
         self.assertEqual(code, 2)
@@ -3252,17 +3297,28 @@ class FindingsOut(unittest.TestCase):
     # What each repo's settings answer when its row's visibility is proven last.
     last_visibility = 'public'
 
-    def run_main(self, listing: list, settings: dict, *argv: str) -> tuple[int, str, dict | None]:
+    def last_read(self, *args):
+        """The settings answer at the time of the call: a 404 when last_visibility is None."""
+        if self.last_visibility is None:
+            return gh_http(404)
+        return settings_gh(visibility=self.last_visibility)(*args)
+
+    def run_main(
+        self, listing: list, settings: dict, *argv: str, codeowners=None
+    ) -> tuple[int, str, dict | None]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
         filed = []
         saved = (audit.gh, audit.collect, audit.tracker_issue.main)
-        audit.gh = listing_gh(listing, other=settings_gh(visibility=self.last_visibility))
+        audit.gh = listing_gh(listing, other=self.last_read)
         audit.collect = lambda meta: copy.deepcopy(settings[meta['name']])
         audit.tracker_issue.main = lambda *a, **k: filed.append(a) or 0
-        for phase in ('collect_first_party_majors', 'collect_codeowners'):
-            patch = unittest.mock.patch.object(audit, phase)
+        for phase, effect in (
+            ('collect_first_party_majors', None),
+            ('collect_codeowners', codeowners),
+        ):
+            patch = unittest.mock.patch.object(audit, phase, side_effect=effect)
             patch.start()
             self.addCleanup(patch.stop)
         try:
@@ -3528,6 +3584,68 @@ class FindingsOut(unittest.TestCase):
             f'- broken  (unresolved)\n-   [error] {audit.VISIBILITY_CHANGED}', self.private
         )
 
+    def test_a_repo_made_private_during_its_last_collector_is_published_only_in_totals(self):
+        broken = clean_public('broken')
+        broken['has_protection'] = False
+
+        def turn_private(_s):
+            self.last_visibility = 'private'
+
+        code, out, findings = self.run_main(
+            [self.meta('broken', public=True)], {'broken': broken}, codeowners=turn_private
+        )
+        self.assertEqual((code, findings['repos']), (2, []))
+        self.assertNotIn('broken', out)
+        self.assertIn(
+            f'- broken  (unresolved)\n-   [error] {audit.VISIBILITY_CHANGED}', self.private
+        )
+
+    def test_a_failed_last_read_is_its_own_error_and_published_only_in_totals(self):
+        self.last_visibility = None
+        code, out, findings = self.run_main(
+            [self.meta('lost', public=True)], {'lost': clean_public('lost')}
+        )
+        self.assertEqual((code, findings['repos']), (2, []))
+        self.assertNotIn('lost', out)
+        self.assertIn(f'- lost  (unresolved)\n-   [error] {audit.LAST_READ_FAILED}', self.private)
+
+    def test_a_repo_made_private_before_its_worker_crashed_is_not_named(self):
+        def turn_private_and_crash(_s):
+            self.last_visibility = 'private'
+            raise RuntimeError('a late collector failed')
+
+        code, out, findings = self.run_main(
+            [self.meta('gone', public=True)],
+            {'gone': clean_public('gone')},
+            codeowners=turn_private_and_crash,
+        )
+        self.assertEqual((code, findings['repos']), (2, []))
+        self.assertNotIn('gone', out)
+        self.assertIn(f'- gone  (unresolved)\n-   [error] {audit.WORKER_FAILED}', self.private)
+
+    def test_a_public_repo_whose_worker_crashed_stays_named_with_the_fixed_error(self):
+        def crash(_s):
+            raise RuntimeError('a late collector failed')
+
+        code, out, findings = self.run_main(
+            [self.meta('kept', public=True)], {'kept': clean_public('kept')}, codeowners=crash
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual([r['name'] for r in findings['repos']], ['kept'])
+        self.assertIn(f'- kept  (pub)\n-   [error] {audit.WORKER_FAILED}', out)
+        self.assertNotIn('a late collector failed', out)
+        self.assertIn('a late collector failed', self.private)
+
+    def test_an_output_failure_outranks_a_hard_finding_in_the_exit_code(self):
+        broken = clean_public('broken')
+        broken['has_protection'] = False
+        code, out, _ = self.run_main(
+            [self.meta('broken', public=True)], {'broken': broken}, '--findings-out', '/'
+        )
+        self.assertEqual(code, 2)
+        self.assertIn('[HARD] no branch protection on default branch', out)
+        self.assertRegex(out, r'\nfindings file not written: E[A-Z]+\n')
+
     def test_a_repo_graded_from_another_repository_s_settings_is_not_published(self):
         broken = clean_public('broken')
         broken['repo_id'] += 1
@@ -3739,7 +3857,7 @@ class PublicationBoundary(unittest.TestCase):
         )
         self.assertIn(
             '- open-crash  (pub)\n-   [error] the audit of this repository failed (its '
-            'traceback goes to --private-out)\n',
+            'traceback is not published)\n',
             published,
         )
         self.assertIn('\nNote: 1 fork(s) skipped (upstream governance applies)\n', published)
@@ -3969,6 +4087,7 @@ class Codeowners(unittest.TestCase):
                     'scoped': False,
                     'visibility': 'all',
                     'repos': [row('httpx', warnings=[CODEOWNERS_LINE])],
+                    'not_public': {'repos': 0, 'hard': 0, 'warnings': 0, 'errors': 0},
                 }
             )
         )

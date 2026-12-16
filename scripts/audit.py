@@ -19,6 +19,7 @@ Their detail, and anything else the run writes to stdout or stderr, goes only to
 
 import argparse
 import base64
+import contextlib
 import errno
 import fcntl
 import functools
@@ -2386,17 +2387,26 @@ class OwnerOnly:
         self.fd, self.tmp = tempfile.mkstemp(dir=self.target.parent, prefix=f'.{self.target.name}.')
 
     def commit(self, lines):
-        """Append `lines` and rename the file into place; the errno name of a
-        failure, else None. A failure removes the temp file."""
+        """Append `lines`, close the file and rename it into place; the errno
+        name of the first failure, else None. A failure removes the temp file."""
+        error = None
         try:
             write_lines(self.fd, lines)
-            os.replace(self.tmp, self.target)
         except OSError as err:
-            Path(self.tmp).unlink(missing_ok=True)
-            return errno_name(err)
-        finally:
+            error = errno_name(err)
+        try:
             os.close(self.fd)
-        return None
+        except OSError as err:
+            error = error or errno_name(err)
+        if error is None:
+            try:
+                os.replace(self.tmp, self.target)
+            except OSError as err:
+                error = errno_name(err)
+        if error is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(self.tmp)
+        return error
 
 
 def write_owner_only(path, text):
@@ -2436,7 +2446,15 @@ FINDINGS_ROW_KEYS = {
     'hard': list,
     'warnings': list,
 }
-REPO_NAME = re.compile(r'[A-Za-z0-9._-]+')
+NOT_PUBLIC_TOTALS = ('repos', 'hard', 'warnings', 'errors')
+
+
+def repo_name_ok(name):
+    try:
+        owner.check_name(name, 'a findings row name')
+    except owner.OwnerError:
+        return False
+    return True
 
 
 def findings_row_ok(r):
@@ -2444,14 +2462,24 @@ def findings_row_ok(r):
         isinstance(r, dict)
         and r.get('visibility') == 'public'
         and all(type(r.get(k)) is kind for k, kind in FINDINGS_ROW_KEYS.items())
-        and REPO_NAME.fullmatch(r['name']) is not None
+        and repo_name_ok(r['name'])
+        and r['repo_id'] > 0
         and all(isinstance(line, str) for line in [*r['hard'], *r['warnings']])
     )
 
 
+def not_public_ok(totals):
+    return (
+        isinstance(totals, dict)
+        and set(totals) == set(NOT_PUBLIC_TOTALS)
+        and all(type(n) is int and n >= 0 for n in totals.values())
+    )
+
+
 def load_findings(path, report):
-    """The findings dict a full run's --findings-out wrote; None, with the
-    reason in `report`, for any other file."""
+    """The findings dict of a file shaped as a full run's --findings-out writes
+    it; None, with the reason in `report`, for any other file. Only the shape is
+    checked: whoever passes the file vouches for where it came from."""
     try:
         findings = json.loads(Path(path).read_text())
     except OSError as err:
@@ -2465,8 +2493,12 @@ def load_findings(path, report):
         return None
     if not all(findings_row_ok(r) for r in findings['repos']):
         report.public.append(
-            'error: findings file has a row that is not a public repository with its name and lists'
+            'error: findings file has a row that is not a public repository with its name, '
+            'id and lists'
         )
+        return None
+    if not not_public_ok(findings.get('not_public')):
+        report.public.append('error: findings file has no not_public totals')
         return None
     # The bootstrap gate's --repo run must never file.
     if findings.get('scoped') is not False or findings.get('visibility') != 'all':
@@ -2480,12 +2512,13 @@ def load_findings(path, report):
 
 def still_public(row):
     """True when the repo's settings, read again now, answer public for the same
-    repository the grading run read, False when they answer otherwise, None when
-    they cannot be read. Only a True row is named or written."""
+    repository the grading run read, False when they answer private or another
+    repository, None when they cannot be read or give no usable answer. Only a
+    True row is named or written."""
     repo, error = repo_settings(row['name'])
-    if error:
+    if error or type(repo.get('id')) is not int or answer_visibility(repo) == 'unresolved':
         return None
-    return answer_visibility(repo) == 'public' and repo.get('id') == row['repo_id']
+    return answer_visibility(repo) == 'public' and repo['id'] == row['repo_id']
 
 
 def file_issues(path, dry_run):
@@ -2571,7 +2604,10 @@ DISCOVERED = (
     'created_at',
     'has_issues',
 )
-WORKER_FAILED = 'the audit of this repository failed (its traceback goes to --private-out)'
+WORKER_FAILED = 'the audit of this repository failed (its traceback is not published)'
+LAST_READ_FAILED = (
+    'the last settings read failed or gave no usable answer, so the repository is not graded'
+)
 VISIBILITY_CHANGED = (
     'visibility changed during the run (the last settings read no longer gives the '
     'same public repository), so the repository is not graded'
@@ -2613,15 +2649,18 @@ def fatal_row(meta, error, visibility='unresolved'):
 
 
 def still_the_public_repo(meta, s):
-    """Whether a repo graded as public still is, by a settings read after its
-    last read, for the same repository: a value read after it turned private
-    must not reach a public line."""
+    """True when a settings read made after every other read of the repo still
+    gives the public repository it was graded under (the same id), False when
+    it gives another answer, None when it fails or gives no usable answer. So a
+    value read after the repo turned private never reaches a public line; one
+    read while it was public can, as in any snapshot."""
     repo, error = repo_settings(meta['name'])
+    if error or type(repo.get('id')) is not int or answer_visibility(repo) == 'unresolved':
+        return None
     return (
-        error is None
-        and visibility_of(meta, repo) == 'public'
+        visibility_of(meta, repo) == 'public'
         and isinstance(s.get('repo_id'), int)
-        and repo.get('id') == s['repo_id']
+        and repo['id'] == s['repo_id']
     )
 
 
@@ -2636,19 +2675,29 @@ def audit_repo(meta, latest, owned):
         if not s.get('fatal'):
             collect_first_party_majors(s, latest, owned)
             collect_codeowners(s)
-        if s['visibility'] == 'public' and not s['fatal'] and not still_the_public_repo(meta, s):
-            s = fatal_row(meta, VISIBILITY_CHANGED)
+        if s['visibility'] == 'public' and not s['fatal']:
+            proof = still_the_public_repo(meta, s)
+            if proof is not True:
+                s = fatal_row(meta, VISIBILITY_CHANGED if proof is False else LAST_READ_FAILED)
         return s, compliance(s)
     except Exception:  # one repo's failure must not stop the others
-        # A crashed repo stays named only if its first read proved a public
-        # repository with an id the filer can check again.
-        visibility = s.get('visibility', 'unresolved')
-        if visibility == 'public' and not isinstance(s.get('repo_id'), int):
-            visibility = 'unresolved'
-        crashed = fatal_row(meta, WORKER_FAILED, visibility)
+        crash = traceback.format_exc()
+        crashed = fatal_row(meta, WORKER_FAILED, crashed_visibility(meta, s))
         crashed['repo_id'] = s.get('repo_id')
-        crashed['crash'] = traceback.format_exc()
+        crashed['crash'] = crash
         return crashed, compliance(crashed)
+
+
+def crashed_visibility(meta, s):
+    """The visibility a crashed repo keeps: 'public' only when a settings read
+    after the crash still proves the public repository it was graded under."""
+    visibility = s.get('visibility', 'unresolved')
+    if visibility != 'public':
+        return visibility
+    try:
+        return 'public' if still_the_public_repo(meta, s) is True else 'unresolved'
+    except Exception:  # a proof that fails proves nothing
+        return 'unresolved'
 
 
 def repo_lines(s, hard, warn, errors):
@@ -2820,15 +2869,15 @@ def grade(args):
             'scoped': bool(args.repo),
             'visibility': args.visibility,
             'repos': rows,
-            'not_public': {k: hidden[k] for k in ('repos', 'hard', 'warnings', 'errors')},
+            'not_public': {k: hidden[k] for k in NOT_PUBLIC_TOTALS},
         }
-        try:
-            Path(args.findings_out).write_text(json.dumps(findings, indent=2, sort_keys=True))
-        except OSError as err:
-            out.append(f'findings file not written: {errno_name(err)}')
+        error = write_owner_only(args.findings_out, json.dumps(findings, indent=2, sort_keys=True))
+        if error:
+            out.append(f'findings file not written: {error}')
             report.code = 2
+    # An output failure (exit 2) outranks drift: the filing step must not trust it.
     if seen['hard'] or hidden['hard']:
-        report.code = 1
+        report.code = max(report.code, 1)
     elif seen['errors'] or hidden['errors']:
         # Exit 2: some checks could not be verified, which is infra, not drift.
         report.code = 2
@@ -2850,13 +2899,13 @@ TOTALS = (
 class Parser(argparse.ArgumentParser):
     """argparse that publishes only text this script wrote. argparse's own error
     messages quote the arguments given, which may name a private repo, so they
-    go to the operator sink."""
+    are dropped: arguments are parsed before any operator sink exists."""
 
     def print_help(self, file=None):  # noqa: ARG002 (argparse's signature)
         raise UsageError(self.format_help(), 0)
 
     def error(self, message):
-        print(f'{self.prog}: error: {message}', file=sys.stderr)
+        del message
         raise UsageError(f'{self.prog}: error: invalid arguments (run with --help)\n')
 
 
@@ -2898,7 +2947,7 @@ def parse_args(argv):
     ap.add_argument(
         '--dry-run',
         action='store_true',
-        help="with --file-issues: print each repo's planned action, write nothing",
+        help="with --file-issues: print each repo's planned action and write no issue",
     )
     args = ap.parse_args(argv)
     if args.file_issues and (
@@ -2943,7 +2992,7 @@ def crash_line(err):
 
 
 def write_lines(fd, lines):
-    data = ''.join(f'{line}\n' for line in lines).encode()
+    data = ''.join(f'{line}\n' for line in lines).encode(errors='replace')
     while data:
         data = data[os.write(fd, data) :]
 
@@ -2956,7 +3005,9 @@ def main():
     process inherits (PEP 446)."""
     # F_DUPFD_CLOEXEC from 3: with fd 2 closed, a plain dup would take 2.
     public = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
-    null = os.open(os.devnull, os.O_WRONLY)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    null = fcntl.fcntl(devnull, fcntl.F_DUPFD_CLOEXEC, 3)
+    os.close(devnull)
     os.dup2(null, 1)
     os.dup2(null, 2)
     sink = None
@@ -2975,12 +3026,16 @@ def main():
     except Exception as err:
         traceback.print_exc()
         report = Report([crash_line(err)], code=2)
-    sys.stdout.flush()
-    sys.stderr.flush()
+    lost = None
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except OSError as err:
+            lost = lost or errno_name(err)
     if sink is not None:
         os.dup2(null, 1)
         os.dup2(null, 2)
-        if error := sink.commit(report.private):
+        if error := sink.commit(report.private) or lost:
             report.public.append(f'operator report not written: {error}')
             report.code = max(report.code, 2)
     write_lines(public, report.public)
