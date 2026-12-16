@@ -41,8 +41,8 @@ async function uiPreset() {
   }
   let plugin;
   try {
-    // Built at run time: a literal specifier reads as a dependency to the
-    // project's knip, which then fails every project that does not list ui.
+    // Built at run time: knip reads a literal specifier as a dependency even
+    // where listsUi() skips this import, and fails a project without ui.
     plugin = (await import(`${UI_PACKAGE}/eslint`)).default;
   } catch (err) {
     throw new Error(

@@ -1,15 +1,8 @@
 """The synced ESLint base loads @cplieger/ui's preset exactly where a project lists ui.
 
-configs/eslint.config.base.mjs is synced beside every TypeScript project ts-ci
-lints. A project whose package.json lists @cplieger/ui gets ui's recommended
-rules from its own node_modules, a listed ui whose preset does not load fails
-the run, and a project without ui imports nothing. The named blocks let an
-exempt repo drop the preset and an app re-scope it. knip, as ts-ci runs it,
-finds no ui dependency in a project that does not list ui.
-
-The runs need ESLINT_VERSION, ESLINT_JS_VERSION, TYPESCRIPT_ESLINT_VERSION,
-TYPESCRIPT6_VERSION and KNIP_VERSION, which self-ci.yaml's eslint-base job sets
-(node and the npm registry too); without them the test skips.
+The runs need the *_VERSION pins self-ci.yaml's eslint-base job sets, plus node
+and the npm registry. Without them the suite skips, unless ESLINT_BASE_REQUIRE=1
+(that job) makes a missing pin fail.
 """
 
 from __future__ import annotations
@@ -79,10 +72,16 @@ export default base;
 SOURCE = 'export const forbidden = 1;\n'
 
 
-@unittest.skipUnless(all(VERSIONS.values()), 'set the ESLint and TypeScript versions to lint')
+REQUIRE = os.environ.get('ESLINT_BASE_REQUIRE') == '1'
+
+
+@unittest.skipUnless(all(VERSIONS.values()) or REQUIRE, 'set the lint and knip versions')
 class UiPreset(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        missing = [name for name, version in VERSIONS.items() if not version]
+        if missing:
+            raise RuntimeError(f'ESLINT_BASE_REQUIRE=1 and no version set for {missing}')
         cls.tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.tmp.name)
         (cls.root / 'package.json').write_text('{"private": true}\n')
@@ -150,6 +149,8 @@ class UiPreset(unittest.TestCase):
         return run
 
     def knip(self, d):
+        """Runs knip in d as ts-ci does in a package with a knip config."""
+        (d / 'knip.jsonc').write_text('{}\n')
         return subprocess.run(
             [str(self.knip_bin), *KNIP_ARGS], cwd=d, capture_output=True, text=True, check=False
         )
@@ -164,8 +165,7 @@ class UiPreset(unittest.TestCase):
         deps = {k: v for k, v in LINT_DEPS.items() if k != 'typescript-eslint'}
         run = self.knip(self.project('knip-control', deps=deps, stub=False))
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertIn('typescript-eslint', run.stdout)
-        self.assertIn('eslint.config.base.mjs', run.stdout)
+        self.assertRegex(run.stdout, r'(?m)^typescript-eslint\s+eslint\.config\.base\.mjs:\d+:\d+$')
 
     def test_without_ui_imports_nothing(self):
         # The stub is installed, so a rule that fired would prove an import.

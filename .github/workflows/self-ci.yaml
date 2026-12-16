@@ -315,6 +315,7 @@ jobs:
           TYPESCRIPT6_VERSION: 6.0.2
           # renovate: datasource=npm depName=knip
           KNIP_VERSION: 6.55.0
+          ESLINT_BASE_REQUIRE: "1"
         run: python3 -m unittest -v scripts.test_eslint_base
 
   # The copy-of checker's whole suite. The go-nested job runs it with no
