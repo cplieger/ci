@@ -92,6 +92,11 @@ class GateContract(unittest.TestCase):
                 '    if: "always(\\x1c)"\n',
                 'validate does not run with if: always()',
             ),
+            (
+                '    if: always()\n',
+                '    if: "\\u00a0always()"\n',
+                'validate does not run with if: always()',
+            ),
         ):
             with self.subTest(malformed=new):
                 self.assertIn(want, contract_problems(head + tail.replace(old, new)))

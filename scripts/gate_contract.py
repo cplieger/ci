@@ -1,9 +1,10 @@
-"""The contract a called ci.yaml keeps so that its caller's check from the
-`validate` job fails whenever a job it needs failed in a repo where that job
-counts (which job counts where is ci's design): the check keeps its name,
-runs after any failure of the jobs it needs, cannot be turned green by a step
-condition, and reads every one of those jobs' results. The audit applies it to
-the callee at each pin a caller names; ci's own test applies it to ci.yaml.
+"""The structural contract a called ci.yaml keeps for its caller's check from
+the `validate` job: the check keeps its name, the job runs after any failure of
+the jobs it needs, no step condition can turn it green, and a step reads each
+of those jobs' results. These are what the check failing on a failed job rests
+on; whether the aggregation step then fails is shown by ci's own test, which
+runs it. The audit applies the contract to the callee at each pin a caller
+names; ci's own test applies it to ci.yaml.
 """
 
 import re

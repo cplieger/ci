@@ -2242,7 +2242,10 @@ class MainDefaultIdentity(unittest.TestCase):
                 got = audit_over_answers(audit, case)
                 self.assertNotIn(rules, got['reads'])
                 self.assertFalse([h for h in got['hard'] if 'ci.yaml' in h], got['hard'])
-                self.assertIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
+                self.assertEqual(
+                    (got['hard'], got['warn'], got['errors']),
+                    ([], [], [audit.VISIBILITY_UNRESOLVED]),
+                )
         case = copy.deepcopy(sc)
         for answer in (case['meta'], case['answers'][repo]):
             answer.update(visibility='private', private=True)
@@ -2269,8 +2272,6 @@ class MainDefaultIdentity(unittest.TestCase):
                 )
 
     def test_no_check_run_or_pull_request_is_read_for_the_gate(self):
-        """The gate is graded from the committed caller alone, so no scenario
-        reads a check run, a status or a pull request."""
         for sc in self.SCENARIOS:
             with self.subTest(sc['name']):
                 reads = audit_over_answers(audit, sc)['reads']
@@ -2280,9 +2281,6 @@ class MainDefaultIdentity(unittest.TestCase):
                 )
 
     def test_a_gate_run_that_never_reported_grades_as_recorded(self):
-        """A gate run that never reported changes nothing: every read a grader
-        of check runs would sample answers with no check run and no status, and
-        the audit reads none of it."""
         for sc in self.SCENARIOS:
             with self.subTest(sc['name']):
                 api = f'repos/cplieger/{sc["meta"]["name"]}'
@@ -3219,6 +3217,32 @@ class FindingsOut(unittest.TestCase):
         self.assertIn(f'[error] {audit.VISIBILITY_UNRESOLVED}', out)
         [got] = findings['repos']
         self.assertEqual((got['visibility'], got['errors']), ('unresolved', True))
+
+    def test_an_ungraded_repo_beside_a_graded_one_leaves_the_hook_check_running(self):
+        gone = {
+            'name': 'gone',
+            'infra': False,
+            'errors': [audit.VISIBILITY_UNRESOLVED],
+            'fatal': True,
+            'visibility': 'unresolved',
+            'admin_visible': False,
+        }
+        listing = [self.meta('gone'), self.meta('kept')]
+        with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
+            code, out, findings = self.run_main(listing, {'gone': gone, 'kept': main_only('kept')})
+        self.assertNotIn("no repo's webhooks were readable", out)
+        self.assertEqual([r['name'] for r in findings['repos']], ['gone', 'kept'], (code, out))
+
+    def test_a_visibility_scope_keeps_the_rows_the_listing_leaves_unresolved(self):
+        listing = [
+            self.meta('secret'),
+            {**self.meta('inner'), 'visibility': 'internal'},
+            {**self.meta('odd'), 'visibility': None},
+            {**self.meta('open'), 'private': False, 'visibility': 'public'},
+        ]
+        settings = {n: main_only(n) for n in ('secret', 'inner', 'odd', 'open')}
+        _, _, findings = self.run_main(listing, settings, '--visibility', 'private')
+        self.assertEqual(sorted(r['name'] for r in findings['repos']), ['inner', 'odd', 'secret'])
 
     def test_a_private_repo_s_gate_is_neither_read_nor_printed(self):
         """The run summary is public: nothing of a private repo's gate is read or

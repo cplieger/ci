@@ -1271,26 +1271,27 @@ def collect_rulesets(name, s):
 
 VISIBILITY_UNRESOLVED = (
     'visibility unresolved (the listing and the settings do not give one answer), '
-    'so neither the public nor the private rules are graded'
+    'so the repository is not graded'
 )
 
 
+def answer_visibility(answer):
+    """'public' for a listing row or settings answer giving visibility public
+    and private false, 'private' for one giving another visibility and private
+    true, 'unresolved' for anything else."""
+    visibility, private = answer.get('visibility'), answer.get('private')
+    if visibility == 'public' and private is False:
+        return 'public'
+    if visibility in ('private', 'internal') and private is True:
+        return 'private'
+    return 'unresolved'
+
+
 def visibility_of(meta, repo):
-    """'public' when the listing row `meta` and the settings `repo` both give
-    visibility public and private false, 'private' when both give a visibility
-    that is not public and private true, and 'unresolved' otherwise. Only a
-    public repo is graded on the public rules and has its gate read, and only a
-    private one on the private rules."""
-
-    def one(answer):
-        visibility, private = answer.get('visibility'), answer.get('private')
-        if visibility == 'public' and private is False:
-            return 'public'
-        if visibility in ('private', 'internal') and private is True:
-            return 'private'
-        return 'unresolved'
-
-    listed, read = one(meta), one(repo)
+    """The repo's visibility when the listing row `meta` and the settings
+    `repo` give the same one, else 'unresolved'. Which rules apply depends on
+    it, so an unresolved repo is not graded."""
+    listed, read = answer_visibility(meta), answer_visibility(repo)
     return listed if listed == read else 'unresolved'
 
 
@@ -1317,6 +1318,9 @@ def collect(meta):
     s['visibility'] = visibility_of(meta, repo)
     if s['visibility'] == 'unresolved':
         s['errors'].append(VISIBILITY_UNRESOLVED)
+        s['fatal'] = True
+        s['admin_visible'] = False
+        return s
     branch = repo.get('default_branch') or 'main'
     s['default_branch'] = branch
     s['two_channel'] = release_channels.is_two_branch(repo)
@@ -2196,12 +2200,7 @@ def compliance(s):
 
     # Each hook defect here is silent and stops deploys; NO_DEPLOY_HOOK repos have
     # no orchestrator, and an unreadable token is a global skip in main().
-    if (
-        WEBHOOK_HOST
-        and s['webhook_readable']
-        and s['name'] not in NO_DEPLOY_HOOK
-        and s['visibility'] != 'unresolved'
-    ):
+    if WEBHOOK_HOST and s['webhook_readable'] and s['name'] not in NO_DEPLOY_HOOK:
         hooks = s.get('webhooks') or []
         # release.yaml refuses a private caller and INFRA does not release
         # through it, so their hooks fire on push@main.
@@ -2507,7 +2506,8 @@ def main():
         if not m['archived'] and not m.get('fork')
     ]
     if args.visibility != 'all':
-        metas = [m for m in metas if (m.get('visibility') or '').lower() == args.visibility]
+        # The listing's own answer scopes the run; collect() decides with both.
+        metas = [m for m in metas if answer_visibility(m) in (args.visibility, 'unresolved')]
     if args.repo:
         want = set(args.repo)
         known = {m['name'] for m in metas}
@@ -2541,7 +2541,7 @@ def main():
     # No repo readable at all is an outage, not an under-scoped token.
     if settings and all(s.get('fatal') for s in settings):
         sys.stderr.write(
-            'ERROR: no repo could be read at all (API outage or network '
+            'ERROR: no repo could be graded at all (API outage or network '
             'failure). No compliance conclusions drawn.\n'
         )
         sys.exit(2)
@@ -2581,7 +2581,7 @@ def main():
         print()
     if not WEBHOOK_HOST:
         print('Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).\n')
-    elif not any(s['webhook_readable'] for s in settings):
+    elif not any(s['webhook_readable'] for s in settings if not s['fatal']):
         print(
             "WARNING: AUDIT_WEBHOOK_HOST is set but no repo's webhooks were "
             'readable; the deploy-trigger webhook check was skipped. The audit '
