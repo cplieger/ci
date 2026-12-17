@@ -2285,6 +2285,16 @@ class MainDefaultIdentity(unittest.TestCase):
         got = audit_over_answers(audit, case)
         self.assertNotIn(rules, got['reads'])
         self.assertNotIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
+        for label, ids in (
+            ('without an id', lambda m: m.pop('id')),
+            ('with another id', lambda m: m.update(id=m['id'] + 1)),
+        ):
+            with self.subTest(f'both private, listing {label}'):
+                hidden = copy.deepcopy(case)
+                ids(hidden['meta'])
+                got = audit_over_answers(audit, hidden)
+                self.assertEqual(got['errors'], [audit.VISIBILITY_UNRESOLVED])
+                self.assertEqual(got['reads'], [repo], 'nothing past the settings is read')
 
     def test_a_repo_whose_settings_are_unreadable_or_unusable_is_fatal(self):
         meta = {'name': 'httpx', 'visibility': 'public', 'private': False}
@@ -3636,10 +3646,38 @@ class FindingsOut(unittest.TestCase):
             code, _, findings = self.run_main(listing, settings)
         self.assertEqual((code, [r['name'] for r in findings['repos']]), (0, ['ok']))
 
-    def test_a_listing_that_gives_a_name_twice_grades_nothing(self):
-        twice = [self.meta('dup', public=True), {**self.meta('dup', public=True), 'id': 7}]
-        code, out, findings = self.run_main(twice, {'dup': clean_public('dup')})
-        self.assertEqual((code, out, findings), (2, f'{audit.LISTED_TWICE}\n', None))
+    def test_a_listing_that_gives_a_name_or_id_twice_grades_nothing(self):
+        row = self.meta('dup', public=True)
+        for label, other in (
+            ('another id', {**row, 'id': 7}),
+            ('another case', {**row, 'name': 'DUP', 'full_name': 'cplieger/DUP'}),
+            ('another name', {**row, 'name': 'renamed', 'full_name': 'cplieger/renamed'}),
+            ('another answer', {**row, 'visibility': 'private', 'private': True}),
+        ):
+            with self.subTest(label):
+                code, out, findings = self.run_main([row, other], {'dup': clean_public('dup')})
+                self.assertEqual((code, out, findings), (2, f'{audit.LISTED_TWICE}\n', None))
+
+    def test_a_row_a_page_boundary_repeats_is_graded_once(self):
+        open_row, hidden = self.meta('dup', public=True), self.meta('canary-private')
+        code, out, findings = self.run_main(
+            [open_row, dict(open_row), hidden, dict(hidden)],
+            {'dup': clean_public('dup'), 'canary-private': main_only('canary-private')},
+        )
+        self.assertEqual((code, [r['name'] for r in findings['repos']]), (0, ['dup']), out)
+        self.assertIn('\n1 repositories not proven public: 0 HARD,', out)
+        self.assertIn('\n1 clean · 0 hard failures · ', out)
+
+    def test_the_private_diagnostics_keep_a_row_the_proof_pass_withholds(self):
+        turned = clean_public('turned')
+        turned['version_tags_deferred'] = True
+        self.private_at_proof = frozenset({'turned'})
+        _, out, _ = self.run_main(
+            [self.meta('open', public=True), self.meta('turned', public=True)],
+            {'open': clean_public('open'), 'turned': turned},
+        )
+        self.assertNotIn('turned', out)
+        self.assertIn('version tags deferred: turned\n', self.private)
 
     def test_a_crash_before_collect_returns_is_proven_by_its_listing_identity(self):
         class Crashing(dict):
@@ -5155,7 +5193,9 @@ class FirstPartyMajors(unittest.TestCase):
         saved = audit.collect
         audit.collect = lambda meta: clean_public(meta['name'])
         try:
-            report = audit_run('--findings-out', str(out_path), '--repo', 'consumer')
+            with unittest.mock.patch.dict(os.environ):
+                os.environ.pop('GITHUB_ACTIONS', None)
+                report = audit_run('--findings-out', str(out_path), '--repo', 'consumer')
         finally:
             audit.collect = saved
         line = 'go.mod: requires github.com/cplieger/httpx/v4, latest is v5'

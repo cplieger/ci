@@ -2702,7 +2702,7 @@ VISIBILITY_CHANGED = (
     'same public repository), so the repository is not graded'
 )
 CI_UNPROVEN = f'{CI} is not proven public, so nothing is graded'
-LISTED_TWICE = 'repo listing failed: it gives one repository name twice'
+LISTED_TWICE = 'repo listing failed: two of its rows give one repository name or id'
 LEGEND = (
     'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
     'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
@@ -2813,6 +2813,24 @@ def fleet_notices(rows):
     return lines
 
 
+def listing_rows(rows):
+    """The listing rows `rows` with each exact repeat dropped, as a row a page
+    boundary shifts comes twice; None when two different rows give one full name,
+    compared case-insensitively as GitHub compares names, or one usable id."""
+    kept, seen = [], set()
+    for m in rows:
+        if m in kept:
+            continue
+        keys = {('name', m['full_name'].casefold())}
+        if positive_id(m.get('id')):
+            keys.add(('id', m['id']))
+        if keys & seen:
+            return None
+        seen |= keys
+        kept.append(m)
+    return kept
+
+
 def checkout_is(repo_id):
     """Under GitHub Actions, whether the repository this run checked out, whose
     rulesets and templates every row is graded against, has the id `repo_id`;
@@ -2867,6 +2885,11 @@ def grade(args):
         report.private.append(workflow_commands.line(t'repo listing failed: {err}'))
         report.code = 2
         return report
+    all_metas = listing_rows(all_metas)
+    if all_metas is None:
+        out.append(LISTED_TWICE)
+        report.code = 2
+        return report
     # The candidates for a proof: every row the listing itself gives as public
     # with a usable id, archived ones included (a dependency may be archived).
     listed = {
@@ -2874,11 +2897,6 @@ def grade(args):
         for m in all_metas
         if answer_visibility(m) == 'public' and positive_id(m.get('id'))
     }
-    names = [m['name'] for m in all_metas]
-    if len(set(names)) != len(names):
-        out.append(LISTED_TWICE)
-        report.code = 2
-        return report
     if 'ci' not in listed or not checkout_is(listed['ci']):
         out.append(CI_UNPROVEN)
         report.code = 2
@@ -2928,11 +2946,10 @@ def grade(args):
 
     results = [project(s, listed, proofs, majors) for s in settings]
     # Every run-wide notice is decided from the repos proven public alone; the
-    # same notices over every repo go to the private report.
+    # same notices over every collected repo go to the private report.
     shown = [s for s, _ in results if s['visibility'] == 'public']
     graded = [s for s in shown if not s['fatal']]
-    every = [s for s, _ in results]
-    report.private += fleet_diagnostics(every)
+    report.private += fleet_diagnostics(settings)
     # No graded repo exposing the merge-model fields means an under-scoped
     # token: abort rather than flag every repo.
     if graded and not any(s['admin_visible'] for s in graded):
