@@ -11,7 +11,7 @@ jobs:
     with:
       working-directory: scripts/go-zip-check
       legs: '[["-a"],["-b"]]'
-      sharded-legs: '[["-c"]]'
+      sharded-legs: '[["-c"],["-d"]]'
       shards: 2
       max-parallel: 1
       timeout-minutes: 10
@@ -21,4 +21,5 @@ jobs:
     uses: ./.github/workflows/crash-suite.yaml
     with:
       working-directory: scripts/go-zip-check
+      legs: '[["-e"],["-f"]]'
       timeout-minutes: 10
