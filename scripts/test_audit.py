@@ -3512,6 +3512,21 @@ class IssueFiling(unittest.TestCase):
         self.assertIn(' · 1 withheld (not public when read again)', out)
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
 
+    def test_a_tracker_read_that_fails_as_a_source_is_lost_is_withheld(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        listing = ('GET', f'repositories/{repo_id("quiet")}/issues')
+        self.github.refuse[listing] = 403
+
+        def hide_dep(sent):
+            if (sent.method, sent.path.partition('?')[0]) == listing:
+                self.github.hide(dep)
+
+        self.github.before = hide_dep
+        code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
+        self.assertEqual(code, 0)
+        self.assertIn(' · 1 withheld (not public when read again) · 0 unread', out)
+
     def test_a_resolved_label_refusal_then_a_refused_proof_does_not_stop_the_filing(self):
         dep = repo_id('dep')
         self.github.add(dep, 'dep')
@@ -3519,7 +3534,7 @@ class IssueFiling(unittest.TestCase):
         create = ('POST', f'repositories/{repo_id("a")}/labels')
 
         def hide_dep(sent):
-            if (sent.method, sent.path) == create and sent.body['name'] == 'auto-generated':
+            if (sent.method, sent.path) == create and sent.body['name'] == 'repo-audit':
                 self.github.hide(dep)
 
         self.github.before = hide_dep
@@ -4002,6 +4017,13 @@ class FindingsOut(unittest.TestCase):
             'go.mod: requires github.com/cplieger/dep v1.2.0, latest is v2',
             consumer_row['warnings'],
         )
+
+    def test_a_target_whose_final_proof_did_not_pass_is_left_out(self):
+        row = {'fatal': False, 'requirements': [{'repo': n} for n in ('a', 'b', 'c', 'gone')]}
+        proofs = {'a': True, 'b': False, 'c': None}
+        listed = {'a': 3, 'b': 1, 'c': 2, 'gone': 4}
+        self.assertEqual(audit.row_targets(row, listed, proofs), [3])
+        self.assertEqual(audit.row_targets(row | {'fatal': True}, listed, proofs), [])
 
     def test_a_run_whose_ci_is_not_proven_public_grades_nothing(self):
         listing = [self.meta('broken', public=True), self.meta('secret')]
