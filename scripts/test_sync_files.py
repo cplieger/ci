@@ -20,6 +20,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+import urllib.parse
 
 import owner_fixture
 import yaml
@@ -395,10 +396,11 @@ class MainDefault(unittest.TestCase):
 
     def test_an_open_pull_request_whose_merge_gives_this_runs_tree_is_not_pushed(self):
         merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
+        green = checks((15368, 'completed', 'success'), sha='sha-d-9', repo='d')
         got = run_sync(
             SCRIPTS / 'sync-files.py',
             MAIN_MANIFEST,
-            {**MAIN_FIXTURE, 'merges': {'cplieger/d@default': merge}},
+            {**MAIN_FIXTURE, 'merges': {'cplieger/d@default': merge}, 'api': green},
         )
         self.assertEqual(got['rc'], 0, got['stderr'])
         d = [
@@ -428,7 +430,75 @@ class MainDefault(unittest.TestCase):
         )
         self.assertIn('4 repo(s): 1 synced · 2 already in sync · 1 open PRs kept · ', got['stdout'])
         calls = api_calls(got['gh'], 'd')
-        self.assertEqual(calls, [lookup('d')])
+        self.assertEqual(calls, [lookup('d'), ('GET', *green, None)])
+
+    def test_a_current_pull_request_is_kept_only_while_its_check_passed_or_is_on_its_way(self):
+        """A pull request's CI runs on its own pushes, never on its base's, so a current sync
+        pull request whose check failed, never came or cannot be read is pushed again: that
+        push is what re-runs the check after a flake or a fix on the base."""
+        merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
+        ci = (
+            'repos/cplieger/d/actions/workflows/ci.yaml/runs?head_sha=sha-d-9'
+            '&event=pull_request&branch=repo-sync%2Fci%2Fdefault&per_page=100&page=1'
+        )
+
+        def ci_run(status):
+            return {ci: {'total_count': 1, 'workflow_runs': [{'status': status}]}}
+
+        none = checks(sha='sha-d-9', repo='d')
+        cases = (
+            ('green', checks((15368, 'completed', 'success'), sha='sha-d-9', repo='d'), True),
+            ('running', checks((15368, 'in_progress', None), sha='sha-d-9', repo='d'), True),
+            ('ci run queued', none | ci_run('queued'), True),
+            ('red', checks((15368, 'completed', 'failure'), sha='sha-d-9', repo='d'), False),
+            (
+                'cancelled',
+                checks((15368, 'completed', 'cancelled'), sha='sha-d-9', repo='d'),
+                False,
+            ),
+            ('ci run done without it', none | ci_run('completed'), False),
+            ('no ci workflow', none, False),
+            ('unreadable', {}, False),
+        )
+        for name, api, kept in cases:
+            with self.subTest(name):
+                got = run_sync(
+                    SCRIPTS / 'sync-files.py',
+                    MAIN_MANIFEST,
+                    {**MAIN_FIXTURE, 'merges': {'cplieger/d@default': merge}, 'api': api},
+                )
+                self.assertEqual(got['rc'], 0, got['stderr'])
+                pushes = [c for c in got['git'] if c[1][0] == 'push']
+                self.assertEqual(len(pushes), 1 if kept else 2, got['stdout'])
+                self.assertEqual('· 1 open PRs kept ·' in got['stdout'], kept, got['stdout'])
+                self.assertEqual(
+                    'its check did not pass and is not running: pushed again' in got['stdout'],
+                    not kept,
+                    got['stdout'],
+                )
+
+    def test_a_current_pull_request_into_another_branch_is_pushed_again(self):
+        """A default target's sync pull request retargeted to another branch merges somewhere
+        else, so a test merge that agrees and a green check keep nothing."""
+        merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
+        pulls = {
+            **MAIN_FIXTURE['pulls'],
+            'cplieger/d': [listed('d', 9, 'repo-sync/ci/default', 'release')],
+        }
+        got = run_sync(
+            SCRIPTS / 'sync-files.py',
+            MAIN_MANIFEST,
+            {
+                **MAIN_FIXTURE,
+                'pulls': pulls,
+                'merges': {'cplieger/d@default': merge},
+                'api': checks((15368, 'completed', 'success'), sha='sha-d-9', repo='d'),
+            },
+        )
+        self.assertEqual(got['rc'], 0, got['stderr'])
+        self.assertEqual([c[1][0] for c in got['git'] if c[1][0] == 'push'], ['push', 'push'])
+        self.assertIn('· 0 open PRs kept ·', got['stdout'])
+        self.assertNotIn('refs/pull/9/merge', json.dumps(got['git']))
 
     def test_a_pull_request_with_no_test_merge_or_one_of_another_base_head_or_tree_is_pushed(self):
         for merge in (
@@ -944,7 +1014,12 @@ class Concurrent(unittest.TestCase):
                 listed('edge', 21, 'repo-sync/ci/main', 'main'),
             ],
         }
-        fixture = {**TWO_BRANCH_FIXTURE, 'pulls': pulls, 'merges': {'cplieger/edge@main': merge}}
+        fixture = {
+            **TWO_BRANCH_FIXTURE,
+            'pulls': pulls,
+            'merges': {'cplieger/edge@main': merge},
+            'api': checks((15368, 'completed', 'success'), sha='sha-edge-21'),
+        }
         serial, parallel = self.both(TWO_BRANCH_MANIFEST, fixture)
         self.assertEqual(serial['rc'], 0, serial['stdout'] + serial['stderr'])
         self.assertIn('· 1 open PRs kept ·', parallel['stdout'])
@@ -1273,6 +1348,16 @@ class Carries(unittest.TestCase):
         self.merge(self.base, self.head)
         self.assertFalse(self.carries(self.head, self.files, after_clone=move))
 
+    def test_a_test_merge_github_has_not_remade_since_the_base_moved_is_pushed_again(self):
+        # The old test merge still matches the clone's base, head and tree: only the live tip
+        # of the destination shows the base moved after the clone.
+        def move():
+            moved = self.commit(self.base, {'main.go': 'package main\n'})
+            self.plumb('update-ref', 'refs/heads/main', moved)
+
+        self.merge(self.base, self.head)
+        self.assertFalse(self.carries(self.head, self.files, after_clone=move))
+
     def test_a_head_with_a_file_this_run_no_longer_writes_is_pushed_again(self):
         head = self.commit(
             self.base, {'.editorconfig': 'new\n', '.github/workflows/perf-trend.yaml': 'on: push\n'}
@@ -1311,7 +1396,7 @@ class Stale(unittest.TestCase):
 
         with unittest.mock.patch.object(sync.REST, 'get', get):
             got = sync.graded(
-                prs, dt.datetime.now(dt.UTC), lambda _repo, _sha: state, 'ci / validate'
+                prs, dt.datetime.now(dt.UTC), lambda _repo, _sha, _branch: state, 'ci / validate'
             )
         return got, read
 
@@ -1378,9 +1463,45 @@ class Stale(unittest.TestCase):
             (['cplieger/a#7 (72h, armed, and no `ci / validate` run exists at its head)'], []),
         )
 
+    def test_a_missing_check_reads_only_the_pull_requests_own_ci_runs(self):
+        """A dispatched CI run, or one from another branch, at the same head is no run of the
+        pull request's: only a pull-request run from the sync head makes a missing check
+        'queued'."""
+        sync = load_sync()
+        runs = [
+            {'status': 'queued', 'event': 'workflow_dispatch', 'head_branch': 'repo-sync/ci/dev'},
+            {'status': 'queued', 'event': 'pull_request', 'head_branch': 'feature'},
+        ]
+
+        class Api:
+            """No `ci / validate` run at the head; the workflow runs filtered as GitHub
+            filters them by the query's event and branch."""
+
+            @staticmethod
+            def pages(_path, key=None, stop=None):
+                return []
+
+            @staticmethod
+            def runs(path, stop=None):
+                q = dict(urllib.parse.parse_qsl(path.partition('?')[2]))
+                return [
+                    r
+                    for r in runs
+                    if q.get('event', r['event']) == r['event']
+                    and q.get('branch', r['head_branch']) == r['head_branch']
+                ]
+
+        state = sync.validate_state(Api(), 'cplieger/a', 'h', 'repo-sync/ci/dev')
+        self.assertEqual(state, 'absent')
+        runs.append(
+            {'status': 'queued', 'event': 'pull_request', 'head_branch': 'repo-sync/ci/dev'}
+        )
+        state = sync.validate_state(Api(), 'cplieger/a', 'h', 'repo-sync/ci/dev')
+        self.assertEqual(state, 'queued')
+
     def head_graded(self, pushed, commit_error=None):
         """graded() over one armed pull request open 72h whose head commit was made `pushed`
-        hours ago, or whose commit read fails with `commit_error`; the check is green."""
+        hours ago, or whose commit read fails with `commit_error`; no check run exists."""
         sync = load_sync()
         rows = {
             'repos/cplieger/a/pulls/7': {
@@ -1403,7 +1524,7 @@ class Stale(unittest.TestCase):
             got = sync.graded(
                 [('cplieger/a', 'dev', 7, opened(72))],
                 dt.datetime.now(dt.UTC),
-                lambda _repo, _sha: 'absent',
+                lambda _repo, _sha, _branch: 'absent',
                 'ci / validate',
             )
         self.assertEqual(read, list(rows))
@@ -1441,7 +1562,7 @@ class Stale(unittest.TestCase):
                     got = sync.graded(
                         [('cplieger/a', 'dev', 7, opened(72))],
                         dt.datetime.now(dt.UTC),
-                        lambda _repo, _sha: 'absent',
+                        lambda _repo, _sha, _branch: 'absent',
                         'ci / validate',
                     )
                 self.assertEqual(got, want)
@@ -1660,11 +1781,11 @@ def pulls(heads, armed=False):
     }
 
 
-def checks(*runs, sha='headsha'):
-    """The `gh api` answer for the required check's latest runs at `sha`, each run an
-    (app id, status, conclusion)."""
+def checks(*runs, sha='headsha', repo='edge'):
+    """The `gh api` answer for the required check's latest runs at `sha` in cplieger/`repo`,
+    each run an (app id, status, conclusion)."""
     path = (
-        f'repos/cplieger/edge/commits/{sha}/check-runs'
+        f'repos/cplieger/{repo}/commits/{sha}/check-runs'
         '?check_name=ci%20%2F%20validate&filter=latest&per_page=100&page=1'
     )
     return {
@@ -1933,8 +2054,10 @@ class Sweep(unittest.TestCase):
                     ]
                 },
                 # The CI workflow's runs at the head, read when validate has none.
-                'repos/cplieger/edge/actions/workflows/ci.yaml/runs'
-                '?head_sha=headsha&per_page=100&page=1': {
+                'repos/cplieger/edge/actions/workflows/ci.yaml/runs?head_sha=headsha'
+                '&event=pull_request&branch='
+                + urllib.parse.quote(head or f'repo-sync/ci/{base}', safe='')
+                + '&per_page=100&page=1': {
                     'total_count': len(ci),
                     'workflow_runs': [{'status': status} for status in ci],
                 },
