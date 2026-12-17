@@ -403,7 +403,7 @@ class ModuleGraphDetect(Harness):
         out = self.detect(files, {'lib/rules_gen.go': EDIT})
         self.assertEqual(sorted(json.loads(out['go_nested_dirs'])), ['lib', 'lib/gen'])
 
-    def test_a_go_mod_added_or_removed_keeps_every_module(self):
+    def test_a_changed_module_set_keeps_every_module(self):
         files = {
             **module('lib', 'example.com/r/lib'),
             **module('reader', 'example.com/r/reader'),
@@ -411,12 +411,42 @@ class ModuleGraphDetect(Harness):
             'reader/.go-test-reads': 'lib\n',
             'lib/sub/testdata/table.json': '{}\n',
         }
-        added = {
+        sub = module('lib/sub', 'example.com/r/lib/sub')
+        table = {'lib/sub/testdata/table.json': '[]\n'}
+        for label, base, change in (
+            ('a module added', files, {**sub, **table}),
+            (
+                'a go.mod given its first .go file',
+                {**files, 'lib/sub/go.mod': sub['lib/sub/go.mod']},
+                {'lib/sub/m.go': GO_FILE, **table},
+            ),
+        ):
+            with self.subTest(label):
+                out = self.detect(base, change)
+                self.assertEqual(
+                    sorted(json.loads(out['go_nested_dirs'])), ['lib', 'lib/sub', 'other', 'reader']
+                )
+
+    def test_a_module_removed_under_a_surviving_one_keeps_every_module(self):
+        files = {
+            **module('lib', 'example.com/r/lib'),
             **module('lib/sub', 'example.com/r/lib/sub'),
-            'lib/sub/testdata/table.json': '[]\n',
+            **module('reader', 'example.com/r/reader'),
+            **module('other', 'example.com/r/other'),
+            'reader/.go-test-reads': 'lib\n',
         }
-        out = self.detect(files, added)
-        self.assertEqual(json.loads(out['go_nested_dirs']), ['lib', 'lib/sub', 'other', 'reader'])
+        repo = self.tmp / 'removed'
+        opened = pull_request(repo, files, {'lib/m.go': EDIT})
+        git(repo, 'checkout', '-q', 'topic')
+        git(repo, 'rm', '-q', 'lib/sub/go.mod')
+        git(repo, 'commit', '-qm', 'lib/sub folds into lib')
+        git(repo, 'checkout', '-q', '--detach', 'dev')
+        git(repo, 'merge', '-q', '--no-ff', '-m', 'merge ref 2', 'topic')
+        run = self.run_detect_event(repo, 'pull_request', opened)
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(
+            sorted(json.loads(run.outputs['go_nested_dirs'])), ['lib', 'other', 'reader']
+        )
 
     def test_a_provider_the_pull_request_deletes_fails_its_reader_s_declaration(self):
         files = {

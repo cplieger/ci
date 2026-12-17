@@ -782,6 +782,18 @@ ts_nested_dirs='["keyenc/web"]'
 run_go_nested=true
 run_go_os=true
 run_ts_nested=true
+blob=$(git hash-object -w --stdin </dev/null)
+base_index=$(mktemp -u)
+while IFS= read -r m; do
+  [ -n "$m" ] || continue
+  GIT_INDEX_FILE=$base_index git update-index --add --cacheinfo "100644,$blob,$m/go.mod" \
+    --cacheinfo "100644,$blob,$m/x.go"
+done < <(
+  jq -r '.[]' <<<"$go_nested_dirs"
+  printf '%s\n' "${BASE_EXTRA:-}"
+)
+pr_base=$(GIT_INDEX_FILE=$base_index git write-tree)
+rm -f "$base_index"
 # shellcheck source=/dev/null
 . "$CI_TOOLS/gha-log.sh" # as the detect step does before the block
 # shellcheck source=/dev/null
@@ -988,6 +1000,8 @@ chk "M-S20 and a change to the reader alone does not keep what it reads" \
 chk "M-S20 and a module reaching the reader is kept with it" \
   "$(scope true 'httpclient/testdata/table.json' reads-chain)" 'nested=["httpclient","measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
 chk "M-S20 and a push keeps every module" "$(scope false 'httpclient/testdata/table.json' reads)" "$ALL"
+chk "M-S23 a module the base held and the head does not keeps every module" \
+  "$(BASE_EXTRA=gone scope true 'measure/exposition.go')" "$ALL"
 chk "M-S20 and the edge feeds no go-work report" \
   "$(cd "$(mktemp -d "$WORK/rd.XXXXXX")" && git init -q && for m in filesafe httpclient keyenc measure ssrf; do mkdir -p $m && printf 'module example.com/r/%s\n' $m >$m/go.mod; done \
     && printf 'httpclient\n' >measure/.go-test-reads && git add -A && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/edges-run.sh" "$WORK/go-work.sh")" \
@@ -1014,6 +1028,7 @@ chk "M-S21 a module walk that fails with no output fails detect" "$(walk '' 1)" 
 chk "M-S21 and one that prints a result but fails" "$(walk '{}\n' 1)" "$WALK_FAILED"
 chk "M-S21 and one that succeeds with no output" "$(walk '' 0)" "$WALK_FAILED"
 chk "M-S21 and one that prints more than one value" "$(walk '{}\n{\n' 0)" "$WALK_FAILED"
+chk "M-S21 and one that prints two objects" "$(walk '{}\n{}\n' 0)" "$WALK_FAILED"
 chk "M-S21 and one that prints no object" "$(walk '[]\n' 0)" "$WALK_FAILED"
 chk "M-S21 and a walk reaching nothing keeps the changed module alone" \
   "$(walk '{}\n' 0)" 'rc=0 |nested=["measure"] os=["measure"] ts=[] run=true,true,false'

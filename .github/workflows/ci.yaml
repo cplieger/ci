@@ -390,15 +390,22 @@ jobs:
                   scoped=false
                 fi
               done < <(git ls-files -s -z)
-              # A go.mod the pull request adds or removes moves the module the paths
-              # below it count for, so an edge read at the head can miss a module
-              # the base tied to them: it keeps them all.
-              while [ "$scoped" = true ] && IFS= read -r p; do
-                case "$p" in go.mod | */go.mod) ;; *) continue ;; esac
-                if ! git cat-file -e "HEAD:$p" 2> /dev/null || ! git cat-file -e "$pr_base:$p" 2> /dev/null; then
-                  scoped=false
-                fi
-              done <<< "$changed"
+              # A pull request that changes the set of modules, by the discovery rule
+              # above at its base and at its head, moves the module the paths below
+              # them count for, so an edge read at the head can miss a module the
+              # base tied to them: it keeps them all. An unreadable base differs.
+              base_nested=$(git ls-tree -r --name-only "$pr_base" 2> /dev/null | awk '
+                { f[NR] = $0 }
+                /\/go\.mod$/ && !/(^|\/)(node_modules|vendor|testdata|static|dist)\// {
+                  mods[substr($0, 1, length($0) - 7)] = 1
+                }
+                END {
+                  for (i = 1; i <= NR; i++) if (f[i] ~ /\.go$/) for (d in mods) if (index(f[i], d "/") == 1) keep[d] = 1
+                  for (d in keep) print d
+                }' | sort)
+              if [ "$base_nested" != "$(sort <<< "$nested")" ]; then
+                scoped=false
+              fi
               while [ "$scoped" = true ] && IFS= read -r p; do
                 [ -z "$p" ] && continue
                 m=$(module_of "$p")
