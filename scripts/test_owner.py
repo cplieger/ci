@@ -208,6 +208,9 @@ class Listing(unittest.TestCase):
             {**good, 'full_name': 'cplieger/..'},
             {**good, 'full_name': 'cplieger/.'},
             {**good, 'full_name': 'cplieger/mine\n'},
+            {k: v for k, v in good.items() if k != 'name'},
+            {**good, 'name': 'other'},
+            {**good, 'name': 'Mine'},
             'cplieger/mine',
         ):
             with self.subTest(bad):

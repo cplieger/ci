@@ -140,8 +140,9 @@ def packages_path(kind: str, owner: str) -> str:
 
 def owned_rows(rows, owner: str) -> list[dict]:
     """The rows of a repository listing that `owner` owns, in order, each with a
-    `full_name` under `owner`. A row naming no owner login or full name fails the
-    listing (OwnerError), since a repository that cannot be attributed is never served."""
+    `full_name` under `owner` and a `name` equal to its tail. A row naming no owner
+    login or full name, or another name, fails the listing (OwnerError), since a
+    repository that cannot be attributed is never served."""
     check_owner(owner, 'owner')
     out = []
     for row in rows:
@@ -156,6 +157,8 @@ def owned_rows(rows, owner: str) -> list[dict]:
         if full_owner != owner or not name or '/' in name:
             raise OwnerError(f'{full!r} is listed with owner {login!r}')
         check_name(name, 'a listed full_name')
+        if row.get('name') != name:
+            raise OwnerError(f'{full!r} is listed with name {row.get("name")!r:.100}')
         out.append(row)
     return out
 

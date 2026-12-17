@@ -39,6 +39,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -2702,7 +2703,10 @@ VISIBILITY_CHANGED = (
     'same public repository), so the repository is not graded'
 )
 CI_UNPROVEN = f'{CI} is not proven public, so nothing is graded'
-LISTED_TWICE = 'repo listing failed: two of its rows give one repository name or id'
+LISTING_CONFLICT = (
+    'repo listing failed: rows of two repositories give one name or id, and not all are private'
+)
+WITHHELD = 'not graded: rows of another repository in the listing give its name or id'
 LEGEND = (
     'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
     'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
@@ -2798,6 +2802,16 @@ def fleet_diagnostics(rows):
     return lines if len(lines) > 1 else [*lines, 'none', '']
 
 
+def crash_lines(rows):
+    """The private report's traceback block of each crashed row of `rows`."""
+    lines = []
+    for s in rows:
+        if s.get('crash'):
+            lines += [workflow_commands.line(t'{s["name"]}: worker traceback'), '']
+            lines += workflow_commands.lines(s['crash'])
+    return lines
+
+
 def fleet_notices(rows):
     """The run-wide notices the rows `rows` decide."""
     lines = []
@@ -2814,21 +2828,23 @@ def fleet_notices(rows):
 
 
 def listing_rows(rows):
-    """The listing rows `rows` with each exact repeat dropped, as a row a page
-    boundary shifts comes twice; None when two different rows give one full name,
-    compared case-insensitively as GitHub compares names, or one usable id."""
-    kept, seen = [], set()
+    """(rows, withheld) of the listing rows `rows`. The rows of one repository, one
+    usable id and one full name compared case-insensitively as GitHub compares
+    names, become its least public one, since a page boundary repeats a row read at
+    another time. Rows of two repositories giving one name or id are withheld when
+    all of them answer private, their names in `withheld`; otherwise None."""
+    rank = {'private': 0, 'unresolved': 1, 'public': 2}
+    one = {}
     for m in rows:
-        if m in kept:
-            continue
-        keys = {('name', m['full_name'].casefold())}
-        if positive_id(m.get('id')):
-            keys.add(('id', m['id']))
-        if keys & seen:
-            return None
-        seen |= keys
-        kept.append(m)
-    return kept
+        key = (m['id'] if positive_id(m.get('id')) else None, m['full_name'].casefold())
+        if key not in one or rank[answer_visibility(m)] <= rank[answer_visibility(one[key])]:
+            one[key] = m
+    names = Counter(name for _, name in one)
+    ids = Counter(i for i, _ in one if i is not None)
+    clash = {k for k in one if names[k[1]] > 1 or ids.get(k[0], 0) > 1}
+    if any(answer_visibility(one[k]) != 'private' for k in clash):
+        return None
+    return [m for k, m in one.items() if k not in clash], sorted(one[k]['name'] for k in clash)
 
 
 def checkout_is(repo_id):
@@ -2885,11 +2901,13 @@ def grade(args):
         report.private.append(workflow_commands.line(t'repo listing failed: {err}'))
         report.code = 2
         return report
-    all_metas = listing_rows(all_metas)
-    if all_metas is None:
-        out.append(LISTED_TWICE)
+    listing = listing_rows(all_metas)
+    if listing is None:
+        out.append(LISTING_CONFLICT)
         report.code = 2
         return report
+    all_metas, withheld = listing
+    report.private += [workflow_commands.line(t'{n}: {WITHHELD}') for n in withheld]
     # The candidates for a proof: every row the listing itself gives as public
     # with a usable id, archived ones included (a dependency may be archived).
     listed = {
@@ -2931,8 +2949,12 @@ def grade(args):
         settings = list(pool.map(audit_repo, metas))
     with ThreadPoolExecutor(max_workers=8) as pool:
         proofs, majors = proof_pass(pool, settings, listed)
+    # The run-wide notices over every collected repo go to the private report
+    # whatever the run then publishes.
+    report.private += fleet_diagnostics(settings)
     if proofs.get('ci') is not True:
         out.append(CI_UNPROVEN)
+        report.private += crash_lines(settings)
         report.code = 2
         return report
 
@@ -2949,11 +2971,11 @@ def grade(args):
     # same notices over every collected repo go to the private report.
     shown = [s for s, _ in results if s['visibility'] == 'public']
     graded = [s for s in shown if not s['fatal']]
-    report.private += fleet_diagnostics(settings)
     # No graded repo exposing the merge-model fields means an under-scoped
     # token: abort rather than flag every repo.
     if graded and not any(s['admin_visible'] for s in graded):
         out.extend(UNDER_SCOPED.splitlines())
+        report.private += crash_lines(s for s, _ in results)
         report.code = 2
         return report
 
@@ -3009,9 +3031,7 @@ def grade(args):
             ('in_grace', bool(grace)),
         ):
             totals[public][key] += n
-        if s.get('crash'):
-            report.private += [workflow_commands.line(t'{s["name"]}: worker traceback'), '']
-            report.private += workflow_commands.lines(s['crash'])
+        report.private += crash_lines([s])
         (out if public else report.private).extend(lines)
         if public:
             rows.append(
@@ -3028,6 +3048,8 @@ def grade(args):
             )
 
     seen, hidden = totals[True], totals[False]
+    hidden['repos'] += len(withheld)
+    hidden['errors'] += len(withheld)
     if hidden['repos']:
         out.append(
             f'{hidden["repos"]} repositories not proven public: {hidden["hard"]} HARD, '

@@ -3646,27 +3646,102 @@ class FindingsOut(unittest.TestCase):
             code, _, findings = self.run_main(listing, settings)
         self.assertEqual((code, [r['name'] for r in findings['repos']]), (0, ['ok']))
 
-    def test_a_listing_that_gives_a_name_or_id_twice_grades_nothing(self):
+    def test_two_repositories_giving_one_name_or_id_grade_nothing_unless_all_are_private(self):
         row = self.meta('dup', public=True)
-        for label, other in (
-            ('another id', {**row, 'id': 7}),
-            ('another case', {**row, 'id': 7, 'name': 'DUP', 'full_name': 'cplieger/DUP'}),
-            ('another name', {**row, 'name': 'renamed', 'full_name': 'cplieger/renamed'}),
-            ('another answer', {**row, 'visibility': 'private', 'private': True}),
+        hidden = self.meta('canary-private')
+        unresolved = {**self.meta('canary-unresolved'), 'id': row['id'], 'visibility': None}
+        for label, first, other in (
+            ('another id', row, {**row, 'id': 7}),
+            ('another case', row, {**row, 'id': 7, 'name': 'DUP', 'full_name': 'cplieger/DUP'}),
+            ('another name', row, {**row, 'name': 'renamed', 'full_name': 'cplieger/renamed'}),
+            ('a private row with its id', row, {**hidden, 'id': row['id']}),
+            (
+                'a private row with its name',
+                {**row, 'id': 7},
+                {**hidden, 'name': 'dup', 'full_name': 'cplieger/dup'},
+            ),
+            ('an unresolved row with a private one', {**hidden, 'id': row['id']}, unresolved),
         ):
             with self.subTest(label):
-                code, out, findings = self.run_main([row, other], {'dup': clean_public('dup')})
-                self.assertEqual((code, out, findings), (2, f'{audit.LISTED_TWICE}\n', None))
+                code, out, findings = self.run_main([first, other], {'dup': clean_public('dup')})
+                self.assertEqual((code, out, findings), (2, f'{audit.LISTING_CONFLICT}\n', None))
 
-    def test_a_row_a_page_boundary_repeats_is_graded_once(self):
+    def test_the_rows_of_one_repository_grade_once_at_their_least_public_answer(self):
         open_row, hidden = self.meta('dup', public=True), self.meta('canary-private')
-        code, out, findings = self.run_main(
-            [open_row, dict(open_row), hidden, dict(hidden)],
-            {'dup': clean_public('dup'), 'canary-private': main_only('canary-private')},
-        )
+        settings = {'dup': clean_public('dup'), 'canary-private': main_only('canary-private')}
+        later = {**hidden, 'pushed_at': '2026-12-17T01:00:00Z'}
+        code, out, findings = self.run_main([open_row, dict(open_row), hidden, later], settings)
         self.assertEqual((code, [r['name'] for r in findings['repos']]), (0, ['dup']), out)
         self.assertIn('\n1 repositories not proven public: 0 HARD,', out)
         self.assertIn('\n1 clean · 0 hard failures · ', out)
+        turned = {**open_row, 'visibility': 'private', 'private': True}
+        for label, rows in (
+            ('public first', [open_row, turned]),
+            ('private first', [turned, open_row]),
+        ):
+            with self.subTest(label):
+                code, out, findings = self.run_main(rows, settings)
+                self.assertEqual(findings['repos'], [], out)
+                self.assertNotIn('dup', out)
+                self.assertIn('\n1 repositories not proven public: 0 HARD,', out)
+                self.assertIn('- dup  (unresolved)\n', self.private)
+
+    def test_private_rows_of_two_repositories_giving_one_name_or_id_are_withheld(self):
+        open_row, hidden = self.meta('open', public=True), self.meta('canary-private')
+        settings = {'open': clean_public('open'), 'canary-private': main_only('canary-private')}
+        for label, other in (
+            ('re-created', {**hidden, 'id': repo_id('canary-recreated')}),
+            (
+                'renamed',
+                {**hidden, 'name': 'canary-renamed', 'full_name': 'cplieger/canary-renamed'},
+            ),
+        ):
+            with self.subTest(label):
+                code, out, findings = self.run_main([open_row, hidden, other], settings)
+                self.assertEqual((code, [r['name'] for r in findings['repos']]), (2, ['open']), out)
+                self.assertNotIn('canary', out)
+                self.assertIn(
+                    '\n2 repositories not proven public: 0 HARD, 0 warnings, 2 audit errors', out
+                )
+                self.assertEqual(findings['not_public']['errors'], 2)
+                self.assertIn(f'canary-private: {audit.WITHHELD}\n', self.private)
+
+    def test_a_listing_row_whose_name_is_not_its_full_name_tail_fails_the_listing(self):
+        fork = {**self.meta('canary-private-fork'), 'fork': True, 'name': 'open-fork'}
+        listing = [
+            self.meta('open', public=True),
+            {**self.meta('open-fork', public=True), 'fork': True},
+            fork,
+        ]
+        code, out, findings = self.run_main(listing, {'open': clean_public('open')})
+        self.assertEqual((code, out, findings), (2, 'repo listing failed: OwnerError\n', None))
+        self.assertIn(
+            "'cplieger/canary-private-fork' is listed with name 'open-fork'", self.private
+        )
+
+    def test_the_ci_refusal_after_the_workers_keeps_the_private_diagnostics(self):
+        class Crashing(dict):
+            def __getitem__(self, name):
+                if name == 'boom':
+                    raise RuntimeError('a collector failed on boom')
+                return super().__getitem__(name)
+
+        settings = Crashing({'canary-private': main_only('canary-private')})
+        settings['canary-private']['version_tags_deferred'] = True
+        real = audit.repo_settings
+
+        def settings_read(name):
+            if name == 'ci':
+                raise RuntimeError('a transport failure')
+            return real(name)
+
+        listing = [self.meta('boom', public=True), self.meta('canary-private')]
+        with unittest.mock.patch.object(audit, 'repo_settings', settings_read):
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual((code, out, findings), (2, f'{audit.CI_UNPROVEN}\n', None))
+        self.assertIn('version tags deferred: canary-private\n', self.private)
+        self.assertIn('boom: worker traceback\n', self.private)
+        self.assertIn('a collector failed on boom', self.private)
 
     def test_the_private_diagnostics_keep_a_row_the_proof_pass_withholds(self):
         turned = clean_public('turned')
@@ -3724,6 +3799,11 @@ class FindingsOut(unittest.TestCase):
         self.assertIn(
             'Run-wide notices over every repository:\n' + audit.UNDER_SCOPED.splitlines()[0],
             self.private,
+        )
+        settings['canary-private']['crash'] = 'a traceback a worker kept'
+        self.run_main(listing, settings)
+        self.assertIn(
+            'canary-private: worker traceback\n\n- a traceback a worker kept', self.private
         )
 
     def test_the_findings_digest_is_handed_on_and_printed(self):
