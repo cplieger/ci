@@ -435,12 +435,35 @@ spec '*proxy.golang.org* 0 {"Version":"v1.1.0"}'
 run_step "$LANE"
 chk "V-D3 after a failed leg the lane tagged here is still read back, alone" "$RC|$(sort -u "$CURL_LOG")" "0|$LANE_URL"
 chk_has "V-D3 and reported" "$OUT" "ok: proxy.golang.org github.com/cplieger/probe/yamlenv@v1.1.0"
+chk_lacks "V-D3 with no nothing-read notice" "$OUT" "Nothing was read back"
 defaults
 export GO_NESTED_RESULT=failure GO_LANES_JSON='["yamlenv","other"]'
 spec "*proxy.golang.org* 22 github.com/cplieger/probe/yamlenv@v1.1.0: not found"
 run_step "$LANE"
 chk "V-D4 and one the proxy cannot resolve still fails the job" "$RC" "1"
 chk_has "V-D4 naming it" "$OUT" "::error::proxy.golang.org github.com/cplieger/probe/yamlenv@v1.1.0 is not resolvable"
+# `other`'s leg failed before it tagged and no other lane tagged: nothing is
+# read, and the step says so instead of passing silently.
+defaults
+export GO_NESTED_RESULT=failure GO_LANES_JSON='["other"]'
+spec '*proxy.golang.org* 0 {"Version":"v1.1.0"}'
+run_step "$LANE"
+chk "V-D5 a failed leg that never tagged reads nothing" "$RC|$(lines "$CURL_LOG")" "0|0"
+chk_has "V-D5 and says so" "$OUT" "::notice::Nothing was read back: this run published nothing to a registry."
+
+# ── V-M: a list from detect that is not a JSON array fails the step ─────────
+# Read inside the loop's process substitution, jq's failure would go unseen
+# and the list would read as no item, passing with nothing checked.
+for bad in '{}' 'not json' ''; do
+  for list in SUBPACKAGES_JSON:SUBPACKAGE_RESULT=success HALVES_JSON:HALVES_RESULT=failure GO_LANES_JSON:GO_NESTED_RESULT=failure; do
+    defaults
+    export "${list#*:}" "${list%%:*}=$bad"
+    spec '*proxy.golang.org* 0 {"Version":"v1.1.0"}' "*registry.npmjs.org* 0 {}" "*jsr.io* 0 {}"
+    run_step "$LANE"
+    chk "V-M1 ${list%%:*}='$bad' fails the step, reading nothing" "$RC|$(lines "$CURL_LOG")" "1|0"
+    chk_has "V-M1 ${list%%:*}='$bad' named" "$OUT" "::error::${list%%:*} is not a JSON array: $bad"
+  done
+done
 
 # ── V-E: the arity invariant the file exists for ─────────────────────────────
 # With `probe` on a stale arity, `url` is unset, the function dies under set -u
@@ -457,6 +480,7 @@ chk "V-E1 probe/probe_ts arity agrees: both registries reached, in order" \
 $JSR_URL"
 chk "V-E1 nothing else was requested" "$(lines "$CURL_LOG")" "2"
 chk "V-E1 the run passes" "$RC" "0"
+chk_lacks "V-E1 with no nothing-read notice" "$OUT" "Nothing was read back"
 
 # ── V-F: the two channels ────────────────────────────────────────────────────
 D=$(casedir f1)
@@ -727,7 +751,7 @@ chk "V-R6 one whose branch git cannot walk is verified, and fails" "$RC" "1"
 # ── V-J: the job's gate, and the receipts behind it ─────────────────────────
 # Both `if:`s are evaluated as GitHub reads them (workflow_replay.job_condition).
 # A failed job leaves the rest to read back, and the failed job keeps the run
-# red; receipts still need every publishing job to succeed.
+# red; receipts still need each job they wait on to pass or skip.
 gate() { # <job> <need=result>|channel=<c>... -> true|false; detect succeeded on stable, every other need skipped
   python3 - "$RELEASE_YAML" "$ROOT/scripts" "$@" <<'PY'
 import sys, yaml
@@ -757,16 +781,16 @@ chk "V-J3 nothing published, nothing is read" \
 for need in detect docker go ts subpackage go-nested lane-halves; do
   chk "V-J4 a cancelled $need stops it" "$(gate verify-publish go=success go-nested=success "$need=cancelled")" "false"
 done
-chk "V-K1 receipts follow a clean read-back" \
+chk "V-L1 receipts follow a clean read-back" \
   "$(gate receipts go=success go-nested=success lane-halves=success verify-publish=success)" "true"
 for need in detect docker go ts subpackage go-nested lane-halves; do
-  chk "V-K2 a failed $need records no receipt, though the read-back passed" \
+  chk "V-L2 a failed $need records no receipt, though the read-back passed" \
     "$(gate receipts go=success go-nested=success "$need=failure" verify-publish=success)" "false"
-  chk "V-K2 nor a cancelled $need" \
+  chk "V-L2 nor a cancelled $need" \
     "$(gate receipts go=success go-nested=success "$need=cancelled" verify-publish=success)" "false"
 done
-chk "V-K4 a dev run records no receipt" \
+chk "V-L3 a dev run records no receipt" \
   "$(gate receipts channel=dev go=success go-nested=success verify-publish=success)" "false"
-chk "V-K3 nor does a read-back that did not pass" "$(gate receipts go=success verify-publish=failure)" "false"
+chk "V-L4 nor does a read-back that did not pass" "$(gate receipts go=success verify-publish=failure)" "false"
 
 echo "PASS: verify-publish probe contract holds (${PASS} checks)"

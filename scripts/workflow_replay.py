@@ -227,7 +227,7 @@ class Parser:
 
 
 class Filtered(list):
-    """The array an object filter (`a.*`) gives; a property read on it is read on each value.
+    """The array an object filter (`a.*`) gives; a property read on it reads each value that holds it.
     https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#object-filters
     """
 
@@ -240,17 +240,30 @@ def filter_values(v) -> Filtered:
     return Filtered(v) if isinstance(v, list) else Filtered()
 
 
-def index(v, key):
-    if isinstance(v, Filtered):
-        return Filtered(index(e, key) for e in v)
+MISSING = object()
+
+
+def member(v, key):
+    """v's value at key (a property name, matched without case, or an array index), else MISSING."""
     if isinstance(v, dict):
         if key in v:
             return v[key]
         folded = {str(k).casefold(): k for k in v}
-        return v.get(folded.get(str(key).casefold()))
+        k = folded.get(str(key).casefold(), MISSING)
+        return MISSING if k is MISSING else v[k]
     if isinstance(v, list) and isinstance(key, (int, float)) and 0 <= int(key) < len(v):
         return v[int(key)]
-    return None
+    return MISSING
+
+
+def index(v, key):
+    # A filtered array keeps a present key's value, null included, and drops a
+    # value without the key or that is no object or array (actions/runner
+    # src/Sdk/Expressions/Sdk/Operators/Index.cs, HandleFilteredArray).
+    if isinstance(v, Filtered):
+        return Filtered(m for e in v if (m := member(e, key)) is not MISSING)
+    m = member(v, key)
+    return None if m is MISSING else m
 
 
 def from_json(s):

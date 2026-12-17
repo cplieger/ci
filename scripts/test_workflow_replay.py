@@ -77,9 +77,18 @@ class Expressions(unittest.TestCase):
         self.assertTrue(ev("contains(needs.*.result, 'failure')", needs=needs))
         self.assertFalse(ev("contains(needs.*.result, 'cancelled')", needs=needs))
         self.assertEqual(ev('a.*', a=['x', 'y']), ['x', 'y'])
-        self.assertEqual(ev('a.*.n', a=[{'n': 1.0}, {'m': 2.0}]), [1.0, None])
         self.assertEqual(ev('a.*.*', a={'p': {'q': 'r'}, 's': {'t': 'u'}}), ['r', 'u'])
+        self.assertEqual(ev('a.*.*', a=[[1.0, 2.0], [3.0]]), [1.0, 2.0, 3.0])
         self.assertEqual(ev('a.*', a='text'), [])
+
+    def test_a_filtered_read_drops_a_value_without_the_key(self):
+        self.assertEqual(ev('a.*.n', a=[{'n': 1.0}, {'m': 2.0}]), [1.0])
+        self.assertFalse(ev("contains(a.*.b, '')", a=[{}]))
+        self.assertEqual(ev('a.*.n', a=['text', 3.0, {'n': 'x'}]), ['x'])
+        self.assertEqual(ev('a.*.n.m', a=[{'n': {'m': 'p'}}, {'n': {}}, {'n': 'q'}]), ['p'])
+
+    def test_a_filtered_read_keeps_an_explicit_null(self):
+        self.assertEqual(ev('a.*.n', a=[{'n': None}, {'n': 1.0}]), [None, 1.0])
 
     def test_render_whole_and_embedded(self):
         scope = wr.Scope({'a': {'v': True, 'w': 'x'}}, {}, [])
