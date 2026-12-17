@@ -198,8 +198,8 @@ jobs:
             # The root `./...` never crosses a nested module, so each module
             # scripts/go-modules.sh validates gets the battery at its own dir,
             # internal/ ones included, unlike release.yaml's lanes. It reads the
-            # index, written as a tree, as every other read here does; the module
-            # scoping below reads a pull request's base by the same rule.
+            # index, as the ls-files reads here do; the module scoping below reads
+            # a pull request's base by the same rule.
             validated=$(bash "$CI_TOOLS/go-modules.sh" validated "$(git write-tree)") || exit 1
             go_nested_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$validated")
             if [ "$go_nested_dirs" != "[]" ]; then
@@ -332,14 +332,12 @@ jobs:
             fi
 
             # On a pull request in a repository of modules with no root go.mod,
-            # go-nested, go-os and ts-nested run only for the modules a changed
-            # path belongs to and the modules reaching one over the require and
-            # local-replace edges, by go_sibling_heads.py's walk. A non-doc path
-            # outside every module, a replace naming no module dir, of a sibling or by
-            # a repository folder a change counts for another module or for none, a
-            # symlink that leaves its module or that realpath cannot resolve, or a
-            # changed set of modules keeps them all, as does a push.
-            # scripts/test-lane-semantics.sh runs this block.
+            # go-nested, go-os and ts-nested run only for the modules a changed path
+            # belongs to and those reaching one over the require and local-replace
+            # edges (go_sibling_heads.py's walk). A non-doc path outside every module,
+            # a replace of a sibling or of a folder a change counts for elsewhere, a
+            # symlink leaving its module, a changed set of modules or a push keeps
+            # them all. scripts/test-lane-semantics.sh runs this block.
             if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then
               nested=$(jq -r '.[]' <<< "$go_nested_dirs")
@@ -361,10 +359,8 @@ jobs:
                   scoped=false
                 fi
               done < <(git ls-files -s -z)
-              # A pull request that changes the set of modules moves the module the
-              # paths below the change count for, so a module the base tied to them
-              # over an edge can be missed: it keeps every module, as does a base
-              # go-modules.sh cannot read.
+              # Equal module sets at the base and the head keep each path's module,
+              # so no module the base tied to a moved path over an edge is missed.
               if ! base_nested=$(bash "$CI_TOOLS/go-modules.sh" validated "$pr_base" 2> /dev/null) \
                 || [ "$base_nested" != "$nested" ]; then
                 scoped=false

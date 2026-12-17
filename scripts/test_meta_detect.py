@@ -407,6 +407,13 @@ class ModuleGraphDetect(Harness):
                 ('lib/sub/go.mod',),
                 both,
             ),
+            (
+                'a module moved, as many modules as before',
+                {**lib, 'lib/sub/go.mod': sub},
+                {'lib/sub2/go.mod': 'module example.com/r/lib/sub2\n', 'lib/sub2/s.go': GO_FILE},
+                ('lib/sub',),
+                ['lib', 'lib/sub2', 'other', 'user'],
+            ),
         )
         for label, files, changes, removed, kept in cases:
             with self.subTest(label):
@@ -414,6 +421,28 @@ class ModuleGraphDetect(Harness):
                 self.assertEqual(json.loads(out['go_nested_dirs']), kept)
         out = self.detect(lib, {'other/m.go': EDIT})
         self.assertEqual(json.loads(out['go_nested_dirs']), ['other'], 'an unchanged set scopes')
+        # A go.mod with no Go file below it moves no module folder: its path counts for lib.
+        out = self.detect({**lib, 'lib/web/app.js': 'x\n'}, {'lib/web/go.mod': SENTINEL})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['lib', 'user'])
+
+    def test_a_module_the_base_gained_after_the_pull_request_opened_moves_no_set(self):
+        repo = git_repo(self.tmp / 'gained', PAIR)
+        git(repo, 'checkout', '-qb', 'dev')
+        git(repo, 'commit', '-qm', 'opened on')
+        opened = git(repo, 'rev-parse', 'HEAD')
+        git(repo, 'checkout', '-qb', 'topic')
+        (repo / 'alpha' / 'm.go').write_text(EDIT)
+        git(repo, 'commit', '-qam', 'the pull request changes alpha')
+        git(repo, 'checkout', '-q', 'dev')
+        for name, text in module('gamma', 'example.com/r/gamma').items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-qm', 'dev gains gamma after the pull request opened')
+        git(repo, 'checkout', '-q', '--detach')
+        git(repo, 'merge', '-q', '--no-ff', '-m', 'merge ref', 'topic')
+        out = pr_detect(self, repo, opened)
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
 
     def test_names_git_quotes_read_the_same_at_the_base_and_the_head(self):
         files = {
@@ -627,7 +656,9 @@ class RootLessDeadset(Harness):
         for d in ('dist/x', 'static/x', 'alpha/dist/x'):
             with self.subTest(d=d):
                 files = {**GO_MODULES_ONLY, **module(d, f'example.com/r/{d}')}
-                self.assertEqual(json.loads(run_detect(self, files)['deadset_targets']), ['.'])
+                out = run_detect(self, files)
+                self.assertEqual(json.loads(out['deadset_targets']), ['.'])
+                self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
 
 
 if __name__ == '__main__':

@@ -29,37 +29,40 @@ esac
 tree_of() { # <rev> -> "<mode> <type> <object>\t<path>" per tracked path at <rev>
   git -c core.quotePath=false ls-tree -r "$1" || die "cannot list the tree of $1"
 }
-names_of() { # <rev> -> each tracked path at <rev> as git stores it, one per line
-  # -z keeps git from quoting a name; a newline in one reads as CR, which no
-  # module dir rule admits.
+names_of() { # <rev> -> each tracked path at <rev>, unquoted, one per line
+  # -z keeps git from quoting a name; a newline inside one becomes CR, which
+  # list and validated refuse in a module dir.
   git ls-tree -r -z --name-only "$1" | tr '\n\0' '\r\n' || die "cannot list the tree of $1"
 }
 modules_of() { # <paths> -> the dirs holding a go.mod among them
   # A committed node_modules or vendor tree carries upstream go.mod files.
-  grep -E '/go\.mod$' <<<"$1" | grep -Ev '(^|/)(node_modules|vendor|testdata|static|dist)/' \
-    | sed 's|/go\.mod$||' | LC_ALL=C sort -u || true
+  awk '/\/go\.mod$/ && ("/" $0) !~ /\/(node_modules|vendor|testdata|static|dist)\// {
+    print substr($0, 1, length($0) - 7) }' <<<"$1" | sort -u
 }
 if [ "$cmd" = list ] || [ "$cmd" = validated ]; then
+  # A name is bytes, which no locale may skip as undecodable.
+  export LC_ALL=C
   NAMES=$(names_of "$2") || exit 2
-  MODS=$(modules_of "$NAMES" | sed '/^$/d')
+  MODS=$(modules_of "$NAMES") || die "cannot read the modules of $2"
+  # ci.yaml names each module it validates in job names and paths, so a dir
+  # outside [A-Za-z0-9._/-] fails it; a go.mod with no tracked .go path below
+  # it has nothing to validate.
+  while IFS= read -r m; do
+    case "$m" in
+      *$'\r'*) die 'a nested go.mod dir name holds a line break, which no line can carry' ;;
+      *[!A-Za-z0-9._/-]*)
+        [ "$cmd" = list ] || die "nested go.mod dir '${m}' contains characters outside [A-Za-z0-9._/-]"
+        ;;
+    esac
+  done <<<"$MODS"
   if [ "$cmd" = list ]; then
     [ -z "$MODS" ] || printf '%s\n' "$MODS"
     exit 0
   fi
-  # ci.yaml names each module it validates in job names and paths, so a dir
-  # outside [A-Za-z0-9._/-] fails; a go.mod with no tracked .go path below it
-  # has nothing to validate.
-  while IFS= read -r m; do
-    case "$m" in
-      *[!A-Za-z0-9._/-]*)
-        die "nested go.mod dir '${m}' contains characters outside [A-Za-z0-9._/-]"
-        ;;
-    esac
-  done <<<"$MODS"
   awk -v mods="$MODS" '
     BEGIN { n = split(mods, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") mod[a[i]] = 1 }
     /\.go$/ { p = $0; while (sub(/\/[^\/]*$/, "", p)) if (p in mod) keep[p] = 1 }
-    END { for (d in keep) print d }' <<<"$NAMES" | LC_ALL=C sort
+    END { for (d in keep) print d }' <<<"$NAMES" | sort
   exit 0
 fi
 

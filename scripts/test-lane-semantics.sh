@@ -35,7 +35,10 @@ trap 'rm -rf "$WORK"' EXIT
 # release.yaml detect/gomodules: RELEASE-lane discovery (full eligibility).
 discover_release() { # run in a repo; prints JSON array or fails
   local LANES="[]" f d modpath a b mods
-  mods=$(bash "$ROOT/scripts/go-modules.sh" list HEAD)
+  mods=$(bash "$ROOT/scripts/go-modules.sh" list HEAD 2>/dev/null) || {
+    echo "LIST_FAILED"
+    return 0
+  }
   while IFS= read -r d; do
     [ -z "$d" ] && continue
     f="$d/go.mod"
@@ -261,14 +264,19 @@ chk "L-A8 a module dir starting with a dash is a lane, not an option (release)" 
   "$(cd "$R" && discover_release)" '["-h"]'
 chk "L-A9 a module dir starting with a dash is validated (ci)" "$(cd "$R" && validated)" '["-h"]'
 
-# git quotes a name with a byte outside printable ASCII, a quote or a backslash;
-# go-modules.sh reads every name as git stores it.
 mkrepo names
 put go.mod "module github.com/cplieger/names" "go 1.26.5"
 put lib/go.mod "module github.com/cplieger/names/lib" "go 1.26.5"
 put lib/café.go "package lib"
 put deep/go.mod "module github.com/cplieger/names/deep" "go 1.26.5"
 put deep/cmd/x/main.go "package main"
+put outer/go.mod "module github.com/cplieger/names/outer" "go 1.26.5"
+put outer/inner/go.mod "module github.com/cplieger/names/outer/inner" "go 1.26.5"
+put outer/inner/i.go "package inner"
+for x in vendor/v static/s dist/d lib/vendor/w; do
+  put "$x/go.mod" "module example.com/$x" "go 1.26.5"
+  put "$x/x.go" "package x"
+done
 put testdata/café/go.mod "module fixture" "go 1.26.5"
 put testdata/café/f.go "package fixture"
 put node_modules/é/go.mod "module vendored" "go 1.0"
@@ -276,10 +284,10 @@ put node_modules/é/v.go "package v"
 git -C "$R" add -A
 git -C "$R" commit -qm init
 chk "L-A11 a module whose only Go file has a non-ASCII name or sits deeper is validated, a fixture is not" \
-  "$(cd "$R" && validated)" '["deep","lib"]'
+  "$(cd "$R" && validated)" '["deep","lib","outer","outer/inner"]'
 chk "L-A11 and a revision git cannot read fails" "$(cd "$R" && validated nope)" 'rc=2'
 n=0
-for bad in 'a b' 'a\b' 'a"b' $'a\nb' 'café'; do
+for bad in 'a b' 'a\b' 'a"b' $'a\nb' 'café' $'b\xffd'; do
   n=$((n + 1))
   mkrepo "charset$n"
   put "$bad/go.mod" "module github.com/cplieger/charset/x" "go 1.26.5"
@@ -288,7 +296,11 @@ for bad in 'a b' 'a\b' 'a"b' $'a\nb' 'café'; do
   git -C "$R" commit -qm init
   chk "L-A12 a module dir '${bad//$'\n'/\\n}' outside [A-Za-z0-9._/-] fails ci's discovery" \
     "$(cd "$R" && validated)" 'rc=2'
-  chk "L-A12 and the release's" "$(cd "$R" && discover_release)" 'CHARSET_ERROR'
+  if [ "$bad" = $'a\nb' ]; then
+    chk "L-A12 and the release's, whose list cannot print it" "$(cd "$R" && discover_release)" 'LIST_FAILED'
+  else
+    chk "L-A12 and the release's" "$(cd "$R" && discover_release)" 'CHARSET_ERROR'
+  fi
 done
 git -C "$R" rm -q --cached "$bad/x.go"
 git -C "$R" commit -qm 'a sentinel'
