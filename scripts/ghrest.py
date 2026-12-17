@@ -743,14 +743,19 @@ class Client:
         pause=None,
         deadline=None,
         before_write=None,
+        after_attempt=None,
     ):
         """`before_write(method, path, attempt)` runs before each attempt of every
         request but a GET, `attempt` counting from 1, after any wait and just
-        before the attempt is sent; whatever it raises ends the call unsent."""
+        before the attempt is sent; whatever it raises ends the call unsent.
+        `after_attempt(method, path, attempt, status)` runs after each attempt of
+        every request but a GET, with the HTTP status it answered (None when no
+        answer came back), before the retry policy reads it."""
         self.run = run or run_process
         self.sleep, self.now, self.pause = sleep, now, pause
         self.max_wait, self.tries, self.timeout = max_wait, tries, timeout
         self.deadline, self.before_write = deadline, before_write
+        self.after_attempt = after_attempt
 
     def request(self, method: str, path: str, body=None, headers=()) -> Response:
         """The 2xx response to one request, after the retry policy above; a DELETE
@@ -794,12 +799,8 @@ class Client:
                         raise
                 self.before_write(method, path, attempt)
             try:
-                return self._once(
-                    method,
-                    path,
-                    send,
-                    refusals,
-                    gone_ok=transmitted and method == 'DELETE',
+                return self._attempt(
+                    method, path, send, attempt, refusals, transmitted and method == 'DELETE'
                 )
             except NotFoundError:
                 raise
@@ -918,6 +919,18 @@ class Client:
         self.deadline.check(f'{method} {path}')
         left = self.deadline.left()
         return left if self.timeout is None else min(self.timeout, left)
+
+    def _attempt(self, method, path, send, attempt, refusals, gone_ok) -> Response:
+        """One attempt, its answer handed to after_attempt before the policy reads it."""
+        if self.after_attempt is None or method == 'GET':
+            return self._once(method, path, send, refusals, gone_ok)
+        try:
+            resp = self._once(method, path, send, refusals, gone_ok)
+        except ApiError as err:
+            self.after_attempt(method, path, attempt, err.status)
+            raise
+        self.after_attempt(method, path, attempt, resp.status)
+        return resp
 
     def _once(self, method, path, send, refusals, gone_ok=False) -> Response:
         return self._answer(method, path, send(self._left(method, path)), refusals, gone_ok)
@@ -1151,6 +1164,21 @@ def _fields(message) -> dict[str, str]:
     return out
 
 
+# The handler methods urllib dispatches an error or a response to, where a 3xx
+# could be followed: https://docs.python.org/3/library/urllib.request.html#basehandler-objects
+FOLLOWING_METHOD = re.compile(r'http_error_.*|.*_response|redirect_request')
+
+
+def _transport_only(h) -> bool:
+    """`h` is one HTTPSHandler object with no method that could follow a 3xx."""
+    return (
+        not isinstance(h, type)
+        and isinstance(h, urllib.request.HTTPSHandler)
+        and not isinstance(h, urllib.request.HTTPRedirectHandler)
+        and not any(FOLLOWING_METHOD.fullmatch(name) for name in dir(h))
+    )
+
+
 class DirectClient(Client):
     """A Client that sends each request over HTTPS itself to DIRECT_ORIGIN
     only, with the token gh would send, and reads a 3xx as the request's failed
@@ -1159,14 +1187,20 @@ class DirectClient(Client):
 
     refuses_redirects = True
 
-    def __init__(self, *, token=None, handlers=(), timeout=DIRECT_TIMEOUT, **kw):
-        """`handlers` join urllib's own, replacing the one of their kind; a
-        redirect handler among them is refused, as it would follow a 3xx."""
-        if any(isinstance(h, urllib.request.HTTPRedirectHandler) for h in handlers):
-            raise TypeError('DirectClient follows no redirect')
+    def __init__(
+        self, *, token=None, https=None, timeout=DIRECT_TIMEOUT, clock=time.monotonic, **kw
+    ):
+        """`https`, the tests' fake, stands in for urllib's HTTPS handler, and
+        then no proxy is read from the environment. It must be one handler
+        object that only opens HTTPS requests: a class, a redirect handler, or
+        one that would answer an error or rewrite a response is refused, as it
+        could follow a 3xx with the token."""
+        if https is not None and not _transport_only(https):
+            raise TypeError('DirectClient takes one HTTPS handler object that follows no redirect')
         super().__init__(timeout=timeout, **kw)
-        self.token = token
-        self.opener = urllib.request.build_opener(NoRedirect(), *handlers)
+        self.token, self.clock = token, clock
+        extra = () if https is None else (urllib.request.ProxyHandler({}), https)
+        self.opener = urllib.request.build_opener(NoRedirect(), *extra)
 
     def request(self, method: str, path: str, body=None, headers=()) -> Response:
         if api_base() != DIRECT_ORIGIN:
@@ -1250,24 +1284,32 @@ class DirectClient(Client):
 
     def _body(self, fp, status, where, timeout) -> bytes:
         """The body of an answer with `status`, read in chunks; ApiError, the status
-        kept, past MAX_BODY bytes or `timeout` seconds, or when the read fails."""
-        end = None if timeout is None else self.now() + timeout
-        # read1 returns after one read of the socket, so each wait is the socket's own.
+        kept, past MAX_BODY bytes or `timeout` seconds of `clock`, cut short of its
+        Content-Length, or when the read fails."""
+        end = None if timeout is None else self.clock() + timeout
+        # read1 returns once it has bytes, so the clock is checked between reads;
+        # each socket read inside one (a chunked body reads its framing too) waits
+        # at most the socket's timeout.
         read = getattr(fp, 'read1', fp.read)
         chunks, size = [], 0
         try:
             while True:
                 chunk = read(min(1 << 16, MAX_BODY - size + 1))
                 size += len(chunk)
-                if size > MAX_BODY or (end is not None and self.now() > end):
+                if size > MAX_BODY or (end is not None and self.clock() > end):
                     raise ApiError(
                         status,
                         f'{where}: HTTP {status}, a body past {MAX_BODY} bytes or {timeout}s',
                         transmitted=True,
                     )
                 if not chunk:
-                    return b''.join(chunks)
+                    break
                 chunks.append(chunk)
+            # http.client's read1 ends at a closed connection with no error, the
+            # bytes its Content-Length still owes left in `length`.
+            if getattr(fp, 'length', None):
+                raise http.client.IncompleteRead(b''.join(chunks), fp.length)
+            return b''.join(chunks)
         except (OSError, http.client.HTTPException) as err:
             raise ApiError(
                 status,

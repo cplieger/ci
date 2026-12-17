@@ -158,11 +158,18 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
             issue_number(target, row)
             if not isinstance(row.get('title'), str):
                 raise malformed(target, 'an issue without a title')
-            if not isinstance(row.get('body'), str | None) or not all(
-                isinstance(entry, dict) and isinstance(entry.get('name'), str)
-                for entry in row.get('labels') or []
+            labels, assignees = row.get('labels', []), row.get('assignees', [])
+            if (
+                not isinstance(row.get('body'), str | None)
+                or not isinstance(labels, list)
+                or not all(
+                    isinstance(entry, dict) and isinstance(entry.get('name'), str)
+                    for entry in labels
+                )
+                or not isinstance(assignees, list)
+                or not all(isinstance(entry, dict) for entry in assignees)
             ):
-                raise malformed(target, 'an issue with a malformed body or labels')
+                raise malformed(target, 'an issue with a malformed body, labels or assignees')
     return [row for row in rows if 'pull_request' not in row]
 
 
@@ -475,9 +482,11 @@ def main_by_id(repo_id: int, argv: list[str], client: ghrest.Client) -> bool:
     """main() for the writer that names its repository by id: `argv` without
     --repo, every call to `repositories/{repo_id}/...` through `client`, the
     reserved labels allowed. False when the repository has issues disabled,
-    True once the mode is done; GhError when a tracker call fails, raised and
-    not printed, so the caller decides what of it to publish. Whatever the
-    client's before_write raises passes through as it is."""
+    True once the mode is done; GhError when a tracker call fails or answers in
+    a shape the id entry refuses, raised and not printed, so the caller decides
+    what of it to publish. Any other error, a text file that cannot be read
+    among them, and whatever the client's before_write raises pass through as
+    they are."""
     args = parse_args(argv, allow_reserved=True, by_id=True)
     if type(repo_id) is not int or repo_id < 1:
         raise GhError(ghrest.ApiError(None, 'not a repository id'))

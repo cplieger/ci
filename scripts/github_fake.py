@@ -53,7 +53,7 @@ def client(handler, **kw) -> ghrest.DirectClient:
     """A DirectClient whose requests reach `handler`, through no proxy and no sleep."""
     kw.setdefault('sleep', lambda _seconds: None)
     kw.setdefault('token', BEARER)
-    return ghrest.DirectClient(handlers=(urllib.request.ProxyHandler({}), handler), **kw)
+    return ghrest.DirectClient(https=handler, **kw)
 
 
 class Stub(urllib.request.HTTPSHandler):

@@ -1947,7 +1947,7 @@ class Direct(unittest.TestCase):
         clock = itertools.count(0, 100)
         stub = github_fake.Stub((201, {'number': 1}))
         with self.assertRaises(ghrest.ApiError) as caught:
-            github_fake.client(stub, now=lambda: next(clock)).send(
+            github_fake.client(stub, clock=lambda: next(clock)).send(
                 'POST', 'repositories/1/issues', {}
             )
         self.assertEqual((caught.exception.status, caught.exception.transmitted), (201, True))
@@ -1982,8 +1982,47 @@ class Direct(unittest.TestCase):
         stub.https_open = empty
         clock = itertools.count(0, 100)
         with self.assertRaises(ghrest.ApiError) as caught:
-            github_fake.client(stub, now=lambda: next(clock)).get('repositories/1')
+            github_fake.client(stub, clock=lambda: next(clock)).get('repositories/1')
         self.assertEqual(caught.exception.status, 200)
+
+    def test_a_body_read_never_asks_past_the_cap(self):
+        asked = []
+
+        class Counting(io.BytesIO):
+            def read1(self, n=-1):
+                asked.append(n)
+                return super().read1(n)
+
+        def big(req):
+            resp = urllib.response.addinfourl(
+                Counting(b'x' * 20), email.message.Message(), req.full_url, 200
+            )
+            resp.msg = 'OK'
+            return resp
+
+        stub = github_fake.Stub()
+        stub.https_open = big
+        with unittest.mock.patch.object(ghrest, 'MAX_BODY', 8), self.assertRaises(ghrest.ApiError):
+            github_fake.client(stub, tries=1).get('repositories/1')
+        self.assertEqual(asked, [9])
+
+    def test_a_body_cut_short_of_its_length_is_lost_not_empty(self):
+        class Short(io.BytesIO):
+            length = 5
+
+        def short(req):
+            resp = urllib.response.addinfourl(
+                Short(b''), email.message.Message(), req.full_url, 201
+            )
+            resp.msg = 'Created'
+            return resp
+
+        stub = github_fake.Stub()
+        stub.https_open = short
+        with self.assertRaises(ghrest.ApiError) as caught:
+            github_fake.client(stub).send('POST', 'repositories/1/issues', {})
+        self.assertEqual((caught.exception.status, caught.exception.transmitted), (201, True))
+        self.assertIn('its body was lost (IncompleteRead)', str(caught.exception))
 
     def test_a_rate_limit_whose_body_is_lost_is_still_a_rate_limit(self):
         class Lost(io.BytesIO):
@@ -2002,10 +2041,57 @@ class Direct(unittest.TestCase):
         with self.assertRaises(ghrest.ApiError) as caught:
             github_fake.client(stub, tries=1).get('repositories/1')
         self.assertTrue(caught.exception.rate_limited)
+        self.assertEqual(caught.exception.wait, 1)
 
     def test_a_redirect_handler_cannot_join_the_direct_client(self):
+        class Follows(github_fake.Stub):
+            def http_error_302(self, req, fp, code, msg, headers):
+                return None
+
+        class Rewrites(github_fake.Stub):
+            def https_response(self, req, resp):
+                return resp
+
+        class Both(urllib.request.HTTPRedirectHandler, urllib.request.HTTPSHandler):
+            pass
+
+        refused = (
+            urllib.request.HTTPRedirectHandler,
+            urllib.request.HTTPRedirectHandler(),
+            github_fake.Stub,
+            Follows(),
+            Rewrites(),
+            Both(),
+            urllib.request.HTTPHandler(),
+            (github_fake.Stub(),),
+        )
+        for https in refused:
+            with self.subTest(https=https), self.assertRaises(TypeError):
+                ghrest.DirectClient(https=https)
         with self.assertRaises(TypeError):
-            ghrest.DirectClient(handlers=(urllib.request.HTTPRedirectHandler(),))
+            ghrest.DirectClient(handlers=(urllib.request.HTTPRedirectHandler,))
+        self.assertIsInstance(ghrest.DirectClient(https=github_fake.Stub()), ghrest.DirectClient)
+
+    def test_each_write_attempt_hands_its_status_to_the_answer_hook(self):
+        seen = []
+        stub = github_fake.Stub((502, {}), (201, {'id': 1}), (200, {}))
+        c = github_fake.client(stub, after_attempt=lambda *a: seen.append(a))
+        self.assertEqual(c.send('PATCH', 'repositories/1/issues/2', {}), {'id': 1})
+        c.get('repositories/1')
+        self.assertEqual(
+            seen,
+            [
+                ('PATCH', 'repositories/1/issues/2', 1, 502),
+                ('PATCH', 'repositories/1/issues/2', 2, 201),
+            ],
+        )
+
+    def test_a_write_attempt_with_no_answer_hands_none_to_the_answer_hook(self):
+        seen = []
+        stub = github_fake.Stub(urllib.error.URLError(ConnectionResetError()), (201, {}))
+        c = github_fake.client(stub, after_attempt=lambda *a: seen.append(a))
+        c.send('PATCH', 'repositories/1', {})
+        self.assertEqual([a[2:] for a in seen], [(1, None), (2, 201)])
 
     def test_an_expired_deadline_runs_no_write_hook(self):
         calls = []
@@ -2022,6 +2108,7 @@ class Direct(unittest.TestCase):
         with self.assertRaises(ghrest.ApiError) as caught:
             c.get('repos/o/r')
         self.assertEqual(caught.exception.status, 304)
+        self.assertTrue(str(caught.exception).startswith('GET repos/o/r: HTTP 304'))
         self.assertNotIn('3xx answer', str(caught.exception))
 
     def test_a_path_that_leaves_the_api_root_is_refused_unsent(self):

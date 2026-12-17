@@ -1030,10 +1030,7 @@ def ci_job_problems(name, doc, callee):
     else:
         m = PIN.fullmatch(uses) if isinstance(uses, str) else None
         if not m:
-            return [
-                *problems,
-                f"jobs.ci uses is not {CI}'s ci.yaml at a full commit sha",
-            ]
+            return [*problems, f"jobs.ci uses is not {CI}'s ci.yaml at a full commit sha"]
         pin = m.group(1)
         at = f'ci.yaml at {pin[:12]}'
     inputs = callee(pin)
@@ -2384,9 +2381,11 @@ def fenced(lines):
 
 
 def run_url(ci_id, ci_name):
-    """The link to this run, written into public issues: only a GitHub run of
-    the repository with ci's id `ci_id` has one, under the name `ci_name` its
-    proof just gave."""
+    """The link to this run, written into public issues, under the name
+    `ci_name` its proof just gave: only when the environment names a run on
+    github.com with a numeric id, of the repository with ci's id `ci_id`. Those
+    are the variables GitHub Actions sets; outside it they are what the caller
+    set."""
     server, run = (
         os.environ.get('GITHUB_SERVER_URL'),
         os.environ.get('GITHUB_RUN_ID') or '',
@@ -2402,8 +2401,8 @@ def run_url(ci_id, ci_name):
 
 def issue_intro(ci_name):
     return (
-        f'Findings of the governance audit in {OWNER}/{ci_name}. This issue is updated on '
-        'each scheduled run and closed when the repository audits clean.'
+        f'Findings of the governance audit in {OWNER}/{ci_name}. Each audit run that files '
+        'this repository updates this issue, and the first that finds it clean closes it.'
     )
 
 
@@ -2569,9 +2568,10 @@ def route(path):
 class Written(NamedTuple):
     """What filing one row did: `outcome` is 'filed', 'disabled', 'withheld',
     'unread' or 'failed'; `writes` each write that left with every source
-    proven, as [method, route, status], the status None when no answer came
-    back; `failed` whether a write's own failure ended the call; `detail` the
-    status and route of the last write, when the call failed after it left."""
+    proven, as [method, route, status], the status its last attempt answered
+    (None when no answer came back); `failed` whether a write's own failure
+    ended the call; `detail` what ended a failed call, the write it names
+    being the one whose request raised the failure."""
 
     outcome: str
     writes: list
@@ -2583,36 +2583,64 @@ class Written(NamedTuple):
         return sum(status is not None and 200 <= status < 300 for _, _, status in self.writes)
 
 
+def write_failure(write) -> tuple[bool, str]:
+    """(whether `write` failed itself, the detail naming it) for a call it ended."""
+    method, at, status = write
+    if status is None:
+        return True, f'no usable answer on {method} {at}'
+    if 200 <= status < 300:
+        return False, f'HTTP {status} on {method} {at}, an answer it could not read'
+    return True, f'HTTP {status} on {method} {at}'
+
+
+def raised_by(err, owners):
+    """The write whose request raised `err` or an error `err` was raised while
+    handling, None when no write's request did."""
+    seen = set()
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        for raised, write in owners:
+            if raised is err:
+                return write
+        err = err.__cause__ or err.__context__
+    return None
+
+
 def write_issue(row, ci_id, ci_name, mode, text):
     """The Written of filing one row's `mode` (upsert or close-when-clean) with
     `text` as the body or the closing comment, through the tracker's id entry.
     Each attempt of each write is preceded by prove_row, and is refused unless
     ci still has the name `ci_name` that `text` links its run under, so a source
     that stopped being public or a renamed ci stops the write unsent. A call that
-    fails before any write left is unread."""
-    writes, attempts = [], [0]
+    fails before any write left is unread. Each write's record is its own
+    request's: the transport sets the status of each attempt on it, and a
+    failure is tied to the write whose request raised it, never to the write
+    that happened to come last."""
+    writes, flight, last, owners = [], [None], [None], []
 
     def prove(method, path, attempt):
-        attempts[0] = attempt
         if prove_row(row, ci_id)[1] != ci_name:
             raise UnprovenError(withheld=False)
         if attempt == 1:
-            writes.append([method, route(path), None])
+            flight[0] = [method, route(path), None]
+            writes.append(flight[0])
+
+    def answered(_method, _path, _attempt, status):
+        flight[0][2] = status
 
     client = copy.copy(ID_REST)
-    client.before_write = prove
+    client.before_write, client.after_attempt = prove, answered
     transport = client.request
 
     def request(method, path, body=None, headers=()):
-        left = len(writes)
+        flight[0] = last[0] = None
         try:
             resp = transport(method, path, body, headers)
-        except ghrest.ApiError as err:
-            if len(writes) > left:
-                writes[-1][2] = err.status
+        except Exception as err:
+            if flight[0] is not None:
+                owners.append((err, flight[0]))
             raise
-        if len(writes) > left:
-            writes[-1][2] = resp.status
+        last[0] = flight[0]
         return resp
 
     client.request = request
@@ -2633,28 +2661,29 @@ def write_issue(row, ci_id, ci_name, mode, text):
         try:
             enabled = tracker_issue.main_by_id(row['repo_id'], argv, client)
         except UnprovenError as stop:
-            # A refusal before a retry ends a write whose attempt already failed.
-            if attempts[0] > 1:
-                method, at, _ = writes[-1]
-                return Written(
-                    unproven(stop), writes, failed=True, detail=f'no usable answer on {method} {at}'
-                )
+            # Raised by a write's request only before a retry of an attempt that failed.
+            if write := raised_by(stop, owners):
+                return Written(unproven(stop), writes, failed=True, detail=write_failure(write)[1])
             return Written(unproven(stop), writes)
         except Exception as err:  # one repo's failure must not stop the others
             if not isinstance(err, tracker_issue.GhError):
                 traceback.print_exc()
             if not writes:
                 return Written('unread', writes)
-            method, at, status = writes[-1]
-            if status is None:
-                return Written(
-                    'failed', writes, failed=True, detail=f'no usable answer on {method} {at}'
-                )
-            if 200 <= status < 300:
-                detail = f'HTTP {status} on {method} {at}, an answer it could not read'
-                return Written('failed', writes, detail=detail)
-            return Written('failed', writes, failed=True, detail=f'HTTP {status} on {method} {at}')
+            if write := raised_by(err, owners):
+                return Written('failed', writes, *write_failure(write))
+            if last[0] is not None and isinstance(err, tracker_issue.GhError):
+                # The tracker refused the answer the last request, a write, just gave.
+                return Written('failed', writes, detail=write_failure(last[0])[1])
+            return Written('failed', writes, detail='a failure outside its writes')
     return Written('filed' if enabled else 'disabled', writes)
+
+
+def stage_line(row, outcome, done):
+    """The private line of a row whose filing did not end filed or disabled."""
+    writes = [f'{m} {r} {s}' for m, r, s in done.writes]
+    detail = done.detail or 'no failure'
+    return f'{row["name"]} (id {row["repo_id"]}): {outcome}; writes {writes}; {detail}'
 
 
 def named_line(kind, name, extra, has_issues):
@@ -2819,7 +2848,7 @@ def file_issues(path, digest, dry_run):
         # A partial read never opens, edits or closes an issue.
         if row['in_grace'] or row['errors'] or dry_run:
             kind = 'grace' if row['in_grace'] else 'errors' if row['errors'] else mode
-            named.append((row, kind, (len(hard), len(warn))))
+            named.append((row, kind, (len(hard), len(warn)), None))
             continue
         run = run_url(ci_id, ci_name)
         text = (
@@ -2838,25 +2867,26 @@ def file_issues(path, digest, dry_run):
         if outcome in ('filed', 'disabled'):
             counts[mode] += 1
             counts['disabled'] += outcome == 'disabled'
+        elif outcome == 'failed':
+            # Its private line waits for the proof that decides what it is.
+            named.append((row, 'failed', done.detail, done))
         else:
-            report.private.append(
-                f'{row["name"]} (id {row["repo_id"]}): {outcome}; writes '
-                f'{[f"{m} {r} {s}" for m, r, s in done.writes]}; {done.detail or "no failure"}'
-            )
-            if outcome == 'failed':
-                named.append((row, 'failed', done.detail))
-            else:
-                counts[outcome] += 1
+            report.private.append(stage_line(row, outcome, done))
+            counts[outcome] += 1
         if done.failed and not answered:
             counts['not reached'] = len(rows) - at - 1
             stopped = done.detail
             break
-    for row, kind, extra in named:
+    for row, kind, extra, done in named:
         try:
             name, _, has_issues = prove_row(row, ci_id)
         except UnprovenError as stop:
             counts[unproven(stop)] += 1
+            if done is not None:
+                report.private.append(stage_line(row, unproven(stop), done))
             continue
+        if done is not None:
+            report.private.append(stage_line(row, kind, done))
         counts[kind] += 1
         counts['disabled'] += dry_run and kind in ('upsert', 'close-when-clean') and not has_issues
         say(workflow_commands.line(named_line(kind, name, extra, has_issues)))
@@ -2955,11 +2985,7 @@ def audit_repo(meta):
     """One repo's collected settings with its requirement records. An exception
     becomes the row's fixed error with its traceback kept for --private-out,
     since the check it names is a fact about a repository that may be private."""
-    s = {
-        'name': meta['name'],
-        'visibility': answer_visibility(meta),
-        'repo_id': meta.get('id'),
-    }
+    s = {'name': meta['name'], 'visibility': answer_visibility(meta), 'repo_id': meta.get('id')}
     try:
         s = collect(meta)
         if not s['fatal']:
@@ -3004,10 +3030,7 @@ def fleet_diagnostics(rows):
     lines += fleet_notices(rows)
     deferred = sorted(s['name'] for s in rows if s.get('version_tags_deferred'))
     if deferred:
-        lines += [
-            workflow_commands.line(t'version tags deferred: {", ".join(deferred)}'),
-            '',
-        ]
+        lines += [workflow_commands.line(t'version tags deferred: {", ".join(deferred)}'), '']
     return lines if len(lines) > 1 else [*lines, 'none', '']
 
 
@@ -3218,10 +3241,7 @@ def grade(args):
     if forks:
         report.private.append(workflow_commands.line(t'forks skipped: {", ".join(forks)}'))
     if not WEBHOOK_HOST:
-        out += [
-            'Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).',
-            '',
-        ]
+        out += ['Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).', '']
     out += fleet_notices(shown)
     deferred = sorted(s['name'] for s in shown if s.get('version_tags_deferred'))
     if deferred:

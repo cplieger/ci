@@ -1302,6 +1302,8 @@ class IdEntry(unittest.TestCase):
             ('an issue without a title', lambda: self.listed(title=None)),
             ('an issue whose body is not text', lambda: self.listed(body=7)),
             ('a label without a name', lambda: self.listed(labels=[{'name': 'repo-audit'}, {}])),
+            ('labels that are not a list', lambda: self.spoiled_listing(labels=False)),
+            ('assignees that are not objects', lambda: self.spoiled_listing(assignees=['x'])),
         ):
             with self.subTest(label):
                 self.github = self.fake.FakeGitHub()
@@ -1314,6 +1316,20 @@ class IdEntry(unittest.TestCase):
     def listed(self, **over) -> None:
         issue = self.github.open_issue(7, 'T')
         issue.update(over)
+
+    def spoiled_listing(self, **over) -> None:
+        """An open issue the listing answers with `over` in place, a shape the
+        fake itself does not hold."""
+        self.github.open_issue(7, 'T')
+        route = self.github.route
+
+        def spoil(sent):
+            status, body, *rest = route(sent)
+            if sent.method == 'GET' and sent.path.partition('?')[0].endswith('/issues'):
+                body = [{**issue, **over} for issue in body]
+            return (status, body, *rest)
+
+        self.github.route = spoil
 
     def test_a_created_issue_without_a_number_fails_the_call(self) -> None:
         route = self.github.route

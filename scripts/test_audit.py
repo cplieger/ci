@@ -3488,6 +3488,13 @@ class IssueFiling(unittest.TestCase):
         self.assertIn(' · 0 failed · 1 not reached\n', out)
         self.assertNotIn('- a:', out)
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
+        private = '\n'.join(self.private)
+        self.assertIn(
+            "withheld; writes ['POST repositories/{id}/labels 404']; "
+            'HTTP 404 on POST repositories/{id}/labels',
+            private,
+        )
+        self.assertNotIn('): failed;', private)
 
     def test_a_first_write_lost_to_a_proof_before_its_retry_still_stops_the_filing(self):
         dep = repo_id('dep')
@@ -3506,11 +3513,50 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(
             f'filing stopped: the first write of {RUN_LINK} failed '
-            '(no usable answer on PATCH repositories/{id}/issues/{number}), so nothing else is filed\n',
+            '(HTTP 502 on PATCH repositories/{id}/issues/{number}), so nothing else is filed\n',
             out,
         )
         self.assertIn(' · 1 withheld (not public when read again)', out)
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
+
+    def test_a_write_answered_in_a_shape_it_cannot_read_is_named_and_stops_nothing(self):
+        route = self.github.route
+        created = ('POST', f'repositories/{repo_id("a")}/issues')
+
+        def spoil(sent):
+            status, body, *rest = route(sent)
+            if (sent.method, sent.path) == created:
+                body = {**body, 'number': None}
+            return (status, body, *rest)
+
+        self.github.route = spoil
+        _, out, _ = self.file(self.findings(row('a', hard=['x']), row('b', hard=['y'])))
+        self.assertIn(
+            'a: filing failed (HTTP 201 on POST repositories/{id}/issues, '
+            'an answer it could not read)',
+            out,
+        )
+        self.assertNotIn('filing stopped', out)
+        self.assertEqual(len(self.open_issues('b')), 1)
+
+    def test_a_local_failure_after_a_resolved_label_is_no_write_of_its_own(self):
+        self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]
+        real = Path.read_text
+
+        def read_text(p, *args, **kw):
+            if p.name == 'text.md':
+                raise OSError('the body file is gone')
+            return real(p, *args, **kw)
+
+        path = self.findings(row('a', hard=['x']), row('b', hard=['y']))
+        with unittest.mock.patch.object(Path, 'read_text', read_text):
+            _, out, _ = self.file(path)
+        self.assertIn('a: filing failed (a failure outside its writes)', out)
+        self.assertNotIn('filing stopped', out)
+        self.assertIn(' · 2 failed · 0 not reached\n', out)
+        (line,) = [p for p in self.private if p.startswith('a (id ')]
+        self.assertIn("'POST repositories/{id}/labels 422'", line)
+        self.assertTrue(line.endswith('; a failure outside its writes'), line)
 
     def test_a_tracker_read_that_fails_as_a_source_is_lost_is_withheld(self):
         dep = repo_id('dep')
