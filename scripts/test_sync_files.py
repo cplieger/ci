@@ -66,10 +66,18 @@ elif args[:3] == ['diff', '--cached', '--name-only']:
 elif args == ['rev-parse', '--abbrev-ref', 'HEAD']:
     meta = json.loads(pathlib.Path('.stub.json').read_text())
     print(fx.get('default_branch', {}).get(meta['repo'], 'main'))
-elif args[:1] == ['fetch'] or args in (['cat-file', '-p', 'FETCH_HEAD'], ['rev-parse', 'HEAD'], ['write-tree']):
+elif args[:1] == ['push']:
+    meta = json.loads(pathlib.Path('.stub.json').read_text())
+    pathlib.Path(os.environ['TMPDIR'], 'pushed-' + meta['repo'].replace('/', '-')).touch()
+elif args[:1] == ['fetch'] or args in (
+    ['cat-file', '-p', 'refs/sync/merge'],
+    ['rev-parse', 'HEAD', 'refs/sync/base'],
+    ['write-tree'],
+):
     # GitHub's test merge of the target's open sync PR, as fx['merges'][repo@base] gives it
-    # ({'tree', 'parents'}); with none the fetch fails. The clone's base is 'base-sha' and
-    # its staged tree 'staged-tree'. Real git's answers are Carries' to show.
+    # ({'tree', 'parents', 'live'}); with none the fetch fails. The clone's base is
+    # 'base-sha', the destination's live tip 'live' ('base-sha' unless given) and the
+    # staged tree 'staged-tree'. Real git's answers are Carries' to show.
     meta = json.loads(pathlib.Path('.stub.json').read_text())
     merge = fx.get('merges', {}).get(f"{meta['repo']}@{meta['base']}")
     if args[0] == 'fetch':
@@ -77,8 +85,11 @@ elif args[:1] == ['fetch'] or args in (['cat-file', '-p', 'FETCH_HEAD'], ['rev-p
     if args[0] == 'cat-file':
         print(f"tree {merge['tree']}")
         print(''.join(f'parent {p}\n' for p in merge['parents']) + '\nmerge')
+    elif args[0] == 'rev-parse':
+        print('base-sha')
+        print(merge.get('live', 'base-sha'))
     else:
-        print('base-sha' if args[0] == 'rev-parse' else 'staged-tree')
+        print('staged-tree')
 """
 
 GH_STUB = r"""#!/usr/bin/env python3
@@ -136,11 +147,10 @@ if (method, where) == ('GET', 'installation/repositories'):
     reply(200, {'total_count': len(rows), 'repositories': rows if q.get('page') == '1' else []})
 if method == 'GET' and parts[3:] == ['pulls'] and query:
     rows = [r for r in fx.get('pulls', {}).get(repo, []) if q.get('base', r['base']['ref']) == r['base']['ref']]
-    # A pull request fx['merged_after_lookup'] names is merged right after its first lookup.
-    seen = os.path.join(os.environ['TMPDIR'], 'looked-' + repo.replace('/', '-'))
-    if repo in fx.get('merged_after_lookup', []) and os.path.exists(seen):
+    # A pull request fx['merged_on_push'] names is merged as the sync's push lands.
+    pushed = os.path.join(os.environ['TMPDIR'], 'pushed-' + repo.replace('/', '-'))
+    if repo in fx.get('merged_on_push', []) and os.path.exists(pushed):
         rows = []
-    open(seen, 'a').close()
     per, page = int(q['per_page']), int(q['page'])
     reply(200, rows[(page - 1) * per : page * per])
 if method == 'GET' and path in fx.get('api', {}):
@@ -399,9 +409,17 @@ class MainDefault(unittest.TestCase):
         self.assertEqual(
             d[-4:],
             [
-                ['fetch', '--quiet', '--depth', '1', 'origin', 'refs/pull/9/merge'],
-                ['cat-file', '-p', 'FETCH_HEAD'],
-                ['rev-parse', 'HEAD'],
+                [
+                    'fetch',
+                    '--quiet',
+                    '--depth',
+                    '1',
+                    'origin',
+                    '+refs/pull/9/merge:refs/sync/merge',
+                    '+refs/heads/main:refs/sync/base',
+                ],
+                ['cat-file', '-p', 'refs/sync/merge'],
+                ['rev-parse', 'HEAD', 'refs/sync/base'],
                 ['write-tree'],
             ],
         )
@@ -418,6 +436,11 @@ class MainDefault(unittest.TestCase):
             {'tree': 'staged-tree', 'parents': ['older-base', 'sha-d-9']},
             {'tree': 'staged-tree', 'parents': ['base-sha', 'another-head']},
             {'tree': 'tree-with-a-file-no-longer-synced', 'parents': ['base-sha', 'sha-d-9']},
+            {
+                'tree': 'staged-tree',
+                'parents': ['base-sha', 'sha-d-9'],
+                'live': 'moved-since-the-clone',
+            },
         ):
             with self.subTest(merge=merge):
                 merges = {'cplieger/d@default': merge} if merge else {}
@@ -437,7 +460,7 @@ class MainDefault(unittest.TestCase):
         got = run_sync(
             SCRIPTS / 'sync-files.py',
             MAIN_MANIFEST,
-            {**MAIN_FIXTURE, 'merged_after_lookup': ['cplieger/d']},
+            {**MAIN_FIXTURE, 'merged_on_push': ['cplieger/d']},
         )
         self.assertEqual(got['rc'], 0, got['stderr'])
         self.assertEqual(
@@ -1188,7 +1211,7 @@ class Carries(unittest.TestCase):
             self.plumb('commit-tree', tree, '-p', base, '-p', head, '-m', 'm'),
         )
 
-    def carries(self, head, staged):
+    def carries(self, head, staged, after_clone=None):
         clone = self.tmp / f'clone-{len(list(self.tmp.glob("clone-*")))}'
         subprocess.run(
             [
@@ -1209,7 +1232,9 @@ class Carries(unittest.TestCase):
             (clone / name).parent.mkdir(parents=True, exist_ok=True)
             (clone / name).write_text(text)
         subprocess.run(['git', 'add', '--', *staged], cwd=clone, capture_output=True, check=True)
-        return self.sync.carries(clone, 9, head)
+        if after_clone:
+            after_clone()
+        return self.sync.carries(clone, 9, head, 'main')
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -1234,11 +1259,19 @@ class Carries(unittest.TestCase):
         self.assertTrue(self.carries(self.head, self.files))
 
     def test_a_test_merge_of_an_older_base_is_pushed_again(self):
+        # The newer base has the same tree, so only the parent check can tell.
         self.merge(self.base, self.head)
-        self.plumb(
-            'update-ref', 'refs/heads/main', self.commit(self.base, {'main.go': 'package main\n'})
-        )
+        self.plumb('update-ref', 'refs/heads/main', self.commit(self.base, {}))
         self.assertFalse(self.carries(self.head, self.files))
+
+    def test_a_base_that_moves_after_the_clone_is_pushed_again(self):
+        def move():
+            moved = self.commit(self.base, {})
+            self.plumb('update-ref', 'refs/heads/main', moved)
+            self.merge(moved, self.head)
+
+        self.merge(self.base, self.head)
+        self.assertFalse(self.carries(self.head, self.files, after_clone=move))
 
     def test_a_head_with_a_file_this_run_no_longer_writes_is_pushed_again(self):
         head = self.commit(
@@ -1867,7 +1900,7 @@ class Sweep(unittest.TestCase):
         hours_open=1,
         armed=False,
         draft=False,
-        jobs=None,
+        ci=(),
         pushed=None,
     ):
         fixture = {
@@ -1899,12 +1932,11 @@ class Sweep(unittest.TestCase):
                         for app, status, conclusion in runs
                     ]
                 },
-                # Every job's latest check run at the head: the validate runs, or `jobs`.
-                'repos/cplieger/edge/commits/headsha/check-runs?filter=latest&per_page=100&page=1': {
-                    'check_runs': [
-                        {'app': {'id': app}, 'status': status, 'conclusion': conclusion}
-                        for app, status, conclusion in (runs if jobs is None else jobs)
-                    ]
+                # The CI workflow's runs at the head, read when validate has none.
+                'repos/cplieger/edge/actions/workflows/ci.yaml/runs'
+                '?head_sha=headsha&per_page=100&page=1': {
+                    'total_count': len(ci),
+                    'workflow_runs': [{'status': status} for status in ci],
                 },
                 **(
                     {
@@ -2007,26 +2039,24 @@ class Sweep(unittest.TestCase):
                     proc.stdout,
                 )
 
-    def test_an_armed_head_whose_jobs_have_not_reached_the_check_is_still_running(self):
-        """A workflow run at the head that is still queued or running may not have created
+    def test_an_armed_head_whose_ci_run_has_not_reached_the_check_is_waiting(self):
+        """A CI run at the head that is still queued or running has not created
         `ci / validate` yet, so a head past the window in that state is waiting on its own
-        check, not missing one."""
-        for status in ('queued', 'in_progress'):
-            with self.subTest(status):
-                proc, _got = self.fallback(
-                    [], {}, hours_open=72, armed=True, jobs=[(15368, status, None)]
-                )
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(
+        check, not missing one; a finished CI run without the check leaves it missing."""
+        for ci, code in ((['queued'], 0), (['in_progress'], 0), (['completed'], 1)):
+            with self.subTest(ci=ci):
+                proc, _got = self.fallback([], {}, hours_open=72, armed=True, ci=ci)
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+                waiting = (
                     '::warning::sync pull request(s) past 48h on their own checks: cplieger/edge#12 '
-                    '(72h, armed, and its own `ci / validate` is still running)',
-                    proc.stdout,
+                    '(72h, armed, and its own CI run has not reached `ci / validate` yet)'
                 )
+                self.assertEqual(waiting in proc.stdout, code == 0, proc.stdout)
 
-    def test_a_head_the_run_just_pushed_is_not_graded_on_a_check_not_started(self):
-        """A pull request open 72 hours whose head the same run pushed minutes earlier
-        holds no `ci / validate` run yet: its head's own age keeps it out of the grade, and a
-        head past the window is graded as before."""
+    def test_a_young_head_of_an_old_pull_request_is_not_graded_on_a_check_not_started(self):
+        """A pull request open 72 hours whose head was committed minutes earlier holds no
+        `ci / validate` run yet: its head's own age keeps it out of the grade, and a head
+        past the window is graded as before."""
         for pushed, code in ((0, 0), (50, 1)):
             with self.subTest(pushed=pushed):
                 proc, _got = self.fallback([], {}, hours_open=72, armed=True, pushed=pushed)
@@ -2233,6 +2263,7 @@ class Workflow(unittest.TestCase):
                 'client-id': '${{ secrets.SYNC_APP_ID }}',
                 'private-key': '${{ secrets.SYNC_APP_PRIVATE_KEY }}',
                 'owner': '${{ github.repository_owner }}',
+                'permission-actions': 'read',
                 'permission-checks': 'read',
                 'permission-contents': 'write',
                 'permission-metadata': 'read',

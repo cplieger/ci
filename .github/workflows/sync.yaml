@@ -69,6 +69,9 @@ jobs:
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # actions: read lets the sweep tell a CI run that has not reached
+          # `ci / validate` yet from a check that will never come.
+          permission-actions: read
           permission-checks: read
           permission-contents: write
           permission-metadata: read

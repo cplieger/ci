@@ -313,7 +313,8 @@
     "--depth",
     "1",
     "origin",
-    "refs/pull/9/merge"
+    "+refs/pull/9/merge:refs/sync/merge",
+    "+refs/heads/main:refs/sync/base"
    ]
   ],
   [

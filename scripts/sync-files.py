@@ -44,6 +44,9 @@ CLOSE_COMMENT = "Closing: the target branch already contains this sync's content
 # spans two daily scheduled waves. A head older than that, counted from its own
 # commit, is graded by what is holding its pull request rather than waited on.
 STALE_AFTER = dt.timedelta(hours=48)
+# The workflow the synced caller lands as in every repository; its runs at a head tell a
+# check not started yet from one that will never come.
+CI_WORKFLOW = 'ci.yaml'
 # The App whose installation token sync.yaml pushes with, so commit and push name one actor.
 GIT_USER = 'tribble-trouble[bot]'
 GIT_EMAIL = '338123824+tribble-trouble[bot]@users.noreply.github.com'
@@ -270,25 +273,31 @@ def close_stale_pr(repo, base, row):
     print(f'  closed stale sync PR #{number}')
 
 
-def carries(clone_dir, number, head):
-    """Whether merging open sync PR `number` at `head` gives exactly the tree this run would
-    push, the checked-out base plus the staged files: a push would then only restart the
-    PR's checks. The merge is GitHub's own test merge, refs/pull/<number>/merge, whose
-    parents are the base and the head it merged; a test merge of another base or head, one
-    GitHub has not made (a conflict), or any git failure answers no."""
-    fetch = ['git', 'fetch', '--quiet', '--depth', '1', 'origin', f'refs/pull/{number}/merge']
+def carries(clone_dir, number, head, into):
+    """Whether merging open sync PR `number` at `head` into `into` gives exactly the tree this
+    run would push, the checked-out base plus the staged files: a push would then only
+    restart the PR's checks. The merge is GitHub's own test merge, refs/pull/<number>/merge,
+    whose parents are the base and the head it merged, read together with `into`'s live tip.
+    A base that moved since the clone, a test merge of another base or head, one GitHub has
+    not made or is still remaking (a conflict, a base it has not caught up with), or any
+    git failure answers no, and the branch is pushed again."""
+    refs = [f'+refs/pull/{number}/merge:refs/sync/merge', f'+refs/heads/{into}:refs/sync/base']
+    fetch = ['git', 'fetch', '--quiet', '--depth', '1', 'origin', *refs]
     if run(fetch, cwd=clone_dir, check=False).returncode != 0:
         return False
     # cat-file shows the parents a depth-1 fetch keeps out of rev-parse.
-    merge = run(['git', 'cat-file', '-p', 'FETCH_HEAD'], cwd=clone_dir, check=False)
-    base = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir, check=False)
+    merge = run(['git', 'cat-file', '-p', 'refs/sync/merge'], cwd=clone_dir, check=False)
+    tips = run(['git', 'rev-parse', 'HEAD', 'refs/sync/base'], cwd=clone_dir, check=False)
     staged = run(['git', 'write-tree'], cwd=clone_dir, check=False)
-    if merge.returncode or base.returncode or staged.returncode:
+    if merge.returncode or tips.returncode or staged.returncode:
         return False
     header = merge.stdout.split('\n\n', 1)[0].splitlines()
     tree = [line.split()[1] for line in header if line.startswith('tree ')]
     parents = [line.split()[1] for line in header if line.startswith('parent ')]
-    return parents == [base.stdout.strip(), head] and tree == [staged.stdout.strip()]
+    checked_out, live = tips.stdout.split()
+    return (
+        live == checked_out and parents == [checked_out, head] and tree == [staged.stdout.strip()]
+    )
 
 
 def sync_repo(repo, base, dest_map, source_root, dry_run):
@@ -325,7 +334,8 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
 
         row = open_pull(repo, base)
         head = ((row or {}).get('head') or {}).get('sha')
-        if head and carries(clone_dir, row['number'], head):
+        onto = ((row or {}).get('base') or {}).get('ref')
+        if head and onto == into and carries(clone_dir, row['number'], head, into):
             print(f'  open sync PR #{row["number"]} already merges to these files: not pushed')
             return 'kept'
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
@@ -490,26 +500,35 @@ def arm(pr, merge_checked):
 
 
 def validate_state(api, repo, sha):
-    """The required check at `sha` as 'green', 'red', 'pending' or 'absent'; None when a
-    listing could not be read. 'absent' is GitHub holding no run of the check and no
-    Actions check run at `sha` still queued or running, which no waiting clears; 'pending'
-    is one still running, or a workflow run at `sha` still queued or running that has not
-    created the check yet."""
+    """The required check at `sha` as 'green', 'red', 'pending', 'queued' or 'absent'; None
+    when a listing could not be read. 'pending' is the check still running; 'queued' is no
+    run of the check yet while a run of the repository's CI workflow at `sha` is still
+    queued or running, which creates it; 'absent' is neither, which no waiting clears."""
     import release_maintenance
 
     try:
         runs = release_maintenance.validate_runs(api, repo, sha)
-        listing = f'repos/{repo}/commits/{sha}/check-runs?filter=latest'
-        jobs = [] if runs else api.pages(listing, key='check_runs')
+        ci = [] if runs else ci_runs(api, repo, sha)
     except release_maintenance.GhError:
         return None
     if not runs:
-        actions = release_maintenance.ACTIONS_APP_ID
-        active = [j for j in jobs if (j.get('app') or {}).get('id') == actions]
-        return 'pending' if any(j.get('status') != 'completed' for j in active) else 'absent'
+        return 'queued' if any(r.get('status') != 'completed' for r in ci) else 'absent'
     if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in runs):
         return 'red'
     return 'pending' if any(r['status'] != 'completed' for r in runs) else 'green'
+
+
+def ci_runs(api, repo, sha):
+    """The runs of `repo`'s CI workflow at `sha`; none when the repository has no such
+    workflow, which then never answers the check."""
+    import release_maintenance
+
+    try:
+        return api.runs(f'repos/{repo}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}')
+    except release_maintenance.GhError as err:
+        if err.status == 404:
+            return []
+        raise
 
 
 def stale_reason(repo, row, state, check):
@@ -528,6 +547,7 @@ def stale_reason(repo, row, state, check):
         'absent': (f'armed, and no `{check}` run exists at its head', True),
         'green': (f'armed with `{check}` green, and GitHub has not merged it', True),
         'pending': (f'armed, and its own `{check}` is still running', False),
+        'queued': (f'armed, and its own CI run has not reached `{check}` yet', False),
         'red': (f'armed, waiting on its own red `{check}`', False),
     }
     return reasons[answer]
