@@ -98,11 +98,11 @@ ORAS_SHA256_LINUX_ARM64=26a0cc897d9237b828c997b767d096798cdb46184183e20765d623ed
 # cosign majors change sign-blob defaults (v2 to v3 broke release SBOM
 # signing), so read the changelog before a major lands.
 # renovate: datasource=github-releases depName=sigstore/cosign
-COSIGN_VERSION=v3.1.6
+COSIGN_VERSION=v3.1.7
 # renovate: datasource=github-release-attachments depName=sigstore/cosign
-COSIGN_SHA256_LINUX_AMD64=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 # v3.1.6
+COSIGN_SHA256_LINUX_AMD64=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe # v3.1.7
 # renovate: datasource=github-release-attachments depName=sigstore/cosign
-COSIGN_SHA256_LINUX_ARM64=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 # v3.1.6
+COSIGN_SHA256_LINUX_ARM64=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 # v3.1.7
 
 # renovate: datasource=github-releases depName=cue-lang/cue
 CUE_VERSION=v0.18.1
