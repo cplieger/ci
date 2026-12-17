@@ -1022,10 +1022,12 @@ class Client:
             return out
         for url, resp in itertools.chain([first], walk):
             batch = page_batch(url, self.json_of('GET', url, resp), key)
-            bad = [i for i in batch if not row(i)] if row is not None else []
+            bad = [n for n, i in enumerate(batch, 1) if not row(i)] if row is not None else []
             if bad:
+                # A caller prints this to a public log, and the row may be a private
+                # repository's, so it is named by its position alone.
                 raise ApiError(
-                    resp.status, f'GET {url}: the page holds a malformed row {bad[0]!r:.200}'
+                    resp.status, f'GET {url}: the page holds a malformed row (item {bad[0]})'
                 )
             for item in batch:
                 if stop and stop(item):

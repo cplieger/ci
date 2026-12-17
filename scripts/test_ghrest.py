@@ -1701,7 +1701,9 @@ class Pages(unittest.TestCase):
         c, _ = served(
             {
                 f'{API}p?per_page=100&page=1': reply(200, {'repositories': [ok]}, nxt='p?after=c2'),
-                f'{API}p?after=c2': reply(200, {'repositories': [ok, {'name': 'b', 'fork': 'no'}]}),
+                f'{API}p?after=c2': reply(
+                    200, {'repositories': [ok, {'name': 'canary-private', 'fork': 'no'}]}
+                ),
             }
         )
 
@@ -1709,10 +1711,13 @@ class Pages(unittest.TestCase):
             return isinstance(r.get('name'), str) and type(r.get('fork')) is bool
 
         stopped = []
-        with self.assertRaisesRegex(
-            ghrest.ApiError, f'GET {API}p\\?after=c2: the page holds a malformed row'
-        ):
+        with self.assertRaises(ghrest.ApiError) as caught:
             c.pages('p', key='repositories', row=row, stop=lambda r: stopped.append(r) and False)
+        # The row is named by its position: a caller prints the message publicly.
+        self.assertEqual(
+            caught.exception.args,
+            (f'GET {API}p?after=c2: the page holds a malformed row (item 2)',),
+        )
         self.assertEqual(stopped, [ok])
         c, _ = served({f'{API}p?per_page=100&page=1': reply(200, {'repositories': [ok]})})
         self.assertEqual(c.pages('p', key='repositories', row=row), [ok])

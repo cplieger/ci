@@ -2832,13 +2832,19 @@ def listing_rows(rows):
     """(rows, withheld) of the listing rows `rows`. The rows of one repository, one
     usable id and one full name compared case-insensitively as GitHub compares
     names, become its least public one, since a page boundary repeats a row read at
-    another time. Rows of two repositories giving one name or id are withheld when
-    all of them answer private, one row of each in `withheld`; otherwise None."""
+    another time; at one visibility, an archived row or a fork's is taken, so the
+    page order never decides whether the repository is skipped. Rows of two
+    repositories giving one name or id are withheld when all of them answer
+    private, one row of each in `withheld`; otherwise None."""
     rank = {'private': 0, 'unresolved': 1, 'public': 2}
+
+    def order(m):
+        return rank[answer_visibility(m)], not (m.get('archived') or m.get('fork'))
+
     one = {}
     for m in rows:
         key = (m['id'] if positive_id(m.get('id')) else None, m['full_name'].casefold())
-        if key not in one or rank[answer_visibility(m)] <= rank[answer_visibility(one[key])]:
+        if key not in one or order(m) <= order(one[key]):
             one[key] = m
     names = Counter(name for _, name in one)
     ids = Counter(i for i, _ in one if i is not None)
@@ -3047,7 +3053,7 @@ def grade(args):
 
     seen, hidden = totals[True], totals[False]
     # A fork or an archived repository is never graded, so it counts in no total.
-    counted = sum(1 for m in withheld if not m['archived'] and not m.get('fork'))
+    counted = sum(1 for m in withheld if not m.get('archived') and not m.get('fork'))
     hidden['repos'] += counted
     hidden['errors'] += counted
     if hidden['repos']:

@@ -3803,9 +3803,24 @@ class FindingsOut(unittest.TestCase):
         for flag in ('fork', 'archived'):
             hidden = {**self.meta('canary-private'), flag: True}
             other = {**hidden, 'id': repo_id('canary-recreated')}
-            with self.subTest(flag):
-                self.assertEqual(self.run_main([open_row, hidden, other], settings), without)
-                self.assertIn(f'canary-private: {audit.WITHHELD}\n', self.private)
+            unflagged = {**hidden, flag: False}
+            for label, rows in (
+                ('flagged', [hidden]),
+                ('flagged on the later page', [unflagged, hidden]),
+                ('flagged on the earlier page', [hidden, unflagged]),
+            ):
+                with self.subTest(flag, rows=label):
+                    self.assertEqual(self.run_main([open_row, *rows, other], settings), without)
+                    self.assertIn(f'canary-private: {audit.WITHHELD}\n', self.private)
+
+    def test_a_repository_archived_on_one_page_is_skipped_in_either_order(self):
+        open_row = self.meta('open', public=True)
+        archived = {**open_row, 'archived': True}
+        settings = {'open': clean_public('open')}
+        skipped = self.run_main([archived], settings)
+        for rows in ([open_row, archived], [archived, open_row]):
+            with self.subTest(first=rows[0]['archived']):
+                self.assertEqual(self.run_main(rows, settings), skipped)
 
     def test_the_fleet_wide_diagnostics_go_to_the_private_report(self):
         listing = [self.meta('open', public=True), self.meta('canary-private')]
