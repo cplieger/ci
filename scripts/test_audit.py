@@ -3650,7 +3650,7 @@ class FindingsOut(unittest.TestCase):
         row = self.meta('dup', public=True)
         for label, other in (
             ('another id', {**row, 'id': 7}),
-            ('another case', {**row, 'name': 'DUP', 'full_name': 'cplieger/DUP'}),
+            ('another case', {**row, 'id': 7, 'name': 'DUP', 'full_name': 'cplieger/DUP'}),
             ('another name', {**row, 'name': 'renamed', 'full_name': 'cplieger/renamed'}),
             ('another answer', {**row, 'visibility': 'private', 'private': True}),
         ):
