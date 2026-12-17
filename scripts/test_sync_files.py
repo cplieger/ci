@@ -66,6 +66,17 @@ elif args[:3] == ['diff', '--cached', '--name-only']:
 elif args == ['rev-parse', '--abbrev-ref', 'HEAD']:
     meta = json.loads(pathlib.Path('.stub.json').read_text())
     print(fx.get('default_branch', {}).get(meta['repo'], 'main'))
+elif args[:1] == ['fetch'] or args[:2] == ['diff', '--quiet']:
+    # The open sync PR's head, as fx['heads'][repo@base] describes it: 'carries' when it
+    # holds the staged files, 'base_moved' when the base changed them since it was cut.
+    meta = json.loads(pathlib.Path('.stub.json').read_text())
+    key = f"{meta['repo']}@{meta['base']}"
+    head = fx.get('heads', {}).get(key, {})
+    if args[0] == 'fetch':
+        sys.exit(128 if head.get('fetch_fails') else 0)
+    if args[2] == '--cached':
+        sys.exit(0 if head.get('carries') else 1)
+    sys.exit(1 if head.get('base_moved') else 0)
 """
 
 GH_STUB = r"""#!/usr/bin/env python3
@@ -230,7 +241,11 @@ def listed(repo, number, head, base='main', head_repo=None, hours_open=1):
     return {
         'number': number,
         'created_at': opened(hours_open),
-        'head': {'ref': head, 'repo': {'full_name': head_repo or f'cplieger/{repo}'}},
+        'head': {
+            'ref': head,
+            'sha': f'sha-{repo}-{number}',
+            'repo': {'full_name': head_repo or f'cplieger/{repo}'},
+        },
         'base': {'ref': base},
     }
 
@@ -356,6 +371,49 @@ class MainDefault(unittest.TestCase):
             ],
         )
         self.assertIn('  opened PR: https://github.com/cplieger/a/pull/99\n', got['stdout'])
+
+    def test_an_open_pull_request_that_holds_the_files_on_an_unchanged_base_is_not_pushed(self):
+        fixture = {**MAIN_FIXTURE, 'heads': {'cplieger/d@default': {'carries': True}}}
+        got = run_sync(SCRIPTS / 'sync-files.py', MAIN_MANIFEST, fixture)
+        self.assertEqual(got['rc'], 0, got['stderr'])
+        d = [c[1] for c in got['git'] if c[1][:1] in (['fetch'], ['diff'], ['commit'], ['push'])]
+        paths = ['--', '.editorconfig', '.prettierrc.json']
+        self.assertEqual(
+            d[-3:],
+            [
+                ['fetch', '--quiet', '--depth', '2', 'origin', 'sha-d-9'],
+                ['diff', '--quiet', '--cached', 'sha-d-9', *paths],
+                ['diff', '--quiet', 'sha-d-9^', 'HEAD', *paths],
+            ],
+        )
+        self.assertIn('  open sync PR #9 already holds these files: not pushed\n', got['stdout'])
+        self.assertIn(
+            '4 repo(s): 1 synced · 2 already in sync · 1 already in their open PR · ', got['stdout']
+        )
+        self.assertFalse([c for c in api_calls(got['gh'], 'd') if c[0] != 'GET'])
+
+    def test_a_head_without_the_files_or_on_a_moved_base_or_unfetched_is_pushed(self):
+        for head in (
+            {},
+            {'carries': True, 'base_moved': True},
+            {'carries': True, 'fetch_fails': True},
+        ):
+            with self.subTest(head=head):
+                fixture = {**MAIN_FIXTURE, 'heads': {'cplieger/d@default': head}}
+                got = run_sync(SCRIPTS / 'sync-files.py', MAIN_MANIFEST, fixture)
+                self.assertEqual(got['rc'], 0, got['stderr'])
+                pushes = [c for c in got['git'] if c[1][:1] == ['push']]
+                self.assertEqual(len(pushes), 2, got['git'])
+                self.assertIn('  PR already open; force-push refreshed it\n', got['stdout'])
+                self.assertIn('0 already in their open PR', got['stdout'])
+
+    def test_a_dry_run_reads_no_open_pull_request_head(self):
+        fixture = {**MAIN_FIXTURE, 'heads': {'cplieger/d@default': {'carries': True}}}
+        got = run_sync(SCRIPTS / 'sync-files.py', MAIN_MANIFEST, fixture, '--dry-run')
+        self.assertEqual(got['rc'], 0, got['stderr'])
+        reads = [c for c in got['git'] if c[1][:1] == ['fetch'] or c[1][:2] == ['diff', '--quiet']]
+        self.assertEqual(reads, [])
+        self.assertIn('2 with pending diffs (dry-run)', got['stdout'])
 
     def test_the_pull_request_body_is_unwrapped_and_has_no_em_dash(self):
         got = run_sync(SCRIPTS / 'sync-files.py', MAIN_MANIFEST, MAIN_FIXTURE)
@@ -1005,7 +1063,8 @@ class OneRepoAtATime(unittest.TestCase):
             '::warning::cplieger/alpha (base: dev): sync failed — ! [remote rejected]', out
         )
         self.assertIn(
-            '4 target(s): 0 synced · 3 already in sync · 0 with pending diffs (dry-run) · '
+            '4 target(s): 0 synced · 3 already in sync · 0 already in their open PR · '
+            '0 with pending diffs (dry-run) · '
             '1 failed (cplieger/alpha (base: dev))',
             out,
         )
@@ -1107,6 +1166,51 @@ class Stale(unittest.TestCase):
             }
         }
         (stuck, waiting), _ = self.graded(prs, rows, state='absent')
+        self.assertEqual(
+            (stuck, waiting),
+            (['cplieger/a#7 (72h, armed, and no `ci / validate` run exists at its head)'], []),
+        )
+
+    def head_graded(self, pushed, commit_error=None):
+        """graded() over one armed pull request open 72h whose head commit was made `pushed`
+        hours ago, or whose commit read fails with `commit_error`; the check is green."""
+        sync = load_sync()
+        rows = {
+            'repos/cplieger/a/pulls/7': {
+                'state': 'open',
+                'auto_merge': {'enabled_by': {'login': 'tribble-trouble[bot]'}},
+                'head': {'sha': 'headsha'},
+            },
+            'repos/cplieger/a/commits/headsha': {'commit': {'committer': {'date': opened(pushed)}}},
+        }
+
+        def get(path):
+            if commit_error and '/commits/' in path:
+                raise commit_error
+            return rows[path]
+
+        with unittest.mock.patch.object(sync.REST, 'get', get):
+            return sync.graded(
+                [('cplieger/a', 'dev', 7, opened(72))],
+                dt.datetime.now(dt.UTC),
+                lambda _repo, _sha: 'absent',
+                'ci / validate',
+            )
+
+    def test_a_head_pushed_inside_the_window_is_not_graded_on_a_check_not_started(self):
+        self.assertEqual(self.head_graded(pushed=1), ([], []))
+
+    def test_a_head_past_the_window_is_graded_by_its_own_age(self):
+        (stuck, waiting) = self.head_graded(pushed=50)
+        self.assertEqual(
+            (stuck, waiting),
+            (['cplieger/a#7 (50h, armed, and no `ci / validate` run exists at its head)'], []),
+        )
+
+    def test_an_unreadable_head_commit_grades_the_pull_request_by_its_own_age(self):
+        import ghrest
+
+        (stuck, waiting) = self.head_graded(pushed=1, commit_error=ghrest.ApiError(404, 'gone'))
         self.assertEqual(
             (stuck, waiting),
             (['cplieger/a#7 (72h, armed, and no `ci / validate` run exists at its head)'], []),
@@ -1843,7 +1947,7 @@ class Workflow(unittest.TestCase):
     def test_the_sync_runs_on_a_schedule_and_by_hand_never_per_push(self):
         on = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())[True]
         self.assertEqual(set(on), {'schedule', 'workflow_dispatch'})
-        self.assertEqual(on['schedule'], [{'cron': '17 */3 * * *'}])
+        self.assertEqual(on['schedule'], [{'cron': '17 3 * * *'}])
         self.assertEqual(set(on['workflow_dispatch']['inputs']), {'only'})
         self.assertEqual(on['workflow_dispatch']['inputs']['only']['type'], 'string')
 
