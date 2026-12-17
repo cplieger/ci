@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
+import itertools
 import json
 import math
+import os
+import socket
+import ssl
 import subprocess
 import unittest
 import unittest.mock
+import urllib.error
 from datetime import UTC, datetime
 
 import ghrest
+import github_fake
 
 NOW = 1_800_000_000
 API = 'https://api.github.com/'
@@ -1867,6 +1874,160 @@ class ApiVerb(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(len(err.splitlines()), 1)
         self.assertNotIn('##[', err)
+
+
+class Direct(unittest.TestCase):
+    """DirectClient: the same policy over its own HTTPS attempt, which takes a
+    3xx as the answer and never follows it."""
+
+    def setUp(self):
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_API_URL'):
+            os.environ.pop(name, None)
+
+    def test_a_redirect_is_the_failed_answer_and_is_never_followed(self):
+        for method, status in itertools.product(('GET', 'PATCH', 'POST'), (301, 302, 307, 308)):
+            with self.subTest(method=method, status=status):
+                stub = github_fake.Stub(
+                    (status, {'message': 'Moved'}, {'Location': f'{API}repositories/2/issues/1'}),
+                    (200, {'id': 2}),
+                )
+                c = github_fake.client(stub)
+                body = None if method == 'GET' else {'state': 'closed'}
+                with self.assertRaises(ghrest.ApiError) as caught:
+                    c.request(method, 'repositories/1/issues/1', body)
+                self.assertEqual(caught.exception.status, status)
+                self.assertIn('a redirect, which is never followed', str(caught.exception))
+                self.assertEqual([s.path for s in stub.sent], ['repositories/1/issues/1'])
+
+    def test_each_request_carries_the_token_and_the_api_headers(self):
+        stub = github_fake.Stub((201, {'number': 3}))
+        c = github_fake.client(stub)
+        self.assertEqual(c.send('POST', 'repositories/1/issues', {'title': 't'}), {'number': 3})
+        [sent] = stub.sent
+        self.assertEqual(
+            (sent.method, sent.path, sent.body), ('POST', 'repositories/1/issues', {'title': 't'})
+        )
+        self.assertEqual(
+            {
+                k: sent.headers[k]
+                for k in ('authorization', 'accept', 'x-github-api-version', 'content-type')
+            },
+            {
+                'authorization': 'Bearer test-key',
+                'accept': 'application/vnd.github+json',
+                'x-github-api-version': '2022-11-28',
+                'content-type': 'application/json',
+            },
+        )
+        self.assertTrue(sent.headers['user-agent'])
+
+    def test_the_token_is_gh_s_own_and_an_unusable_one_sends_nothing(self):
+        asked = []
+
+        def gh(args, stdin=None, timeout=None):
+            asked.append(args)
+            return subprocess.CompletedProcess(args, 0, b'from-gh\n', b'')
+
+        for env, want in (
+            ({'GH_TOKEN': 'one', 'GITHUB_TOKEN': 'two'}, 'Bearer one'),
+            ({'GITHUB_TOKEN': 'two'}, 'Bearer two'),
+            ({}, 'Bearer from-gh'),
+        ):
+            with self.subTest(env=env), unittest.mock.patch.dict(os.environ, env):
+                stub = github_fake.Stub((200, {}))
+                c = github_fake.client(stub, token=None, run=gh)
+                c.get('repositories/1')
+                self.assertEqual(stub.sent[0].headers['authorization'], want)
+        self.assertEqual(asked, [['auth', 'token', '--hostname', 'github.com']])
+        for token in ('', 'a b', 'a\nb', 'caf\u00e9'):
+            with (
+                self.subTest(token=token),
+                unittest.mock.patch.dict(os.environ, {'GH_TOKEN': token}),
+            ):
+                failed = subprocess.CompletedProcess([], 1, b'', b'')
+                stub = github_fake.Stub()
+                c = github_fake.client(stub, token=None, run=lambda *_a, out=failed: out)
+                with self.assertRaises(ghrest.ApiError) as caught:
+                    c.get('repositories/1')
+                self.assertEqual(str(caught.exception), 'no usable GitHub token: set GH_TOKEN')
+                self.assertEqual(stub.sent, [])
+
+    def test_a_write_is_checked_before_each_attempt_and_a_refusal_sends_nothing(self):
+        order = []
+        stub = github_fake.Stub((502, {}), (200, {'state': 'closed'}))
+        stub_open = stub.https_open
+        stub.https_open = lambda req: order.append('sent') or stub_open(req)
+        c = github_fake.client(stub, before_write=lambda *a: order.append(a))
+        self.assertEqual(c.send('PATCH', 'repositories/1/issues/2', {}), {'state': 'closed'})
+        self.assertEqual(
+            order,
+            [
+                ('PATCH', 'repositories/1/issues/2', 1),
+                'sent',
+                ('PATCH', 'repositories/1/issues/2', 2),
+                'sent',
+            ],
+        )
+
+        class RefusedError(Exception):
+            pass
+
+        def refuse(*_a):
+            raise RefusedError
+
+        stub = github_fake.Stub((200, {}))
+        c = github_fake.client(stub, before_write=refuse)
+        c.get('repositories/1')
+        with self.assertRaises(RefusedError):
+            c.send('POST', 'repositories/1/labels', {})
+        self.assertEqual([s.method for s in stub.sent], ['GET'])
+
+    def test_a_transport_failure_says_whether_the_request_may_have_left(self):
+        for label, failure, cls, transmitted in (
+            ('name lookup', urllib.error.URLError(socket.gaierror('x')), ghrest.ApiError, False),
+            ('refused', urllib.error.URLError(ConnectionRefusedError()), ghrest.ApiError, False),
+            ('tls', urllib.error.URLError(ssl.SSLError()), ghrest.ApiError, False),
+            (
+                'reset while sending',
+                urllib.error.URLError(ConnectionResetError()),
+                ghrest.ApiError,
+                True,
+            ),
+            ('read timeout', TimeoutError(), ghrest.RequestTimeoutError, True),
+            ('lost reply', http.client.RemoteDisconnected('x'), ghrest.ApiError, True),
+        ):
+            with self.subTest(label):
+                stub = github_fake.Stub(failure)
+                with self.assertRaises(cls) as caught:
+                    github_fake.client(stub).send('POST', 'repositories/1/issues', {})
+                self.assertIs(caught.exception.transmitted, transmitted)
+                self.assertIsNone(caught.exception.status)
+                self.assertNotIn('api.github.com', str(caught.exception))
+                self.assertEqual(len(stub.sent), 1, 'a POST is never retried')
+
+    def test_a_listing_follows_its_link_on_the_api_base(self):
+        first = f'{API}repositories/1/issues?state=open&per_page=100&page=2'
+        stub = github_fake.Stub(
+            (200, [{'number': 1}], {'Link': f'<{first}>; rel="next"'}),
+            (200, [{'number': 2}]),
+        )
+        rows = github_fake.client(stub).pages('repositories/1/issues?state=open')
+        self.assertEqual(rows, [{'number': 1}, {'number': 2}])
+        self.assertEqual(stub.sent[1].path, 'repositories/1/issues?state=open&per_page=100&page=2')
+
+    def test_an_api_base_that_is_not_https_or_a_gh_command_line_is_refused(self):
+        stub = github_fake.Stub()
+        with (
+            unittest.mock.patch.dict(os.environ, {'GITHUB_API_URL': 'http://api.example/'}),
+            self.assertRaises(ghrest.ApiError),
+        ):
+            github_fake.client(stub, tries=1).get('repositories/1')
+        with self.assertRaises(TypeError):
+            github_fake.client(stub).call('GET', 'x', ['api', '-i', 'x'], None)
+        self.assertEqual(stub.sent, [])
 
 
 if __name__ == '__main__':

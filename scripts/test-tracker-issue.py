@@ -1208,5 +1208,90 @@ class GatePolicyTest(unittest.TestCase):
         self.assertEqual(self.tracker_flag('--title'), 'Weekly gremlins run is failing')
 
 
+class IdEntry(unittest.TestCase):
+    """main_by_id: the writer that names its repository by id, where every call
+    goes to repositories/{id}/... and a failure is raised to the caller."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        import github_fake
+        import tracker_issue
+
+        self.fake, self.tracker = github_fake, tracker_issue
+        self.github = github_fake.FakeGitHub()
+        self.github.add(7, 'x')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.text = Path(tmp.name) / 'text.md'
+        self.text.write_text('findings\n')
+
+    def file(self, mode: str, *extra: str) -> bool:
+        flag = '--body-file' if mode == 'upsert' else '--comment-file'
+        argv = [
+            '--label',
+            'repo-audit',
+            '--title',
+            'T',
+            '--mode',
+            mode,
+            flag,
+            str(self.text),
+            *extra,
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.tracker.main_by_id(7, argv, self.fake.client(self.github))
+
+    def writes(self) -> list[tuple[str, str]]:
+        return [(s.method, s.path) for s in self.github.sent if s.method != 'GET']
+
+    def test_every_call_goes_to_the_repository_s_id_route(self) -> None:
+        self.assertTrue(self.file('upsert'))
+        self.assertTrue(self.file('close-when-clean'))
+        self.assertEqual(
+            self.writes(),
+            [
+                ('POST', 'repositories/7/labels'),
+                ('POST', 'repositories/7/labels'),
+                ('POST', 'repositories/7/issues'),
+                ('POST', 'repositories/7/issues/1/comments'),
+                ('PATCH', 'repositories/7/issues/1'),
+            ],
+        )
+        self.assertEqual(
+            [s.path for s in self.github.sent if not s.path.startswith('repositories/7')], []
+        )
+        self.assertEqual(self.github.issues[7][0]['state'], 'closed')
+
+    def test_a_failed_issue_setting_read_fails_the_call_with_its_status(self) -> None:
+        self.github.refuse[('GET', 'repositories/7')] = 403
+        with self.assertRaises(self.tracker.GhError) as caught:
+            self.file('upsert')
+        self.assertEqual((caught.exception.status, self.writes()), (403, []))
+
+    def test_a_label_it_cannot_create_fails_the_call_and_one_that_exists_does_not(self) -> None:
+        self.github.labels[7] = [{'name': 'repo-audit'}, {'name': 'auto-generated'}]
+        self.assertTrue(self.file('upsert'))
+        self.assertEqual(len(self.github.issues[7]), 1)
+        self.github.issues.clear()
+        self.github.labels.clear()
+        self.github.refuse[('POST', 'repositories/7/labels')] = 403
+        before = len(self.writes())
+        with self.assertRaises(self.tracker.GhError) as caught:
+            self.file('upsert')
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(self.writes()[before:], [('POST', 'repositories/7/labels')])
+
+    def test_disabled_issues_answer_false_and_write_nothing(self) -> None:
+        self.github.repos[7]['has_issues'] = False
+        self.assertFalse(self.file('upsert'))
+        self.assertEqual(self.writes(), [])
+
+    def test_it_takes_no_repository_name(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.file('upsert', '--repo', 'cplieger/x')
+        self.assertEqual(self.github.sent, [])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

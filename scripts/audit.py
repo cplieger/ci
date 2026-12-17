@@ -23,6 +23,7 @@ bound by its digest.
 import argparse
 import base64
 import contextlib
+import copy
 import errno
 import fcntl
 import functools
@@ -319,6 +320,8 @@ def gh(*args):
 
 # Every read runs through `gh`, so a test that fakes it drives the real policy.
 REST = ghrest.Client(run=lambda args, *_: gh(*args))
+# The filing step's transport: each read and write by repository id, no redirect followed.
+ID_REST = ghrest.DirectClient()
 
 
 # A read still failing transiently after retries; distinct from None (a
@@ -2376,12 +2379,13 @@ def fenced(lines):
     return [fence + 'text', *lines, fence]
 
 
-def run_url():
-    """The link to this run, written into public issues: only a run of this
-    public repository has one."""
+def run_url(ci_id, ci_name):
+    """The link to this run, written into public issues: only a run of the
+    repository with ci's id `ci_id` has one, under the name `ci_name` its proof
+    just gave."""
     server, run = os.environ.get('GITHUB_SERVER_URL'), os.environ.get('GITHUB_RUN_ID')
-    if server and run and os.environ.get('GITHUB_REPOSITORY') == CI:
-        return f'{server}/{CI}/actions/runs/{run}'
+    if server and run and os.environ.get('GITHUB_REPOSITORY_ID') == str(ci_id):
+        return f'{server}/{OWNER}/{ci_name}/actions/runs/{run}'
     return 'a local run'
 
 
@@ -2485,23 +2489,104 @@ def hand_on(digest):
     return None
 
 
-def write_issue(name, mode, text):
-    """(tracker_issue's exit code, the class of the error that stopped it or
-    None) for one repo's `mode` (upsert or close-when-clean) with `text` as
-    the body or the closing comment."""
+class UnprovenError(Exception):
+    """A row a proof by id no longer shows public: `withheld` when a source
+    answered another visibility, owner, id or name, else a read of one failed."""
+
+    def __init__(self, *, withheld):
+        super().__init__('withheld' if withheld else 'unread')
+        self.withheld = withheld
+
+
+def proved_name(repo_id, name=None):
+    """The name the repository with id `repo_id`, read by id now, answers when
+    it is public under OWNER with that id and, given `name`, a name that folds
+    to `name`'s; UnprovenError otherwise."""
+    try:
+        repo = ID_REST.get(f'repositories/{repo_id}')
+    except Exception:  # a proof that fails proves nothing
+        raise UnprovenError(withheld=False) from None
+    if not isinstance(repo, dict) or not positive_id(repo.get('id')):
+        raise UnprovenError(withheld=False)
+    held_by = repo.get('owner')
+    login = held_by.get('login') if isinstance(held_by, dict) else None
+    fresh = repo.get('name')
+    visibility = answer_visibility(repo)
+    if visibility == 'unresolved' or not isinstance(login, str) or not isinstance(fresh, str):
+        raise UnprovenError(withheld=False)
+    if not repo_name_ok(fresh):
+        raise UnprovenError(withheld=False)
+    if (
+        visibility != 'public'
+        or repo['id'] != repo_id
+        or login.casefold() != OWNER.casefold()
+        or (name is not None and fresh.casefold() != name.casefold())
+    ):
+        raise UnprovenError(withheld=True)
+    return fresh
+
+
+def prove_row(row, ci_id):
+    """(the row's name, ci's name) as reads by id give them now: the row's
+    repository under its name, ci and every requirement target the row's lines
+    carry, each public under OWNER with its id. UnprovenError at the first that is not."""
+    name = proved_name(row['repo_id'], row['name'])
+    ci_name = name if ci_id == row['repo_id'] else proved_name(ci_id)
+    for target in row['targets']:
+        if target not in (ci_id, row['repo_id']):
+            proved_name(target)
+    return name, ci_name
+
+
+def route(path):
+    """`path` with its repository id and issue number left out, so a public
+    line can name the route a write took."""
+    parts = path.partition('?')[0].split('/')
+    if parts[0] == 'repositories' and len(parts) > 1:
+        parts[1] = '{id}'
+    if len(parts) > 3 and parts[2] == 'issues':
+        parts[3] = '{number}'
+    return '/'.join(parts)
+
+
+def write_issue(row, ci_id, mode, text):
+    """(outcome, wrote, detail) of filing one row's `mode` (upsert or
+    close-when-clean) with `text` as the body or the closing comment, through
+    the tracker's id entry. The outcome is 'filed', 'disabled', 'withheld',
+    'unread' or 'failed'; `wrote` is whether a write was sent and answered; a
+    failed call's `detail` is the class of its failure, with the status and the
+    route of the write it failed on, and a call that fails before any write is
+    unread. Each attempt of each write is preceded by prove_row, so a source
+    that stopped being public stops the write unsent."""
+    writes = []
+
+    def prove(method, path, attempt):
+        # The tracker sends a write only once the one before it was answered.
+        if attempt == 1:
+            writes.append((method, path))
+        prove_row(row, ci_id)
+
+    client = copy.copy(ID_REST)
+    client.before_write = prove
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'text.md'
         path.write_text(text)
         flag = '--body-file' if mode == 'upsert' else '--comment-file'
-        argv = [
-            *('--repo', f'{OWNER}/{name}', '--label', ISSUE_LABEL, '--title', ISSUE_TITLE),
-            *('--mode', mode, flag, str(path)),
-        ]
+        argv = ['--label', ISSUE_LABEL, '--title', ISSUE_TITLE, '--mode', mode, flag, str(path)]
         try:
-            return tracker_issue.main(argv, allow_reserved=True), None
+            enabled = tracker_issue.main_by_id(row['repo_id'], argv, client)
+        except UnprovenError as stop:
+            return ('withheld' if stop.withheld else 'unread'), False, None
+        except tracker_issue.GhError as err:
+            if not writes:
+                return 'unread', False, None
+            method, at = writes[-1]
+            status = 'no HTTP response' if err.status is None else f'HTTP {err.status}'
+            return 'failed', len(writes) > 1, f'{status} on {method} {route(at)}'
         except Exception as err:  # one repo's failure must not stop the others
             traceback.print_exc()
-            return 1, type(err).__name__
+            return 'failed', len(writes) > 1, type(err).__name__
+    return ('filed' if enabled else 'disabled'), bool(writes), None
 
 
 FINDINGS_ROW_KEYS = {
@@ -2512,6 +2597,7 @@ FINDINGS_ROW_KEYS = {
     'errors': bool,
     'hard': list,
     'warnings': list,
+    'targets': list,
 }
 NOT_PUBLIC_TOTALS = ('repos', 'hard', 'warnings', 'errors')
 
@@ -2532,6 +2618,8 @@ def findings_row_ok(r):
         and repo_name_ok(r['name'])
         and positive_id(r['repo_id'])
         and all(isinstance(line, str) for line in [*r['hard'], *r['warnings']])
+        and all(positive_id(t) for t in r['targets'])
+        and r['targets'] == sorted(set(r['targets']))
     )
 
 
@@ -2582,6 +2670,9 @@ def load_findings(path, digest, report):
     if not not_public_ok(findings.get('not_public')):
         report.public.append('error: findings file has missing or invalid not_public totals')
         return None
+    if not positive_id(findings.get('ci_id')):
+        report.public.append('error: findings file has no ci repository id')
+        return None
     # The bootstrap gate's --repo run must never file.
     if findings.get('scoped') is not False or findings.get('visibility') != 'all':
         report.public.append(
@@ -2612,7 +2703,10 @@ def still_public(name, repo_id):
 
 def file_issues(path, digest, dry_run):
     """The Report of opening, updating or closing each graded repo's audit issue
-    from a findings file. Exit code: 0 done, 1 some repo failed to file, 2 an
+    from a findings file. Every public outcome of a row waits on prove_row, and
+    so does each attempt of each write: a row it fails counts only as withheld
+    or unread, named nowhere. When the run's first write fails, nothing else is
+    filed. Exit code: 0 done, 1 some repo failed to file or was unread, 2 an
     unusable file."""
     report = Report()
     say = report.public.append
@@ -2620,18 +2714,24 @@ def file_issues(path, digest, dry_run):
     if findings is None:
         report.code = 2
         return report
-    run = run_url()
+    ci_id = findings['ci_id']
     counts = dict.fromkeys(
-        ('upsert', 'close-when-clean', 'grace', 'errors', 'disabled', 'withheld', 'unread'), 0
+        (
+            *('upsert', 'close-when-clean', 'grace', 'errors', 'disabled'),
+            *('withheld', 'unread', 'not reached'),
+        ),
+        0,
     )
     failed = []
-    for row in findings['repos']:
-        name = row['name']
-        public = still_public(name, row['repo_id'])
-        if not public:
-            counts['withheld' if public is False else 'unread'] += 1
+    wrote = False
+    rows = findings['repos']
+    for at, row in enumerate(rows):
+        try:
+            name, ci_name = prove_row(row, ci_id)
+        except UnprovenError as stop:
+            counts['withheld' if stop.withheld else 'unread'] += 1
             continue
-        if row.get('in_grace') is not False:
+        if row['in_grace']:
             counts['grace'] += 1
             say(
                 workflow_commands.line(
@@ -2640,7 +2740,7 @@ def file_issues(path, digest, dry_run):
             )
             continue
         # A partial read never opens, edits or closes an issue.
-        if row.get('errors') is not False:
+        if row['errors']:
             counts['errors'] += 1
             say(
                 workflow_commands.line(
@@ -2650,32 +2750,53 @@ def file_issues(path, digest, dry_run):
             continue
         hard, warn = row['hard'], row['warnings']
         mode = 'upsert' if hard or warn else 'close-when-clean'
-        counts[mode] += 1
-        if not row.get('has_issues'):
-            counts['disabled'] += 1
         if dry_run:
-            note = '' if row.get('has_issues') else ' (issues disabled, so the tracker skips it)'
+            counts[mode] += 1
+            counts['disabled'] += not row['has_issues']
+            note = '' if row['has_issues'] else ' (issues disabled, so the tracker skips it)'
             say(
                 workflow_commands.line(
                     t'{name}: would {mode} ({len(hard)} HARD, {len(warn)} warnings){note}'
                 )
             )
             continue
+        run = run_url(ci_id, ci_name)
         text = (
             issue_body(hard, warn, run)
             if mode == 'upsert'
             else f'The governance audit found nothing to report in {run}.\n'
         )
-        code, error = write_issue(name, mode, text)
-        if code != 0:
-            failed.append(name)
-            say(workflow_commands.line(t'{name}: filing failed ({error or f"exit {code}"})'))
+        outcome, sent, detail = write_issue(row, ci_id, mode, text)
+        if outcome == 'failed':
+            # A failure is named only by a row its sources still prove public.
+            try:
+                name, ci_name = prove_row(row, ci_id)
+            except UnprovenError as stop:
+                outcome = 'withheld' if stop.withheld else 'unread'
+        if outcome in ('withheld', 'unread'):
+            counts[outcome] += 1
+            continue
+        counts[mode] += 1
+        counts['disabled'] += not row['has_issues']
+        if outcome != 'failed':
+            wrote = wrote or sent
+            continue
+        failed.append(name)
+        say(workflow_commands.line(t'{name}: filing failed ({detail})'))
+        if not wrote and not sent:
+            counts['not reached'] = len(rows) - at - 1
+            say(
+                f'filing stopped: the first write of {run_url(ci_id, ci_name)} failed, '
+                'so nothing else is filed'
+            )
+            break
     say(
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
         f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
         f' · {counts["withheld"]} withheld (not public when read again)'
-        f' · {counts["unread"]} unread (their settings read failed) · {len(failed)} failed'
+        f' · {counts["unread"]} unread (a read by id failed) · {len(failed)} failed'
+        f' · {counts["not reached"]} not reached'
     )
     if failed or counts['unread']:
         report.code = 1
@@ -2867,6 +2988,16 @@ def checkout_is(repo_id):
     return os.environ.get('GITHUB_REPOSITORY_ID') == str(repo_id)
 
 
+def row_targets(s, listed, proofs):
+    """The ids of the requirement targets whose proven results a projected row
+    `s` carries: every target of its requirements the proof pass proved public,
+    none for a fatal row."""
+    if s['fatal']:
+        return []
+    required = {r['repo'] for r in s.get('requirements') or ()}
+    return sorted({listed[n] for n in required if proofs.get(n) is True})
+
+
 def proof_pass(pool, settings, listed):
     """(proofs, majors) once every worker has ended: the latest stable majors of
     each requirement target the listing gives as public, then a settings read of
@@ -3051,6 +3182,7 @@ def grade(args):
                     'errors': bool(errors),
                     'hard': hard,
                     'warnings': warn,
+                    'targets': row_targets(s, listed, proofs),
                 }
             )
 
@@ -3079,6 +3211,7 @@ def grade(args):
         findings = {
             'scoped': bool(args.repo),
             'visibility': args.visibility,
+            'ci_id': RUN['ci_id'],
             'run': run_identity(),
             'repos': rows,
             'not_public': {k: hidden[k] for k in NOT_PUBLIC_TOTALS},

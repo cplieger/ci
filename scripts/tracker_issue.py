@@ -44,6 +44,11 @@ lacks it; a failed assignment of an open issue warns and the run goes on.
 
 Every call is REST (`gh api`). Authentication is gh's: pass the token as GH_TOKEN
 in the environment.
+
+scripts/audit.py files through main_by_id instead: the repository is named by its
+id, every call goes to `repositories/{id}/...` through the client it hands in, and
+a failed `has_issues` read or label creation fails the call instead of falling
+through.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 
 import ghrest
@@ -82,125 +88,156 @@ READ_MODES = frozenset({'fetch', 'list'})
 
 
 class GhError(Exception):
-    """An API call this script cannot proceed past."""
+    """An API call this script cannot proceed past; `status` is its HTTP status,
+    None when it got no answer."""
+
+    def __init__(self, err: ghrest.ApiError):
+        super().__init__(str(err))
+        self.status = err.status
 
 
-def api(method: str, path: str, body: dict | None = None):
+class Target(NamedTuple):
+    """The repository the issue ops address: `base` is its API path, `shown` how
+    a message names it and `client` the transport. `strict` is the id entry's:
+    a failed `has_issues` read or label creation fails the call."""
+
+    base: str
+    shown: str
+    client: ghrest.Client
+    strict: bool = False
+
+
+def api(target: Target, method: str, path: str, body: dict | None = None):
     try:
-        return ghrest.get(path) if method == 'GET' else ghrest.send(method, path, body)
+        if method == 'GET':
+            return target.client.get(path)
+        return target.client.send(method, path, body)
     except ghrest.ApiError as err:
-        raise GhError(str(err)) from None
+        raise GhError(err) from None
 
 
-def issues_enabled(repo: str) -> bool:
+def issues_enabled(target: Target) -> bool:
     try:
-        data = ghrest.get(f'repos/{repo}')
+        data = target.client.get(target.base)
     except ghrest.ApiError as err:
+        if target.strict:
+            raise GhError(err) from None
         workflow_commands.say(
-            t'could not read the issue setting for {repo}, so the issue ops run anyway: {err}',
+            t'could not read the issue setting for {target.shown}, so the issue ops run '
+            t'anyway: {err}',
             file=sys.stderr,
         )
         return True
     return isinstance(data, dict) and data.get('has_issues') is True
 
 
-def open_issues(repo: str, label: str = '') -> list[dict]:
-    path = f'repos/{repo}/issues?state=open'
+def open_issues(target: Target, label: str = '') -> list[dict]:
+    path = f'{target.base}/issues?state=open'
     if label:
         path += f'&labels={quote(label, safe="")}'
     try:
-        rows = ghrest.pages(path)
+        rows = target.client.pages(path)
     except ghrest.ApiError as err:
-        raise GhError(str(err)) from None
+        raise GhError(err) from None
     return [row for row in rows if 'pull_request' not in row]
 
 
-def find_open(repo: str, title: str, label: str = '') -> dict | None:
+def find_open(target: Target, title: str, label: str = '') -> dict | None:
     """The open issue with exactly `title`: within `label` when given, else among
     every open issue (the search API's 30-a-minute pool would throttle a fan-out)."""
-    for issue in open_issues(repo, label):
+    for issue in open_issues(target, label):
         if issue.get('title') == title:
             return issue
     return None
 
 
-def find_by_label(repo: str, label: str) -> tuple[dict | None, list[dict]]:
+def find_by_label(target: Target, label: str) -> tuple[dict | None, list[dict]]:
     """The oldest open issue under `label`, whatever its title, and the newer ones.
     A newer one is a duplicate: a listing that came back empty while the issue
     existed (GitHub outage, 2026-10-22) let an upsert create it."""
-    issues = sorted(open_issues(repo, label), key=lambda issue: issue['number'])
+    issues = sorted(open_issues(target, label), key=lambda issue: issue['number'])
     return (issues[0] if issues else None), issues[1:]
 
 
 def find_issue(args: argparse.Namespace) -> tuple[dict | None, list[dict]]:
     """The issue the mode acts on, and the duplicates of it (only under --any-title)."""
     if args.any_title:
-        return find_by_label(args.repo, args.label)
-    return find_open(args.repo, args.title, label=args.label), []
+        return find_by_label(args.target, args.label)
+    return find_open(args.target, args.title, label=args.label), []
 
 
-def close_issue(repo: str, number: int, comment: str, reason: str) -> None:
-    path = f'repos/{repo}/issues/{number}'
-    api('POST', f'{path}/comments', {'body': comment})
-    api('PATCH', path, {'state': 'closed', 'state_reason': reason})
+def close_issue(target: Target, number: int, comment: str, reason: str) -> None:
+    path = f'{target.base}/issues/{number}'
+    api(target, 'POST', f'{path}/comments', {'body': comment})
+    api(target, 'PATCH', path, {'state': 'closed', 'state_reason': reason})
 
 
 def label_names(issue: dict) -> set[str]:
     return {entry['name'] for entry in issue.get('labels') or []}
 
 
-def ensure_label(repo: str, name: str) -> None:
+def ensure_label(target: Target, name: str) -> None:
     color, description = LABELS.get(name, DEFAULT_LABEL)
     try:
-        ghrest.send(
+        target.client.send(
             'POST',
-            f'repos/{repo}/labels',
+            f'{target.base}/labels',
             {'name': name, 'color': color, 'description': description},
         )
     except ghrest.ApiError as err:
-        if not (err.status == 422 and 'already_exists' in str(err)):
-            workflow_commands.say(t'label {name!r} not created in {repo}: {err}', file=sys.stderr)
+        if err.status == 422 and 'already_exists' in str(err):
+            return
+        if target.strict:
+            raise GhError(err) from None
+        workflow_commands.say(
+            t'label {name!r} not created in {target.shown}: {err}', file=sys.stderr
+        )
 
 
-def create(repo: str, title: str, labels: list[str], body_file: Path, assignee: str = '') -> int:
+def create(
+    target: Target, title: str, labels: list[str], body_file: Path, assignee: str = ''
+) -> int:
     for name in labels:
-        ensure_label(repo, name)
+        ensure_label(target, name)
     payload: dict = {'title': title, 'body': body_file.read_text(), 'labels': labels}
     if assignee:
         # GitHub drops an assignee without push access instead of failing the create.
         payload['assignees'] = [assignee]
-    issue = api('POST', f'repos/{repo}/issues', payload)
+    issue = api(target, 'POST', f'{target.base}/issues', payload)
     number = issue['number']
-    workflow_commands.say(t'created #{number} in {repo}: {title}')
+    workflow_commands.say(t'created #{number} in {target.shown}: {title}')
     return number
 
 
-def ensure_assignee(repo: str, issue: dict, assignee: str) -> None:
+def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:
     """Assign `assignee` to an open issue that lacks it; a failure only warns,
     because the finding itself is already written."""
     if not assignee or assignee in {a.get('login') for a in issue.get('assignees') or []}:
         return
     try:
-        ghrest.send(
-            'POST', f'repos/{repo}/issues/{issue["number"]}/assignees', {'assignees': [assignee]}
+        target.client.send(
+            'POST',
+            f'{target.base}/issues/{issue["number"]}/assignees',
+            {'assignees': [assignee]},
         )
     except ghrest.ApiError as err:
         print(
             workflow_commands.command(
-                'warning', f'{repo}#{issue["number"]}: could not assign {assignee}: {err}'
+                'warning', f'{target.shown}#{issue["number"]}: could not assign {assignee}: {err}'
             )
         )
         return
     workflow_commands.say(t'assigned {assignee} to #{issue["number"]}')
 
 
-def set_flag(repo: str, number: int, current: set[str], flag_label: str, flag: str) -> None:
+def set_flag(target: Target, number: int, current: set[str], flag_label: str, flag: str) -> None:
+    path = f'{target.base}/issues/{number}/labels'
     if flag == 'on' and flag_label not in current:
-        ensure_label(repo, flag_label)
-        api('POST', f'repos/{repo}/issues/{number}/labels', {'labels': [flag_label]})
+        ensure_label(target, flag_label)
+        api(target, 'POST', path, {'labels': [flag_label]})
         workflow_commands.say(t'flagged #{number} {flag_label}')
     elif flag == 'off' and flag_label in current:
-        api('DELETE', f'repos/{repo}/issues/{number}/labels/{quote(flag_label, safe="")}')
+        api(target, 'DELETE', f'{path}/{quote(flag_label, safe="")}')
         workflow_commands.say(t'unflagged #{number} {flag_label}')
 
 
@@ -220,7 +257,7 @@ def mode_fetch(args: argparse.Namespace) -> int:
     for dup in duplicates:
         print(
             workflow_commands.command(
-                'warning', f'{args.repo}#{dup["number"]} duplicates #{issue["number"]}'
+                'warning', f'{args.target.shown}#{dup["number"]} duplicates #{issue["number"]}'
             )
         )
     return 0
@@ -236,56 +273,61 @@ def mode_upsert(args: argparse.Namespace) -> int:
         if issue.get('title') != args.title:
             edit['title'] = args.title
         if edit:
-            api('PATCH', f'repos/{args.repo}/issues/{number}', edit)
-            workflow_commands.say(t'updated #{number} in {args.repo}')
+            api(args.target, 'PATCH', f'{args.target.base}/issues/{number}', edit)
+            workflow_commands.say(t'updated #{number} in {args.target.shown}')
         else:
-            workflow_commands.say(t'unchanged #{number} in {args.repo}')
-        ensure_assignee(args.repo, issue, args.assignee)
+            workflow_commands.say(t'unchanged #{number} in {args.target.shown}')
+        ensure_assignee(args.target, issue, args.assignee)
     else:
         labels = create_labels(args)
-        number = create(args.repo, args.title, labels, args.body_file, args.assignee)
+        number = create(args.target, args.title, labels, args.body_file, args.assignee)
         current = set(labels)
     for dup in duplicates:
-        close_issue(args.repo, dup['number'], f'Duplicate of #{number}.\n', 'duplicate')
-        workflow_commands.say(t'closed #{dup["number"]} in {args.repo} as a duplicate of #{number}')
+        close_issue(args.target, dup['number'], f'Duplicate of #{number}.\n', 'duplicate')
+        workflow_commands.say(
+            t'closed #{dup["number"]} in {args.target.shown} as a duplicate of #{number}'
+        )
     if args.flag_label:
-        set_flag(args.repo, number, current, args.flag_label, args.flag)
+        set_flag(args.target, number, current, args.flag_label, args.flag)
     return 0
 
 
 def mode_recur(args: argparse.Namespace) -> int:
-    issue = find_open(args.repo, args.title)
+    issue = find_open(args.target, args.title)
     if issue:
         number, current = issue['number'], label_names(issue)
         api(
+            args.target,
             'POST',
-            f'repos/{args.repo}/issues/{number}/comments',
+            f'{args.target.base}/issues/{number}/comments',
             {'body': args.comment_file.read_text()},
         )
-        workflow_commands.say(t'commented on #{number} in {args.repo}')
-        ensure_assignee(args.repo, issue, args.assignee)
+        workflow_commands.say(t'commented on #{number} in {args.target.shown}')
+        ensure_assignee(args.target, issue, args.assignee)
     else:
         labels = create_labels(args)
-        number = create(args.repo, args.title, labels, args.body_file, args.assignee)
+        number = create(args.target, args.title, labels, args.body_file, args.assignee)
         current = set(labels)
     if args.flag_label:
-        set_flag(args.repo, number, current, args.flag_label, args.flag)
+        set_flag(args.target, number, current, args.flag_label, args.flag)
     return 0
 
 
 def mode_close_when_clean(args: argparse.Namespace) -> int:
     issue, duplicates = find_issue(args)
     if not issue:
-        workflow_commands.say(t'no open issue to close in {args.repo}: {args.title or args.label}')
+        workflow_commands.say(
+            t'no open issue to close in {args.target.shown}: {args.title or args.label}'
+        )
         return 0
     for each in (issue, *duplicates):
-        close_issue(args.repo, each['number'], args.comment_file.read_text(), 'completed')
-        workflow_commands.say(t'closed #{each["number"]} in {args.repo}')
+        close_issue(args.target, each['number'], args.comment_file.read_text(), 'completed')
+        workflow_commands.say(t'closed #{each["number"]} in {args.target.shown}')
     return 0
 
 
 def mode_list(args: argparse.Namespace) -> int:
-    for issue in open_issues(args.repo, label=args.label):
+    for issue in open_issues(args.target, label=args.label):
         print(f'{issue["number"]}\t{issue["title"]}')
     return 0
 
@@ -305,12 +347,13 @@ TAKES_ANY_TITLE = {'fetch', 'upsert', 'close-when-clean'}
 
 
 def parse_args(
-    argv: list[str] | None = None, *, allow_reserved: bool = False
+    argv: list[str] | None = None, *, allow_reserved: bool = False, by_id: bool = False
 ) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument('--repo', required=True, help='OWNER/NAME')
+    if not by_id:
+        p.add_argument('--repo', required=True, help='OWNER/NAME')
     p.add_argument('--label', required=True, help='the label that identifies this writer')
     p.add_argument(
         '--title',
@@ -368,7 +411,8 @@ def parse_args(
 
 def main(argv: list[str] | None = None, *, allow_reserved: bool = False) -> int:
     args = parse_args(argv, allow_reserved=allow_reserved)
-    if not issues_enabled(args.repo):
+    args.target = Target(f'repos/{args.repo}', args.repo, ghrest.DEFAULT)
+    if not issues_enabled(args.target):
         subject = args.title or args.label
         print(
             workflow_commands.command(
@@ -386,6 +430,21 @@ def main(argv: list[str] | None = None, *, allow_reserved: bool = False) -> int:
     except GhError as err:
         print(workflow_commands.command('error', f'{args.repo}: {err}'), file=sys.stderr)
         return 1
+
+
+def main_by_id(repo_id: int, argv: list[str], client: ghrest.Client) -> bool:
+    """main() for the writer that names its repository by id: `argv` without
+    --repo, every call to `repositories/{repo_id}/...` through `client`, the
+    reserved labels allowed. False when the repository has issues disabled,
+    True once the mode is done; GhError when a call fails, raised and not
+    printed, so the caller decides what of it to publish."""
+    args = parse_args(argv, allow_reserved=True, by_id=True)
+    base = f'repositories/{repo_id}'
+    args.target = Target(base, base, client, strict=True)
+    if not issues_enabled(args.target):
+        return False
+    MODES[args.mode](args)
+    return True
 
 
 if __name__ == '__main__':
