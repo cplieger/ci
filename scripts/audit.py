@@ -509,6 +509,7 @@ SYNCED_BYTE_IDENTICAL = {
 }
 
 _canonical_cache = {}
+_canonical_lock = threading.Lock()
 
 
 def canonical_text(path):
@@ -519,9 +520,10 @@ def canonical_text(path):
     branch or a stale checkout cannot report every repo as drifted against an
     unpublished canonical.
     """
-    if path not in _canonical_cache:
-        _canonical_cache[path] = file_text(ci_api(), path)
-    return _canonical_cache[path]
+    with _canonical_lock:
+        if path not in _canonical_cache:
+            _canonical_cache[path] = file_text(ci_api(), path)
+        return _canonical_cache[path]
 
 
 def expected_used_by_package(go_module, package_json_text, *, image):
@@ -1327,10 +1329,11 @@ def answer_visibility(answer):
 
 def visibility_of(meta, repo):
     """The repo's visibility when the listing row `meta` and the settings
-    `repo` give the same one, else 'unresolved'. Which rules apply depends on
-    it, so an unresolved repo is not graded."""
+    `repo` give the same one for the same repository id, else 'unresolved'.
+    Which rules apply depends on it, so an unresolved repo is not graded."""
     listed, read = answer_visibility(meta), answer_visibility(repo)
-    return listed if listed == read else 'unresolved'
+    same = positive_id(meta.get('id')) and meta['id'] == repo['id']
+    return listed if listed == read and same else 'unresolved'
 
 
 SETTINGS_UNREADABLE = 'repo settings unreadable (API)'
@@ -1394,7 +1397,7 @@ def collect(meta):
     s['main_channel'] = release_channels.has_main_channel(repo)
     # Only a classic `repo`-scope token gets the merge-model fields; a fine-grained
     # one, admin or not, gets none, so their presence is the guard.
-    s['admin_visible'] = 'allow_merge_commit' in repo
+    s['admin_visible'] = all(k in repo for k in GOV_HARD)
     if not s['admin_visible']:
         s['errors'].append(MERGE_MODEL_HIDDEN)
     for k in (
@@ -2699,6 +2702,7 @@ VISIBILITY_CHANGED = (
     'same public repository), so the repository is not graded'
 )
 CI_UNPROVEN = f'{CI} is not proven public, so nothing is graded'
+LISTED_TWICE = 'repo listing failed: it gives one repository name twice'
 LEGEND = (
     'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
     'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
@@ -2748,7 +2752,7 @@ def audit_repo(meta):
     """One repo's collected settings with its requirement records. An exception
     becomes the row's fixed error with its traceback kept for --private-out,
     since the check it names is a fact about a repository that may be private."""
-    s = {'name': meta['name'], 'visibility': 'unresolved'}
+    s = {'name': meta['name'], 'visibility': answer_visibility(meta), 'repo_id': meta.get('id')}
     try:
         s = collect(meta)
         if not s['fatal']:
@@ -2780,6 +2784,20 @@ def project(s, listed, proofs, majors):
         return crashed, compliance(crashed)
 
 
+def fleet_diagnostics(rows):
+    """The run-wide notices over every collected repo `rows`, private ones
+    included, with the names of the repos whose version tags were deferred."""
+    graded = [s for s in rows if not s['fatal']]
+    lines = ['Run-wide notices over every repository:']
+    if graded and not any(s['admin_visible'] for s in graded):
+        lines += [*UNDER_SCOPED.splitlines(), '']
+    lines += fleet_notices(rows)
+    deferred = sorted(s['name'] for s in rows if s.get('version_tags_deferred'))
+    if deferred:
+        lines += [workflow_commands.line(t'version tags deferred: {", ".join(deferred)}'), '']
+    return lines if len(lines) > 1 else [*lines, 'none', '']
+
+
 def fleet_notices(rows):
     """The run-wide notices the rows `rows` decide."""
     lines = []
@@ -2793,6 +2811,15 @@ def fleet_notices(rows):
     if attempted and not any(s['used_by_readable'] for s in attempted):
         lines += [USED_BY_UNREADABLE, '']
     return lines
+
+
+def checkout_is(repo_id):
+    """Under GitHub Actions, whether the repository this run checked out, whose
+    rulesets and templates every row is graded against, has the id `repo_id`;
+    outside Actions the checkout is the operator's own."""
+    if 'GITHUB_ACTIONS' not in os.environ:
+        return True
+    return os.environ.get('GITHUB_REPOSITORY_ID') == str(repo_id)
 
 
 def proof_pass(pool, settings, listed):
@@ -2847,11 +2874,18 @@ def grade(args):
         for m in all_metas
         if answer_visibility(m) == 'public' and positive_id(m.get('id'))
     }
-    if 'ci' not in listed:
+    names = [m['name'] for m in all_metas]
+    if len(set(names)) != len(names):
+        out.append(LISTED_TWICE)
+        report.code = 2
+        return report
+    if 'ci' not in listed or not checkout_is(listed['ci']):
         out.append(CI_UNPROVEN)
         report.code = 2
         return report
     RUN['ci_id'] = listed['ci']
+    _canonical_cache.clear()
+    _callee_inputs.clear()
     # Forks keep upstream's governance, so they are listed and skipped.
     forks = sorted(m['name'] for m in all_metas if m.get('fork') and not m['archived'])
     metas = [
@@ -2877,6 +2911,7 @@ def grade(args):
     metas.sort(key=lambda m: m['name'])
     with ThreadPoolExecutor(max_workers=8) as pool:
         settings = list(pool.map(audit_repo, metas))
+    with ThreadPoolExecutor(max_workers=8) as pool:
         proofs, majors = proof_pass(pool, settings, listed)
     if proofs.get('ci') is not True:
         out.append(CI_UNPROVEN)
@@ -2892,9 +2927,12 @@ def grade(args):
             report.code = 2
 
     results = [project(s, listed, proofs, majors) for s in settings]
-    # Every run-wide notice is decided from the repos proven public alone.
+    # Every run-wide notice is decided from the repos proven public alone; the
+    # same notices over every repo go to the private report.
     shown = [s for s, _ in results if s['visibility'] == 'public']
     graded = [s for s in shown if not s['fatal']]
+    every = [s for s, _ in results]
+    report.private += fleet_diagnostics(every)
     # No graded repo exposing the merge-model fields means an under-scoped
     # token: abort rather than flag every repo.
     if graded and not any(s['admin_visible'] for s in graded):
@@ -2909,16 +2947,17 @@ def grade(args):
         )
     )
     out += [LEGEND, '']
+    shown_forks = [n for n in forks if n in listed]
+    if shown_forks:
+        out += [
+            f'Note: {len(shown_forks)} public fork(s) skipped (upstream governance applies)',
+            '',
+        ]
     if forks:
-        out += [f'Note: {len(forks)} fork(s) skipped (upstream governance applies)', '']
         report.private.append(workflow_commands.line(t'forks skipped: {", ".join(forks)}'))
     if not WEBHOOK_HOST:
         out += ['Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).', '']
-    notices = fleet_notices(shown)
-    out += notices
-    everywhere = fleet_notices([s for s, _ in results])
-    if everywhere != notices:
-        report.private += ['Run-wide notices over every repository:', *(everywhere or ['none', ''])]
+    out += fleet_notices(shown)
     deferred = sorted(s['name'] for s in shown if s.get('version_tags_deferred'))
     if deferred:
         out += [
