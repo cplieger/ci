@@ -478,6 +478,9 @@ done
 mkdir -p "$WORK/show-fails"
 printf '#!/bin/sh\ncase " $* " in *" show "*) exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" >"$WORK/show-fails/git"
 chmod +x "$WORK/show-fails/git"
+mkdir -p "$WORK/ls-files-fails"
+printf '#!/bin/sh\ncase " $* " in *" ls-files -s "*) exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" >"$WORK/ls-files-fails/git"
+chmod +x "$WORK/ls-files-fails/git"
 os_tool_fail() { # <label> <failing tools dir> <annotation> -> the block fails naming the file
   local out rc=0
   mkrepo "goos-tool-$PASS"
@@ -493,6 +496,7 @@ os_tool_fail "L-O8 a failing sort" "$WORK/sort-fails" "$OS_BAD"
 os_tool_fail "L-O8 a failing grep" "$WORK/grep-fails" "$OS_BAD"
 os_tool_fail "L-O8 a failing awk" "$WORK/awk-fails" '::error file=mod/.go-os::mod/.go-os could not be read from the index'
 os_tool_fail "L-O8 a failing git show" "$WORK/show-fails" '::error file=mod/.go-os::mod/.go-os could not be read from the index'
+os_tool_fail "L-O8 a failing git ls-files" "$WORK/ls-files-fails" '::error file=mod/.go-os::mod/.go-os could not be read from the index'
 tags_rule() { # [failing tools dir] -> <status>|<stdout> of go_test_tags over a valid .go-test-tags
   local d out rc=0
   d=$(mktemp -d "$WORK/tags.XXXXXX")
@@ -1157,5 +1161,6 @@ chk "M-S23 and a failing sort refuses it" "$(STUB=$WORK/sort-fails reads_rule 'l
 chk "M-S23 and a failing grep refuses it" "$(STUB=$WORK/grep-fails reads_rule 'lib\n')" "$READS_BAD"
 chk "M-S23 and with a failing awk it cannot be read" "$(STUB=$WORK/awk-fails reads_rule 'lib\n')" "$READS_UNREAD"
 chk "M-S23 and with a failing git show it cannot be read" "$(STUB=$WORK/show-fails reads_rule 'lib\n')" "$READS_UNREAD"
+chk "M-S23 and with a failing git ls-files it cannot be read" "$(STUB=$WORK/ls-files-fails reads_rule 'lib\n')" "$READS_UNREAD"
 
 echo "PASS: nested-module lane, web-probe, go-os detection and module-scope shell semantics match the pinned contract (${PASS} checks)"
