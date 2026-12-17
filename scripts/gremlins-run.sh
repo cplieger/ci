@@ -58,11 +58,11 @@ KILL_GRACE=60
 # unknown rather than the deadline's doing, and the run loop records the module's
 # host-observed status as `infrastructure`, which the measurement record refuses.
 INFRA_RC=122
-# gremlins' status for a pass that judged nothing: v0.9.1's report.assess returns
+# gremlins' status for a pass that judged nothing: v0.9.2's report.assess returns
 # NoVerdict when killed+lived is 0 and a mutant timed out, errored, was not
-# viable or flaky (internal/report/report.go:484-490, mapped to 19 by
+# viable or flaky (internal/report/report.go:488-494, mapped to 19 by
 # internal/execution/execution.go:109). report.Do writes --output before it
-# returns that status (report.go:595-599), so the report is whole on disk and
+# returns that status (report.go:599-603), so the report is whole on disk and
 # the pass reported.
 NO_VERDICT_RC=19
 # The one deadline every phase of this run ends by, epoch seconds, empty for an
@@ -136,7 +136,7 @@ deadline_rc() {
 
 # gremlins budgets each mutant at its package's test time in the coverage run,
 # times this coefficient (default 5:
-# https://github.com/go-gremlins/gremlins/blob/v0.9.1/internal/engine/executor.go#L45-L47).
+# https://github.com/go-gremlins/gremlins/blob/v0.9.2/internal/engine/executor.go#L45-L47).
 # A mutant gets about 1/workers of the CPUs those tests had, so from two workers
 # up 3 x workers is above that default, which a CPU-bound survivor would time out
 # at and drop out of efficacy. At one worker the same formula is deliberately
@@ -150,7 +150,7 @@ timeout_coefficient() {
 # caps a package's budget, its own 60 s floor included, at the whole run's
 # timeout, which only this flag raises, so on a fast suite a mutant would get
 # seconds to fail a waiting test
-# (https://github.com/go-gremlins/gremlins/blob/v0.9.1/internal/engine/executor.go#L203,
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.2/internal/engine/executor.go#L203,
 # #L225 and #L270).
 MUTANT_TIMEOUT_MIN=60s
 
@@ -164,7 +164,7 @@ BUILD_TAGS="${GREMLINS_TAGS:-}"
 COVER_PKG="${GREMLINS_COVERPKG:-}"
 # ./... credits a block only another package's tests reach, which would otherwise
 # stay NOT COVERED and never run
-# (https://github.com/go-gremlins/gremlins/blob/v0.9.1/internal/coverage/coverage.go#L405-L434).
+# (https://github.com/go-gremlins/gremlins/blob/v0.9.2/internal/coverage/coverage.go#L405-L434).
 : "${COVER_PKG:=./...}"
 tag_flags=()
 [ -z "${BUILD_TAGS}" ] || tag_flags=(-tags "${BUILD_TAGS}")
@@ -399,7 +399,7 @@ fresh_tree() {
 # on docker-rsync-scheduler (three tests on health.DefaultPath = /tmp/.healthy)
 # three attempts each named a different single survivor among three provably
 # equivalent mutants, so its 100.0% weeks (2026-07-20, 07-27, 08-10) measured
-# nothing. v0.9.1 runs every worker's `go test` in the module root itself
+# nothing. v0.9.2 runs every worker's `go test` in the module root itself
 # (internal/engine/executor.go:430-431), so the tree is shared as well as /tmp.
 
 # The condition is detected, not listed: the suite runs alone, then twice at
@@ -445,9 +445,9 @@ choose_workers() {
 
   # Probe in COPIES: the probe leaves no debris in the tree the run mutates in
   # place, and each phase starts pristine, or a sibling's leftovers read as
-  # interference. The PAIR shares ONE copy, the module root v0.9.1 runs every
+  # interference. The PAIR shares ONE copy, the module root v0.9.2 runs every
   # worker's `go test` in (internal/engine/executor.go:430-431), so a collision
-  # on a file the tests own shows up here. guardWorkers (cmd/unleash.go:351-364)
+  # on a file the tests own shows up here. guardWorkers (cmd/unleash.go:367-380)
   # serialises only the process whose own coverage run wrote into the module,
   # and the mutation pass reuses a saved profile, for which coverage.Run runs no
   # test (internal/coverage/coverage.go:194-197). /tmp stays shared.
@@ -797,7 +797,7 @@ write_manifest() {
 
 # pass_outcome DOC prints `report` when DOC is a non-empty regular file and
 # `unknown` otherwise: gremlins writes the document for every run that reaches a
-# verdict (internal/report/report.go:595-599), so a pass without one is
+# verdict (internal/report/report.go:599-603), so a pass without one is
 # unmeasured, never zero.
 pass_outcome() {
   if [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; then
@@ -842,7 +842,7 @@ EOF
 }
 
 # test_witness records every `go test` the mutation phases launch on the
-# supervisor channel: v0.9.1 reports a test command that reached no verdict as
+# supervisor channel: v0.9.2 reports a test command that reached no verdict as
 # ERRORED, not as a survivor (internal/engine/executor.go:654-692), but the count
 # is the host's own. fd 9 survives their redirections of 1 and 2.
 test_witness() {
