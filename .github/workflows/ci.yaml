@@ -195,27 +195,13 @@ jobs:
             # perf-ci.yaml's tier 2 gate enrols a repository by this file.
             [ -f tests/perf/plan.json ] && run_perf=true
 
-            # The root `./...` never crosses a nested module, so each tracked
-            # <dir>/go.mod with tracked .go files gets the battery at its own dir.
-            # Vendored trees are pruned (a committed node_modules carries go.mod files)
-            # and a sentinel go.mod with no .go files has nothing to validate. Unlike
-            # release.yaml's lanes, internal/ modules are validated here.
-            # scripts/test-lane-semantics.sh pins both filters; '*/go.mod' never matches
-            # the root go.mod.
-            while IFS= read -r f; do
-              [ -z "$f" ] && continue
-              d=$(dirname -- "$f")
-              case "$d" in
-                *[!A-Za-z0-9._/-]*)
-                  gha_annotate error "nested go.mod dir '%s' contains characters outside [A-Za-z0-9._/-]" "$d"
-                  exit 1 ;;
-              esac
-              if [ -z "$(git ls-files -- "$d/*.go" | head -1)" ]; then
-                echo "nested module '$d': no tracked .go files - skipping validation"
-                continue
-              fi
-              go_nested_dirs=$(echo "$go_nested_dirs" | jq -c --arg v "$d" '. + [$v]')
-            done < <(git ls-files '*/go.mod' | grep -Ev '(^|/)(node_modules|vendor|testdata|static|dist)/' || true)
+            # The root `./...` never crosses a nested module, so each module
+            # scripts/go-modules.sh validates gets the battery at its own dir,
+            # internal/ ones included, unlike release.yaml's lanes. It reads the
+            # index, written as a tree, as every other read here does; the module
+            # scoping below reads a pull request's base by the same rule.
+            validated=$(bash "$CI_TOOLS/go-modules.sh" validated "$(git write-tree)") || exit 1
+            go_nested_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$validated")
             if [ "$go_nested_dirs" != "[]" ]; then
               run_go_nested=true
             fi
@@ -350,9 +336,9 @@ jobs:
             # path belongs to and the modules reaching one over the require and
             # local-replace edges, by go_sibling_heads.py's walk. A non-doc path
             # outside every module, a replace naming no module dir, of a sibling or by
-            # a repository folder a change counts for another module or for none, or a
-            # symlink that leaves its module or that realpath cannot resolve keeps them
-            # all, as does a push.
+            # a repository folder a change counts for another module or for none, a
+            # symlink that leaves its module or that realpath cannot resolve, or a
+            # changed set of modules keeps them all, as does a push.
             # scripts/test-lane-semantics.sh runs this block.
             if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then
@@ -375,6 +361,14 @@ jobs:
                   scoped=false
                 fi
               done < <(git ls-files -s -z)
+              # A pull request that changes the set of modules moves the module the
+              # paths below the change count for, so a module the base tied to them
+              # over an edge can be missed: it keeps every module, as does a base
+              # go-modules.sh cannot read.
+              if ! base_nested=$(bash "$CI_TOOLS/go-modules.sh" validated "$pr_base" 2> /dev/null) \
+                || [ "$base_nested" != "$nested" ]; then
+                scoped=false
+              fi
               while [ "$scoped" = true ] && IFS= read -r p; do
                 [ -z "$p" ] && continue
                 m=$(module_of "$p")
