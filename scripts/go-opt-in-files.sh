@@ -45,13 +45,13 @@ go_os_list() {
 # rather than followed. On status 1 stdout is the sentence naming the file and
 # its rule.
 go_test_reads() {
-  local f=.go-test-reads mode reads='' r
+  local f=.go-test-reads mode reads='' names r
   [ "$1" = . ] || f="$1/.go-test-reads"
-  mode=$(git -C "$1" ls-files -s -- .go-test-reads) || {
+  if ! mode=$(git -C "$1" ls-files -s -- .go-test-reads) \
+    || ! mode=$(awk -F'\t' '$2 == ".go-test-reads" { print substr($1, 1, 6) }' <<<"$mode"); then
     printf '%s could not be read from the index' "$f"
     return 1
-  }
-  mode=$(awk -F'\t' '$2 == ".go-test-reads" { print substr($1, 1, 6) }' <<<"$mode")
+  fi
   [ -n "$mode" ] || return 0
   if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
     printf '%s must be a regular file, not a symlink' "$f"
@@ -62,7 +62,8 @@ go_test_reads() {
   fi
   if ! grep -Eqx '[A-Za-z0-9._/-]+(,[A-Za-z0-9._/-]+)*' <<<"$reads" \
     || [ "$(printf '%s\n' "$reads" | wc -l)" -ne 1 ] \
-    || [ -n "$(tr , '\n' <<<"$reads" | sort | uniq -d)" ]; then
+    || ! names=$(tr , '\n' <<<"$reads") || ! names=$(sort <<<"$names") \
+    || [ -n "$(uniq -d <<<"$names")" ]; then
     printf '%s must hold one line of comma-separated module dirs, %s' "$f" \
       'each named once, such as httpclient or httpclient,secretscan'
     return 1
@@ -72,8 +73,8 @@ go_test_reads() {
       printf '%s names a dir that is not another module of this repository' "$f"
       return 1
     fi
-  done < <(tr , '\n' <<<"$reads")
-  tr , '\n' <<<"$reads" | sort
+  done <<<"$names"
+  printf '%s\n' "$names"
 }
 
 # go_test_tags <module dir>: the comma-separated build tags the module's

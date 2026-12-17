@@ -390,6 +390,15 @@ jobs:
                   scoped=false
                 fi
               done < <(git ls-files -s -z)
+              # A go.mod the pull request adds or removes moves the module the paths
+              # below it count for, so an edge read at the head can miss a module
+              # the base tied to them: it keeps them all.
+              while [ "$scoped" = true ] && IFS= read -r p; do
+                case "$p" in go.mod | */go.mod) ;; *) continue ;; esac
+                if ! git cat-file -e "HEAD:$p" 2> /dev/null || ! git cat-file -e "$pr_base:$p" 2> /dev/null; then
+                  scoped=false
+                fi
+              done <<< "$changed"
               while [ "$scoped" = true ] && IFS= read -r p; do
                 [ -z "$p" ] && continue
                 m=$(module_of "$p")
@@ -402,8 +411,8 @@ jobs:
               if [ "$scoped" = true ]; then
                 if ! walk=$(MOD_DIRS="$nested" TARGET_MODS="$touched" \
                   python3 "$CI_TOOLS/go_sibling_heads.py" <<< "$mod_edges$replace_edges$read_edges") \
-                  || ! reach=$(jq -nr 'input | if type == "object" then keys[] else error("not an object") end' \
-                    <<< "$walk" 2> /dev/null); then
+                  || ! reach=$(jq -sr 'if length == 1 and (.[0] | type) == "object" then .[0] | keys[]
+                    else error("not one object") end' <<< "$walk" 2> /dev/null); then
                   gha_annotate error '%s' 'the module walk failed, so the modules reaching a changed one are unknown'
                   exit 1
                 fi

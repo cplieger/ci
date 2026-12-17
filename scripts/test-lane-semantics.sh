@@ -993,21 +993,30 @@ chk "M-S20 and the edge feeds no go-work report" \
     && printf 'httpclient\n' >measure/.go-test-reads && git add -A && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/edges-run.sh" "$WORK/go-work.sh")" \
   'edges= work=false'
 # A walk that fails names no module: detect fails rather than keep the changed ones alone.
-mkdir -p "$WORK/walk-fails"
-printf '#!/bin/sh\nexit 1\n' >"$WORK/walk-fails/python3"
-chmod +x "$WORK/walk-fails/python3"
-walk_fails() { # [reads] -> rc=<status> and the annotation
+# The block runs as the runner runs it, bash -e without pipefail.
+mkdir -p "$WORK/walker"
+# shellcheck disable=SC2016 # the stub expands its own variables
+printf '#!/bin/sh\nprintf "%%b" "$WALK_OUT"\nexit "$WALK_RC"\n' >"$WORK/walker/python3"
+chmod +x "$WORK/walker/python3"
+walk() { # <walker stdout> <walker status> -> rc=<status> <annotation>|<scope line>
   local d out rc=0
   d=$(mktemp -d "$WORK/walk.XXXXXX")
   git -C "$d" init -q
   # scope-run.sh drops the block's stdout, which carries the annotation.
   # shellcheck disable=SC2016 # the pattern and the replacement are literal
   sed 's|^\. "\$3" >/dev/null$|. "$3"|' "$WORK/scope-run.sh" >"$WORK/scope-run-loud.sh"
-  out=$(cd "$d" && PATH="$WORK/walk-fails:$PATH" CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/scope-run-loud.sh" true 'measure/exposition.go' "$WORK/module-scope.sh" false 2>&1) || rc=$?
-  printf 'rc=%s %s' "$rc" "$(grep -o '::error::.*' <<<"$out")"
+  out=$(cd "$d" && PATH="$WORK/walker:$PATH" WALK_OUT=$1 WALK_RC=$2 CI_TOOLS="$ROOT/scripts" \
+    bash -e "$WORK/scope-run-loud.sh" true 'measure/exposition.go' "$WORK/module-scope.sh" false 2>&1) || rc=$?
+  printf 'rc=%s %s|%s' "$rc" "$(grep -o '::error::.*' <<<"$out")" "$(grep '^nested=' <<<"$out")"
 }
-chk "M-S21 a module walk that fails fails detect with an error" \
-  "$(walk_fails)" 'rc=1 ::error::the module walk failed, so the modules reaching a changed one are unknown'
+WALK_FAILED='rc=1 ::error::the module walk failed, so the modules reaching a changed one are unknown|'
+chk "M-S21 a module walk that fails with no output fails detect" "$(walk '' 1)" "$WALK_FAILED"
+chk "M-S21 and one that prints a result but fails" "$(walk '{}\n' 1)" "$WALK_FAILED"
+chk "M-S21 and one that succeeds with no output" "$(walk '' 0)" "$WALK_FAILED"
+chk "M-S21 and one that prints more than one value" "$(walk '{}\n{\n' 0)" "$WALK_FAILED"
+chk "M-S21 and one that prints no object" "$(walk '[]\n' 0)" "$WALK_FAILED"
+chk "M-S21 and a walk reaching nothing keeps the changed module alone" \
+  "$(walk '{}\n' 0)" 'rc=0 |nested=["measure"] os=["measure"] ts=[] run=true,true,false'
 
 # The rule of the .go-test-reads file, read from the index as detect reads it.
 reads_rule() { # <file content, or @link> -> <status>|<stdout>
