@@ -221,8 +221,9 @@ put .go-test-tags 'integration'
 put mod/.go-test-tags 'integration'
 put .go-os 'windows'
 put mod/.go-os 'darwin,windows'
+put mod/.go-test-reads 'lib'
 D8g=$(commit "chore: run the integration tests and the windows legs in CI")
-chk "S11g a module's tagged-test and go-os opt-ins ship nothing" "$(paths "$D8" "$D8g")" 'false|[]|[]|[]'
+chk "S11g a module's tagged-test, go-os and test-reads opt-ins ship nothing" "$(paths "$D8" "$D8g")" 'false|[]|[]|[]'
 put corpus.lock.json '{}'
 put api-surface.json '{}'
 D9=$(commit "chore: test inputs only")
