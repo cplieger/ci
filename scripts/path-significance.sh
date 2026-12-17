@@ -449,15 +449,17 @@ fi
 
 # A tagged lane is owed a release when a shipped path under it changed since
 # its tag; on stable a lane tag at HEAD is emitted too, so the lane job can
-# repair a missing Release. On dev a lane with no tag yet is owed its first
-# release by every run until it has one, since the run of the push that made it
-# a lane may have been replaced in the release queue. On stable that first tag
-# is the owner's promotion, never a side effect of another push.
+# repair a missing Release. On dev every run selects a lane with no tag yet,
+# until it has one, since a newer push may have replaced the run of the push
+# that made it a lane; the lane's release checks still apply, so a lane they
+# hold back is selected again by the next run. On stable such a lane keeps the
+# root-range rule above, so its first stable tag comes from a range that holds
+# a change of its own.
 for l in "${GO_LANES[@]}"; do
   anchor="${LANE_ANCHOR[$l]}"
   if [ -z "$anchor" ]; then
     if [ "$MODE" = release ] && [ "$CHANNEL" = dev ]; then
-      note "lane ${l}: no tag yet, so this run releases its first dev version"
+      note "lane ${l}: no tag yet, so this run selects it for its first dev version"
       LANE_CHANGED["$l"]=true
     fi
     continue

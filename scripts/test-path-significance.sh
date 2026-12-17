@@ -748,7 +748,7 @@ W0=$(commit "feat: initial")
 put web/src/index.ts 'export const x = 1'
 put keyenc/web/mod.ts 'export const y = 1'
 W1=$(commit "feat: both packages")
-chk "S54 a subpackage and a lane's half ship past their sentinel go.mod" "$(release S54 dev "$W0" "$W0" "$W1")" \
+chk "S54 a subpackage and a lane's half ship past their sentinel go.mod" "$(release S54 stable "$W0" "$W0" "$W1")" \
   'false|["web"]|["keyenc"]'
 put keyenc/web/mod.ts 'export const y = 2'
 W2=$(commit "fix(keyenc): the half alone")
@@ -771,7 +771,7 @@ git tag v1.0.0 "$K0"
 put chartdata/internal/gen/go.mod 'module example.com/go/chartdata/internal/gen'
 K1=$(commit "feat(chartdata)!: move gen into its own module")
 chk "S55 carving a nested module out of an untagged lane releases the lane" \
-  "$(release S55 dev "$K0" "$K0" "$K1")" 'false|[]|["chartdata"]'
+  "$(release S55 stable "$K0" "$K0" "$K1")" 'false|[]|["chartdata"]'
 chk "S55 MODE=paths names the new go.mod" "$(paths "$K0" "$K1")" \
   'false|[]|["chartdata"]|["chartdata/internal/gen/go.mod"]'
 git tag chartdata/v1.0.0-dev.1 "$K0"
@@ -1063,7 +1063,7 @@ chk "S57 a change confined to a non-ASCII root file releases the root" "$(paths 
 put chartdata/é.go 'package chartdata'
 U2=$(commit "fix(chartdata): a lane file with an accented name")
 chk "S57 and one in a lane releases the lane" "$(paths "$U1" "$U2")" 'false|[]|["chartdata"]|["chartdata/é.go"]'
-chk "S57 as the release step reads it" "$(release S57 dev "$U1" "$U1" "$U2")" 'false|[]|["chartdata"]'
+chk "S57 as the release step reads it" "$(release S57 stable "$U1" "$U1" "$U2")" 'false|[]|["chartdata"]'
 
 # ── A lane's first release when its own run was replaced ─────────────────────
 # A repo of lanes alone has no root release, so each run's range is its push.
@@ -1081,9 +1081,9 @@ put b/b.go 'package b'
 F1=$(commit "feat(b): a new lane")
 put a/a.go 'package a // v2'
 F2=$(commit "fix(a): a later push")
-chk "S60 on dev the next run releases a lane with no tag, though its range holds no file of it" \
+chk "S60 on dev the next run selects a lane with no tag, though its range holds no file of it" \
   "$(release S60 dev "$F1" "" "$F2")" 'false|[]|["a","b"]'
-chk_has "S60 and says why" "$(cat "$WORK/log")" "lane b: no tag yet, so this run releases its first dev version"
+chk_has "S60 and says why" "$(cat "$WORK/log")" "lane b: no tag yet, so this run selects it for its first dev version"
 chk "S60 on stable a lane's first tag waits for a change of its own" "$(release S60s stable "$F1" "" "$F2")" \
   'false|[]|["a"]'
 git tag a/v1.0.0-dev.2 "$F2"

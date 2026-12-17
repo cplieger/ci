@@ -512,8 +512,8 @@ chk "L-O9 and a failing grep refuses it" "$(tags_rule "$WORK/grep-fails")" "$TAG
 
 # ── Classification states ────────────────────────────────────────────────────
 # No lane carries a tag yet. On stable every lane is judged on the root range:
-# its first release is owed by whatever that range shows under it. On dev a lane
-# with no tag is owed its first release by every run (L-B9).
+# its first release is owed by whatever that range shows under it. On dev every
+# run selects a lane with no tag (L-B9).
 commit() { # <message> <path>... -> sha; touches each path with a fresh line
   local p
   for p in "${@:2}"; do
@@ -553,7 +553,7 @@ chk "L-B5 lane prefix is dir-anchored (yamlenv2/ is root)" "$(classify stable "$
 chk "L-B6 empty significant set" "$(classify stable "$K5" "$K6")" 'root=false lanes=[]'
 chk "L-B7 a nested module inside a lane is neither the lane nor the root" "$(classify stable "$K6" "$K7")" 'root=false lanes=[]'
 chk "L-B8 a nested module outside every lane is not a go root's" "$(classify stable "$K7" "$K8")" 'root=false lanes=[]'
-chk "L-B9 on dev a lane with no tag is owed by every run" "$(classify dev "$K5" "$K6")" 'root=false lanes=["yamlenv","tools/gen"]'
+chk "L-B9 on dev every run selects a lane with no tag" "$(classify dev "$K5" "$K6")" 'root=false lanes=["yamlenv","tools/gen"]'
 cd "$WORK" || exit 1
 
 # ── Lane anchor states ───────────────────────────────────────────────────────
