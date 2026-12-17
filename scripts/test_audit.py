@@ -3786,14 +3786,26 @@ class FindingsOut(unittest.TestCase):
         self.assertNotIn('boom', out)
 
     def test_forks_are_named_and_counted_only_privately(self):
-        listing = [
-            self.meta('ok', public=True),
+        ok = self.meta('ok', public=True)
+        forks = [
             {**self.meta('canary-private-fork'), 'fork': True},
             {**self.meta('open-fork', public=True), 'fork': True},
         ]
-        _, out, _ = self.run_main(listing, {'ok': clean_public('ok')})
-        self.assertNotIn('fork', out)
+        settings = {'ok': clean_public('ok')}
+        without = self.run_main([ok], settings)
+        self.assertEqual(self.run_main([ok, *forks], settings), without)
         self.assertIn('forks skipped: canary-private-fork, open-fork', self.private)
+
+    def test_a_withheld_fork_or_archived_row_counts_in_no_public_total(self):
+        open_row = self.meta('open', public=True)
+        settings = {'open': clean_public('open')}
+        without = self.run_main([open_row], settings)
+        for flag in ('fork', 'archived'):
+            hidden = {**self.meta('canary-private'), flag: True}
+            other = {**hidden, 'id': repo_id('canary-recreated')}
+            with self.subTest(flag):
+                self.assertEqual(self.run_main([open_row, hidden, other], settings), without)
+                self.assertIn(f'canary-private: {audit.WITHHELD}\n', self.private)
 
     def test_the_fleet_wide_diagnostics_go_to_the_private_report(self):
         listing = [self.meta('open', public=True), self.meta('canary-private')]

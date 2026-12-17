@@ -323,7 +323,7 @@ class Report(unittest.TestCase):
 
 class Main(unittest.TestCase):
     def test_a_malformed_private_row_fails_the_run_naming_no_value(self):
-        canary = repo('canary-secret', visibility='private')
+        canary = repo('canary-secret', private=True, visibility='private')
         for label, row in (
             ('no owner', {k: v for k, v in canary.items() if k != 'owner'}),
             ('another owner', {**canary, 'full_name': 'escarcelle/canary-secret'}),

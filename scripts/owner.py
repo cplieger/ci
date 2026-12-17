@@ -31,8 +31,8 @@ REPOSITORY_NAME = re.compile(r'[A-Za-z0-9._-]{1,100}')
 
 class OwnerError(Exception):
     """A refusal. Its message may reach a public log, so a refusal of a listing row
-    names the row's position and field only; `detail` holds the row's values, for a
-    caller's private output alone."""
+    names the row's position and field only; `detail` holds a bounded excerpt of the
+    row, for a caller's private output alone."""
 
     def __init__(self, message: str, detail: str | None = None):
         super().__init__(message)
@@ -152,8 +152,9 @@ def packages_path(kind: str, owner: str) -> str:
 
 def owned_rows(rows, owner: str) -> list[dict]:
     """The rows of a repository listing that `owner` owns, in order, each with a
-    `full_name` of `owner`/<name> and a `name` exactly that <name>. A row naming no
-    owner login or full name, another owner or another name fails the listing
+    `full_name` of `owner`/<name> and a `name` exactly that <name>. A row whose
+    owner login is another owner is left out. A row naming no owner login or full
+    name, and a row of `owner` with another full name or name, fail the listing
     (OwnerError naming the row by its position), since a repository that cannot be
     attributed is never served."""
     check_owner(owner, 'owner')

@@ -2833,7 +2833,7 @@ def listing_rows(rows):
     usable id and one full name compared case-insensitively as GitHub compares
     names, become its least public one, since a page boundary repeats a row read at
     another time. Rows of two repositories giving one name or id are withheld when
-    all of them answer private, their names in `withheld`; otherwise None."""
+    all of them answer private, one row of each in `withheld`; otherwise None."""
     rank = {'private': 0, 'unresolved': 1, 'public': 2}
     one = {}
     for m in rows:
@@ -2845,7 +2845,8 @@ def listing_rows(rows):
     clash = {k for k in one if names[k[1]] > 1 or ids.get(k[0], 0) > 1}
     if any(answer_visibility(one[k]) != 'private' for k in clash):
         return None
-    return [m for k, m in one.items() if k not in clash], sorted(one[k]['name'] for k in clash)
+    kept = [m for k, m in one.items() if k not in clash]
+    return kept, sorted((one[k] for k in clash), key=lambda m: m['name'])
 
 
 def checkout_is(repo_id):
@@ -2910,7 +2911,7 @@ def grade(args):
         report.code = 2
         return report
     all_metas, withheld = listing
-    report.private += [workflow_commands.line(t'{n}: {WITHHELD}') for n in withheld]
+    report.private += [workflow_commands.line(t'{m["name"]}: {WITHHELD}') for m in withheld]
     # The candidates for a proof: every row the listing itself gives as public
     # with a usable id, archived ones included (a dependency may be archived).
     listed = {
@@ -3045,8 +3046,10 @@ def grade(args):
             )
 
     seen, hidden = totals[True], totals[False]
-    hidden['repos'] += len(withheld)
-    hidden['errors'] += len(withheld)
+    # A fork or an archived repository is never graded, so it counts in no total.
+    counted = sum(1 for m in withheld if not m['archived'] and not m.get('fork'))
+    hidden['repos'] += counted
+    hidden['errors'] += counted
     if hidden['repos']:
         out.append(
             f'{hidden["repos"]} repositories not proven public: {hidden["hard"]} HARD, '
