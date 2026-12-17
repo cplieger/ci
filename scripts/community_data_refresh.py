@@ -51,9 +51,11 @@ REPOS = {
     'langtag': {
         'branch': 'dev',
         'paths': (
-            'internal/gen/cldr/cldr.go',
+            'internal/cldr/cldr.go',
             'scripttable.go',
             'regiontable.go',
+            'registrytable.go',
+            'testdata/variant-prefixes.txt',
             'names/table.go',
             'names/testdata/names.golden',
         ),
