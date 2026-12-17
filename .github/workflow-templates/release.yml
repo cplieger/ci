@@ -24,12 +24,16 @@ on:
 # Serialize release runs per repo. Two merges seconds apart otherwise race:
 # the losing run can 403 even on the git-refs tag create and strand a
 # releasable commit behind a root_changed=false skip (observed on
-# web-terminal-server, 2026-07-19). Queued, never cancelled — when GitHub
-# replaces a superseded queued run with a newer one, the newer run's cliff
-# window covers the superseded run's commits, so nothing is lost. Lives here
-# and not in the reusable workflow: workflow-level concurrency only takes
-# effect in the workflow GitHub actually schedules (the caller); the called
-# workflow supports it at job level only.
+# web-terminal-server, 2026-07-19). Queued, never cancelled. When GitHub
+# replaces a queued run with a newer one, the newer run measures the root and
+# each tagged lane from its newest tag, so it still releases the replaced
+# run's commits. A lane with no tag yet shares the root's range, which is the
+# newer run's push alone when the repository has no root tag, so on main the
+# replaced commits can stay unreleased until the lane changes again. On dev
+# every run releases a lane with no tag until it has one. Lives here and not
+# in the reusable workflow: workflow-level concurrency only takes effect in
+# the workflow GitHub actually schedules (the caller); the called workflow
+# supports it at job level only.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

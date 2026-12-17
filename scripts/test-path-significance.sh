@@ -385,20 +385,22 @@ H0=$(commit "feat: initial")
 git tag v1.0.0 "$H0"
 put yamlenv/y.go 'package yamlenv // v2'
 H1=$(commit "fix(yamlenv): lane")
-chk "S16 a lane-only change is the lane's alone" "$(release S16 dev "$H0" "$H0" "$H1")" 'false|[]|["yamlenv"]'
+chk "S16 a lane-only change is the lane's alone" "$(release S16 stable "$H0" "$H0" "$H1")" 'false|[]|["yamlenv"]'
 put main.go 'package main // v2'
 put tools/gen/g.go 'package gen // v2'
 H2=$(commit "fix: root and lane")
-chk "S17 a root and lane change is both" "$(release S17 dev "$H1" "$H1" "$H2")" 'true|[]|["tools/gen"]'
+chk "S17 a root and lane change is both" "$(release S17 stable "$H1" "$H1" "$H2")" 'true|[]|["tools/gen"]'
 put web/src/index.ts 'export const x = 1'
 H3=$(commit "feat(web): api")
-chk "S18 a subpackage-only change is the subpackage's" "$(release S18 dev "$H2" "$H2" "$H3")" 'false|["web"]|[]'
+chk "S18 a subpackage-only change is the subpackage's" "$(release S18 stable "$H2" "$H2" "$H3")" 'false|["web"]|[]'
 put web/package.json '{"name":"@o/web","devDependencies":{"a":"2"},"dependencies":{"b":"1"}}'
 H4=$(commit "chore(devdeps): web")
-chk "S19 a subpackage devDependency-only change publishes nothing" "$(release S19 dev "$H3" "$H3" "$H4")" 'false|[]|[]'
+chk "S19 a subpackage devDependency-only change publishes nothing" "$(release S19 stable "$H3" "$H3" "$H4")" 'false|[]|[]'
 put web/package.json '{"name":"@o/web","devDependencies":{"a":"2"},"dependencies":{"b":"2"}}'
 H5=$(commit "fix(deps): web b")
-chk "S20 a subpackage dependencies change publishes the subpackage" "$(release S20 dev "$H4" "$H4" "$H5")" 'false|["web"]|[]'
+chk "S20 a subpackage dependencies change publishes the subpackage" "$(release S20 stable "$H4" "$H4" "$H5")" 'false|["web"]|[]'
+chk "S20 on dev the lanes with no tag yet are owed by every run" "$(release S20d dev "$H4" "$H4" "$H5")" \
+  'false|["web"]|["yamlenv","tools/gen"]'
 chk "S21 MODE=paths: root paths exclude the nested lanes" "$(paths "$H0" "$H1")" 'false|[]|["yamlenv"]|["yamlenv/y.go"]'
 chk "S21 MODE=paths: a mixed range is both" "$(paths "$H1" "$H3")" \
   'true|["web"]|["tools/gen"]|["main.go","tools/gen/g.go","web/src/index.ts"]'
@@ -671,11 +673,12 @@ require example.com/wiregen v1.1.0'
 put chartdata/internal/gen/gen.go 'package main // v2'
 G1=$(commit "chore(deps): update wiregen (#248)")
 chk "S47 a change confined to a nested module inside an untagged lane releases neither the lane nor the root" \
-  "$(release S47 dev "$G0" "$G0" "$G1")" 'false|[]|[]'
+  "$(release S47 stable "$G0" "$G0" "$G1")" 'false|[]|[]'
 chk_has "S47 and says a nested module owns it" "$(cat "$WORK/log")" \
   "chartdata/internal/gen/gen.go ships with no lane and not the root (a nested module owns it), so it is not significant"
 chk "S47 MODE=paths finds nothing significant" "$(paths "$G0" "$G1")" 'false|[]|[]|[]'
 git tag chartdata/v1.0.0-dev.1 "$G0"
+git tag tools/gen/v1.0.0-dev.1 "$G0"
 chk "S47 nor does it release a lane measured from its own tag" "$(release S47t dev "$G0" "$G0" "$G1")" 'false|[]|[]'
 chk_has "S47 which detect measured from that tag" "$(cat "$WORK/log")" "lane chartdata: deriving changed paths from ${G0}..HEAD"
 put chartdata/c.go 'package chartdata // v2'
@@ -828,7 +831,7 @@ git tag v1.0.0 "$V0"
 put internal/go.mod 'module example.com/go/internal'
 V1=$(commit "chore: a module over a nested one")
 chk "S59 a go.mod over a dir holding only a deeper module releases nothing" "$(paths "$V0" "$V1")" 'false|[]|[]|[]'
-chk "S59 as the release step reads it" "$(release S59 dev "$V0" "$V0" "$V1")" 'false|[]|[]'
+chk "S59 as the release step reads it" "$(release S59 stable "$V0" "$V0" "$V1")" 'false|[]|[]'
 git rm -q internal/go.mod
 V2=$(commit "chore: drop it")
 chk "S59 nor does removing it" "$(paths "$V1" "$V2")" 'false|[]|[]|[]'
@@ -841,7 +844,7 @@ chk "S59 a go.mod over a dir holding only vendored packages releases nothing" "$
 put chartdata/gen/go.mod 'module example.com/go/chartdata/gen'
 V5=$(commit "chore(chartdata): a module over vendored packages")
 chk "S59 nor over vendored packages in a lane" "$(paths "$V4" "$V5")" 'false|[]|[]|[]'
-chk "S59 nor does the range as the release step reads it" "$(release S59r dev "$V0" "$V0" "$V5")" 'false|[]|[]'
+chk "S59 nor does the range as the release step reads it" "$(release S59r stable "$V0" "$V0" "$V5")" 'false|[]|[]'
 put internal/keep.go 'package internal'
 V6=$(commit "feat: a root package beside the nested module")
 put internal/go.mod 'module example.com/go/internal'
@@ -1039,7 +1042,7 @@ put ui/internal/gen/g.go 'package gen // v2'
 put pkg/lane/internal/gen/g.go 'package gen // v2'
 I1=$(commit "chore: regenerate both")
 chk "S56 so a change confined to them releases no lane; the packages ship their trees" \
-  "$(release S56 dev "$I0" "$I0" "$I1")" 'false|["ui","pkg"]|[]'
+  "$(release S56 stable "$I0" "$I0" "$I1")" 'false|["ui","pkg"]|[]'
 for t in ui/v1.0.0 ui/v1.0.0-dev.1 pkg/lane/v1.0.0 pkg/lane/v1.0.0-dev.1; do
   git tag "$t" "$I0"
 done
@@ -1061,6 +1064,33 @@ put chartdata/é.go 'package chartdata'
 U2=$(commit "fix(chartdata): a lane file with an accented name")
 chk "S57 and one in a lane releases the lane" "$(paths "$U1" "$U2")" 'false|[]|["chartdata"]|["chartdata/é.go"]'
 chk "S57 as the release step reads it" "$(release S57 dev "$U1" "$U1" "$U2")" 'false|[]|["chartdata"]'
+
+# ── A lane's first release when its own run was replaced ─────────────────────
+# A repo of lanes alone has no root release, so each run's range is its push.
+# cplieger/go's ratelimit merged as a new lane, a newer push replaced that run in
+# the release queue, and no later run's range held a ratelimit file.
+export REPO_TYPE=none SUBPACKAGES_JSON='[]' GO_LANES_JSON='["a","b"]'
+newrepo first-lane-release
+put README.md '# lanes'
+put a/go.mod 'module example.com/go/a'
+put a/a.go 'package a'
+F0=$(commit "feat(a): initial")
+git tag a/v1.0.0-dev.1 "$F0"
+put b/go.mod 'module example.com/go/b'
+put b/b.go 'package b'
+F1=$(commit "feat(b): a new lane")
+put a/a.go 'package a // v2'
+F2=$(commit "fix(a): a later push")
+chk "S60 on dev the next run releases a lane with no tag, though its range holds no file of it" \
+  "$(release S60 dev "$F1" "" "$F2")" 'false|[]|["a","b"]'
+chk_has "S60 and says why" "$(cat "$WORK/log")" "lane b: no tag yet, so this run releases its first dev version"
+chk "S60 on stable a lane's first tag waits for a change of its own" "$(release S60s stable "$F1" "" "$F2")" \
+  'false|[]|["a"]'
+git tag a/v1.0.0-dev.2 "$F2"
+git tag b/v1.0.0-dev.1 "$F2"
+put README.md '# lanes, v2'
+F3=$(commit "docs: readme")
+chk "S60 once tagged on dev the lane is measured from its tag" "$(release S60t dev "$F2" "" "$F3")" 'false|[]|[]'
 cd "$WORK" || exit 1
 
 echo "PASS: path significance ($PASS checks)"

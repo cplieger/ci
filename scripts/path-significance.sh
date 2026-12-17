@@ -413,8 +413,8 @@ if [ -n "$SIGNIFICANT" ]; then
       if [ "$u" = . ]; then
         $in_subpkg || ROOT_CHANGED=true
       elif [ -z "${LANE_ANCHOR[$u]}" ]; then
-        # Without a tag on this channel the lane's first release is owed by
-        # whatever the root range shows it owns.
+        # A lane with no tag on this channel, and every lane in MODE=paths,
+        # is owed what the root range shows it owns.
         LANE_CHANGED["$u"]=true
       fi
     done
@@ -449,10 +449,19 @@ fi
 
 # A tagged lane is owed a release when a shipped path under it changed since
 # its tag; on stable a lane tag at HEAD is emitted too, so the lane job can
-# repair a missing Release.
+# repair a missing Release. On dev a lane with no tag yet is owed its first
+# release by every run until it has one, since the run of the push that made it
+# a lane may have been replaced in the release queue. On stable that first tag
+# is the owner's promotion, never a side effect of another push.
 for l in "${GO_LANES[@]}"; do
   anchor="${LANE_ANCHOR[$l]}"
-  [ -n "$anchor" ] || continue
+  if [ -z "$anchor" ]; then
+    if [ "$MODE" = release ] && [ "$CHANNEL" = dev ]; then
+      note "lane ${l}: no tag yet, so this run releases its first dev version"
+      LANE_CHANGED["$l"]=true
+    fi
+    continue
+  fi
   if [ "$anchor" = "$HEAD" ]; then
     if [ "$CHANNEL" = stable ]; then
       LANE_CHANGED["$l"]=true
