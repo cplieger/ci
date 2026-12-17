@@ -511,8 +511,9 @@ chk "L-O9 and a failing awk refuses it" "$(tags_rule "$WORK/awk-fails")" "$TAGS_
 chk "L-O9 and a failing grep refuses it" "$(tags_rule "$WORK/grep-fails")" "$TAGS_BAD"
 
 # ── Classification states ────────────────────────────────────────────────────
-# No lane carries a tag yet, so every lane is judged on the root range: its
-# first release is owed by whatever that range shows under it.
+# No lane carries a tag yet. On stable every lane is judged on the root range:
+# its first release is owed by whatever that range shows under it. On dev every
+# run selects a lane with no tag (L-B9).
 commit() { # <message> <path>... -> sha; touches each path with a fresh line
   local p
   for p in "${@:2}"; do
@@ -544,14 +545,15 @@ K6=$(commit "docs: readme" README.md)
 K7=$(commit "chore(deps): a lane's nested module" yamlenv/internal/gen/go.mod yamlenv/internal/gen/g.go)
 K8=$(commit "chore(deps): the root's nested module" internal/gen/go.mod internal/gen/g.go)
 cd "$R" || exit 1
-chk "L-B1 lane-only change" "$(classify dev "$K0" "$K1")" 'root=false lanes=["yamlenv"]'
-chk "L-B2 root-only change" "$(classify dev "$K1" "$K2")" 'root=true lanes=[]'
-chk "L-B3 mixed change" "$(classify dev "$K2" "$K3")" 'root=true lanes=["yamlenv","tools/gen"]'
-chk "L-B4 subpackage change is neither root nor lane" "$(classify dev "$K3" "$K4")" 'root=false lanes=[]'
-chk "L-B5 lane prefix is dir-anchored (yamlenv2/ is root)" "$(classify dev "$K4" "$K5")" 'root=true lanes=[]'
-chk "L-B6 empty significant set" "$(classify dev "$K5" "$K6")" 'root=false lanes=[]'
-chk "L-B7 a nested module inside a lane is neither the lane nor the root" "$(classify dev "$K6" "$K7")" 'root=false lanes=[]'
-chk "L-B8 a nested module outside every lane is not a go root's" "$(classify dev "$K7" "$K8")" 'root=false lanes=[]'
+chk "L-B1 lane-only change" "$(classify stable "$K0" "$K1")" 'root=false lanes=["yamlenv"]'
+chk "L-B2 root-only change" "$(classify stable "$K1" "$K2")" 'root=true lanes=[]'
+chk "L-B3 mixed change" "$(classify stable "$K2" "$K3")" 'root=true lanes=["yamlenv","tools/gen"]'
+chk "L-B4 subpackage change is neither root nor lane" "$(classify stable "$K3" "$K4")" 'root=false lanes=[]'
+chk "L-B5 lane prefix is dir-anchored (yamlenv2/ is root)" "$(classify stable "$K4" "$K5")" 'root=true lanes=[]'
+chk "L-B6 empty significant set" "$(classify stable "$K5" "$K6")" 'root=false lanes=[]'
+chk "L-B7 a nested module inside a lane is neither the lane nor the root" "$(classify stable "$K6" "$K7")" 'root=false lanes=[]'
+chk "L-B8 a nested module outside every lane is not a go root's" "$(classify stable "$K7" "$K8")" 'root=false lanes=[]'
+chk "L-B9 on dev every run selects a lane with no tag" "$(classify dev "$K5" "$K6")" 'root=false lanes=["yamlenv","tools/gen"]'
 cd "$WORK" || exit 1
 
 # ── Lane anchor states ───────────────────────────────────────────────────────

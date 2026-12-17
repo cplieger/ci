@@ -2410,8 +2410,9 @@ jobs:
 
       # The lane's copy of detect's "Select version": detect emits the lane
       # only when a shipped path under it changed since its own channel tag,
-      # so the anchor test alone decides the release here. A lane tag missing
-      # its Release is completed by the repair jobs.
+      # or on dev when the lane has no tag yet, so the anchor test alone
+      # decides the release here. A lane tag missing its Release is completed
+      # by the repair jobs.
       - name: Select lane version
         id: lane
         env:
