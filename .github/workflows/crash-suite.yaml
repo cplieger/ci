@@ -45,7 +45,7 @@ on:
         type: number
         default: 0
       timeout-minutes:
-        description: Each job's time limit in minutes.
+        description: Each job's time limit in minutes, an integer of at least 1.
         type: number
         default: 60
 
@@ -126,6 +126,10 @@ jobs:
               | if $m == null or $m != ($m | floor) or $m < 0 or $m > most then
                   error("max-parallel is \($cap), not an integer from 0 to \(most)")
                 else . end
+              | ($timeout | try tonumber catch null) as $t
+              | if $t == null or $t != ($t | floor) or $t < 1 then
+                  error("timeout-minutes is \($timeout), not an integer of at least 1")
+                else . end
               | if $sharded != [] and $call == "" then
                   error("the job context carries no check_run_id to name the record artifact")
                 else . end
@@ -134,12 +138,12 @@ jobs:
                   if $sharded == [] then 0 else ($sharded | length) * $n end)
               | (if $m == 0 then most else $m end) as $at_once
               | ($sharded | length) as $count
-              # A record is kept a day, plus a day for each day or part of one
-              # that its last replay can wait behind earlier capped waves: the
-              # other record waves, then the replay waves before it.
+              # A record is kept the day an uncapped call keeps it, plus a day
+              # for each day or part of one that capped waves add before its
+              # last replay can start: the other record waves, then the replay
+              # waves before that replay, each up to one job time limit.
               | (if $sharded == [] then 0 else
-                  (($count / $at_once | ceil) - 1 + ($count * $n / $at_once | ceil) - 1)
-                  * ($timeout | tonumber)
+                  (($count / $at_once | ceil) - 1 + ($count * $n / $at_once | ceil) - 1) * $t
                 end) as $wait
               | [$sharded | to_entries[] | {
                   leg: .value,
