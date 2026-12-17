@@ -5,8 +5,8 @@ Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped fi
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
 closed; an open sync PR whose merge already gives the tree this run would push, and whose
-required check passed or is still on its way, is not pushed again, so the sync does not
-restart its checks. Files are only added or updated. A failed
+required check did not fail, is not pushed again, so the sync does not restart its checks.
+Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
 and PR writes in turn (by_repo), each target's log printed whole in target order (repo, then
@@ -338,12 +338,12 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         head = ((row or {}).get('head') or {}).get('sha')
         onto = ((row or {}).get('base') or {}).get('ref')
         if head and onto == into and carries(clone_dir, row['number'], head, into):
-            if check_holds(repo, head, branch):
+            if not check_failed(repo, head, branch):
                 print(f'  open sync PR #{row["number"]} already merges to these files: not pushed')
                 return 'kept'
             print(
-                f'  open sync PR #{row["number"]} already merges to these files, but its check '
-                'did not pass and is not running: pushed again to re-run it'
+                f'  open sync PR #{row["number"]} already merges to these files, but its required '
+                'check failed: pushing it again to re-run that check on the current base'
             )
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
@@ -506,15 +506,16 @@ def arm(pr, merge_checked):
         workflow_commands.say(t'  WARN: failed to merge {repo}#{number}')
 
 
-def check_holds(repo, sha, branch):
-    """Whether the required check at the head `sha` of the open sync PR from `branch` passed
-    or is still on its way. A pull request's CI runs on its own pushes, never on its base's,
-    so a check that failed on the consumer's base or on a flake runs again only after a push:
-    a red, missing or unreadable check answers no, and the branch is pushed again."""
+def check_failed(repo, sha, branch):
+    """Whether the required check at the head `sha` of the open sync PR from `branch` concluded
+    without success, a cancelled run included. A pull request's CI does not run again when its
+    base moves, so a push from the current base is what re-runs that check there. Every other
+    state answers no: a missing or unreadable check keeps the head, so the sweep reports it once
+    the head is past STALE_AFTER."""
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
-    return validate_state(api, repo, sha, branch) in {'green', 'pending', 'queued'}
+    return validate_state(api, repo, sha, branch) == 'red'
 
 
 def validate_state(api, repo, sha, branch):
@@ -532,9 +533,9 @@ def validate_state(api, repo, sha, branch):
         return None
     if not runs:
         return 'queued' if any(r.get('status') != 'completed' for r in ci) else 'absent'
-    if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in runs):
+    if any(r.get('status') == 'completed' and r.get('conclusion') != 'success' for r in runs):
         return 'red'
-    return 'pending' if any(r['status'] != 'completed' for r in runs) else 'green'
+    return 'pending' if any(r.get('status') != 'completed' for r in runs) else 'green'
 
 
 def ci_runs(api, repo, sha, branch):
@@ -636,7 +637,7 @@ def arm_open_prs(mapping, workers):
     at once, an expired token or a narrowed scope, is warnings on a green run until a head
     stays unchanged past the window, which a sync refreshing every head each day postpones.
     A target whose lookup fails is warned and skipped, and does not change the exit."""
-    # Imported where a check is read, here and in check_holds, so file propagation loads
+    # Imported where a check is read, here and in check_failed, so file propagation loads
     # the tracker modules only for a target whose open sync PR it may keep.
     import release_maintenance
 

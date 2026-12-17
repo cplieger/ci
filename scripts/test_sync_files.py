@@ -432,10 +432,11 @@ class MainDefault(unittest.TestCase):
         calls = api_calls(got['gh'], 'd')
         self.assertEqual(calls, [lookup('d'), ('GET', *green, None)])
 
-    def test_a_current_pull_request_is_kept_only_while_its_check_passed_or_is_on_its_way(self):
-        """A pull request's CI runs on its own pushes, never on its base's, so a current sync
-        pull request whose check failed, never came or cannot be read is pushed again: that
-        push is what re-runs the check after a flake or a fix on the base."""
+    def test_a_current_pull_request_is_pushed_again_only_when_its_check_failed(self):
+        """A pull request's CI does not run again when its base moves, so a current sync pull
+        request whose check failed or was cancelled is pushed again, which re-runs that check on
+        the current base. A missing or unreadable check keeps the head, so the sweep reports it
+        once the head is past the window instead of a daily push resetting its age."""
         merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
         ci = (
             'repos/cplieger/d/actions/workflows/ci.yaml/runs?head_sha=sha-d-9'
@@ -456,9 +457,9 @@ class MainDefault(unittest.TestCase):
                 checks((15368, 'completed', 'cancelled'), sha='sha-d-9', repo='d'),
                 False,
             ),
-            ('ci run done without it', none | ci_run('completed'), False),
-            ('no ci workflow', none, False),
-            ('unreadable', {}, False),
+            ('ci run done without it', none | ci_run('completed'), True),
+            ('no ci workflow', none, True),
+            ('unreadable', {}, True),
         )
         for name, api, kept in cases:
             with self.subTest(name):
@@ -472,7 +473,7 @@ class MainDefault(unittest.TestCase):
                 self.assertEqual(len(pushes), 1 if kept else 2, got['stdout'])
                 self.assertEqual('· 1 open PRs kept ·' in got['stdout'], kept, got['stdout'])
                 self.assertEqual(
-                    'its check did not pass and is not running: pushed again' in got['stdout'],
+                    'its required check failed: pushing it again' in got['stdout'],
                     not kept,
                     got['stdout'],
                 )
@@ -1462,6 +1463,21 @@ class Stale(unittest.TestCase):
             (stuck, waiting),
             (['cplieger/a#7 (72h, armed, and no `ci / validate` run exists at its head)'], []),
         )
+
+    def test_a_check_row_missing_its_status_or_conclusion_is_read_without_raising(self):
+        """A row with no status is a check still running; a finished one with no conclusion
+        did not succeed."""
+        sync = load_sync()
+        for row, want in (({}, 'pending'), ({'status': 'completed'}, 'red')):
+            with self.subTest(row=row):
+
+                class Api:
+                    @staticmethod
+                    def pages(_path, key=None, stop=None, row=row):
+                        return [{'app': {'id': 15368}, **row}]
+
+                state = sync.validate_state(Api(), 'cplieger/a', 'h', 'repo-sync/ci/dev')
+                self.assertEqual(state, want)
 
     def test_a_missing_check_reads_only_the_pull_requests_own_ci_runs(self):
         """A dispatched CI run, or one from another branch, at the same head is no run of the

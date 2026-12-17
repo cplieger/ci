@@ -15,11 +15,10 @@ name: Sync shared files
 # run a day collects the day's merges into one wave. It runs at 03:17 UTC, 04:17
 # Paris time in winter, after the first hours of the night that cplieger/go's
 # Renovate keeps for its module batch. An open sync pull request whose merge
-# already gives the files is not pushed again while its ci / validate passed or
-# is still running, so the sync does not restart its checks; a failed or missing
-# one is pushed again, since only a push re-runs a pull request's checks. A fix
-# that cannot wait is dispatched by hand, and a dispatch naming
-# repositories syncs only those, so a wave can go in batches.
+# already gives the files is not pushed again unless its ci / validate failed
+# (sync-files.py check_failed), so the sync does not restart its checks. A fix
+# that cannot wait is dispatched by hand, and a dispatch naming repositories
+# syncs only those, so a wave can go in batches.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -121,8 +120,8 @@ jobs:
         # the `stuck` output notify files, or when the repo list the fork skip
         # needs is unreadable; one waiting on its own repo's red or running
         # required check, a PR this run could not arm, and a failed PR lookup
-        # only warn, so a failure refusing every arm at once takes until the
-        # oldest head crosses the window to go red.
+        # only warn, so a failure refusing every arm at once goes red only once
+        # a head stays unchanged past the window.
         if: always()
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
