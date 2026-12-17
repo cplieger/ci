@@ -207,6 +207,21 @@ class Check(unittest.TestCase):
         )
         self.assertEqual(p.file('names/table.go').read_bytes(), b'n')
 
+    def test_a_pin_move_reads(self):
+        # Every file langtag's refresh writes when it moves the CLDR pin
+        # (langtag internal/gen/refresh/main.go, `generated`).
+        paths = [
+            'internal/cldr/cldr.go',
+            'names/table.go',
+            'names/testdata/names.golden',
+            'regiontable.go',
+            'registrytable.go',
+            'scripttable.go',
+            'testdata/variant-prefixes.txt',
+        ]
+        write_proposal(self.root, paths, dict.fromkeys(paths, b'x'))
+        self.assertEqual(cdr.Proposal(self.root, ROW).changes, paths)
+
     def test_a_proposal_of_no_change_needs_no_text_or_files(self):
         (self.root / cdr.MANIFEST).write_text('{"changes": []}')
         p = cdr.Proposal(self.root, ROW)
