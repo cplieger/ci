@@ -66,6 +66,7 @@ jobs:
       record: ${{ steps.plan.outputs.record }}
       replay: ${{ steps.plan.outputs.replay }}
       max-parallel: ${{ steps.plan.outputs.max-parallel }}
+      retention-days: ${{ steps.plan.outputs.retention-days }}
     steps:
       - name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,9 +78,7 @@ jobs:
 
       # Each job hands the suite its leg's arguments one per line, so a newline
       # is refused; a NUL cannot reach an argv at all. An artifact name carries
-      # this job's check run id, which no other call in the run shares. A
-      # matrix's `max-parallel` has no value for no limit, so 0 plans 256, the
-      # most jobs one matrix runs.
+      # this job's check run id, which no other call in the run shares.
       - name: Plan the legs
         id: plan
         env:
@@ -87,12 +86,16 @@ jobs:
           SHARDED_LEGS: ${{ inputs.sharded-legs }}
           SHARDS: ${{ inputs.shards }}
           MAX_PARALLEL: ${{ inputs.max-parallel }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
           CALL_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/.cplieger-ci/scripts/gha-log.sh"
           plan=$(jq -nc --arg legs "$LEGS" --arg sharded "$SHARDED_LEGS" \
-            --arg shards "$SHARDS" --arg cap "$MAX_PARALLEL" --arg call "$CALL_ID" '
+            --arg shards "$SHARDS" --arg cap "$MAX_PARALLEL" --arg timeout "$TIMEOUT" \
+            --arg call "$CALL_ID" '
+            # The most jobs one matrix runs (docs.github.com/en/actions/reference/limits).
+            # GitHub documents no max-parallel value for no limit, so 0 plans this one.
             def most: 256;
             def a: if test("^[aeiou]") then "an \(.)" else "a \(.)" end;
             def legs($name; $text):
@@ -129,10 +132,19 @@ jobs:
               | within_limit("legs"; $suite | length)
               | within_limit("sharded-legs and shards";
                   if $sharded == [] then 0 else ($sharded | length) * $n end)
+              | (if $m == 0 then most else $m end) as $at_once
+              | ($sharded | length) as $count
+              # A record is kept a day, plus a day for each day or part of one
+              # that its last replay can wait behind earlier capped waves: the
+              # other record waves, then the replay waves before it.
+              | (if $sharded == [] then 0 else
+                  (($count / $at_once | ceil) - 1 + ($count * $n / $at_once | ceil) - 1)
+                  * ($timeout | tonumber)
+                end) as $wait
               | [$sharded | to_entries[] | {
                   leg: .value,
                   index: .key,
-                  count: ($sharded | length),
+                  count: $count,
                   words: (.value | map(" " + .) | add // ""),
                   artifact: "crash-record-\($call)-\(.key).tar.zst"
                 }] as $legs
@@ -141,7 +153,8 @@ jobs:
                   record: [$legs[] | {name: "record\(.words)"} + del(.words)],
                   replay: [$legs[] | range(1; $n + 1) as $i
                     | {name: "replay\(.words) \($i)/\($n)", shard: $i, shards: $n} + del(.words)],
-                  "max-parallel": (if $m == 0 then most else $m end)
+                  "max-parallel": $at_once,
+                  "retention-days": (1 + ($wait / 1440 | ceil))
                 }
             ) catch {error: .}')
           problem=$(jq -r '.error // empty' <<<"$plan")
@@ -283,7 +296,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/${{ matrix.artifact }}
           archive: false
-          retention-days: 1
+          retention-days: ${{ needs.plan.outputs.retention-days }}
           overwrite: true
           if-no-files-found: error
 

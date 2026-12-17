@@ -245,7 +245,14 @@ class CrashSuite(unittest.TestCase):
 
     def test_a_default_call_plans_one_suite_leg_and_no_record_or_replay(self):
         self.assertEqual(
-            self.plan(), {'legs': '[[]]', 'record': '[]', 'replay': '[]', 'max-parallel': '256'}
+            self.plan(),
+            {
+                'legs': '[[]]',
+                'record': '[]',
+                'replay': '[]',
+                'max-parallel': '256',
+                'retention-days': '1',
+            },
         )
 
     def test_a_sharded_call_plans_one_record_and_shards_replays_per_leg(self):
@@ -292,22 +299,47 @@ class CrashSuite(unittest.TestCase):
         self.assertEqual(self.plan(shards=1)['replay'], '[]')
 
     def test_max_parallel_caps_each_matrix_and_0_plans_no_cap(self):
-        # 256 is the most jobs one matrix runs, so it holds no job back.
-        for cap, planned in ((0, '256'), (1, '1'), (4, '4'), (256, '256')):
-            with self.subTest(cap=cap):
-                self.assertEqual(
-                    self.plan(**SHARDED, **{'max-parallel': cap})['max-parallel'], planned
-                )
+        declared = (load().get('on') or load()[True])['workflow_call']['inputs']['max-parallel']
+        self.assertEqual((declared['type'], declared['default']), ('number', 0))
         jobs = load()['jobs']
-        self.assertEqual(
-            jobs['plan']['outputs']['max-parallel'], '${{ steps.plan.outputs.max-parallel }}'
+        for cap, planned in ((0, 256), (1, 1), (4, 4), (256, 256)):
+            outputs = self.plan(**SHARDED, **{'max-parallel': cap})
+            scope = workflow_replay.Scope({'needs': {'plan': {'outputs': outputs}}}, {}, [])
+            for job in RUN_STEP:
+                with self.subTest(cap=cap, job=job):
+                    text = jobs[job]['strategy']['max-parallel']
+                    expr = workflow_replay.WHOLE_EXPR.fullmatch(text).group(1)
+                    self.assertEqual(scope.evaluate(expr), planned)
+
+    def test_a_capped_call_keeps_each_record_until_its_last_replay_can_start(self):
+        # Kept one day, plus a day for each day or part of one that the leg's
+        # last replay can wait: (record waves - 1 + replay waves - 1) jobs of
+        # timeout-minutes each.
+        two_by_six = {'legs': '[]', 'sharded-legs': '[["-seed","1"],["-seed","2"]]', 'shards': 6}
+        cases = (
+            ({**SHARDED}, '1'),
+            ({**SHARDED, 'max-parallel': 6}, '1'),
+            ({**SHARDED, 'max-parallel': 1}, '2'),
+            ({**two_by_six, 'max-parallel': 4, 'timeout-minutes': 300}, '2'),
+            ({**two_by_six, 'max-parallel': 2, 'timeout-minutes': 300}, '3'),
+            ({**two_by_six, 'max-parallel': 1, 'timeout-minutes': 300}, '4'),
+            ({'sharded-legs': '[[]]', 'shards': 3, 'max-parallel': 1, 'timeout-minutes': 720}, '2'),
+            ({'sharded-legs': '[[]]', 'shards': 4, 'max-parallel': 1, 'timeout-minutes': 720}, '3'),
+            # Two more record waves first: (2 + 5) * 720 minutes.
+            (
+                {
+                    'sharded-legs': '[[],[],[]]',
+                    'shards': 2,
+                    'max-parallel': 1,
+                    'timeout-minutes': 720,
+                },
+                '5',
+            ),
+            ({'legs': json.dumps([[]] * 9), 'max-parallel': 1, 'timeout-minutes': 300}, '1'),
         )
-        for job in RUN_STEP:
-            with self.subTest(job=job):
-                self.assertEqual(
-                    jobs[job]['strategy']['max-parallel'],
-                    '${{ fromJSON(needs.plan.outputs.max-parallel) }}',
-                )
+        for inputs, days in cases:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.plan(**inputs)['retention-days'], days)
 
     def test_the_matrix_limit_holds_at_256_jobs(self):
         self.assertEqual(len(json.loads(self.plan(legs=json.dumps([[]] * 256))['legs'])), 256)
@@ -508,8 +540,14 @@ class CrashSuite(unittest.TestCase):
 
     def test_the_skipped_artifact_steps_upload_and_download_the_file_the_jobs_use(self):
         jobs = load()['jobs']
-        entry = self.entry('replay', SHARDED, 4)
-        scope = workflow_replay.Scope({'matrix': entry, 'runner': {'temp': str(self.temp)}}, {}, [])
+        inputs = {**SHARDED, 'max-parallel': 1}
+        entry = self.entry('replay', inputs, 4)
+        contexts = {
+            'matrix': entry,
+            'runner': {'temp': str(self.temp)},
+            'needs': {'plan': {'outputs': self.plan(**inputs)}},
+        }
+        scope = workflow_replay.Scope(contexts, {}, [])
 
         def step(job: str, name: str) -> dict:
             (found,) = [s for s in jobs[job]['steps'] if s.get('name') == name]
@@ -521,7 +559,7 @@ class CrashSuite(unittest.TestCase):
                 'name': entry['artifact'],
                 'path': str(self.temp / entry['artifact']),
                 'archive': 'false',
-                'retention-days': '1',
+                'retention-days': '2',
                 'overwrite': 'true',
                 'if-no-files-found': 'error',
             },
