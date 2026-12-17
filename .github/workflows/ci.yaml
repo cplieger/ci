@@ -1365,7 +1365,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@0bef2f40dbdb7f10048e19f1c4171b53aaaad87c # v3
+        uses: cplieger/ci/actions/comment-audit@0a65ef93ab57a8194b503b2cc04aa078b82cc497 # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1380,7 +1380,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@0bef2f40dbdb7f10048e19f1c4171b53aaaad87c # v3
+        uses: cplieger/ci/actions/notice-audit@0a65ef93ab57a8194b503b2cc04aa078b82cc497 # v3
 
       # The migrating-tags and dashboard checks come from this workflow's own
       # commit, so they need no pin of their own.
