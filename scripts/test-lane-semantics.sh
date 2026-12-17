@@ -35,7 +35,10 @@ trap 'rm -rf "$WORK"' EXIT
 # release.yaml detect/gomodules: RELEASE-lane discovery (full eligibility).
 discover_release() { # run in a repo; prints JSON array or fails
   local LANES="[]" f d modpath a b mods
-  mods=$(bash "$ROOT/scripts/go-modules.sh" list HEAD)
+  mods=$(bash "$ROOT/scripts/go-modules.sh" list HEAD 2>/dev/null) || {
+    echo "LIST_FAILED"
+    return 0
+  }
   while IFS= read -r d; do
     [ -z "$d" ] && continue
     f="$d/go.mod"
@@ -71,25 +74,16 @@ discover_release() { # run in a repo; prints JSON array or fails
   echo "$LANES"
 }
 
-# ci.yaml detect: VALIDATION discovery (keeps internal/ + dotless modules
-# that have Go code; skips no-.go sentinels).
-discover_ci() {
-  local DIRS="[]" f d
-  while IFS= read -r f; do
-    [ -z "$f" ] && continue
-    d=$(dirname -- "$f")
-    case "$d" in
-      *[!A-Za-z0-9._/-]*)
-        echo "CHARSET_ERROR"
-        return 0
-        ;;
-    esac
-    if [ -z "$(git ls-files -- "$d/*.go" | head -1)" ]; then
-      continue
-    fi
-    DIRS=$(echo "$DIRS" | jq -c --arg v "$d" '. + [$v]')
-  done < <(git ls-files '*/go.mod' | grep -Ev '(^|/)(node_modules|vendor|testdata|static|dist)/' || true)
-  echo "$DIRS"
+# ci.yaml detect's nested validation dirs, by go-modules.sh validated, which it
+# runs at the head and at a pull request's base: a JSON array, or rc=<status>.
+validated() { # [rev] run in a repo
+  local out rc=0
+  out=$(bash "$ROOT/scripts/go-modules.sh" validated "${1:-HEAD}" 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'rc=%s' "$rc"
+  else
+    jq -cR '[., inputs | select(. != "")]' <<<"$out"
+  fi
 }
 
 # release.yaml detect/changes, ci.yaml's web-frontend probe loop and its go-os
@@ -222,7 +216,7 @@ git -C "$R" commit -qm init
 chk "L-A1 release discovery: lanes only (sentinel, internal, empty, vendored excluded)" \
   "$(cd "$R" && discover_release)" '["tools/gen","yamlenv"]'
 chk "L-A2 ci discovery: adds internal/ (has code), still skips sentinel/empty/vendored" \
-  "$(cd "$R" && discover_ci)" '["internal/mod","tools/gen","yamlenv"]'
+  "$(cd "$R" && validated)" '["internal/mod","tools/gen","yamlenv"]'
 boundaries() { # <repo type> -> go-modules.sh's boundaries for the release lanes, space-separated; run in a repo
   GO_LANES_JSON="$(discover_release)" REPO_TYPE="$1" bash "$ROOT/scripts/go-modules.sh" boundaries HEAD | tr '\n' ' '
 }
@@ -237,7 +231,7 @@ put main.go "package main"
 git -C "$R" add -A
 git -C "$R" commit -qm init
 chk "L-A3 single-module repo: no lanes (release)" "$(cd "$R" && discover_release)" "[]"
-chk "L-A4 single-module repo: no nested validation (ci)" "$(cd "$R" && discover_ci)" "[]"
+chk "L-A4 single-module repo: no nested validation (ci)" "$(cd "$R" && validated)" "[]"
 
 mkrepo overlap
 put go.mod "module github.com/cplieger/overlap" "go 1.26.5"
@@ -248,7 +242,7 @@ put a/b/b.go "package b"
 git -C "$R" add -A
 git -C "$R" commit -qm init
 chk "L-A5 overlapping lanes rejected (release)" "$(cd "$R" && discover_release)" "OVERLAP_ERROR"
-chk "L-A6 overlapping modules both validated (ci; ls-files order)" "$(cd "$R" && discover_ci)" '["a/b","a"]'
+chk "L-A6 overlapping modules both validated (ci; sorted)" "$(cd "$R" && validated)" '["a","a/b"]'
 
 mkrepo untracked
 put go.mod "module github.com/cplieger/u" "go 1.26.5"
@@ -268,7 +262,49 @@ git -C "$R" add -A
 git -C "$R" commit -qm init
 chk "L-A8 a module dir starting with a dash is a lane, not an option (release)" \
   "$(cd "$R" && discover_release)" '["-h"]'
-chk "L-A9 a module dir starting with a dash is validated (ci)" "$(cd "$R" && discover_ci)" '["-h"]'
+chk "L-A9 a module dir starting with a dash is validated (ci)" "$(cd "$R" && validated)" '["-h"]'
+
+mkrepo names
+put go.mod "module github.com/cplieger/names" "go 1.26.5"
+put lib/go.mod "module github.com/cplieger/names/lib" "go 1.26.5"
+put lib/café.go "package lib"
+put deep/go.mod "module github.com/cplieger/names/deep" "go 1.26.5"
+put deep/cmd/x/main.go "package main"
+put outer/go.mod "module github.com/cplieger/names/outer" "go 1.26.5"
+put outer/inner/go.mod "module github.com/cplieger/names/outer/inner" "go 1.26.5"
+put outer/inner/i.go "package inner"
+for x in vendor/v static/s dist/d lib/vendor/w; do
+  put "$x/go.mod" "module example.com/$x" "go 1.26.5"
+  put "$x/x.go" "package x"
+done
+put testdata/café/go.mod "module fixture" "go 1.26.5"
+put testdata/café/f.go "package fixture"
+put node_modules/é/go.mod "module vendored" "go 1.0"
+put node_modules/é/v.go "package v"
+git -C "$R" add -A
+git -C "$R" commit -qm init
+chk "L-A11 a module whose only Go file has a non-ASCII name or sits deeper is validated, a fixture is not" \
+  "$(cd "$R" && validated)" '["deep","lib","outer","outer/inner"]'
+chk "L-A11 and a revision git cannot read fails" "$(cd "$R" && validated nope)" 'rc=2'
+n=0
+for bad in 'a b' 'a\b' 'a"b' $'a\nb' 'café' $'b\xffd'; do
+  n=$((n + 1))
+  mkrepo "charset$n"
+  put "$bad/go.mod" "module github.com/cplieger/charset/x" "go 1.26.5"
+  put "$bad/x.go" "package x"
+  git -C "$R" add -A
+  git -C "$R" commit -qm init
+  chk "L-A12 a module dir '${bad//$'\n'/\\n}' outside [A-Za-z0-9._/-] fails ci's discovery" \
+    "$(cd "$R" && validated)" 'rc=2'
+  if [ "$bad" = $'a\nb' ]; then
+    chk "L-A12 and the release's, whose list cannot print it" "$(cd "$R" && discover_release)" 'LIST_FAILED'
+  else
+    chk "L-A12 and the release's" "$(cd "$R" && discover_release)" 'CHARSET_ERROR'
+  fi
+done
+git -C "$R" rm -q --cached "$bad/x.go"
+git -C "$R" commit -qm 'a sentinel'
+chk "L-A12 and a sentinel so named fails ci's discovery too" "$(cd "$R" && validated)" 'rc=2'
 
 # ── Web-frontend probe states ────────────────────────────────────────────────
 web_probe() {
@@ -300,8 +336,8 @@ chk "L-W3 a folder with neither package.json nor jsr.json is no frontend" \
 
 # ── go-os leg declarations ───────────────────────────────────────────────────
 # A module gets a darwin or windows leg only for an OS its tracked .go-os file
-# declares. mod_dirs is MIRRORED from ci.yaml's detect (nested validation
-# discovery plus the root go.mod). The block runs in a fresh bash with the
+# declares. mod_dirs is ci.yaml detect's: go-modules.sh validated plus the
+# root go.mod. The block runs in a fresh bash with the
 # runner's options (bash -e, no pipefail) and locale (C.UTF-8), because a
 # command substitution here would run it with errexit off.
 cat >"$WORK/go-os-run.sh" <<'SH'
@@ -321,7 +357,7 @@ fi
 SH
 os_run() { # [json] -> the go-os block's output for the repo at $R; its exit status is the block's
   local mod_dirs
-  mod_dirs=$(cd "$R" && discover_ci | jq -r '.[]')
+  mod_dirs=$(cd "$R" && bash "$ROOT/scripts/go-modules.sh" validated HEAD) || return 2
   if [ -f "$R/go.mod" ]; then mod_dirs=$(printf '.\n%s' "$mod_dirs"); fi
   (cd "$R" && LC_ALL=C.UTF-8 CI_TOOLS="$ROOT/scripts" bash -e "$WORK/go-os-run.sh" "$mod_dirs" "$WORK/go-os.sh" "${1:-}")
 }
@@ -774,6 +810,21 @@ ts_nested_dirs='["keyenc/web"]'
 run_go_nested=true
 run_go_os=true
 run_ts_nested=true
+# The base holds the same modules, and also those BASE_EXTRA names, unless
+# PR_BASE names another revision.
+blob=$(git hash-object -w --stdin </dev/null)
+base_index=$(mktemp -u)
+while IFS= read -r m; do
+  if [ -n "$m" ]; then
+    GIT_INDEX_FILE=$base_index git update-index --add --cacheinfo "100644,$blob,$m/go.mod" \
+      --cacheinfo "100644,$blob,$m/x.go"
+  fi
+done < <(
+  jq -r '.[]' <<<"$go_nested_dirs"
+  printf '%s\n' "${BASE_EXTRA:-}"
+)
+pr_base=${PR_BASE:-$(GIT_INDEX_FILE=$base_index git write-tree)}
+rm -f "$base_index"
 # shellcheck source=/dev/null
 . "$CI_TOOLS/gha-log.sh" # as the detect step does before the block
 # shellcheck source=/dev/null
@@ -870,7 +921,10 @@ scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|a
   esac
   local replaced=false
   case "${3:-}" in replaced | required | unrequired | crlf | go*) replaced=true ;; esac
-  (cd "$d" && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/scope-run.sh" "$1" "$2" "$WORK/module-scope.sh" "$replaced") \
+  # RUNNER_E runs the block as the runner does, bash -e without pipefail.
+  local -a opts=(-eo pipefail)
+  if [ -n "${RUNNER_E:-}" ]; then opts=(-e); fi
+  (cd "$d" && CI_TOOLS="$ROOT/scripts" bash "${opts[@]}" "$WORK/scope-run.sh" "$1" "$2" "$WORK/module-scope.sh" "$replaced") \
     || fail "ci.yaml's module-scope block failed for '$2'"
 }
 ALL='nested=["filesafe","httpclient","keyenc","measure","ssrf"] os=["filesafe","measure"] ts=["keyenc/web"] run=true,true,true'
@@ -960,5 +1014,15 @@ chk "M-S19 and a changed module keeps each leg it declares" \
   "$(osscope true 'envx/x.go')" 'nested=["envx"] os=["envx","envx"] ts=[] run=true,true,false'
 chk "M-S19 and a push keeps every declared leg" \
   "$(osscope false 'envx/x.go')" 'nested=["envx","filesafe","ownersock"] os=["envx","envx","filesafe"] ts=["keyenc/web"] run=true,true,true'
+
+# A pull request that changes the set of modules, by go-modules.sh's rule at its
+# base and at its head, keeps every module, as does a base the rule cannot read.
+chk "M-S20 a module the base held and the head does not keeps every module" \
+  "$(BASE_EXTRA=gone scope true 'measure/exposition.go')" "$ALL"
+NO_BASE=0000000000000000000000000000000000000000
+chk "M-S20 and a base go-modules.sh cannot read keeps every module" \
+  "$(PR_BASE=$NO_BASE scope true 'measure/exposition.go')" "$ALL"
+chk "M-S20 and so under the runner's bash -e" \
+  "$(PR_BASE=$NO_BASE RUNNER_E=1 scope true 'measure/exposition.go')" "$ALL"
 
 echo "PASS: nested-module lane, web-probe, go-os detection and module-scope shell semantics match the pinned contract (${PASS} checks)"

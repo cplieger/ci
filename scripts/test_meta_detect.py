@@ -227,13 +227,18 @@ def pr_detect(
     return run.outputs
 
 
-def pull_request(repo: Path, files: dict[str, str], changes: dict[str, str]) -> str:
-    """A merge-ref checkout of repo whose head changes those files; the event base SHA."""
+def pull_request(
+    repo: Path, files: dict[str, str], changes: dict[str, str], removed: tuple[str, ...] = ()
+) -> str:
+    """A merge-ref checkout of repo whose head removes those paths and writes those
+    files; the event base SHA."""
     git_repo(repo, files)
     git(repo, 'checkout', '-qb', 'dev')
     git(repo, 'commit', '-qm', 'the modules as the base has them')
     opened = git(repo, 'rev-parse', 'HEAD')
     git(repo, 'checkout', '-qb', 'topic')
+    for name in removed:
+        git(repo, 'rm', '-rq', name)
     for name, text in changes.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
@@ -327,6 +332,7 @@ class PullRequestBase(Harness):
 
 
 EDIT = 'package m\n\nvar Edited = 1\n'
+USES_LIB = '\nrequire example.com/r/lib v0.1.0\nreplace example.com/r/lib => ../lib\n'
 PAIR = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', REQUIRES_ALPHA)}
 CHAIN = {**PAIR, **module('gamma', 'example.com/r/gamma', '\nrequire example.com/r/beta v1.9.9\n')}
 
@@ -335,9 +341,11 @@ class ModuleGraphDetect(Harness):
     """Every Go leg builds on the module's own pins on every event, and go-work's report
     names the siblings whose heads it builds each module with."""
 
-    def detect(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
+    def detect(
+        self, files: dict[str, str], changes: dict[str, str], removed: tuple[str, ...] = ()
+    ) -> dict[str, str]:
         repo = self.tmp / f'graph-{len(list(self.tmp.glob("graph-*")))}'
-        return pr_detect(self, repo, pull_request(repo, files, changes))
+        return pr_detect(self, repo, pull_request(repo, files, changes, removed))
 
     def test_a_go744_shaped_pull_request_runs_both_legs_and_the_report(self):
         # A sibling's change and the dependent's regenerated golden file in one pull request.
@@ -357,6 +365,106 @@ class ModuleGraphDetect(Harness):
         self.assertEqual(
             json.loads(out['go_work_heads']), {'beta': ['alpha'], 'gamma': ['alpha', 'beta']}
         )
+
+    def test_a_changed_module_set_keeps_every_module(self):
+        # lib/sub's files leave lib, which user builds from by its replace, so an
+        # edge read at the head misses user: the set of modules moved.
+        sub = 'module example.com/r/lib/sub\n'
+        lib = {
+            **module('lib', 'example.com/r/lib'),
+            'lib/sub/s.go': GO_FILE,
+            **module('user', 'example.com/r/user', USES_LIB),
+            **module('other', 'example.com/r/other'),
+        }
+        both = ['lib', 'lib/sub', 'other', 'user']
+        cases = (
+            ('a go.mod added under a module', lib, {'lib/sub/go.mod': sub}, (), both),
+            (
+                'a go.mod given its first Go file',
+                {**{k: v for k, v in lib.items() if k != 'lib/sub/s.go'}, 'lib/sub/go.mod': sub},
+                {'lib/sub/s.go': GO_FILE},
+                (),
+                both,
+            ),
+            (
+                'a go.mod removed under a module',
+                {**lib, 'lib/sub/go.mod': sub},
+                {},
+                ('lib/sub/go.mod',),
+                ['lib', 'other', 'user'],
+            ),
+            (
+                'the last Go file of a module removed',
+                {**lib, 'lib/sub/go.mod': sub},
+                {},
+                ('lib/sub/s.go',),
+                ['lib', 'other', 'user'],
+            ),
+            (
+                'a go.mod folder swapped for a file',
+                {**lib, 'lib/sub/go.mod/notes.txt': 'x\n'},
+                {'lib/sub/go.mod': sub},
+                ('lib/sub/go.mod',),
+                both,
+            ),
+            (
+                'a module moved, as many modules as before',
+                {**lib, 'lib/sub/go.mod': sub},
+                {'lib/sub2/go.mod': 'module example.com/r/lib/sub2\n', 'lib/sub2/s.go': GO_FILE},
+                ('lib/sub',),
+                ['lib', 'lib/sub2', 'other', 'user'],
+            ),
+        )
+        for label, files, changes, removed, kept in cases:
+            with self.subTest(label):
+                out = self.detect(files, changes, removed)
+                self.assertEqual(json.loads(out['go_nested_dirs']), kept)
+        out = self.detect(lib, {'other/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['other'], 'an unchanged set scopes')
+        # A go.mod with no Go file below it moves no module folder: its path counts for lib.
+        out = self.detect({**lib, 'lib/web/app.js': 'x\n'}, {'lib/web/go.mod': SENTINEL})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['lib', 'user'])
+
+    def test_a_module_the_base_gained_after_the_pull_request_opened_moves_no_set(self):
+        repo = git_repo(self.tmp / 'gained', PAIR)
+        git(repo, 'checkout', '-qb', 'dev')
+        git(repo, 'commit', '-qm', 'opened on')
+        opened = git(repo, 'rev-parse', 'HEAD')
+        git(repo, 'checkout', '-qb', 'topic')
+        (repo / 'alpha' / 'm.go').write_text(EDIT)
+        git(repo, 'commit', '-qam', 'the pull request changes alpha')
+        git(repo, 'checkout', '-q', 'dev')
+        for name, text in module('gamma', 'example.com/r/gamma').items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-qm', 'dev gains gamma after the pull request opened')
+        git(repo, 'checkout', '-q', '--detach')
+        git(repo, 'merge', '-q', '--no-ff', '-m', 'merge ref', 'topic')
+        out = pr_detect(self, repo, opened)
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+
+    def test_names_git_quotes_read_the_same_at_the_base_and_the_head(self):
+        files = {
+            'lib/go.mod': 'module example.com/r/lib\n',
+            'lib/café.go': GO_FILE,
+            **module('other', 'example.com/r/other'),
+            'testdata/café/go.mod': 'module fixture\n',
+            'testdata/café/f.go': GO_FILE,
+        }
+        out = self.detect(files, {'other/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['other'])
+
+    def test_a_module_dir_outside_the_name_rule_fails_detect(self):
+        body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
+        body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
+        for d in ('a b', 'a\\b', 'café'):
+            with self.subTest(d=d):
+                files = {**module(d, 'example.com/r/x'), **module('other', 'example.com/r/other')}
+                repo = git_repo(self.tmp / f'name-{len(list(self.tmp.glob("name-*")))}', files)
+                run = self.run_body(body, repo, {})
+                self.assertNotEqual(run.rc, 0, run.out)
+                self.assertIn('contains characters outside [A-Za-z0-9._/-]', run.out)
 
     def test_a_replaced_sibling_runs_no_report(self):
         replace = f'{REQUIRES_ALPHA}\nreplace {ALPHA} => ../alpha\n'
@@ -548,7 +656,9 @@ class RootLessDeadset(Harness):
         for d in ('dist/x', 'static/x', 'alpha/dist/x'):
             with self.subTest(d=d):
                 files = {**GO_MODULES_ONLY, **module(d, f'example.com/r/{d}')}
-                self.assertEqual(json.loads(run_detect(self, files)['deadset_targets']), ['.'])
+                out = run_detect(self, files)
+                self.assertEqual(json.loads(out['deadset_targets']), ['.'])
+                self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
 
 
 if __name__ == '__main__':

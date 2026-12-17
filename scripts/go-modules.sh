@@ -3,10 +3,10 @@
 # less those under node_modules, vendor, testdata, static or dist. In a tree a
 # path belongs to the units whose artifact ships it (owners_in): the root '.'
 # or a lane, each a module zip but a docker or ts root, built from the tree.
-#   list <rev> | boundaries <rev>: the modules, or the lanes plus the go.mod
-#   dirs their container does not ship. commits and paths: see walk. Env
-#   GO_LANES_JSON, REPO_TYPE (docker|go|ts|none|empty). Prints sorted dirs or
-#   tab-separated lines; exit 2 on an unreadable rev or input.
+#   list | validated | boundaries <rev>: the modules, those ci.yaml validates, or
+#   the lanes plus the go.mod dirs their container does not ship. commits and
+#   paths: see walk. Env GO_LANES_JSON, REPO_TYPE (docker|go|ts|none|empty).
+#   Prints sorted dirs or tab-separated lines; exit 2 on an unreadable rev or input.
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/gha-log.sh
@@ -16,11 +16,11 @@ die() {
   gha_annotate error 'go-modules: %s' "$*" >&2
   exit 2
 }
-usage="usage: go-modules.sh list <rev> | boundaries <rev> | commits <from> <to> <unit> | paths <from> <to> <unit>..."
+usage="usage: go-modules.sh list <rev> | validated <rev> | boundaries <rev> | commits <from> <to> <unit> | paths <from> <to> <unit>..."
 [ "$#" -ge 2 ] || die "$usage"
 cmd=$1
 case "$cmd" in
-  list | boundaries) [ "$#" -eq 2 ] || die "$usage" ;;
+  list | validated | boundaries) [ "$#" -eq 2 ] || die "$usage" ;;
   commits) [ "$#" -eq 4 ] || die "$usage" ;;
   paths) [ "$#" -ge 4 ] || die "$usage" ;;
   *) die "unknown command '${cmd}'" ;;
@@ -29,14 +29,40 @@ esac
 tree_of() { # <rev> -> "<mode> <type> <object>\t<path>" per tracked path at <rev>
   git -c core.quotePath=false ls-tree -r "$1" || die "cannot list the tree of $1"
 }
+names_of() { # <rev> -> each tracked path at <rev>, unquoted, one per line
+  # -z keeps git from quoting a name; a newline inside one becomes CR, which
+  # list and validated refuse in a module dir.
+  git ls-tree -r -z --name-only "$1" | tr '\n\0' '\r\n' || die "cannot list the tree of $1"
+}
 modules_of() { # <paths> -> the dirs holding a go.mod among them
   # A committed node_modules or vendor tree carries upstream go.mod files.
-  grep -E '/go\.mod$' <<<"$1" | grep -Ev '(^|/)(node_modules|vendor|testdata|static|dist)/' \
-    | sed 's|/go\.mod$||' | LC_ALL=C sort -u || true
+  awk '/\/go\.mod$/ && ("/" $0) !~ /\/(node_modules|vendor|testdata|static|dist)\// {
+    print substr($0, 1, length($0) - 7) }' <<<"$1" | sort -u
 }
-if [ "$cmd" = list ]; then
-  FILES=$(tree_of "$2" | cut -f2-) || exit 2
-  modules_of "$FILES" | sed '/^$/d'
+if [ "$cmd" = list ] || [ "$cmd" = validated ]; then
+  # A name is bytes, which no locale may skip as undecodable.
+  export LC_ALL=C
+  NAMES=$(names_of "$2") || exit 2
+  MODS=$(modules_of "$NAMES") || die "cannot read the modules of $2"
+  # ci.yaml names each module it validates in job names and paths, so a dir
+  # outside [A-Za-z0-9._/-] fails it; a go.mod with no tracked .go path below
+  # it has nothing to validate.
+  while IFS= read -r m; do
+    case "$m" in
+      *$'\r'*) die 'a nested go.mod dir name holds a line break, which no line can carry' ;;
+      *[!A-Za-z0-9._/-]*)
+        [ "$cmd" = list ] || die "nested go.mod dir '${m}' contains characters outside [A-Za-z0-9._/-]"
+        ;;
+    esac
+  done <<<"$MODS"
+  if [ "$cmd" = list ]; then
+    [ -z "$MODS" ] || printf '%s\n' "$MODS"
+    exit 0
+  fi
+  awk -v mods="$MODS" '
+    BEGIN { n = split(mods, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") mod[a[i]] = 1 }
+    /\.go$/ { p = $0; while (sub(/\/[^\/]*$/, "", p)) if (p in mod) keep[p] = 1 }
+    END { for (d in keep) print d }' <<<"$NAMES" | sort
   exit 0
 fi
 

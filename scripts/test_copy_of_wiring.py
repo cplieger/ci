@@ -132,7 +132,7 @@ class Detect(Harness):
     def test_a_failing_lister_fails_detect(self):
         tools = self.tmp / 'tools'
         tools.mkdir()
-        for name in ('gha-log.sh', 'go-opt-in-files.sh'):
+        for name in ('gha-log.sh', 'go-modules.sh', 'go-opt-in-files.sh'):
             (tools / name).write_text((ROOT / 'scripts' / name).read_text())
         (tools / 'copy-of-files.sh').write_text('printf "b.go\\0"\nexit 128\n')
         body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
