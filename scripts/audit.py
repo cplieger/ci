@@ -319,7 +319,7 @@ def gh(*args):
     return subprocess.run(['gh', *args], capture_output=True, text=True)
 
 
-# The grading run's reads go through `gh`, so a test that fakes it drives the real policy.
+# The grading run's REST reads go through `gh`, so a test that fakes it drives the real policy.
 REST = ghrest.Client(run=lambda args, *_: gh(*args))
 # The filing step's transport: each read and write by repository id, no redirect followed.
 ID_REST = ghrest.DirectClient()
@@ -2568,14 +2568,19 @@ def route(path):
 
 class Written(NamedTuple):
     """What filing one row did: `outcome` is 'filed', 'disabled', 'withheld',
-    'unread' or 'failed'; `sent` the writes that left with every source proven,
-    `answered` those GitHub answered with a 2xx, each (method, route, status);
-    `detail` a failure's status and the route of the write it failed on."""
+    'unread' or 'failed'; `writes` each write that left with every source
+    proven, as [method, route, status], the status None when no answer came
+    back; `failed` whether a write's own failure ended the call; `detail` the
+    status and route of the last write, when the call failed after it left."""
 
     outcome: str
-    sent: list
-    answered: list
+    writes: list
+    failed: bool = False
     detail: str | None = None
+
+    @property
+    def answered(self) -> int:
+        return sum(status is not None and 200 <= status < 300 for _, _, status in self.writes)
 
 
 def write_issue(row, ci_id, ci_name, mode, text):
@@ -2585,22 +2590,29 @@ def write_issue(row, ci_id, ci_name, mode, text):
     ci still has the name `ci_name` that `text` links its run under, so a source
     that stopped being public or a renamed ci stops the write unsent. A call that
     fails before any write left is unread."""
-    sent, answered = [], []
+    writes, attempts = [], [0]
 
     def prove(method, path, attempt):
+        attempts[0] = attempt
         if prove_row(row, ci_id)[1] != ci_name:
             raise UnprovenError(withheld=False)
         if attempt == 1:
-            sent.append((method, route(path)))
+            writes.append([method, route(path), None])
 
     client = copy.copy(ID_REST)
     client.before_write = prove
     transport = client.request
 
     def request(method, path, body=None, headers=()):
-        resp = transport(method, path, body, headers)
-        if method != 'GET':
-            answered.append((method, route(path), resp.status))
+        left = len(writes)
+        try:
+            resp = transport(method, path, body, headers)
+        except ghrest.ApiError as err:
+            if len(writes) > left:
+                writes[-1][2] = err.status
+            raise
+        if len(writes) > left:
+            writes[-1][2] = resp.status
         return resp
 
     client.request = request
@@ -2621,21 +2633,28 @@ def write_issue(row, ci_id, ci_name, mode, text):
         try:
             enabled = tracker_issue.main_by_id(row['repo_id'], argv, client)
         except UnprovenError as stop:
-            return Written(unproven(stop), sent, answered)
+            # A refusal before a retry ends a write whose attempt already failed.
+            if attempts[0] > 1:
+                method, at, _ = writes[-1]
+                return Written(
+                    unproven(stop), writes, failed=True, detail=f'no usable answer on {method} {at}'
+                )
+            return Written(unproven(stop), writes)
         except Exception as err:  # one repo's failure must not stop the others
             if not isinstance(err, tracker_issue.GhError):
                 traceback.print_exc()
-            if not sent:
-                return Written('unread', sent, answered)
-            method, at = sent[-1]
-            if len(answered) == len(sent):
-                detail = f'HTTP {answered[-1][2]} on {method} {at}, an answer it could not read'
-            elif getattr(err, 'status', None) is not None:
-                detail = f'HTTP {err.status} on {method} {at}'
-            else:
-                detail = f'no usable answer on {method} {at}'
-            return Written('failed', sent, answered, detail)
-    return Written('filed' if enabled else 'disabled', sent, answered)
+            if not writes:
+                return Written('unread', writes)
+            method, at, status = writes[-1]
+            if status is None:
+                return Written(
+                    'failed', writes, failed=True, detail=f'no usable answer on {method} {at}'
+                )
+            if 200 <= status < 300:
+                detail = f'HTTP {status} on {method} {at}, an answer it could not read'
+                return Written('failed', writes, detail=detail)
+            return Written('failed', writes, failed=True, detail=f'HTTP {status} on {method} {at}')
+    return Written('filed' if enabled else 'disabled', writes)
 
 
 def named_line(kind, name, extra, has_issues):
@@ -2768,8 +2787,8 @@ def file_issues(path, digest, dry_run):
     from a findings file. Every public outcome of a row waits on prove_row: each
     attempt of each write, the count of a write that succeeded, and the line of a
     named row, proved again just before the lines are published. A row it fails
-    counts only as withheld or unread, named nowhere. When a write leaves before
-    any write of the run was answered and fails, nothing else is filed. Exit code:
+    counts only as withheld or unread, named nowhere. When a write fails before
+    any write of the run was answered, nothing else is filed. Exit code:
     0 done, 1 some repo failed to file or was unread, 2 an unusable file."""
     report = Report()
     say = report.public.append
@@ -2787,7 +2806,7 @@ def file_issues(path, digest, dry_run):
     )
     named = []
     answered = 0
-    stopped = False
+    stopped = None
     rows = findings['repos']
     for at, row in enumerate(rows):
         try:
@@ -2809,29 +2828,28 @@ def file_issues(path, digest, dry_run):
             else f'The governance audit found nothing to report in {run}.\n'
         )
         done = write_issue(row, ci_id, ci_name, mode, text)
-        answered += len(done.answered)
-        if done.outcome not in ('filed', 'disabled'):
-            report.private.append(
-                f'{row["name"]} (id {row["repo_id"]}): {done.outcome}; sent '
-                f'{[f"{m} {r}" for m, r in done.sent]}; answered '
-                f'{[f"{m} {r} {s}" for m, r, s in done.answered]}; {done.detail or "no failure"}'
-            )
+        answered += done.answered
         outcome = done.outcome
-        if outcome in ('filed', 'disabled'):
+        if outcome in ('filed', 'disabled', 'unread'):
             try:
                 prove_row(row, ci_id)
             except UnprovenError as stop:
                 outcome = unproven(stop)
+        if outcome in ('filed', 'disabled'):
+            counts[mode] += 1
+            counts['disabled'] += outcome == 'disabled'
+        else:
+            report.private.append(
+                f'{row["name"]} (id {row["repo_id"]}): {outcome}; writes '
+                f'{[f"{m} {r} {s}" for m, r, s in done.writes]}; {done.detail or "no failure"}'
+            )
+            if outcome == 'failed':
+                named.append((row, 'failed', done.detail))
             else:
-                counts[mode] += 1
-                counts['disabled'] += outcome == 'disabled'
-        if outcome in ('withheld', 'unread'):
-            counts[outcome] += 1
-        elif outcome == 'failed':
-            named.append((row, 'failed', done.detail))
-        if len(done.sent) > len(done.answered) and not answered:
+                counts[outcome] += 1
+        if done.failed and not answered:
             counts['not reached'] = len(rows) - at - 1
-            stopped = True
+            stopped = done.detail
             break
     for row, kind, extra in named:
         try:
@@ -2840,14 +2858,16 @@ def file_issues(path, digest, dry_run):
             counts[unproven(stop)] += 1
             continue
         counts[kind] += 1
-        counts['disabled'] += dry_run and not has_issues
+        counts['disabled'] += dry_run and kind in ('upsert', 'close-when-clean') and not has_issues
         say(workflow_commands.line(named_line(kind, name, extra, has_issues)))
     if stopped:
         try:
             run = run_url(ci_id, proved_name(ci_id)[0])
         except UnprovenError:
             run = 'this run'
-        say(f'filing stopped: the first write of {run} failed, so nothing else is filed')
+        say(
+            f'filing stopped: the first write of {run} failed ({stopped}), so nothing else is filed'
+        )
     say(
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '

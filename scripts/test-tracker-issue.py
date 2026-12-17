@@ -1300,6 +1300,8 @@ class IdEntry(unittest.TestCase):
             ('an issue number that is a path', lambda: self.listed(number='1/../../8')),
             ('an issue number of zero', lambda: self.listed(number=0)),
             ('an issue without a title', lambda: self.listed(title=None)),
+            ('an issue whose body is not text', lambda: self.listed(body=7)),
+            ('a label without a name', lambda: self.listed(labels=[{'name': 'repo-audit'}, {}])),
         ):
             with self.subTest(label):
                 self.github = self.fake.FakeGitHub()

@@ -1904,7 +1904,7 @@ class Direct(unittest.TestCase):
                 with self.assertRaises(ghrest.ApiError) as caught:
                     c.request(method, 'repositories/1/issues/1', body)
                 self.assertEqual(caught.exception.status, status)
-                self.assertIn('a redirect, which is never followed', str(caught.exception))
+                self.assertIn('a 3xx answer, which is never followed', str(caught.exception))
                 self.assertEqual([s.path for s in stub.sent], ['repositories/1/issues/1'])
 
     def test_the_redirect_handler_answers_every_redirect_with_no_request(self):
@@ -1923,6 +1923,8 @@ class Direct(unittest.TestCase):
         class Unread(io.BytesIO):
             def read(self, *_a):
                 raise AssertionError('read')
+
+            read1 = read
 
         def moved(req):
             raise urllib.error.HTTPError(
@@ -1954,6 +1956,8 @@ class Direct(unittest.TestCase):
             def read(self, *_a):
                 raise ConnectionResetError
 
+            read1 = read
+
         def lost(req):
             resp = urllib.response.addinfourl(Lost(), email.message.Message(), req.full_url, 201)
             resp.msg = 'Created'
@@ -1966,6 +1970,60 @@ class Direct(unittest.TestCase):
         self.assertEqual((caught.exception.status, caught.exception.transmitted), (201, True))
         self.assertIn('its body was lost (ConnectionResetError)', str(caught.exception))
 
+    def test_a_late_end_of_body_is_past_the_budget_too(self):
+        def empty(req):
+            resp = urllib.response.addinfourl(
+                io.BytesIO(b''), email.message.Message(), req.full_url, 200
+            )
+            resp.msg = 'OK'
+            return resp
+
+        stub = github_fake.Stub()
+        stub.https_open = empty
+        clock = itertools.count(0, 100)
+        with self.assertRaises(ghrest.ApiError) as caught:
+            github_fake.client(stub, now=lambda: next(clock)).get('repositories/1')
+        self.assertEqual(caught.exception.status, 200)
+
+    def test_a_rate_limit_whose_body_is_lost_is_still_a_rate_limit(self):
+        class Lost(io.BytesIO):
+            def read(self, *_a):
+                raise ConnectionResetError
+
+            read1 = read
+
+        def limited(req):
+            headers = email.message.Message()
+            headers['Retry-After'] = '1'
+            raise urllib.error.HTTPError(req.full_url, 429, 'Too Many', headers, Lost())
+
+        stub = github_fake.Stub()
+        stub.https_open = limited
+        with self.assertRaises(ghrest.ApiError) as caught:
+            github_fake.client(stub, tries=1).get('repositories/1')
+        self.assertTrue(caught.exception.rate_limited)
+
+    def test_a_redirect_handler_cannot_join_the_direct_client(self):
+        with self.assertRaises(TypeError):
+            ghrest.DirectClient(handlers=(urllib.request.HTTPRedirectHandler(),))
+
+    def test_an_expired_deadline_runs_no_write_hook(self):
+        calls = []
+        clock = itertools.count(0, 10)
+        deadline = ghrest.Deadline(5, now=lambda: next(clock))
+        stub = github_fake.Stub((200, {}))
+        c = github_fake.client(stub, deadline=deadline, before_write=lambda *a: calls.append(a))
+        with self.assertRaises(ghrest.DeadlineError):
+            c.send('PATCH', 'repositories/1', {})
+        self.assertEqual((calls, stub.sent), ([], []))
+
+    def test_a_gh_answer_of_304_keeps_its_own_diagnostic(self):
+        c = ghrest.Client(run=lambda *_a: reply(304), sleep=lambda _s: None, now=lambda: NOW)
+        with self.assertRaises(ghrest.ApiError) as caught:
+            c.get('repos/o/r')
+        self.assertEqual(caught.exception.status, 304)
+        self.assertNotIn('3xx answer', str(caught.exception))
+
     def test_a_path_that_leaves_the_api_root_is_refused_unsent(self):
         stub = github_fake.Stub()
         c = github_fake.client(stub, tries=1)
@@ -1977,6 +2035,7 @@ class Direct(unittest.TestCase):
             'repositories/1/issues/%2F',
             'repositories/1\\x',
             'repositories/1#x',
+            'repositories/1;x/issues',
         ):
             with self.subTest(path), self.assertRaises(ghrest.ApiError):
                 c.send('PATCH', path, {})

@@ -151,7 +151,8 @@ class FakeGitHub(urllib.request.HTTPSHandler):
             return 200, [
                 i
                 for i in self.issues.get(rid, [])
-                if i['state'] == 'open' and (not label or label in {n['name'] for n in i['labels']})
+                if i['state'] == 'open'
+                and (not label or label in {n.get('name') for n in i['labels']})
             ]
         if rest == ['labels'] and method == 'POST':
             labels = self.labels.setdefault(rid, [])

@@ -3259,6 +3259,8 @@ class IssueFiling(unittest.TestCase):
                 self.file(self.findings(row('httpx', hard=['x'])))
                 [issue] = self.open_issues('httpx')
                 self.assertTrue(issue['body'].endswith(f'Run: {link}\n'), issue['body'])
+                intro = f'Findings of the governance audit in cplieger/{ci_name}.'
+                self.assertTrue(issue['body'].startswith(intro), issue['body'])
 
     def test_a_run_link_needs_github_s_server_and_a_numeric_run_id(self):
         for env in (
@@ -3454,7 +3456,8 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('- a: filing failed (HTTP 404 on POST repositories/{id}/labels)\n', out)
         self.assertIn(
-            f'filing stopped: the first write of {RUN_LINK} failed, so nothing else is filed\n',
+            f'filing stopped: the first write of {RUN_LINK} failed '
+            '(HTTP 404 on POST repositories/{id}/labels), so nothing else is filed\n',
             out,
         )
         self.assertIn(' · 1 failed · 1 not reached\n', out)
@@ -3477,12 +3480,55 @@ class IssueFiling(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn(
-            f'filing stopped: the first write of {RUN_LINK} failed, so nothing else is filed\n', out
+            f'filing stopped: the first write of {RUN_LINK} failed '
+            '(HTTP 404 on POST repositories/{id}/labels), so nothing else is filed\n',
+            out,
         )
         self.assertIn(' · 1 withheld (not public when read again)', out)
         self.assertIn(' · 0 failed · 1 not reached\n', out)
         self.assertNotIn('- a:', out)
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
+
+    def test_a_first_write_lost_to_a_proof_before_its_retry_still_stops_the_filing(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        issue = self.github.open_issue(repo_id('a'), TITLE)
+        self.github.refuse[('PATCH', f'repositories/{repo_id("a")}/issues/{issue["number"]}')] = 502
+        hide = unittest.mock.patch.object(
+            audit,
+            'ID_REST',
+            github_fake.client(self.github, sleep=lambda _s: self.github.hide(dep)),
+        )
+        with hide:
+            code, out, _ = self.file(
+                self.findings(row('a', hard=['x'], targets=[dep]), row('b', hard=['y']))
+            )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f'filing stopped: the first write of {RUN_LINK} failed '
+            '(no usable answer on PATCH repositories/{id}/issues/{number}), so nothing else is filed\n',
+            out,
+        )
+        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
+
+    def test_a_resolved_label_refusal_then_a_refused_proof_does_not_stop_the_filing(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        self.github.labels[repo_id('a')] = [{'name': 'repo-audit'}]
+        create = ('POST', f'repositories/{repo_id("a")}/labels')
+
+        def hide_dep(sent):
+            if (sent.method, sent.path) == create and sent.body['name'] == 'auto-generated':
+                self.github.hide(dep)
+
+        self.github.before = hide_dep
+        _, out, _ = self.file(
+            self.findings(row('a', hard=['x'], targets=[dep]), row('b', hard=['y']))
+        )
+        self.assertNotIn('filing stopped', out)
+        self.assertEqual(len(self.open_issues('b')), 1)
+        self.assertIn(' · 1 withheld (not public when read again)', out)
 
     def test_an_answered_write_before_a_failed_one_means_the_write_path_works(self):
         issue = self.github.open_issue(repo_id('a'), TITLE)
@@ -3531,25 +3577,28 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(len(self.open_issues('b')), 1)
 
     def test_a_dry_run_reads_each_row_s_sources_by_id_and_nothing_else(self):
-        self.github.add(repo_id('c'), 'c', has_issues=False)
+        for name in 'ceg':
+            self.github.add(repo_id(name), name, has_issues=False)
         path = self.findings(
             row('a', hard=['x']),
             row('b'),
             row('c', hard=['z']),
             row('d', has_issues=False, hard=['w']),
+            row('e', hard=['v']),
+            row('g', in_grace=True),
         )
         code, out, _ = self.file(path, dry_run=True)
         self.assertEqual(code, 0)
         self.assertEqual(
             {(s.method, s.path) for s in self.github.sent},
-            {('GET', f'repositories/{i}') for i in (CI_ID, *map(repo_id, 'abcd'))},
+            {('GET', f'repositories/{i}') for i in (CI_ID, *map(repo_id, 'abcdeg'))},
         )
         self.assertIn('- a: would upsert (1 HARD, 0 warnings)\n', out)
         self.assertIn('b: would close-when-clean', out)
         self.assertIn('- c: would upsert (1 HARD, 0 warnings) (issues disabled', out)
         self.assertIn('- d: would upsert (1 HARD, 0 warnings)\n', out)
-        self.assertIn('dry run: 3 upsert · 1 close-when-clean', out)
-        self.assertIn(' · 1 with issues disabled · ', out)
+        self.assertIn('dry run: 4 upsert · 1 close-when-clean · 1 in grace', out)
+        self.assertIn(' · 2 with issues disabled · ', out)
 
     def test_a_dependency_made_private_after_grading_withholds_every_row_it_reaches(self):
         dep = repo_id('dep')
@@ -3583,25 +3632,76 @@ class IssueFiling(unittest.TestCase):
 
     def test_a_source_lost_while_the_tracker_reads_is_not_counted(self):
         dep = repo_id('dep')
-        for clean in (True, False):
-            with self.subTest(clean=clean):
-                self.fresh()
-                self.github.add(dep, 'dep')
-                if not clean:
-                    self.github.open_issue(repo_id('quiet'), TITLE, body='old')
+        self.github.add(dep, 'dep')
 
-                def hide_dep(sent):
-                    if sent.method == 'GET' and sent.path.startswith(
-                        f'repositories/{repo_id("quiet")}/'
-                    ):
-                        self.github.hide(dep)
+        def hide_dep(sent):
+            if sent.method == 'GET' and sent.path.startswith(f'repositories/{repo_id("quiet")}/'):
+                self.github.hide(dep)
 
-                self.github.before = hide_dep
-                code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
-                self.assertEqual(code, 0)
-                self.assertIn('0 upsert · 0 close-when-clean', out)
-                self.assertIn(' · 1 withheld (not public when read again)', out)
-                self.assertEqual(self.writes(), [])
+        self.github.before = hide_dep
+        code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
+        self.assertEqual(code, 0)
+        self.assertIn('0 upsert · 0 close-when-clean', out)
+        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_source_lost_as_a_write_is_answered_is_not_counted(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        create = ('POST', f'repositories/{repo_id("warned")}/issues')
+
+        def hide_dep(sent):
+            if (sent.method, sent.path) == create:
+                self.github.hide(dep)
+
+        self.github.before = hide_dep
+        code, out, _ = self.file(self.findings(row('warned', warnings=[STALE], targets=[dep])))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.open_issues('warned')), 1)
+        self.assertIn('0 upsert · 0 close-when-clean', out)
+        self.assertIn(' · 1 withheld (not public when read again)', out)
+        [stage] = self.private
+        self.assertIn('withheld; writes [', stage)
+        self.assertIn("'POST repositories/{id}/issues 201'", stage)
+
+    def test_a_named_line_whose_source_is_lost_before_publication_is_withheld(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        late = ('POST', f'repositories/{repo_id("z")}/issues')
+
+        def hide_dep(sent):
+            if (sent.method, sent.path) == late:
+                self.github.hide(dep)
+
+        self.github.before = hide_dep
+        path = self.findings(
+            row('g', in_grace=True, targets=[dep]),
+            row('e', errors=True, targets=[dep]),
+            row('z', hard=['x']),
+        )
+        code, out, _ = self.file(path)
+        self.assertEqual(code, 0)
+        self.assertNotIn('- g:', out)
+        self.assertNotIn('- e:', out)
+        self.assertIn('1 upsert · 0 close-when-clean · 0 in grace · 0 skipped on audit errors', out)
+        self.assertIn(' · 2 withheld (not public when read again)', out)
+
+        self.fresh()
+        self.github.add(dep, 'dep')
+
+        def hide_on_b(sent):
+            if (sent.method, sent.path) == ('GET', f'repositories/{repo_id("b")}'):
+                self.github.hide(dep)
+
+        self.github.before = hide_on_b
+        code, out, _ = self.file(
+            self.findings(row('a', hard=['x'], targets=[dep]), row('b', hard=['y'])), dry_run=True
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn('- a:', out)
+        self.assertIn('- b: would upsert (1 HARD, 0 warnings)\n', out)
+        self.assertIn('dry run: 1 upsert', out)
+        self.assertIn(' · 1 withheld (not public when read again)', out)
 
     def test_a_source_lost_mid_close_publishes_what_a_row_withheld_first_does(self):
         dep = repo_id('dep')
@@ -3628,8 +3728,9 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual([m for m, _ in self.tracker_calls('quiet') if m == 'PATCH'], [])
         self.assertEqual(self.open_issues('quiet')[0]['state'], 'open')
         [stage] = self.private
-        self.assertIn("withheld; sent ['POST repositories/{id}/issues/{number}/comments']", stage)
-        self.assertIn("answered ['POST repositories/{id}/issues/{number}/comments 201']", stage)
+        self.assertIn(
+            "withheld; writes ['POST repositories/{id}/issues/{number}/comments 201']", stage
+        )
         self.assertEqual(late[:2], run(lost_after_comment=False)[:2])
         self.assertEqual(self.private, [])
         self.assertIn('1 withheld (not public when read again)', late[1])
@@ -3661,6 +3762,17 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(len(attempts), 1 + 4, sent)
         for n in attempts:
             self.assertEqual(sent[n - 3 : n], proof, sent)
+        self.assertEqual(
+            self.private,
+            [
+                (
+                    f'quiet (id {repo_id("quiet")}): failed; writes '
+                    "['POST repositories/{id}/issues/{number}/comments 201', "
+                    "'PATCH repositories/{id}/issues/{number} 502']; "
+                    'HTTP 502 on PATCH repositories/{id}/issues/{number}'
+                )
+            ],
+        )
 
     def test_a_source_lost_during_a_retry_s_wait_stops_the_retry_unsent(self):
         dep = repo_id('dep')
@@ -3857,17 +3969,21 @@ class FindingsOut(unittest.TestCase):
             needs('secret', 'v1.0.0'),
             needs('current', 'v2.0.0'),
         ]
+        tidy = clean_public('tidy')
+        tidy['requirements'] = [needs('current', 'v2.0.0')]
         self.tags = {'dep': ('v2.0.0',), 'current': ('v2.0.0',)}
         listing = [
             self.meta('consumer', public=True),
             self.meta('dep', public=True),
             self.meta('current', public=True),
+            self.meta('tidy', public=True),
             self.meta('secret'),
         ]
         settings = {
             'consumer': consumer,
             'dep': clean_public('dep'),
             'current': clean_public('current'),
+            'tidy': tidy,
             'secret': main_only('secret'),
         }
         _, _, findings = self.run_main(listing, settings)
@@ -3878,6 +3994,7 @@ class FindingsOut(unittest.TestCase):
                 'consumer': sorted([repo_id('dep'), repo_id('current')]),
                 'dep': [],
                 'current': [],
+                'tidy': [repo_id('current')],
             },
         )
         [consumer_row] = [r for r in findings['repos'] if r['name'] == 'consumer']

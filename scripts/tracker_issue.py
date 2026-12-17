@@ -158,6 +158,11 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
             issue_number(target, row)
             if not isinstance(row.get('title'), str):
                 raise malformed(target, 'an issue without a title')
+            if not isinstance(row.get('body'), str | None) or not all(
+                isinstance(entry, dict) and isinstance(entry.get('name'), str)
+                for entry in row.get('labels') or []
+            ):
+                raise malformed(target, 'an issue with a malformed body or labels')
     return [row for row in rows if 'pull_request' not in row]
 
 
@@ -200,7 +205,8 @@ def label_exists(target: Target, name: str) -> bool:
         label = target.client.get(f'{target.base}/labels/{quote(name, safe="")}')
     except ghrest.ApiError:
         return False
-    return isinstance(label, dict) and str(label.get('name')).casefold() == name.casefold()
+    found = label.get('name') if isinstance(label, dict) else None
+    return isinstance(found, str) and found.casefold() == name.casefold()
 
 
 def ensure_label(target: Target, name: str) -> None:
@@ -241,7 +247,8 @@ def create(
 
 def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:
     """Assign `assignee` to an open issue that lacks it; a failure only warns,
-    because the finding itself is already written."""
+    because the finding itself is already written, except under the id entry,
+    where it fails the call."""
     if not assignee or assignee in {a.get('login') for a in issue.get('assignees') or []}:
         return
     try:
@@ -468,8 +475,9 @@ def main_by_id(repo_id: int, argv: list[str], client: ghrest.Client) -> bool:
     """main() for the writer that names its repository by id: `argv` without
     --repo, every call to `repositories/{repo_id}/...` through `client`, the
     reserved labels allowed. False when the repository has issues disabled,
-    True once the mode is done; GhError when a call fails, raised and not
-    printed, so the caller decides what of it to publish."""
+    True once the mode is done; GhError when a tracker call fails, raised and
+    not printed, so the caller decides what of it to publish. Whatever the
+    client's before_write raises passes through as it is."""
     args = parse_args(argv, allow_reserved=True, by_id=True)
     if type(repo_id) is not int or repo_id < 1:
         raise GhError(ghrest.ApiError(None, 'not a repository id'))

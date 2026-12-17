@@ -21,6 +21,7 @@ Stdlib only, but for the CLI's error line (workflow_commands).
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import itertools
 import json
@@ -785,6 +786,12 @@ class Client:
         for attempt in range(1, self.tries + 1):
             if self.before_write is not None and method != 'GET':
                 # Outside the handling below, so nothing the hook raises is retried.
+                if self.deadline is not None:
+                    try:
+                        self.deadline.check(f'{method} {path}')
+                    except DeadlineError as err:
+                        err.transmitted = transmitted
+                        raise
                 self.before_write(method, path, attempt)
             try:
                 return self._once(
@@ -946,7 +953,7 @@ class Client:
             return resp
         where = f'{method} {path}: HTTP {resp.status}'
         if self.refuses_redirects and 300 <= resp.status < 400:
-            raise ApiError(resp.status, f'{where}, a redirect, which is never followed')
+            raise ApiError(resp.status, f'{where}, a 3xx answer, which is never followed')
         detail = error_detail(resp)
         if resp.status == 404:
             if gone_ok:
@@ -1123,7 +1130,7 @@ MAX_BODY = 32 << 20
 # What urllib wraps for a failure that can come only before any byte of the request left.
 NOT_SENT = (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)
 TOKEN_TEXT = re.compile(r'[!-~]+')
-UNSAFE_SEGMENT = re.compile(r'\.{1,2}|.*(?:%2e|%2f|%5c|\\).*|', re.IGNORECASE)
+UNSAFE_SEGMENT = re.compile(r'\.{1,2}|.*(?:%2e|%2f|%5c|\\|;).*|', re.IGNORECASE)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1153,7 +1160,10 @@ class DirectClient(Client):
     refuses_redirects = True
 
     def __init__(self, *, token=None, handlers=(), timeout=DIRECT_TIMEOUT, **kw):
-        """`handlers` join urllib's own, replacing the one of their kind."""
+        """`handlers` join urllib's own, replacing the one of their kind; a
+        redirect handler among them is refused, as it would follow a 3xx."""
+        if any(isinstance(h, urllib.request.HTTPRedirectHandler) for h in handlers):
+            raise TypeError('DirectClient follows no redirect')
         super().__init__(timeout=timeout, **kw)
         self.token = token
         self.opener = urllib.request.build_opener(NoRedirect(), *handlers)
@@ -1212,8 +1222,12 @@ class DirectClient(Client):
                 return Response(resp.status, _fields(resp.headers), body)
         except urllib.error.HTTPError as err:
             with err:
-                # A redirect is refused on its status, so its body is never read.
-                body = b'' if 300 <= err.code < 400 else self._body(err, err.code, where, timeout)
+                body = b''
+                # A redirect is refused on its status, so its body is never read; an
+                # error's status and headers stand without the body it lost.
+                if not 300 <= err.code < 400:
+                    with contextlib.suppress(ApiError):
+                        body = self._body(err, err.code, where, timeout)
                 return Response(err.code, _fields(err.headers), body)
         except ApiError:
             raise
@@ -1238,9 +1252,12 @@ class DirectClient(Client):
         """The body of an answer with `status`, read in chunks; ApiError, the status
         kept, past MAX_BODY bytes or `timeout` seconds, or when the read fails."""
         end = None if timeout is None else self.now() + timeout
+        # read1 returns after one read of the socket, so each wait is the socket's own.
+        read = getattr(fp, 'read1', fp.read)
         chunks, size = [], 0
         try:
-            while chunk := fp.read(1 << 16):
+            while True:
+                chunk = read(min(1 << 16, MAX_BODY - size + 1))
                 size += len(chunk)
                 if size > MAX_BODY or (end is not None and self.now() > end):
                     raise ApiError(
@@ -1248,6 +1265,8 @@ class DirectClient(Client):
                         f'{where}: HTTP {status}, a body past {MAX_BODY} bytes or {timeout}s',
                         transmitted=True,
                     )
+                if not chunk:
+                    return b''.join(chunks)
                 chunks.append(chunk)
         except (OSError, http.client.HTTPException) as err:
             raise ApiError(
@@ -1255,7 +1274,6 @@ class DirectClient(Client):
                 f'{where}: HTTP {status}, its body was lost ({type(err).__name__})',
                 transmitted=True,
             ) from None
-        return b''.join(chunks)
 
 
 def fail(err: Exception) -> None:
