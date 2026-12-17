@@ -466,6 +466,104 @@ class ModuleGraphDetect(Harness):
                 self.assertNotEqual(run.rc, 0, run.out)
                 self.assertIn('contains characters outside [A-Za-z0-9._/-]', run.out)
 
+    def run_detect_event(self, repo: Path, event: str, base: str) -> object:
+        body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
+        body = body.replace('${{ github.event_name }}', event)
+        body = body.replace('${{ github.event.pull_request.base.sha }}', base)
+        body = body.replace('${{ github.event.before }}', base)
+        body = body.replace('${{ github.sha }}', 'HEAD')
+        return self.run_body(re.sub(r'\$\{\{[^}]*\}\}', '', body), repo, {})
+
+    def test_a_module_whose_tests_read_another_s_files_runs_when_they_change(self):
+        # reader's tests read lib's fixture by path; nothing in reader's go.mod says so.
+        files = {**module('lib', 'example.com/r/lib'), **module('reader', 'example.com/r/reader')}
+        change = {'lib/testdata/table.json': '{}\n'}
+        self.assertEqual(json.loads(self.detect(files, change)['go_nested_dirs']), ['lib'])
+        declared = {**files, 'reader/.go-test-reads': 'lib\n', 'reader/.go-os': 'windows\n'}
+        out = self.detect(declared, change)
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['lib', 'reader'])
+        self.assertEqual([r['dir'] for r in json.loads(out['go_os_matrix'])], ['reader'])
+        self.assertEqual((out['run_go_work'], out['go_work_heads']), ('false', '{}'))
+        out = self.detect(declared, {'reader/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['reader'])
+
+    def test_a_reader_feeds_no_go_work_head(self):
+        files = {
+            **PAIR,
+            **module('reader', 'example.com/r/reader'),
+            'reader/.go-test-reads': 'alpha\n',
+        }
+        out = self.detect(files, {'alpha/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta', 'reader'])
+        self.assertEqual(json.loads(out['go_work_heads']), {'beta': ['alpha']})
+
+    def test_a_declaration_alone_is_a_change_to_its_module(self):
+        files = {**module('lib', 'example.com/r/lib'), **module('reader', 'example.com/r/reader')}
+        out = self.detect(files, {'reader/.go-test-reads': 'lib\n'})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['reader'])
+
+    def test_a_generator_module_reading_its_parent_runs_with_it(self):
+        files = {
+            **module('lib', 'example.com/r/lib'),
+            **module('lib/gen', 'example.com/r/lib/gen'),
+            'lib/gen/.go-test-reads': 'lib\n',
+        }
+        out = self.detect(files, {'lib/rules_gen.go': EDIT})
+        self.assertEqual(sorted(json.loads(out['go_nested_dirs'])), ['lib', 'lib/gen'])
+
+    READS_REFUSALS = (
+        'reader/.go-test-reads names a dir that is not another module of this repository',
+        (
+            'reader/.go-test-reads must hold one line of comma-separated module dirs, each named'
+            ' once, such as httpclient or httpclient,secretscan'
+        ),
+    )
+
+    def test_a_declaration_that_names_no_other_module_fails_detect(self):
+        files = {**module('lib', 'example.com/r/lib'), **module('reader', 'example.com/r/reader')}
+        for text in ('nope\n', 'reader\n', 'lib,lib\n'):
+            with self.subTest(text=text):
+                repo = self.tmp / f'bad-{len(list(self.tmp.glob("bad-*")))}'
+                opened = pull_request(
+                    repo, {**files, 'reader/.go-test-reads': text}, {'lib/m.go': EDIT}
+                )
+                run = self.run_detect_event(repo, 'pull_request', opened)
+                self.assertNotEqual(run.rc, 0, run.out)
+                [line] = [
+                    x
+                    for x in run.out.splitlines()
+                    if x.startswith('::error file=reader/.go-test-reads::')
+                ]
+                self.assertIn(
+                    line.split('::', 2)[2],
+                    self.READS_REFUSALS,
+                    'a fixed sentence, the file not echoed',
+                )
+
+    def test_a_provider_the_pull_request_deletes_fails_its_reader_s_declaration(self):
+        files = {
+            **module('lib', 'example.com/r/lib'),
+            **module('reader', 'example.com/r/reader'),
+            'reader/.go-test-reads': 'lib\n',
+        }
+        repo = self.tmp / 'deleted'
+        opened = pull_request(repo, files, {'reader/m.go': EDIT}, ('lib/go.mod', 'lib/m.go'))
+        run = self.run_detect_event(repo, 'pull_request', opened)
+        self.assertNotEqual(run.rc, 0, run.out)
+        self.assertIn(
+            '::error file=reader/.go-test-reads::reader/.go-test-reads names a dir that is not'
+            ' another module of this repository',
+            run.out,
+        )
+
+    def test_a_bad_declaration_fails_a_push_too(self):
+        files = {**module('lib', 'example.com/r/lib'), **module('reader', 'example.com/r/reader')}
+        repo = self.tmp / 'push-bad'
+        before = pull_request(repo, files, {'reader/.go-test-reads': 'nope\n'})
+        run = self.run_detect_event(repo, 'push', before)
+        self.assertNotEqual(run.rc, 0, run.out)
+        self.assertIn('::error file=reader/.go-test-reads::', run.out)
+
     def test_a_replaced_sibling_runs_no_report(self):
         replace = f'{REQUIRES_ALPHA}\nreplace {ALPHA} => ../alpha\n'
         files = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', replace)}
