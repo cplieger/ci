@@ -110,6 +110,9 @@ EXCLUDE_PATTERNS=(
   '(^|/)\.go-test-tags$'
   # ci's opt-in to a module's Windows and macOS legs: CI input, never shipped.
   '(^|/)\.go-os$'
+  # ci's opt-in to run a module's tests when the files they read in another
+  # module change: CI input, never shipped.
+  '(^|/)\.go-test-reads$'
   '(^|/)\.gremlins\.(yaml|yml)$'
   '(^|/)ruff\.toml$'
 

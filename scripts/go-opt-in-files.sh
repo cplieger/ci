@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The rules of the files a Go module opts into more CI with, .go-os and
-# .go-test-tags, one owner for every site that reads them; source it (it sets
+# The rules of the files a Go module opts into more CI with, .go-os,
+# .go-test-tags and .go-test-reads, one owner for every site that reads them; source it (it sets
 # no shell options). Each file is one line, blank lines and the line's outer
 # whitespace ignored. Neither reader echoes the file: a `::` line in it would
 # run as a workflow command. A byte outside printable ASCII and whitespace is
@@ -34,6 +34,46 @@ go_os_list() {
     return 1
   fi
   tr , '\n' <<<"$goos" | sort
+}
+
+# go_test_reads <module dir> <module dirs>: each module dir the module's
+# .go-test-reads names, sorted, one per line, and nothing when the index has no
+# .go-test-reads there; status 0. Each name is one of <module dirs> (one per
+# line, repository-relative) other than the module itself, and the deepest
+# module owning files the module's tests read by path, so a pull request that
+# changes them runs those tests. Read from the index, so a symlink is refused
+# rather than followed. On status 1 stdout is the sentence naming the file and
+# its rule.
+go_test_reads() {
+  local f=.go-test-reads mode reads='' r
+  [ "$1" = . ] || f="$1/.go-test-reads"
+  mode=$(git -C "$1" ls-files -s -- .go-test-reads) || {
+    printf '%s could not be read from the index' "$f"
+    return 1
+  }
+  mode=$(awk -F'\t' '$2 == ".go-test-reads" { print substr($1, 1, 6) }' <<<"$mode")
+  [ -n "$mode" ] || return 0
+  if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
+    printf '%s must be a regular file, not a symlink' "$f"
+    return 1
+  fi
+  if [ "$(git -C "$1" show :./.go-test-reads | LC_ALL=C tr -d '[:print:][:space:]' | wc -c)" -eq 0 ]; then
+    reads=$(git -C "$1" show :./.go-test-reads | grep -v '^[[:space:]]*$' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//') || true
+  fi
+  if ! grep -Eqx '[A-Za-z0-9._/-]+(,[A-Za-z0-9._/-]+)*' <<<"$reads" \
+    || [ "$(printf '%s\n' "$reads" | wc -l)" -ne 1 ] \
+    || [ -n "$(tr , '\n' <<<"$reads" | sort | uniq -d)" ]; then
+    printf '%s must hold one line of comma-separated module dirs, %s' "$f" \
+      'each named once, such as httpclient or httpclient,secretscan'
+    return 1
+  fi
+  while IFS= read -r r; do
+    if [ "$r" = "$1" ] || ! grep -qxF -- "$r" <<<"$2"; then
+      printf '%s names a dir that is not another module of this repository' "$f"
+      return 1
+    fi
+  done < <(tr , '\n' <<<"$reads")
+  tr , '\n' <<<"$reads" | sort
 }
 
 # go_test_tags <module dir>: the comma-separated build tags the module's

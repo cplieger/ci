@@ -729,6 +729,10 @@ go_nested_dirs='["filesafe","httpclient","keyenc","measure","ssrf"]'
 run_go_work=false
 sibling_replaced=false
 # shellcheck source=/dev/null
+. "$CI_TOOLS/gha-log.sh" # as the detect step does before the block
+# shellcheck source=/dev/null
+. "$CI_TOOLS/go-opt-in-files.sh"
+# shellcheck source=/dev/null
 . "$1" >/dev/null
 printf 'edges=%s work=%s\n' \
   "$(printf '%s' "$mod_edges" | grep -v '^[[:space:]]*$' | tr '\t' ':' | paste -sd, -)" "$run_go_work"
@@ -745,7 +749,7 @@ edges() { # required|replaced -> the recorded edges and whether go-work runs
   if [ "$1" = replaced ]; then
     printf 'replace example.com/r/ssrf => ../ssrf\n' >>"$d/measure/go.mod"
   fi
-  (cd "$d" && bash -eo pipefail "$WORK/edges-run.sh" "$WORK/go-work.sh") \
+  (cd "$d" && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/edges-run.sh" "$WORK/go-work.sh") \
     || fail "ci.yaml's sibling block failed for '$1'"
 }
 chk "G-E1 a sibling required by version is recorded as an edge and runs go-work" \
@@ -766,6 +770,10 @@ changed=$2
 sibling_replaced=false
 go_nested_dirs=${NESTED:-'["filesafe","httpclient","keyenc","measure","ssrf"]'}
 if [ "$4" = true ]; then
+  # shellcheck source=/dev/null
+  . "$CI_TOOLS/gha-log.sh"
+  # shellcheck source=/dev/null
+  . "$CI_TOOLS/go-opt-in-files.sh"
   # shellcheck source=/dev/null
   . "$(dirname "$3")/go-work.sh"
 fi
@@ -806,7 +814,7 @@ goshape() { # <repo> <chartdata/internal/gen's replace of wiregen/v3>
   gomod "$1" sse/internal/ssefixture sse/v3/internal/ssefixture \
     'require example.com/go/sse/v3 v3.0.0-00010101000000-000000000000' 'replace example.com/go/sse/v3 => ../..'
 }
-scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|absolute|loop|quoted|replaced|required|unrequired|crlf|go|go-outside|go-folder|go-external|go-nested-folder]
+scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|absolute|loop|quoted|replaced|required|unrequired|crlf|reads|reads-chain|go|go-outside|go-folder|go-external|go-nested-folder]
   local d
   d=$(mktemp -d "$WORK/scope.XXXXXX")
   git -C "$d" init -q
@@ -816,6 +824,16 @@ scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|a
       mkdir -p "$d/measure" "$d/ssrf"
       : >"$d/ssrf/a.go"
       ln -s ../ssrf/a.go "$d/measure/a.go"
+      git -C "$d" add -A
+      ;;
+    reads | reads-chain)
+      for m in filesafe httpclient keyenc measure ssrf; do
+        mkdir -p "$d/$m"
+        printf 'module example.com/r/%s\n' "$m" >"$d/$m/go.mod"
+      done
+      # measure's tests read a fixture of httpclient's; ssrf requires measure.
+      printf 'httpclient\n' >"$d/measure/.go-test-reads"
+      if [ "$3" = reads-chain ]; then printf 'require example.com/r/measure v0.1.0\nreplace example.com/r/measure => ../measure\n' >>"$d/ssrf/go.mod"; fi
       git -C "$d" add -A
       ;;
     replaced | required | unrequired)
@@ -869,7 +887,7 @@ scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|a
       ;;
   esac
   local replaced=false
-  case "${3:-}" in replaced | required | unrequired | crlf | go*) replaced=true ;; esac
+  case "${3:-}" in replaced | required | unrequired | crlf | reads* | go*) replaced=true ;; esac
   (cd "$d" && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/scope-run.sh" "$1" "$2" "$WORK/module-scope.sh" "$replaced") \
     || fail "ci.yaml's module-scope block failed for '$2'"
 }
@@ -960,5 +978,64 @@ chk "M-S19 and a changed module keeps each leg it declares" \
   "$(osscope true 'envx/x.go')" 'nested=["envx"] os=["envx","envx"] ts=[] run=true,true,false'
 chk "M-S19 and a push keeps every declared leg" \
   "$(osscope false 'envx/x.go')" 'nested=["envx","filesafe","ownersock"] os=["envx","envx","filesafe"] ts=["keyenc/web"] run=true,true,true'
+
+# A module whose tests read another module's files declares it in .go-test-reads:
+# a reader -> provider edge for the scoping walk only.
+chk "M-S20 a change to a module whose files another's tests read keeps the reader, with its legs" \
+  "$(scope true 'httpclient/testdata/table.json' reads)" 'nested=["httpclient","measure"] os=["measure"] ts=[] run=true,true,false'
+chk "M-S20 and a change to the reader alone does not keep what it reads" \
+  "$(scope true 'measure/exposition.go' reads)" 'nested=["measure"] os=["measure"] ts=[] run=true,true,false'
+chk "M-S20 and a module reaching the reader is kept with it" \
+  "$(scope true 'httpclient/testdata/table.json' reads-chain)" 'nested=["httpclient","measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
+chk "M-S20 and a push keeps every module" "$(scope false 'httpclient/testdata/table.json' reads)" "$ALL"
+chk "M-S20 and the edge feeds no go-work report" \
+  "$(cd "$(mktemp -d "$WORK/rd.XXXXXX")" && git init -q && for m in filesafe httpclient keyenc measure ssrf; do mkdir -p $m && printf 'module example.com/r/%s\n' $m >$m/go.mod; done \
+    && printf 'httpclient\n' >measure/.go-test-reads && git add -A && CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/edges-run.sh" "$WORK/go-work.sh")" \
+  'edges= work=false'
+# A walk that fails names no module: detect fails rather than keep the changed ones alone.
+mkdir -p "$WORK/walk-fails"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/walk-fails/python3"
+chmod +x "$WORK/walk-fails/python3"
+walk_fails() { # [reads] -> rc=<status> and the annotation
+  local d out rc=0
+  d=$(mktemp -d "$WORK/walk.XXXXXX")
+  git -C "$d" init -q
+  # scope-run.sh drops the block's stdout, which carries the annotation.
+  # shellcheck disable=SC2016 # the pattern and the replacement are literal
+  sed 's|^\. "\$3" >/dev/null$|. "$3"|' "$WORK/scope-run.sh" >"$WORK/scope-run-loud.sh"
+  out=$(cd "$d" && PATH="$WORK/walk-fails:$PATH" CI_TOOLS="$ROOT/scripts" bash -eo pipefail "$WORK/scope-run-loud.sh" true 'measure/exposition.go' "$WORK/module-scope.sh" false 2>&1) || rc=$?
+  printf 'rc=%s %s' "$rc" "$(grep -o '::error::.*' <<<"$out")"
+}
+chk "M-S21 a module walk that fails fails detect with an error" \
+  "$(walk_fails)" 'rc=1 ::error::the module walk failed, so the modules reaching a changed one are unknown'
+
+# The rule of the .go-test-reads file, read from the index as detect reads it.
+reads_rule() { # <file content, or @link> -> <status>|<stdout>
+  local d out rc=0
+  d=$(mktemp -d "$WORK/reads.XXXXXX")
+  git -C "$d" init -q
+  mkdir -p "$d/lib" "$d/reader"
+  if [ "$1" = @link ]; then
+    printf 'lib\n' >"$d/list.txt"
+    ln -s ../list.txt "$d/reader/.go-test-reads"
+  elif [ "$1" != @none ]; then
+    printf '%b' "$1" >"$d/reader/.go-test-reads"
+  fi
+  git -C "$d" add -A
+  out=$(cd "$d" && bash -c '. "$1"; go_test_reads reader "$2"' _ "$ROOT/scripts/go-opt-in-files.sh" $'lib\nlib/sub\nreader') || rc=$?
+  printf '%s|%s' "$rc" "${out//$'\n'/,}"
+}
+READS_BAD='1|reader/.go-test-reads must hold one line of comma-separated module dirs, each named once, such as httpclient or httpclient,secretscan'
+READS_NOT='1|reader/.go-test-reads names a dir that is not another module of this repository'
+chk "M-S22 no .go-test-reads names nothing" "$(reads_rule @none)" '0|'
+chk "M-S22 and a declaration names its modules, sorted" "$(reads_rule 'lib/sub,lib\n')" '0|lib,lib/sub'
+chk "M-S22 and blank lines, outer whitespace and CRLF are ignored" "$(reads_rule '\n  lib \t\r\n\r\n')" '0|lib'
+for bad in '' 'lib,lib\n' 'lib,\n' 'lib\nlib/sub\n' 'l\xc3\xa9b\n' 'lib reader\n'; do
+  chk "M-S22 and '${bad}' is refused, the file not echoed" "$(reads_rule "$bad")" "$READS_BAD"
+done
+for bad in 'reader\n' 'nope\n' '../lib\n' '/lib\n' 'lib/\n' '.\n'; do
+  chk "M-S22 and '${bad}' names no other module" "$(reads_rule "$bad")" "$READS_NOT"
+done
+chk "M-S22 and a symlinked .go-test-reads is refused" "$(reads_rule @link)" '1|reader/.go-test-reads must be a regular file, not a symlink'
 
 echo "PASS: nested-module lane, web-probe, go-os detection and module-scope shell semantics match the pinned contract (${PASS} checks)"

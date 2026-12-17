@@ -358,6 +358,51 @@ class ModuleGraphDetect(Harness):
             json.loads(out['go_work_heads']), {'beta': ['alpha'], 'gamma': ['alpha', 'beta']}
         )
 
+    def test_a_module_whose_tests_read_another_s_files_runs_when_they_change(self):
+        # reader's tests read lib's fixture by path; nothing in reader's go.mod says so.
+        files = {**module('lib', 'example.com/r/lib'), **module('reader', 'example.com/r/reader')}
+        change = {'lib/testdata/table.json': '{}\n'}
+        self.assertEqual(json.loads(self.detect(files, change)['go_nested_dirs']), ['lib'])
+        declared = {**files, 'reader/.go-test-reads': 'lib\n', 'reader/.go-os': 'windows\n'}
+        out = self.detect(declared, change)
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['lib', 'reader'])
+        self.assertEqual([r['dir'] for r in json.loads(out['go_os_matrix'])], ['reader'])
+        self.assertEqual((out['run_go_work'], out['go_work_heads']), ('false', '{}'))
+        out = self.detect(declared, {'reader/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['reader'])
+
+    READS_REFUSALS = (
+        'reader/.go-test-reads names a dir that is not another module of this repository',
+        (
+            'reader/.go-test-reads must hold one line of comma-separated module dirs, each named'
+            ' once, such as httpclient or httpclient,secretscan'
+        ),
+    )
+
+    def test_a_declaration_that_names_no_other_module_fails_detect(self):
+        files = {**module('lib', 'example.com/r/lib'), **module('reader', 'example.com/r/reader')}
+        for text in ('nope\n', 'reader\n', 'lib,lib\n'):
+            with self.subTest(text=text):
+                repo = self.tmp / f'bad-{len(list(self.tmp.glob("bad-*")))}'
+                opened = pull_request(
+                    repo, {**files, 'reader/.go-test-reads': text}, {'lib/m.go': EDIT}
+                )
+                body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
+                body = body.replace('${{ github.event_name }}', 'pull_request')
+                body = body.replace('${{ github.event.pull_request.base.sha }}', opened)
+                run = self.run_body(re.sub(r'\$\{\{[^}]*\}\}', '', body), repo, {})
+                self.assertNotEqual(run.rc, 0, run.out)
+                [line] = [
+                    x
+                    for x in run.out.splitlines()
+                    if x.startswith('::error file=reader/.go-test-reads::')
+                ]
+                self.assertIn(
+                    line.split('::', 2)[2],
+                    self.READS_REFUSALS,
+                    'a fixed sentence, the file not echoed',
+                )
+
     def test_a_replaced_sibling_runs_no_report(self):
         replace = f'{REQUIRES_ALPHA}\nreplace {ALPHA} => ../alpha\n'
         files = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', replace)}
