@@ -244,7 +244,9 @@ class CrashSuite(unittest.TestCase):
     # ── The plan ──────────────────────────────────────────────────────────────
 
     def test_a_default_call_plans_one_suite_leg_and_no_record_or_replay(self):
-        self.assertEqual(self.plan(), {'legs': '[[]]', 'record': '[]', 'replay': '[]'})
+        self.assertEqual(
+            self.plan(), {'legs': '[[]]', 'record': '[]', 'replay': '[]', 'max-parallel': '256'}
+        )
 
     def test_a_sharded_call_plans_one_record_and_shards_replays_per_leg(self):
         plan = self.plan(legs='[]', **{'sharded-legs': '[["-seed","1"],["-seed","2"]]'}, shards=2)
@@ -289,6 +291,24 @@ class CrashSuite(unittest.TestCase):
     def test_shards_needs_no_value_when_nothing_is_sharded(self):
         self.assertEqual(self.plan(shards=1)['replay'], '[]')
 
+    def test_max_parallel_caps_each_matrix_and_0_plans_no_cap(self):
+        # 256 is the most jobs one matrix runs, so it holds no job back.
+        for cap, planned in ((0, '256'), (1, '1'), (4, '4'), (256, '256')):
+            with self.subTest(cap=cap):
+                self.assertEqual(
+                    self.plan(**SHARDED, **{'max-parallel': cap})['max-parallel'], planned
+                )
+        jobs = load()['jobs']
+        self.assertEqual(
+            jobs['plan']['outputs']['max-parallel'], '${{ steps.plan.outputs.max-parallel }}'
+        )
+        for job in RUN_STEP:
+            with self.subTest(job=job):
+                self.assertEqual(
+                    jobs[job]['strategy']['max-parallel'],
+                    '${{ fromJSON(needs.plan.outputs.max-parallel) }}',
+                )
+
     def test_the_matrix_limit_holds_at_256_jobs(self):
         self.assertEqual(len(json.loads(self.plan(legs=json.dumps([[]] * 256))['legs'])), 256)
         replay = self.plan(legs='[]', **{'sharded-legs': '[[],[]]'}, shards=128)['replay']
@@ -319,6 +339,10 @@ class CrashSuite(unittest.TestCase):
         ({'sharded-legs': '[[]]'}, 'shards is 0, not an integer of at least 2'),
         ({'sharded-legs': '[[]]', 'shards': 1}, 'shards is 1, not an integer of at least 2'),
         ({'sharded-legs': '[[]]', 'shards': 2.5}, 'shards is 2.5, not an integer of at least 2'),
+        ({'max-parallel': -1}, 'max-parallel is -1, not an integer from 0 to 256'),
+        ({'max-parallel': 1.5}, 'max-parallel is 1.5, not an integer from 0 to 256'),
+        ({'max-parallel': 257}, 'max-parallel is 257, not an integer from 0 to 256'),
+        ({'max-parallel': ''}, 'max-parallel is , not an integer from 0 to 256'),
         ({'legs': json.dumps([[]] * 257)}, 'legs make 257 jobs, over the 256 jobs one matrix runs'),
         (
             {'sharded-legs': '[[],[]]', 'shards': 129},

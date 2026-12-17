@@ -498,7 +498,7 @@ jobs:
       working-directory: v2
 ```
 
-It takes six inputs:
+It takes seven inputs:
 
 | Input | Default | What it sets |
 | --- | --- | --- |
@@ -507,6 +507,7 @@ It takes six inputs:
 | `legs` | `[[]]` | A JSON array of argument arrays. Each array is one leg, a job of its own that runs in parallel with the others and passes its strings to the suite after `-work <dir>`, one argument each. The default is one leg with no extra argument. `[]` runs no whole leg, for a call whose every leg is in `sharded-legs`. |
 | `sharded-legs` | `[]` | A JSON array of argument arrays, each a leg that is recorded once and replayed in `shards` parallel jobs, described below. |
 | `shards` | `0` | The number of replay jobs per sharded leg, an integer of at least 2 when `sharded-legs` is not empty. |
+| `max-parallel` | `0` | The most jobs of each matrix that run at once, an integer from 0 to 256, described below. `0` sets no limit. |
 | `timeout-minutes` | `60` | Each job's time limit in minutes. |
 
 A suite too long for one job splits into legs, so the run takes as long as its longest leg. This call runs two seeds and the controls in three jobs:
@@ -546,7 +547,9 @@ A record job is named `record` followed by its leg's arguments, such as `record 
 
 A caller that shards a leg moves the required checks it had on that leg's `suite` job to its `replay` jobs, one per shard.
 
-A `plan` job checks the inputs and builds each job's matrix before any job checks out the caller's repository. It fails naming what is wrong, such as `legs[1][0] is empty` or `sharded-legs[0][2] holds a newline or NUL`, when either input is not JSON or not an array of arrays of strings, when an argument is empty or contains a newline or NUL, when `legs` and `sharded-legs` are both empty, when `shards` is not an integer of at least 2 while `sharded-legs` is not empty, when `sharded-legs` is not empty and the job context carries no check run id to name the record artifacts, or when `legs`, or `sharded-legs` times `shards`, makes more than the 256 jobs a GitHub matrix runs. A failed `plan` skips every other job, and GitHub reports a skipped job's check as passing, so a caller that requires the suite's checks requires `plan` too.
+`max-parallel` caps the jobs that run at once in each of the three matrices on its own: with `max-parallel: 4`, at most four `suite` jobs run at a time, and at most four `record` jobs, and later at most four `replay` jobs. A capped job waits in its matrix for a free place and keeps its time limit for its own run. A suite that holds many runners for hours, such as the call above with more shards, sets it so the account's other runs still get runners, at the cost of a longer run.
+
+A `plan` job checks the inputs and builds each job's matrix before any job checks out the caller's repository. It fails naming what is wrong, such as `legs[1][0] is empty` or `sharded-legs[0][2] holds a newline or NUL`, when either input is not JSON or not an array of arrays of strings, when an argument is empty or contains a newline or NUL, when `legs` and `sharded-legs` are both empty, when `shards` is not an integer of at least 2 while `sharded-legs` is not empty, when `max-parallel` is not an integer from 0 to 256, when `sharded-legs` is not empty and the job context carries no check run id to name the record artifacts, or when `legs`, or `sharded-legs` times `shards`, makes more than the 256 jobs a GitHub matrix runs. A failed `plan` skips every other job, and GitHub reports a skipped job's check as passing, so a caller that requires the suite's checks requires `plan` too.
 
 Each job that runs the suite, `suite`, `record` or `replay`, checks out the caller's repository at the commit that started the run, leaving no token in its `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs crashload with `sudo`, handing it the leg's arguments one each. crashload's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
 
