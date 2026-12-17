@@ -320,6 +320,33 @@ class Discovery(unittest.TestCase):
             [f'GET {mp}/pulls?state=open&per_page=100&page=1', f'GET {mp}/commits/{SHA}/{CHECKS}'],
         )
 
+    def test_a_hotfix_only_repo_merges_its_security_updates_and_plans_nothing_else(self):
+        prs = [
+            pr(10, 'renovate/dev-x-vulnerability', 'dev', ['security', 'security-minor']),
+            pr(11, 'renovate/main-x-vulnerability', 'main', ['security', 'security-minor']),
+        ]
+        for p in prs:
+            p['head']['repo']['full_name'] = 'cplieger/oldlib'
+        mp = 'repos/cplieger/oldlib'
+        gh = FakeGh(
+            {
+                f'GET {mp}/pulls?state=open&per_page=100&page=1': prs,
+                f'GET {mp}/commits/{SHA}/{CHECKS}': GREEN,
+            }
+        )
+        with unittest.mock.patch.object(rm.rc, 'HOTFIX_ONLY_REPOS', frozenset({'oldlib'})):
+            row = rm.plan_repo(rm.Api(gh), 'cplieger/oldlib', NOW)
+        self.assertEqual(row['errors'], [])
+        self.assertEqual(
+            [(m['number'], m['base']) for m in row['merge']], [(10, 'dev'), (11, 'main')]
+        )
+        self.assertEqual((row['rebuild'], row['tick'], row['unread']), (None, None, []))
+        self.assertEqual(row['blockers'], {'weekly': [], 'late': [], 'unrouted': []})
+        self.assertEqual(
+            set(gh.called()),
+            {f'GET {mp}/pulls?state=open&per_page=100&page=1', f'GET {mp}/commits/{SHA}/{CHECKS}'},
+        )
+
     def test_every_main_default_repo_today_reads_nothing_beyond_the_listing(self):
         gh = FakeGh(listing(*(row_of(n, 'main') for n in ('subflux', 'tool-catalog', 'ci'))))
         with tempfile.TemporaryDirectory() as tmp:
@@ -2123,6 +2150,15 @@ class Issue(unittest.TestCase):
         self.assertEqual(
             (self.work / 'subflux.comment.md').read_text(),
             '`main` is dev-only and no longer tracked as of RUN\n',
+        )
+
+    def test_a_hotfix_only_repository_closes_saying_it_is_no_longer_tracked(self):
+        with unittest.mock.patch.object(rm.rc, 'HOTFIX_ONLY_REPOS', frozenset({'oldlib'})):
+            done = rm.sync_issue('cplieger/oldlib', self.row(), 'RUN', self.tracker, self.work)
+        self.assertEqual(done, 'closed if open')
+        self.assertEqual(
+            (self.work / 'oldlib.comment.md').read_text(),
+            'The repository is hotfix-only and no longer tracked as of RUN\n',
         )
 
     def test_a_section_a_failed_read_left_unknown_keeps_its_earlier_text(self):

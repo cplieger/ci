@@ -624,7 +624,7 @@ def profile_repo(repo):
 
 
 def main():
-    # The ci repo is the sync source, never a target; a hotfix-only repo receives nothing.
+    # The ci repo is the sync source, never a target.
     repos = [
         repo
         for repo in discover_repos()
