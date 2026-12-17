@@ -498,7 +498,7 @@ jobs:
       working-directory: v2
 ```
 
-It takes six inputs:
+It takes seven inputs:
 
 | Input | Default | What it sets |
 | --- | --- | --- |
@@ -507,9 +507,10 @@ It takes six inputs:
 | `legs` | `[[]]` | A JSON array of argument arrays. Each array is one leg, a job of its own that runs in parallel with the others and passes its strings to the suite after `-work <dir>`, one argument each. The default is one leg with no extra argument. `[]` runs no whole leg, for a call whose every leg is in `sharded-legs`. |
 | `sharded-legs` | `[]` | A JSON array of argument arrays, each a leg that is recorded once and replayed in `shards` parallel jobs, described below. |
 | `shards` | `0` | The number of replay jobs per sharded leg, an integer of at least 2 when `sharded-legs` is not empty. |
-| `timeout-minutes` | `60` | Each job's time limit in minutes. |
+| `max-parallel` | `0` | The most jobs of each matrix that run at once, an integer from 0 to 256, described below. `0` sets no limit. |
+| `timeout-minutes` | `60` | Each job's time limit in minutes, an integer of at least 1. |
 
-A suite too long for one job splits into legs, so the run takes as long as its longest leg. This call runs two seeds and the controls in three jobs:
+A suite too long for one job splits into legs, so a call of whole legs that all start together takes as long as its longest leg. This call runs two seeds and the controls in three jobs:
 
 ```yaml
 jobs:
@@ -525,7 +526,7 @@ A leg's job is named `suite` followed by its arguments, such as `suite -seed 1`,
 
 A leg whose replay alone is too long for one job goes in `sharded-legs`. Running the whole leg once per shard would not work, because the workload is not deterministic on a real device, so each shard would replay a log of its own. A sharded leg instead runs crashload's two other verbs, one recording and the others replaying that record:
 
-- One `record` job runs `go run ./internal/crashload record -work <dir> -out <dir>/record` followed by the leg's arguments. It writes the record into `<dir>/record` and replays nothing. The job packs that directory with `tar --sparse` and `zstd -3`, which keep the holes and modes of its sparse device files, and uploads it as one file, an artifact named `crash-record-<id>-<index>.tar.zst`, where `<id>` is a number no other call in the run shares and `<index>` is the leg's index in `sharded-legs`. The artifact is kept for one day.
+- One `record` job runs `go run ./internal/crashload record -work <dir> -out <dir>/record` followed by the leg's arguments. It writes the record into `<dir>/record` and replays nothing. The job packs that directory with `tar --sparse` and `zstd -3`, which keep the holes and modes of its sparse device files, and uploads it as one file, an artifact named `crash-record-<id>-<index>.tar.zst`, where `<id>` is a number no other call in the run shares and `<index>` is the leg's index in `sharded-legs`. The artifact is kept for one day, longer under `max-parallel` (below).
 - `shards` `replay` jobs each download that file, unpack it into `<dir>/record` and run `go run ./internal/crashload replay -work <dir> -in <dir>/record -shard <i>/<n>` followed by the leg's arguments, where `<n>` is `shards` and `<i>` counts from 1 to `<n>`. Which entries of the record shard `<i>` replays is crashload's choice.
 
 This call keeps the controls whole and replays each of two seeds in four shards, in one `suite` job, two `record` jobs and eight `replay` jobs:
@@ -542,11 +543,13 @@ jobs:
       shards: 4
 ```
 
-A record job is named `record` followed by its leg's arguments, such as `record -seed 1`, and a replay job `replay` followed by them and its shard, such as `replay -seed 1 2/4`. A leg's replay jobs start once every record job has finished, and they fail at the download when no record under the leg's artifact name exists, so a leg whose record fails on the first run fails its replay checks. Rerunning all jobs runs `plan` again, which gives every leg a new artifact name, so a record that fails in that rerun fails its replay checks too. A record job rerun without `plan`, on its own or among the run's failed jobs, keeps the leg's artifact name. One that succeeds replaces the leg's record, and one that fails before its upload leaves the earlier attempt's record, which its rerun replay jobs then replay. The upload deletes the earlier record before it writes the new one, so a rerun whose upload fails can leave no record, and its replay jobs then fail at the download. Rerunning a failed replay job more than a day after its record ran needs its record job rerun too, because the artifact is gone.
+A record job is named `record` followed by its leg's arguments, such as `record -seed 1`, and a replay job `replay` followed by them and its shard, such as `replay -seed 1 2/4`. A leg's replay jobs start once every record job has finished, and they fail at the download when no record under the leg's artifact name exists, so a leg whose record fails on the first run fails its replay checks. Rerunning all jobs runs `plan` again, which gives every leg a new artifact name, so a record that fails in that rerun fails its replay checks too. A record job rerun without `plan`, on its own or among the run's failed jobs, keeps the leg's artifact name. One that succeeds replaces the leg's record, and one that fails before its upload leaves the earlier attempt's record, which its rerun replay jobs then replay. The upload deletes the earlier record before it writes the new one, so a rerun whose upload fails can leave no record, and its replay jobs then fail at the download. Rerunning a failed replay job after its record's artifact has expired needs its record job rerun too.
 
 A caller that shards a leg moves the required checks it had on that leg's `suite` job to its `replay` jobs, one per shard.
 
-A `plan` job checks the inputs and builds each job's matrix before any job checks out the caller's repository. It fails naming what is wrong, such as `legs[1][0] is empty` or `sharded-legs[0][2] holds a newline or NUL`, when either input is not JSON or not an array of arrays of strings, when an argument is empty or contains a newline or NUL, when `legs` and `sharded-legs` are both empty, when `shards` is not an integer of at least 2 while `sharded-legs` is not empty, when `sharded-legs` is not empty and the job context carries no check run id to name the record artifacts, or when `legs`, or `sharded-legs` times `shards`, makes more than the 256 jobs a GitHub matrix runs. A failed `plan` skips every other job, and GitHub reports a skipped job's check as passing, so a caller that requires the suite's checks requires `plan` too.
+`max-parallel` caps each of the three matrices on its own. With `max-parallel: 4`, at most four `suite` jobs run at a time and at most four `record` jobs, so one call can hold eight runners at once, and the `replay` jobs, at most four at a time, can start once every record job has finished. A capped job waits in its matrix for a free place, and its time limit counts from its own start. A suite that holds many runners for hours sets it to leave more of the account's runners to its other runs, at the cost of a longer run; how soon any job starts still depends on the runners the account has free. A record is kept until its leg's last replay can download it: one day, as for an uncapped call, plus one day for each day, or part of one, that the capped waves add before that replay can start, counting `timeout-minutes` for each job of the other record waves and of the replay waves before its own. A call with no cap, or a cap no matrix reaches, keeps it for one day. A repository whose artifact retention limit is shorter keeps it for that limit, and a replay that starts later fails at the download: raise that limit, raise `max-parallel` or lower `timeout-minutes`.
+
+A `plan` job checks the inputs and builds each job's matrix before any job checks out the caller's repository. It fails naming what is wrong, such as `legs[1][0] is empty` or `sharded-legs[0][2] holds a newline or NUL`, when either input is not JSON or not an array of arrays of strings, when an argument is empty or contains a newline or NUL, when `legs` and `sharded-legs` are both empty, when `shards` is not an integer of at least 2 while `sharded-legs` is not empty, when `max-parallel` is not an integer from 0 to 256, when `timeout-minutes` is not an integer of at least 1, when `sharded-legs` is not empty and the job context carries no check run id to name the record artifacts, or when `legs`, or `sharded-legs` times `shards`, makes more than the 256 jobs a GitHub matrix runs. A failed `plan` skips every other job, and GitHub reports a skipped job's check as passing, so a caller that requires the suite's checks requires `plan` too.
 
 Each job that runs the suite, `suite`, `record` or `replay`, checks out the caller's repository at the commit that started the run, leaving no token in its `.git/config`. It loads the `dm-log-writes` module and the built-in `dm-mod` and `loop`, then runs crashload with `sudo`, handing it the leg's arguments one each. crashload's output reaches the log as it wrote it, so each `::error` and `::notice` it prints stays an annotation. Its exit code is the job's result.
 
