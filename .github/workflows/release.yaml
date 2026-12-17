@@ -2733,16 +2733,26 @@ jobs:
   verify-publish:
     needs: [detect, docker, go, ts, subpackage, go-nested, lane-halves]
     # A skipped dependency skips this job under the default success(), and a
-    # repo is one type so most lanes skip: run when none failed and at least
-    # one registry lane published.
+    # repo is one type so most lanes skip: run when no job was cancelled and at
+    # least one registry lane published. A failed job does not stop it. Each
+    # lane below is read back on its own job's result, and a nested lane or its
+    # TS half only at a lane tag at this commit, so a leg that failed before it
+    # tagged reads nothing and keeps the run red while its siblings are read
+    # back. Receipts still need every job to succeed (see `receipts`).
     if: |
       always()
-      && !contains(needs.*.result, 'failure')
-      && !contains(needs.*.result, 'cancelled')
+      && needs.detect.result != 'cancelled'
+      && needs.docker.result != 'cancelled'
+      && needs.go.result != 'cancelled'
+      && needs.ts.result != 'cancelled'
+      && needs.subpackage.result != 'cancelled'
+      && needs.go-nested.result != 'cancelled'
+      && needs.lane-halves.result != 'cancelled'
       && (needs.go.result == 'success'
           || needs.ts.result == 'success'
           || needs.subpackage.result == 'success'
-          || needs.go-nested.result == 'success')
+          || needs.go-nested.result == 'success'
+          || needs.go-nested.result == 'failure')
     runs-on: ubuntu-slim
     timeout-minutes: 25
     permissions:
@@ -2881,7 +2891,10 @@ jobs:
               probe_ts "$d/package.json"
             done < <(jq -r '.[]' <<<"$SUBPACKAGES_JSON")
           fi
-          if [ "$HALVES_RESULT" = "success" ]; then
+          # After a failed leg the lane tags at this commit are the evidence:
+          # a lane that did not tag published no half, and a half that failed
+          # after its lane tagged is read and reported as not published.
+          if [ "$HALVES_RESULT" = "success" ] || [ "$HALVES_RESULT" = "failure" ]; then
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               tags=$(lane_tags_at_head "$d")
@@ -2898,10 +2911,11 @@ jobs:
           if [ "$root" = true ] && [ "$GO_RESULT" = "success" ]; then
             probe_go go.mod "$VERSION" || rc=1
           fi
-          if [ "$GO_NESTED_RESULT" = "success" ]; then
+          if [ "$GO_NESTED_RESULT" = "success" ] || [ "$GO_NESTED_RESULT" = "failure" ]; then
             # A lane tags only when its own version moved, and the matrix
             # cannot report per-lane versions; the lane tags at this commit
-            # say which lanes published and at what version.
+            # say which lanes published and at what version, after a failed
+            # leg too, since a Go module is published by its tag.
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               tags=$(lane_tags_at_head "$d")
@@ -2918,11 +2932,17 @@ jobs:
   # verify-publish read it back; the next run's repair reads the receipt. The image
   # lane's receipt is docker-release.yaml's, unless subpackages share its
   # version: then it lands here, after they are read back too.
+  # verify-publish reads back after a failed job too, so receipts check that
+  # every publishing job succeeded: a run with a failed one, a TS half
+  # included, records none and leaves its lanes to the repair.
   receipts:
     cache-mode: none
-    needs: [detect, docker, go, ts, subpackage, go-nested, verify-publish]
+    needs: [detect, docker, go, ts, subpackage, go-nested, lane-halves, verify-publish]
     if: |
       always() && needs.verify-publish.result == 'success' && needs.detect.outputs.channel == 'stable'
+      && needs.docker.result != 'failure' && needs.go.result != 'failure' && needs.ts.result != 'failure'
+      && needs.subpackage.result != 'failure' && needs.go-nested.result != 'failure'
+      && needs.lane-halves.result != 'failure'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
