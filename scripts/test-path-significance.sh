@@ -1086,6 +1086,8 @@ chk "S60 on dev the next run selects a lane with no tag, though its range holds 
 chk_has "S60 and says why" "$(cat "$WORK/log")" "lane b: no tag yet, so this run selects it for its first dev version"
 chk "S60 on stable a lane's first tag waits for a change of its own" "$(release S60s stable "$F1" "" "$F2")" \
   'false|[]|["a"]'
+chk "S60 MODE=paths reads no channel: an untagged lane is the range's alone" "$(CHANNEL=dev paths "$F1" "$F2")" \
+  'false|[]|["a"]|["a/a.go"]'
 git tag a/v1.0.0-dev.2 "$F2"
 git tag b/v1.0.0-dev.1 "$F2"
 put README.md '# lanes, v2'
