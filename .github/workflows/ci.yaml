@@ -253,6 +253,7 @@ jobs:
             mod_paths=$(cut -f2 <<< "$mod_table")
             mod_edges=""
             replace_edges=""
+            read_edges=""
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               own=$(gomod_field "$d" module)
@@ -285,6 +286,18 @@ jobs:
                   sibling_replaced=true
                 fi
               done <<< "$replaces"
+              # A module whose tests read another module's files names it in its
+              # .go-test-reads (scripts/go-opt-in-files.sh): a <dir> TAB <named dir>
+              # edge for the module scoping below only, as the build never crosses it.
+              f=.go-test-reads
+              [ "$d" = . ] || f="$d/.go-test-reads"
+              if ! reads=$(go_test_reads "$d" "$mod_dirs"); then
+                gha_annotate error -p file="$f" '%s' "$reads"
+                exit 1
+              fi
+              while IFS= read -r r; do
+                if [ -n "$r" ]; then read_edges=$(printf '%s\n%s\t%s' "$read_edges" "$d" "$r"); fi
+              done <<< "$reads"
             done <<< "$mod_dirs"
             if [ "$run_go_work" = true ]; then
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
@@ -333,11 +346,12 @@ jobs:
 
             # On a pull request in a repository of modules with no root go.mod,
             # go-nested, go-os and ts-nested run only for the modules a changed path
-            # belongs to and those reaching one over the require and local-replace
-            # edges (go_sibling_heads.py's walk). A non-doc path outside every module,
-            # a replace of a sibling or of a folder a change counts for elsewhere, a
-            # symlink leaving its module, a changed set of modules or a push keeps
-            # them all. scripts/test-lane-semantics.sh runs this block.
+            # belongs to and those reaching one over the require, local-replace and
+            # .go-test-reads edges (go_sibling_heads.py's walk; a failed walk fails
+            # detect). A non-doc path outside every module, a replace of a sibling or
+            # of a folder a change counts for elsewhere, a symlink leaving its module,
+            # a changed set of modules or a push keeps them all.
+            # scripts/test-lane-semantics.sh runs this block.
             if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then
               nested=$(jq -r '.[]' <<< "$go_nested_dirs")
@@ -375,8 +389,13 @@ jobs:
                 fi
               done <<< "$changed"
               if [ "$scoped" = true ]; then
-                reach=$(MOD_DIRS="$nested" TARGET_MODS="$touched" \
-                  python3 "$CI_TOOLS/go_sibling_heads.py" <<< "$mod_edges$replace_edges" | jq -r 'keys[]')
+                if ! walk=$(MOD_DIRS="$nested" TARGET_MODS="$touched" \
+                  python3 "$CI_TOOLS/go_sibling_heads.py" <<< "$mod_edges$replace_edges$read_edges") \
+                  || ! reach=$(jq -sr 'if length == 1 and (.[0] | type) == "object" then .[0] | keys[]
+                    else error("not one object") end' <<< "$walk" 2> /dev/null); then
+                  gha_annotate error '%s' 'the module walk failed, so the modules reaching a changed one are unknown'
+                  exit 1
+                fi
                 keep=$(printf '%s\n%s\n' "$touched" "$reach" | jq -ncR '[inputs | select(. != "")] | unique')
                 go_nested_dirs=$(jq -c --argjson k "$keep" 'map(select(. as $d | any($k[]; . == $d)))' <<< "$go_nested_dirs")
                 go_os_matrix=$(jq -c --argjson k "$keep" 'map(select(.dir as $d | any($k[]; . == $d)))' <<< "$go_os_matrix")
