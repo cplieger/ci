@@ -2726,28 +2726,25 @@ jobs:
 
   # ─── Verify every registry this run published to ──────────────────────────
   # A green publish job is not proof the artifact is fetchable. Each lane that
-  # ran is read back at the released version: the Go proxy for the root module
-  # and each nested lane, npm (and JSR on stable) for the root package, each
-  # subpackage and each lane's TS half. The docker lane is verified inside
+  # published is read back at the released version: the Go proxy for the root
+  # module and each nested lane, npm (and JSR on stable) for the root package,
+  # each subpackage and each lane's TS half. The docker lane is verified inside
   # docker-release.yaml, which holds the manifest digest.
   verify-publish:
     needs: [detect, docker, go, ts, subpackage, go-nested, lane-halves]
     # A skipped dependency skips this job under the default success(), and a
-    # repo is one type so most lanes skip: run when no job was cancelled and at
-    # least one registry lane published. A failed job does not stop it. Each
-    # lane below is read back on its own job's result, and a nested lane or its
-    # TS half only at a lane tag at this commit, so a leg that failed before it
-    # tagged reads nothing and keeps the run red while its siblings are read
-    # back. Receipts still need every job to succeed (see `receipts`).
+    # repo is one type so most jobs skip, hence always(). It runs unless a job
+    # was cancelled, once a root or subpackage job published or the lane matrix
+    # ran, so it can find nothing to read when every lane was held or failed
+    # before it tagged. A failed job does not stop it: each registry below is
+    # read only on its own job's result, a failed root or subpackage job's not
+    # at all, and a nested lane or its TS half only at a lane tag at this
+    # commit. So a leg that failed before it tagged reads nothing and keeps the
+    # run red, while each sibling that published is read back. Receipts still
+    # need every job to have passed or skipped.
     if: |
       always()
-      && needs.detect.result != 'cancelled'
-      && needs.docker.result != 'cancelled'
-      && needs.go.result != 'cancelled'
-      && needs.ts.result != 'cancelled'
-      && needs.subpackage.result != 'cancelled'
-      && needs.go-nested.result != 'cancelled'
-      && needs.lane-halves.result != 'cancelled'
+      && !contains(needs.*.result, 'cancelled')
       && (needs.go.result == 'success'
           || needs.ts.result == 'success'
           || needs.subpackage.result == 'success'
@@ -2932,17 +2929,16 @@ jobs:
   # verify-publish read it back; the next run's repair reads the receipt. The image
   # lane's receipt is docker-release.yaml's, unless subpackages share its
   # version: then it lands here, after they are read back too.
-  # verify-publish reads back after a failed job too, so receipts check that
-  # every publishing job succeeded: a run with a failed one, a TS half
-  # included, records none and leaves its lanes to the repair.
+  # verify-publish reads back after a failed job too, so receipts keep the
+  # check its gate used to make for them, over the same jobs: none is recorded
+  # when a job failed or was cancelled, a TS half included, and a later stable
+  # run's repair records what this one left out.
   receipts:
     cache-mode: none
     needs: [detect, docker, go, ts, subpackage, go-nested, lane-halves, verify-publish]
     if: |
       always() && needs.verify-publish.result == 'success' && needs.detect.outputs.channel == 'stable'
-      && needs.docker.result != 'failure' && needs.go.result != 'failure' && needs.ts.result != 'failure'
-      && needs.subpackage.result != 'failure' && needs.go-nested.result != 'failure'
-      && needs.lane-halves.result != 'failure'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:

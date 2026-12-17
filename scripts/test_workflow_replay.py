@@ -71,6 +71,16 @@ class Expressions(unittest.TestCase):
         self.assertEqual(ev("join(a.v, ' ')", a={'v': []}), '')
         self.assertEqual(ev("join(a.v, ' ')", a={'v': 'one'}), 'one')
 
+    def test_an_object_filter_reads_a_property_of_every_value(self):
+        needs = {'a': {'result': 'success'}, 'b': {'result': 'failure'}}
+        self.assertEqual(ev('needs.*.result', needs=needs), ['success', 'failure'])
+        self.assertTrue(ev("contains(needs.*.result, 'failure')", needs=needs))
+        self.assertFalse(ev("contains(needs.*.result, 'cancelled')", needs=needs))
+        self.assertEqual(ev('a.*', a=['x', 'y']), ['x', 'y'])
+        self.assertEqual(ev('a.*.n', a=[{'n': 1.0}, {'m': 2.0}]), [1.0, None])
+        self.assertEqual(ev('a.*.*', a={'p': {'q': 'r'}, 's': {'t': 'u'}}), ['r', 'u'])
+        self.assertEqual(ev('a.*', a='text'), [])
+
     def test_render_whole_and_embedded(self):
         scope = wr.Scope({'a': {'v': True, 'w': 'x'}}, {}, [])
         self.assertEqual(scope.render('${{ a.v }}'), 'true')

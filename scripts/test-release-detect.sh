@@ -2365,8 +2365,8 @@ chk "H9 the repair publishes the half from the lane tag's tree at the lane's ver
   "$(grep -E '^(npm publish|published|npx)' "$SP_LOG" | tr '\n' ';')|$(cat "$SP_LOG.version")" \
   "npm publish --access public @web;published v2;npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty @web;|1.1.0"
 chk "H10 verify-publish waits on the halves, and a failed one leaves its lane unreceipted for the repair" \
-  "$(fact '."needs:verify-publish" | index("lane-halves") != null')|$(fact '."jobif:receipts"' | grep -c "needs.lane-halves.result != 'failure'")" \
-  "true|1"
+  "$(fact '."needs:verify-publish" | index("lane-halves") != null')|$(fact '."needs:receipts" | index("lane-halves") != null')|$(fact '."jobif:receipts"' | grep -c "!contains(needs.\*.result, 'failure')")" \
+  "true|true|1"
 
 # ── A nested lane's resolve check: held back rather than tagged unbuildable ──
 # go reaches this fixture's own modules only through the checkout's .git, as
@@ -4680,8 +4680,8 @@ for job in docker go ts go-nested; do
   chk_has "W7 $job runs when both were skipped" "$(fact ".\"jobif:$job\"")" "$GATE"
 done
 chk_has "W7 go-nested publishes nothing in renumber mode" "$(fact '."jobif:go-nested"')" "needs.detect.outputs.mode != 'renumber'"
-chk "W8 receipts are recorded on stable runs only, once verify-publish succeeded and no publishing job failed" "$(fact '."jobif:receipts"')" \
-  "always() && needs.verify-publish.result == 'success' && needs.detect.outputs.channel == 'stable' && needs.docker.result != 'failure' && needs.go.result != 'failure' && needs.ts.result != 'failure' && needs.subpackage.result != 'failure' && needs.go-nested.result != 'failure' && needs.lane-halves.result != 'failure'"
+chk "W8 receipts are recorded on stable runs only, once verify-publish succeeded and no job failed or was cancelled" "$(fact '."jobif:receipts"')" \
+  "always() && needs.verify-publish.result == 'success' && needs.detect.outputs.channel == 'stable' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
 chk "W8 in a job after the readback, its steps unconditional" \
   "$(fact '."needs:receipts" | join(" ")')|$(fact '."receipts-step-ifs" | join("")')" "detect docker go ts subpackage go-nested lane-halves verify-publish|"
 chk "W8 that job alone holds the statuses scope" "$(fact '."perms:receipts" | tojson')" '{"contents":"read","statuses":"write"}'

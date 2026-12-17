@@ -51,7 +51,7 @@ EXPR = re.compile(r'\$\{\{(.*?)\}\}', re.DOTALL)
 # `${{ a }}:${{ b }}` as one.
 WHOLE_EXPR = re.compile(r'\$\{\{((?:(?!\}\}).)*)\}\}', re.DOTALL)
 TOKEN = re.compile(
-    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>\d+(?:\.\d+)?)|(?P<op>==|!=|<=|>=|&&|\|\||[!<>()\[\].,])"
+    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>\d+(?:\.\d+)?)|(?P<op>==|!=|<=|>=|&&|\|\||[!<>()\[\].,*])"
     r'|(?P<id>[A-Za-z_][A-Za-z0-9_-]*))'
 )
 
@@ -185,7 +185,11 @@ class Parser:
         v = self.primary()
         while self.peek()[1] in ('.', '['):
             if self.take()[1] == '.':
-                v = index(v, self.take()[1])
+                if self.peek()[1] == '*':
+                    self.take()
+                    v = filter_values(v)
+                else:
+                    v = index(v, self.take()[1])
             else:
                 key = self.or_()
                 self.take(']')
@@ -222,7 +226,23 @@ class Parser:
         return self.lookup(value)
 
 
+class Filtered(list):
+    """The array an object filter (`a.*`) gives; a property read on it is read on each value.
+    https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#object-filters
+    """
+
+
+def filter_values(v) -> Filtered:
+    if isinstance(v, Filtered):
+        return Filtered(x for e in v for x in filter_values(e))
+    if isinstance(v, dict):
+        return Filtered(v.values())
+    return Filtered(v) if isinstance(v, list) else Filtered()
+
+
 def index(v, key):
+    if isinstance(v, Filtered):
+        return Filtered(index(e, key) for e in v)
     if isinstance(v, dict):
         if key in v:
             return v[key]
