@@ -30,7 +30,13 @@ REPOSITORY_NAME = re.compile(r'[A-Za-z0-9._-]{1,100}')
 
 
 class OwnerError(Exception):
-    pass
+    """A refusal. Its message may reach a public log, so a refusal of a listing row
+    names the row's position and field only; `detail` holds the row's values, for a
+    caller's private output alone."""
+
+    def __init__(self, message: str, detail: str | None = None):
+        super().__init__(message)
+        self.detail = detail
 
 
 def check_owner(owner: str, source: str) -> str:
@@ -67,10 +73,16 @@ def argument_or_context(value: str | None, source: str, env=os.environ) -> str:
     return context_owner(env) if value is None else check_owner(value, source)
 
 
+def is_name(name) -> bool:
+    """Whether `name` is one repository name under REPOSITORY_NAME, never '.' or '..'."""
+    return (
+        isinstance(name, str) and bool(REPOSITORY_NAME.fullmatch(name)) and name not in ('.', '..')
+    )
+
+
 def check_name(name: str, source: str) -> str:
-    """`name` when it is one repository name under REPOSITORY_NAME, never '.' or '..';
-    OwnerError naming `source` otherwise."""
-    if not isinstance(name, str) or not REPOSITORY_NAME.fullmatch(name) or name in ('.', '..'):
+    """`name` when is_name holds; OwnerError naming `source` otherwise."""
+    if not is_name(name):
         raise OwnerError(
             f'{source} is {name!r}, not one repository name '
             '(letters, digits, ".", "_" and "-", never "." or "..")'
@@ -140,25 +152,33 @@ def packages_path(kind: str, owner: str) -> str:
 
 def owned_rows(rows, owner: str) -> list[dict]:
     """The rows of a repository listing that `owner` owns, in order, each with a
-    `full_name` under `owner` and a `name` equal to its tail. A row naming no owner
-    login or full name, or another name, fails the listing (OwnerError), since a
-    repository that cannot be attributed is never served."""
+    `full_name` of `owner`/<name> and a `name` exactly that <name>. A row naming no
+    owner login or full name, another owner or another name fails the listing
+    (OwnerError naming the row by its position), since a repository that cannot be
+    attributed is never served."""
     check_owner(owner, 'owner')
     out = []
-    for row in rows:
+    for i, row in enumerate(rows, 1):
         account = row.get('owner') if isinstance(row, dict) else None
         login = account.get('login') if isinstance(account, dict) else None
         full = row.get('full_name') if isinstance(row, dict) else None
         if not isinstance(login, str) or not isinstance(full, str):
-            raise OwnerError(f'a repository row names no owner login or full name: {row!r:.200}')
+            raise OwnerError(
+                f'a repository row names no owner login or full name (row {i})', f'{row!r:.200}'
+            )
         if login != owner:
             continue
         full_owner, _, name = full.partition('/')
-        if full_owner != owner or not name or '/' in name:
-            raise OwnerError(f'{full!r} is listed with owner {login!r}')
-        check_name(name, 'a listed full_name')
+        if full_owner != owner or not is_name(name):
+            raise OwnerError(
+                f'repository row {i}: its full_name is not <owner login>/<repository name>',
+                f'{full!r:.200} is listed with owner {login!r}',
+            )
         if row.get('name') != name:
-            raise OwnerError(f'{full!r} is listed with name {row.get("name")!r:.100}')
+            raise OwnerError(
+                f'repository row {i}: its name is not the part of its full_name after the slash',
+                f'{full!r} is listed with name {row.get("name")!r:.100}',
+            )
         out.append(row)
     return out
 

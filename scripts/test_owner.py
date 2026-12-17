@@ -215,8 +215,12 @@ class Listing(unittest.TestCase):
         ):
             with self.subTest(bad):
                 api = owner_fixture.FakeApi(listing=[good, bad])
-                with self.assertRaises(owner.OwnerError):
+                with self.assertRaises(owner.OwnerError) as caught:
                     owner.owned_repos(api, 'cplieger')
+                # The message names the row and the field, never a value.
+                self.assertIn('row 2', str(caught.exception))
+                self.assertNotRegex(str(caught.exception), r'mine|Mine|other|escarcelle|\.\.')
+                self.assertTrue(caught.exception.detail)
 
     def test_owned_rows_filters_any_listing_and_refuses_an_unknown_owner(self):
         rows = owner_fixture.TWO_OWNER_LISTING

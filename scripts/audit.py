@@ -2803,7 +2803,8 @@ def fleet_diagnostics(rows):
 
 
 def crash_lines(rows):
-    """The private report's traceback block of each crashed row of `rows`."""
+    """The traceback block of each crashed row of `rows`, for the private report
+    alone: a traceback can quote a repository's data."""
     lines = []
     for s in rows:
         if s.get('crash'):
@@ -2899,6 +2900,8 @@ def grade(args):
     except (ghrest.ApiError, owner.OwnerError) as err:
         out.append(f'repo listing failed: {type(err).__name__}')
         report.private.append(workflow_commands.line(t'repo listing failed: {err}'))
+        if getattr(err, 'detail', None):
+            report.private.append(workflow_commands.line(t'  {err.detail}'))
         report.code = 2
         return report
     listing = listing_rows(all_metas)
@@ -2950,7 +2953,7 @@ def grade(args):
     with ThreadPoolExecutor(max_workers=8) as pool:
         proofs, majors = proof_pass(pool, settings, listed)
     # The run-wide notices over every collected repo go to the private report
-    # whatever the run then publishes.
+    # before either refusal below.
     report.private += fleet_diagnostics(settings)
     if proofs.get('ci') is not True:
         out.append(CI_UNPROVEN)
@@ -2986,12 +2989,6 @@ def grade(args):
         )
     )
     out += [LEGEND, '']
-    shown_forks = [n for n in forks if n in listed]
-    if shown_forks:
-        out += [
-            f'Note: {len(shown_forks)} public fork(s) skipped (upstream governance applies)',
-            '',
-        ]
     if forks:
         report.private.append(workflow_commands.line(t'forks skipped: {", ".join(forks)}'))
     if not WEBHOOK_HOST:

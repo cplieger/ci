@@ -2886,6 +2886,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual(self.public, 'repo listing failed: OwnerError\n')
         self.assertIn('repo listing failed: a repository row names no owner login', private)
 
+    def test_a_malformed_private_row_reaches_the_private_report_alone(self):
+        canary = {**self.REPOS[0], 'name': 'canary-secret', 'private': True}
+        canary['visibility'] = 'private'
+        for label, row in (
+            ('no owner', {k: v for k, v in canary.items() if k != 'owner'}),
+            ('another owner', {**canary, 'full_name': 'escarcelle/canary-secret'}),
+            ('another name', {**canary, 'full_name': 'cplieger/canary-secret', 'name': 'x'}),
+        ):
+            with self.subTest(label):
+                code, _, metas, private = self.run_main(listing_gh([self.REPOS[0], row]))
+                self.assertEqual((code, metas), (2, []))
+                self.assertEqual(self.public, 'repo listing failed: OwnerError\n')
+                self.assertIn('row 2', private)
+                self.assertIn('canary-secret', private)
+
     def test_a_name_the_owner_does_not_have_is_refused_naming_the_owner(self):
         code, _, metas, private = self.run_main(listing_gh(self.REPOS), '--repo', 'theirs')
         self.assertEqual((code, metas), (2, []))
@@ -3770,19 +3785,15 @@ class FindingsOut(unittest.TestCase):
         self.assertEqual((code, findings['repos']), (2, []))
         self.assertNotIn('boom', out)
 
-    def test_a_fork_not_listed_as_public_is_counted_only_privately(self):
+    def test_forks_are_named_and_counted_only_privately(self):
         listing = [
             self.meta('ok', public=True),
             {**self.meta('canary-private-fork'), 'fork': True},
+            {**self.meta('open-fork', public=True), 'fork': True},
         ]
         _, out, _ = self.run_main(listing, {'ok': clean_public('ok')})
         self.assertNotIn('fork', out)
-        self.assertIn('forks skipped: canary-private-fork', self.private)
-        _, out, _ = self.run_main(
-            [*listing, {**self.meta('open-fork', public=True), 'fork': True}],
-            {'ok': clean_public('ok')},
-        )
-        self.assertIn('\nNote: 1 public fork(s) skipped (upstream governance applies)\n', out)
+        self.assertIn('forks skipped: canary-private-fork, open-fork', self.private)
 
     def test_the_fleet_wide_diagnostics_go_to_the_private_report(self):
         listing = [self.meta('open', public=True), self.meta('canary-private')]
@@ -4408,7 +4419,7 @@ class PublicationBoundary(unittest.TestCase):
             'traceback is not published)\n',
             published,
         )
-        self.assertIn('\nNote: 1 public fork(s) skipped (upstream governance applies)\n', published)
+        self.assertNotIn('fork', published)
         self.assertNotIn('Note: version tags not graded', published)
         self.assertIn(
             '2 repositories not proven public: 1 HARD, 0 warnings, 1 audit errors (', published
