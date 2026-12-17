@@ -15,7 +15,7 @@ import json
 import urllib.request
 import urllib.response
 from typing import Any, NamedTuple
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 import ghrest
 
@@ -143,7 +143,7 @@ class FakeGitHub(urllib.request.HTTPSHandler):
         repo = self.repos.get(int(parts[1]))
         if repo is None:
             return missing
-        rid, rest, method = repo['id'], parts[2:], sent.method
+        rid, rest, method = int(parts[1]), parts[2:], sent.method
         if not rest and method == 'GET':
             return 200, repo
         if rest == ['issues'] and method == 'GET':
@@ -159,6 +159,10 @@ class FakeGitHub(urllib.request.HTTPSHandler):
                 return 422, {'message': 'Validation Failed', 'errors': [{'code': 'already_exists'}]}
             labels.append(sent.body)
             return 201, sent.body
+        if len(rest) == 2 and rest[0] == 'labels' and method == 'GET':
+            name = unquote(rest[1]).casefold()
+            found = [n for n in self.labels.get(rid, []) if n['name'].casefold() == name]
+            return (200, found[0]) if found else missing
         if rest == ['issues'] and method == 'POST':
             issue = self.open_issue(rid, sent.body['title'], sent.body['body'], sent.body['labels'])
             return 201, issue

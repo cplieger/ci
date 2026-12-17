@@ -42,12 +42,13 @@ NAME on the issue.
 `--assignee LOGIN` assigns LOGIN on a created issue and on an open one that
 lacks it; a failed assignment of an open issue warns and the run goes on.
 
-Every call is REST (`gh api`). Authentication is gh's: pass the token as GH_TOKEN
-in the environment.
+From the command line every call is REST (`gh api`). Authentication is gh's: pass
+the token as GH_TOKEN in the environment.
 
 scripts/audit.py files through main_by_id instead: the repository is named by its
 id, every call goes to `repositories/{id}/...` through the client it hands in, and
-a failed `has_issues` read or label creation fails the call instead of falling
+a failed or malformed `has_issues` read, issue listing or created issue, a label
+not created and an assignment that fails each fail the call instead of falling
 through.
 """
 
@@ -99,7 +100,7 @@ class GhError(Exception):
 class Target(NamedTuple):
     """The repository the issue ops address: `base` is its API path, `shown` how
     a message names it and `client` the transport. `strict` is the id entry's:
-    a failed `has_issues` read or label creation fails the call."""
+    see the module text."""
 
     base: str
     shown: str
@@ -116,6 +117,17 @@ def api(target: Target, method: str, path: str, body: dict | None = None):
         raise GhError(err) from None
 
 
+def malformed(target: Target, what: str) -> GhError:
+    return GhError(ghrest.ApiError(None, f'{target.shown}: {what}'))
+
+
+def issue_number(target: Target, issue) -> int:
+    number = issue.get('number') if isinstance(issue, dict) else None
+    if type(number) is not int or number < 1:
+        raise malformed(target, 'an issue without a usable number')
+    return number
+
+
 def issues_enabled(target: Target) -> bool:
     try:
         data = target.client.get(target.base)
@@ -128,6 +140,8 @@ def issues_enabled(target: Target) -> bool:
             file=sys.stderr,
         )
         return True
+    if target.strict and not (isinstance(data, dict) and isinstance(data.get('has_issues'), bool)):
+        raise malformed(target, 'has_issues is not a boolean')
     return isinstance(data, dict) and data.get('has_issues') is True
 
 
@@ -139,6 +153,11 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
         rows = target.client.pages(path)
     except ghrest.ApiError as err:
         raise GhError(err) from None
+    if target.strict:
+        for row in rows:
+            issue_number(target, row)
+            if not isinstance(row.get('title'), str):
+                raise malformed(target, 'an issue without a title')
     return [row for row in rows if 'pull_request' not in row]
 
 
@@ -176,6 +195,14 @@ def label_names(issue: dict) -> set[str]:
     return {entry['name'] for entry in issue.get('labels') or []}
 
 
+def label_exists(target: Target, name: str) -> bool:
+    try:
+        label = target.client.get(f'{target.base}/labels/{quote(name, safe="")}')
+    except ghrest.ApiError:
+        return False
+    return isinstance(label, dict) and str(label.get('name')).casefold() == name.casefold()
+
+
 def ensure_label(target: Target, name: str) -> None:
     color, description = LABELS.get(name, DEFAULT_LABEL)
     try:
@@ -185,10 +212,13 @@ def ensure_label(target: Target, name: str) -> None:
             {'name': name, 'color': color, 'description': description},
         )
     except ghrest.ApiError as err:
+        if target.strict:
+            # A refusal is read as an existing label only when the label reads back.
+            if err.status == 422 and label_exists(target, name):
+                return
+            raise GhError(err) from None
         if err.status == 422 and 'already_exists' in str(err):
             return
-        if target.strict:
-            raise GhError(err) from None
         workflow_commands.say(
             t'label {name!r} not created in {target.shown}: {err}', file=sys.stderr
         )
@@ -204,7 +234,7 @@ def create(
         # GitHub drops an assignee without push access instead of failing the create.
         payload['assignees'] = [assignee]
     issue = api(target, 'POST', f'{target.base}/issues', payload)
-    number = issue['number']
+    number = issue_number(target, issue) if target.strict else issue['number']
     workflow_commands.say(t'created #{number} in {target.shown}: {title}')
     return number
 
@@ -221,6 +251,8 @@ def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:
             {'assignees': [assignee]},
         )
     except ghrest.ApiError as err:
+        if target.strict:
+            raise GhError(err) from None
         print(
             workflow_commands.command(
                 'warning', f'{target.shown}#{issue["number"]}: could not assign {assignee}: {err}'
@@ -439,6 +471,8 @@ def main_by_id(repo_id: int, argv: list[str], client: ghrest.Client) -> bool:
     True once the mode is done; GhError when a call fails, raised and not
     printed, so the caller decides what of it to publish."""
     args = parse_args(argv, allow_reserved=True, by_id=True)
+    if type(repo_id) is not int or repo_id < 1:
+        raise GhError(ghrest.ApiError(None, 'not a repository id'))
     base = f'repositories/{repo_id}'
     args.target = Target(base, base, client, strict=True)
     if not issues_enabled(args.target):

@@ -1282,6 +1282,77 @@ class IdEntry(unittest.TestCase):
         self.assertEqual(caught.exception.status, 403)
         self.assertEqual(self.writes()[before:], [('POST', 'repositories/7/labels')])
 
+    def test_a_label_refused_but_not_there_fails_the_call(self) -> None:
+        self.github.refuse[('POST', 'repositories/7/labels')] = 422
+        with self.assertRaises(self.tracker.GhError) as caught:
+            self.file('upsert')
+        self.assertEqual(caught.exception.status, 422)
+        self.assertIn(
+            ('GET', 'repositories/7/labels/repo-audit'),
+            [(s.method, s.path) for s in self.github.sent],
+        )
+        self.assertEqual(self.github.issues.get(7, []), [])
+
+    def test_a_malformed_answer_fails_the_call_before_any_write_on_it(self) -> None:
+        for label, spoil in (
+            ('no issue setting', lambda: self.github.repos[7].pop('has_issues')),
+            ('a string issue setting', lambda: self.github.repos[7].update(has_issues='yes')),
+            ('an issue number that is a path', lambda: self.listed(number='1/../../8')),
+            ('an issue number of zero', lambda: self.listed(number=0)),
+            ('an issue without a title', lambda: self.listed(title=None)),
+        ):
+            with self.subTest(label):
+                self.github = self.fake.FakeGitHub()
+                self.github.add(7, 'x')
+                spoil()
+                with self.assertRaises(self.tracker.GhError):
+                    self.file('upsert')
+                self.assertEqual(self.writes(), [])
+
+    def listed(self, **over) -> None:
+        issue = self.github.open_issue(7, 'T')
+        issue.update(over)
+
+    def test_a_created_issue_without_a_number_fails_the_call(self) -> None:
+        route = self.github.route
+
+        def numberless(sent):
+            status, body = route(sent)
+            if (sent.method, sent.path) == ('POST', 'repositories/7/issues'):
+                body = {k: v for k, v in body.items() if k != 'number'}
+            return status, body
+
+        self.github.route = numberless
+        with self.assertRaises(self.tracker.GhError):
+            self.file('upsert')
+        self.assertEqual(self.writes()[-1], ('POST', 'repositories/7/issues'))
+
+    def test_a_repository_id_that_is_not_a_positive_int_is_refused_unsent(self) -> None:
+        for bad in (0, -7, True, '7', 7.0):
+            with self.subTest(bad=bad), self.assertRaises(self.tracker.GhError):
+                self.tracker.main_by_id(
+                    bad,
+                    [
+                        '--label',
+                        'l',
+                        '--title',
+                        'T',
+                        '--mode',
+                        'upsert',
+                        '--body-file',
+                        str(self.text),
+                    ],
+                    self.fake.client(self.github),
+                )
+        self.assertEqual(self.github.sent, [])
+
+    def test_a_failed_assignment_fails_the_call(self) -> None:
+        self.github.open_issue(7, 'T', body='findings\n')
+        self.github.refuse[('POST', 'repositories/7/issues/1/assignees')] = 422
+        with self.assertRaises(self.tracker.GhError) as caught:
+            self.file('upsert', '--assignee', 'someone')
+        self.assertEqual(caught.exception.status, 422)
+
     def test_disabled_issues_answer_false_and_write_nothing(self) -> None:
         self.github.repos[7]['has_issues'] = False
         self.assertFalse(self.file('upsert'))

@@ -3071,6 +3071,7 @@ class IssueFiling(unittest.TestCase):
         sink = io.StringIO()
         with redirect_stdout(sink), redirect_stderr(sink):
             report = audit.file_issues(path, digest(path) if sha is None else sha, dry_run)
+        self.private = report.private
         return report.code, text(report.public), sink.getvalue()
 
     def rid(self, name: str) -> int:
@@ -3155,9 +3156,15 @@ class IssueFiling(unittest.TestCase):
             'owner': {'login': 'cplieger'},
             'visibility': 'public',
             'private': False,
+            'has_issues': True,
         }
+        self.github.repos[repo_id('httpx')] = dict(good)
+        code, _, _ = self.file(self.findings(row('httpx', hard=['x'])))
+        self.assertEqual((code, len(self.open_issues('httpx'))), (0, 1), 'the control files')
         for drop, change in (
             ('visibility', {}),
+            ('has_issues', {}),
+            (None, {'has_issues': 'yes'}),
             ('id', {}),
             ('name', {}),
             ('owner', {}),
@@ -3253,6 +3260,35 @@ class IssueFiling(unittest.TestCase):
                 [issue] = self.open_issues('httpx')
                 self.assertTrue(issue['body'].endswith(f'Run: {link}\n'), issue['body'])
 
+    def test_a_run_link_needs_github_s_server_and_a_numeric_run_id(self):
+        for env in (
+            {'GITHUB_SERVER_URL': 'https://github.example'},
+            {'GITHUB_RUN_ID': '7/../8'},
+            {'GITHUB_RUN_ID': '\u0667'},
+        ):
+            with self.subTest(env), unittest.mock.patch.dict(os.environ, env):
+                self.assertEqual(audit.run_url(CI_ID, 'ci'), 'a local run')
+        self.assertEqual(audit.run_url(CI_ID, 'ci'), RUN_LINK)
+
+    def test_ci_renamed_before_a_write_stops_it_unsent(self):
+        self.file(self.findings(row('first', hard=['x'])))
+        [issue] = self.open_issues('first')
+        self.assertTrue(
+            issue['body'].startswith('Findings of the governance audit in cplieger/ci.')
+        )
+
+        def rename(sent):
+            if sent.method == 'GET' and '/issues' in sent.path:
+                self.github.repos[CI_ID]['name'] = 'ci-next'
+
+        self.github.before = rename
+        before = len(self.writes())
+        code, out, _ = self.file(self.findings(row('httpx', hard=['x'])))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.writes()[before:], [])
+        self.assertIn(' · 1 unread (a read by id failed) · 0 failed', out)
+        self.assertNotIn('httpx', out)
+
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
         self.file(self.findings(row('httpx', hard=['x'])))
         code, _, _ = self.file(self.findings(row('httpx')))
@@ -3296,6 +3332,16 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.writes(), [])
         self.assertIn('1 with issues disabled', out)
+
+    def test_the_issue_setting_counted_is_the_one_github_gives_when_filing(self):
+        for graded, live, files in ((True, False, 0), (False, True, 1)):
+            with self.subTest(graded=graded, live=live):
+                self.fresh()
+                self.github.add(repo_id('httpx'), 'httpx', has_issues=live)
+                code, out, _ = self.file(self.findings(row('httpx', hard=['x'], has_issues=graded)))
+                self.assertEqual(code, 0)
+                self.assertEqual(len(self.open_issues('httpx')), files)
+                self.assertIn(f' · {1 - files} with issues disabled · ', out)
 
     def test_a_scoped_findings_file_is_refused_before_any_call(self):
         for scoped, visibility in ((True, 'all'), (False, 'public'), (None, 'all')):
@@ -3415,6 +3461,45 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
         self.assertEqual(self.github.issues.get(repo_id('a'), []), [])
 
+    def test_a_first_write_whose_row_is_then_withheld_still_stops_the_filing(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        at = f'repositories/{repo_id("a")}/labels'
+        self.github.refuse[('POST', at)] = 404
+
+        def hide_dep(sent):
+            if (sent.method, sent.path) == ('POST', at):
+                self.github.hide(dep)
+
+        self.github.before = hide_dep
+        code, out, _ = self.file(
+            self.findings(row('a', hard=['x'], targets=[dep]), row('b', hard=['y']))
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f'filing stopped: the first write of {RUN_LINK} failed, so nothing else is filed\n', out
+        )
+        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 0 failed · 1 not reached\n', out)
+        self.assertNotIn('- a:', out)
+        self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
+
+    def test_an_answered_write_before_a_failed_one_means_the_write_path_works(self):
+        issue = self.github.open_issue(repo_id('a'), TITLE)
+        self.github.refuse[('PATCH', f'repositories/{repo_id("a")}/issues/{issue["number"]}')] = 422
+        self.github.refuse[('POST', f'repositories/{repo_id("b")}/labels')] = 404
+        code, out, _ = self.file(
+            self.findings(row('a'), row('b', hard=['y']), row('c', hard=['z']))
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(len(self.github.comments), 1)
+        self.assertIn(
+            '- a: filing failed (HTTP 422 on PATCH repositories/{id}/issues/{number})\n', out
+        )
+        self.assertIn('- b: filing failed (HTTP 404 on POST repositories/{id}/labels)\n', out)
+        self.assertNotIn('filing stopped', out)
+        self.assertEqual(len(self.open_issues('c')), 1)
+
     def test_a_first_write_that_fails_on_every_attempt_stops_the_filing(self):
         path = self.findings(row('a', hard=['x']), row('b', hard=['y']))
         issue = self.github.open_issue(repo_id('a'), TITLE)
@@ -3446,17 +3531,25 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(len(self.open_issues('b')), 1)
 
     def test_a_dry_run_reads_each_row_s_sources_by_id_and_nothing_else(self):
-        path = self.findings(row('a', hard=['x']), row('b'), row('c', has_issues=False, hard=['z']))
+        self.github.add(repo_id('c'), 'c', has_issues=False)
+        path = self.findings(
+            row('a', hard=['x']),
+            row('b'),
+            row('c', hard=['z']),
+            row('d', has_issues=False, hard=['w']),
+        )
         code, out, _ = self.file(path, dry_run=True)
         self.assertEqual(code, 0)
         self.assertEqual(
             {(s.method, s.path) for s in self.github.sent},
-            {('GET', f'repositories/{i}') for i in (CI_ID, *map(repo_id, 'abc'))},
+            {('GET', f'repositories/{i}') for i in (CI_ID, *map(repo_id, 'abcd'))},
         )
-        self.assertIn('a: would upsert (1 HARD, 0 warnings)', out)
+        self.assertIn('- a: would upsert (1 HARD, 0 warnings)\n', out)
         self.assertIn('b: would close-when-clean', out)
-        self.assertIn('c: would upsert (1 HARD, 0 warnings) (issues disabled', out)
-        self.assertIn('dry run: 2 upsert · 1 close-when-clean', out)
+        self.assertIn('- c: would upsert (1 HARD, 0 warnings) (issues disabled', out)
+        self.assertIn('- d: would upsert (1 HARD, 0 warnings)\n', out)
+        self.assertIn('dry run: 3 upsert · 1 close-when-clean', out)
+        self.assertIn(' · 1 with issues disabled · ', out)
 
     def test_a_dependency_made_private_after_grading_withholds_every_row_it_reaches(self):
         dep = repo_id('dep')
@@ -3488,6 +3581,28 @@ class IssueFiling(unittest.TestCase):
         self.assertIn('2 withheld (not public when read again)', out)
         self.assertEqual(self.tracker_calls('a') + self.tracker_calls('b'), [])
 
+    def test_a_source_lost_while_the_tracker_reads_is_not_counted(self):
+        dep = repo_id('dep')
+        for clean in (True, False):
+            with self.subTest(clean=clean):
+                self.fresh()
+                self.github.add(dep, 'dep')
+                if not clean:
+                    self.github.open_issue(repo_id('quiet'), TITLE, body='old')
+
+                def hide_dep(sent):
+                    if sent.method == 'GET' and sent.path.startswith(
+                        f'repositories/{repo_id("quiet")}/'
+                    ):
+                        self.github.hide(dep)
+
+                self.github.before = hide_dep
+                code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
+                self.assertEqual(code, 0)
+                self.assertIn('0 upsert · 0 close-when-clean', out)
+                self.assertIn(' · 1 withheld (not public when read again)', out)
+                self.assertEqual(self.writes(), [])
+
     def test_a_source_lost_mid_close_publishes_what_a_row_withheld_first_does(self):
         dep = repo_id('dep')
 
@@ -3512,7 +3627,11 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(len(self.github.comments), 1)
         self.assertEqual([m for m, _ in self.tracker_calls('quiet') if m == 'PATCH'], [])
         self.assertEqual(self.open_issues('quiet')[0]['state'], 'open')
-        self.assertEqual(late, run(lost_after_comment=False))
+        [stage] = self.private
+        self.assertIn("withheld; sent ['POST repositories/{id}/issues/{number}/comments']", stage)
+        self.assertIn("answered ['POST repositories/{id}/issues/{number}/comments 201']", stage)
+        self.assertEqual(late[:2], run(lost_after_comment=False)[:2])
+        self.assertEqual(self.private, [])
         self.assertIn('1 withheld (not public when read again)', late[1])
 
     def test_a_transport_failure_after_the_comment_is_a_named_failed_filing(self):
@@ -3539,9 +3658,26 @@ class IssueFiling(unittest.TestCase):
         proof = [('GET', f'repositories/{i}') for i in (repo_id('quiet'), CI_ID, dep)]
         sent = [(s.method, s.path) for s in self.github.sent]
         attempts = [n for n, (method, _) in enumerate(sent) if method != 'GET']
-        self.assertEqual(len(attempts), 1 + ghrest.TRIES, sent)
+        self.assertEqual(len(attempts), 1 + 4, sent)
         for n in attempts:
             self.assertEqual(sent[n - 3 : n], proof, sent)
+
+    def test_a_source_lost_during_a_retry_s_wait_stops_the_retry_unsent(self):
+        dep = repo_id('dep')
+        self.github.add(dep, 'dep')
+        issue = self.github.open_issue(repo_id('quiet'), TITLE)
+        at = f'repositories/{repo_id("quiet")}/issues/{issue["number"]}'
+        self.github.refuse[('PATCH', at)] = 502
+        hide = unittest.mock.patch.object(
+            audit,
+            'ID_REST',
+            github_fake.client(self.github, sleep=lambda _s: self.github.hide(dep)),
+        )
+        with hide:
+            code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
+        self.assertEqual(code, 0)
+        self.assertEqual([m for m, _ in self.writes()], ['POST', 'PATCH'])
+        self.assertIn(' · 1 withheld (not public when read again)', out)
 
     def test_a_redirect_on_an_id_route_is_never_followed(self):
         elsewhere = f'repositories/{repo_id("elsewhere")}'
@@ -3564,7 +3700,7 @@ class IssueFiling(unittest.TestCase):
 
     def test_a_finding_carrying_an_html_comment_or_backticks_renders_literally(self):
         marker = "README carries no '<!-- hub-overview BEGIN -->' pair, see ```x```"
-        body = audit.issue_body([marker], [], RUN_LINK)
+        body = audit.issue_body([marker], [], RUN_LINK, 'ci')
         self.assertIn(f'````text\n[HARD] {marker}\n````', body)
 
 
@@ -3716,23 +3852,33 @@ class FindingsOut(unittest.TestCase):
             }
 
         consumer = clean_public('consumer')
-        consumer['requirements'] = [needs('dep', 'v1.2.0'), needs('secret', 'v1.0.0')]
-        self.tags = {'dep': ('v2.0.0',)}
+        consumer['requirements'] = [
+            needs('dep', 'v1.2.0'),
+            needs('secret', 'v1.0.0'),
+            needs('current', 'v2.0.0'),
+        ]
+        self.tags = {'dep': ('v2.0.0',), 'current': ('v2.0.0',)}
         listing = [
             self.meta('consumer', public=True),
             self.meta('dep', public=True),
+            self.meta('current', public=True),
             self.meta('secret'),
         ]
         settings = {
             'consumer': consumer,
             'dep': clean_public('dep'),
+            'current': clean_public('current'),
             'secret': main_only('secret'),
         }
         _, _, findings = self.run_main(listing, settings)
         self.assertEqual(findings['ci_id'], CI_ID)
         self.assertEqual(
             {r['name']: r['targets'] for r in findings['repos']},
-            {'consumer': [repo_id('dep')], 'dep': []},
+            {
+                'consumer': sorted([repo_id('dep'), repo_id('current')]),
+                'dep': [],
+                'current': [],
+            },
         )
         [consumer_row] = [r for r in findings['repos'] if r['name'] == 'consumer']
         self.assertIn(
@@ -4998,7 +5144,9 @@ class Context(unittest.TestCase):
         )
         self.assertEqual(module.NPM_LANE_HALVES['@escarcelle/sse'], ('go', 'sse'))
         self.assertTrue(
-            module.ISSUE_INTRO.startswith('Findings of the governance audit in escarcelle/ci.')
+            module.issue_intro('ci').startswith(
+                'Findings of the governance audit in escarcelle/ci.'
+            )
         )
         problems = module.caller_problems('httpx', SYNCED_CALLER, 'main', lambda _pin: {})
         self.assertTrue(any("not escarcelle/ci's ci.yaml" in p for p in problems), problems)
