@@ -1,6 +1,6 @@
 {
  "rc": 0,
- "stdout": "::notice::cplieger/e: skipped, repo is a fork\n::group::cplieger/a\n-   1 file(s) differ: .editorconfig\n-   opened PR: https://github.com/cplieger/a/pull/99\n::endgroup::\n::group::cplieger/b\n  in sync (no diff)\n  closed stale sync PR #5\n::endgroup::\n::group::cplieger/c\n  in sync (no diff)\n::endgroup::\n::group::cplieger/d\n-   1 file(s) differ: .prettierrc.json\n  PR already open; force-push refreshed it\n::endgroup::\n\n- 4 repo(s): 2 synced \u00b7 2 already in sync \u00b7 0 already in their open PR \u00b7 0 with pending diffs (dry-run) \u00b7 0 failed\n",
+ "stdout": "::notice::cplieger/e: skipped, repo is a fork\n::group::cplieger/a\n-   1 file(s) differ: .editorconfig\n-   opened PR: https://github.com/cplieger/a/pull/99\n::endgroup::\n::group::cplieger/b\n  in sync (no diff)\n  closed stale sync PR #5\n::endgroup::\n::group::cplieger/c\n  in sync (no diff)\n::endgroup::\n::group::cplieger/d\n-   1 file(s) differ: .prettierrc.json\n  PR already open; force-push refreshed it\n::endgroup::\n\n- 4 repo(s): 2 synced \u00b7 2 already in sync \u00b7 0 open PRs kept \u00b7 0 with pending diffs (dry-run) \u00b7 0 failed\n",
  "git": [
   [
    "<root>",
@@ -311,21 +311,9 @@
     "fetch",
     "--quiet",
     "--depth",
-    "2",
+    "1",
     "origin",
-    "sha-d-9"
-   ]
-  ],
-  [
-   "<tmp>/repo",
-   [
-    "diff",
-    "--quiet",
-    "--cached",
-    "sha-d-9",
-    "--",
-    ".editorconfig",
-    ".prettierrc.json"
+    "refs/pull/9/merge"
    ]
   ],
   [
@@ -420,6 +408,11 @@
    "api",
    "-i",
    "https://api.github.com/repos/cplieger/c/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
+  ],
+  [
+   "api",
+   "-i",
+   "https://api.github.com/repos/cplieger/d/pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
   ],
   [
    "api",

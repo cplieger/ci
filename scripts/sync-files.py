@@ -4,11 +4,12 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR that already holds the files on an unchanged base is not pushed again,
-so its checks are not restarted. Files are only added or updated. A failed target never stops
-the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's auto-merge sweep
-(arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets and PR writes in
-turn (by_repo), each target's log printed whole in target order (repo, then base).
+closed; an open sync PR whose merge already gives the tree this run would push is not pushed
+again, so the sync does not restart its checks. Files are only added or updated. A failed
+target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
+auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
+and PR writes in turn (by_repo), each target's log printed whole in target order (repo, then
+base).
 """
 
 import argparse
@@ -217,9 +218,11 @@ def add_label(repo, number):
         )
 
 
-def ensure_pr(repo, base, into, changed, row):
-    """Open the sync PR into `into` unless `row`, the open one read before the push, exists."""
-    if row is not None:
+def ensure_pr(repo, base, into, changed, seen):
+    """Open the sync PR into `into` unless one is open. `seen` is the open one read before the
+    push, None when there was none; it is read again, since GitHub can merge it before the
+    push lands."""
+    if seen is not None and open_pull(repo, base) is not None:
         print('  PR already open; force-push refreshed it')
         return
     # GitHub renders a newline in a PR body as a line break: one line per paragraph.
@@ -267,20 +270,25 @@ def close_stale_pr(repo, base, row):
     print(f'  closed stale sync PR #{number}')
 
 
-def carries(clone_dir, head, paths):
-    """Whether the open sync PR's `head` already holds every file in `paths` as staged, on a
-    base whose copies of them have not changed since that head was cut from it: a push
-    would then only restart the PR's checks. The engine's head is one commit on the base,
-    so its parent is the base it was cut from. Any git failure answers no."""
-    fetch = ['git', 'fetch', '--quiet', '--depth', '2', 'origin', head]
+def carries(clone_dir, number, head):
+    """Whether merging open sync PR `number` at `head` gives exactly the tree this run would
+    push, the checked-out base plus the staged files: a push would then only restart the
+    PR's checks. The merge is GitHub's own test merge, refs/pull/<number>/merge, whose
+    parents are the base and the head it merged; a test merge of another base or head, one
+    GitHub has not made (a conflict), or any git failure answers no."""
+    fetch = ['git', 'fetch', '--quiet', '--depth', '1', 'origin', f'refs/pull/{number}/merge']
     if run(fetch, cwd=clone_dir, check=False).returncode != 0:
         return False
-
-    def same(*revs):
-        diff = ['git', 'diff', '--quiet', *revs, '--', *paths]
-        return run(diff, cwd=clone_dir, check=False).returncode == 0
-
-    return same('--cached', head) and same(f'{head}^', 'HEAD')
+    # cat-file shows the parents a depth-1 fetch keeps out of rev-parse.
+    merge = run(['git', 'cat-file', '-p', 'FETCH_HEAD'], cwd=clone_dir, check=False)
+    base = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir, check=False)
+    staged = run(['git', 'write-tree'], cwd=clone_dir, check=False)
+    if merge.returncode or base.returncode or staged.returncode:
+        return False
+    header = merge.stdout.split('\n\n', 1)[0].splitlines()
+    tree = [line.split()[1] for line in header if line.startswith('tree ')]
+    parents = [line.split()[1] for line in header if line.startswith('parent ')]
+    return parents == [base.stdout.strip(), head] and tree == [staged.stdout.strip()]
 
 
 def sync_repo(repo, base, dest_map, source_root, dry_run):
@@ -316,8 +324,9 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
             return 'dry'
 
         row = open_pull(repo, base)
-        if row is not None and carries(clone_dir, row['head']['sha'], sorted(dest_map)):
-            print(f'  open sync PR #{row["number"]} already holds these files: not pushed')
+        head = ((row or {}).get('head') or {}).get('sha')
+        if head and carries(clone_dir, row['number'], head):
+            print(f'  open sync PR #{row["number"]} already merges to these files: not pushed')
             return 'kept'
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
@@ -467,7 +476,7 @@ def arm_default(repo, number):
 
 def arm(pr, merge_checked):
     """Arm or merge one open sync PR. Every refusal is only a warning: arm_open_prs
-    grades the sweep on how long each pull request has been open, not on whether this
+    grades the sweep on how long each pull request's head has waited, not on whether this
     minute's arm succeeded."""
     repo, base, number, _created = pr
     workflow_commands.say(t'Enabling auto-merge on {repo}#{number}')
@@ -481,17 +490,23 @@ def arm(pr, merge_checked):
 
 
 def validate_state(api, repo, sha):
-    """The required check at `sha` as 'green', 'red', 'pending' or 'absent'; None when its
-    listing could not be read. 'absent' is GitHub holding no run of the check at all,
-    which no waiting clears, where 'pending' is one still running."""
+    """The required check at `sha` as 'green', 'red', 'pending' or 'absent'; None when a
+    listing could not be read. 'absent' is GitHub holding no run of the check and no
+    Actions check run at `sha` still queued or running, which no waiting clears; 'pending'
+    is one still running, or a workflow run at `sha` still queued or running that has not
+    created the check yet."""
     import release_maintenance
 
     try:
         runs = release_maintenance.validate_runs(api, repo, sha)
+        listing = f'repos/{repo}/commits/{sha}/check-runs?filter=latest'
+        jobs = [] if runs else api.pages(listing, key='check_runs')
     except release_maintenance.GhError:
         return None
     if not runs:
-        return 'absent'
+        actions = release_maintenance.ACTIONS_APP_ID
+        active = [j for j in jobs if (j.get('app') or {}).get('id') == actions]
+        return 'pending' if any(j.get('status') != 'completed' for j in active) else 'absent'
     if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in runs):
         return 'red'
     return 'pending' if any(r['status'] != 'completed' for r in runs) else 'green'
@@ -519,17 +534,18 @@ def stale_reason(repo, row, state, check):
 
 
 def head_age(repo, row, now, opened_for):
-    """How long the pull request's head has waited, from its commit, which the engine makes
-    just before each push: a refreshed head starts a new wait. `opened_for`, the pull
-    request's own age, when the head or its commit cannot be read."""
+    """How long the pull request's head has waited, from its commit's committer date, which
+    the engine stamps just before each push: a refreshed head starts a new wait. A head
+    pushed from elsewhere keeps its own commit's date. `opened_for`, the pull request's own
+    age, when the head, its commit or the date cannot be read."""
     sha = ((row or {}).get('head') or {}).get('sha')
     if not sha:
         return opened_for
     try:
         stamp = REST.get(f'repos/{repo}/commits/{sha}')['commit']['committer']['date']
-    except ghrest.ApiError, KeyError, TypeError:
+        return now - dt.datetime.fromisoformat(stamp)
+    except ghrest.ApiError, KeyError, TypeError, ValueError:
         return opened_for
-    return now - dt.datetime.fromisoformat(stamp)
 
 
 def graded(prs, now, state, check):
@@ -537,8 +553,8 @@ def graded(prs, now, state, check):
     each entry `repo#number (<hours>h, <reason>)` in sweep order with the head's age: the
     ones this engine can act on, and the ones waiting on their own repository's
     required check. `prs` is the listing read before the arms, so each candidate is read
-    again: one this sweep merged is in neither list. A head is never older than its pull
-    request, so one opened inside the window is not read at all."""
+    again: one this sweep merged is in neither list. A pull request opened inside the window
+    is not read at all: its head became its head no earlier than it opened."""
     stuck, waiting = [], []
     for repo, _base, number, created in prs:
         age = now - dt.datetime.fromisoformat(created)
@@ -703,7 +719,7 @@ def main():
     print()
     workflow_commands.say(
         t'{total} {noun}: {counts["changed"]} synced · '
-        t'{counts["clean"]} already in sync · {counts["kept"]} already in their open PR · '
+        t'{counts["clean"]} already in sync · {counts["kept"]} open PRs kept · '
         t'{counts["dry"]} with pending diffs (dry-run) · '
         t'{len(failures)} failed{failed}'
     )

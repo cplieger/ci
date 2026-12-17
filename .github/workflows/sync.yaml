@@ -14,10 +14,10 @@ name: Sync shared files
 # and each one starts that repository's CI on the account's shared runners, so one
 # run a day collects the day's merges into one wave. It runs at 03:17 UTC, 04:17
 # Paris time in winter, after the first hours of the night that cplieger/go's
-# Renovate keeps for its module batch. An open sync pull request that already
-# holds the files is not pushed again, so its checks run once. A fix that cannot
-# wait is dispatched by hand, and a dispatch naming repositories syncs only those,
-# so a wave can go in batches.
+# Renovate keeps for its module batch. An open sync pull request whose merge
+# already gives the files is not pushed again, so the sync does not restart its
+# checks. A fix that cannot wait is dispatched by hand, and a dispatch naming
+# repositories syncs only those, so a wave can go in batches.
 on:
   schedule:
     - cron: "17 3 * * *"
