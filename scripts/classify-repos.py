@@ -624,8 +624,12 @@ def profile_repo(repo):
 
 
 def main():
-    # Skip the ci repo itself (it is the sync source, never a target).
-    repos = [repo for repo in discover_repos() if repo['name'] != 'ci']
+    # The ci repo is the sync source, never a target; a hotfix-only repo receives nothing.
+    repos = [
+        repo
+        for repo in discover_repos()
+        if repo['name'] != 'ci' and repo['name'] not in release_channels.HOTFIX_ONLY_REPOS
+    ]
 
     single = []
     profiles = {}
