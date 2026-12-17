@@ -414,7 +414,7 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
         # `repository`, which measures the calling repository, this ci, and
         # publishes its badge and tracker issue.
         self.fanout('weekly-gremlins.yaml', extra=('',), rc=1)
-        self.assertIn('cplieger/ is listed with owner cplieger', self.failed)
+        self.assertIn(': its full_name is not <owner login>/<repository name>\n', self.failed)
         self.assertEqual(self.clones, [])
 
     def test_the_gremlins_fanout_keeps_a_repo_of_nested_modules_through_go_units(self):

@@ -3327,6 +3327,12 @@ class IssueFiling(unittest.TestCase):
         changed = Path(path).read_bytes().replace(b'"hard"', b'"hard" ')
         for label, body, given, message in (
             ('one byte changed', changed, sha, 'does not match the digest'),
+            (
+                'bytes that are not JSON, under the old digest',
+                b'{not',
+                sha,
+                'does not match the digest',
+            ),
             ('another digest', None, '0' * 64, 'does not match the digest'),
         ):
             with self.subTest(label):
@@ -3338,10 +3344,21 @@ class IssueFiling(unittest.TestCase):
                     (2, f'error: the findings file {message} the grading run handed on\n'),
                 )
                 self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
-        path = self.findings(row('httpx'), run='another run')
-        code, out, _ = self.file(fake, path)
-        self.assertEqual((code, out), (2, 'error: the findings file comes from another run\n'))
-        self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
+        for label, run, env in (
+            ('another run', 'another run', {}),
+            (
+                'an earlier attempt of this run',
+                '7.1',
+                {'GITHUB_ACTIONS': 'true', 'GITHUB_RUN_ATTEMPT': '2'},
+            ),
+        ):
+            with self.subTest(label), unittest.mock.patch.dict(os.environ, env):
+                path = self.findings(row('httpx'), run=run)
+                code, out, _ = self.file(fake, path)
+                self.assertEqual(
+                    (code, out), (2, 'error: the findings file comes from another run\n')
+                )
+                self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
 
     def test_a_row_without_its_name_or_lists_refuses_the_file_before_any_call(self):
         fake = FakeIssues()
@@ -3455,7 +3472,7 @@ class FindingsOut(unittest.TestCase):
         return settings_gh(visibility=self.last_visibility, ids=self.last_id)(*args)
 
     def run_main(
-        self, listing: list, settings: dict, *argv: str, codeowners=None, ci=True
+        self, listing: list, settings: dict, *argv: str, codeowners=None, ci=True, collect=None
     ) -> tuple[int, str, dict | None]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -3464,7 +3481,7 @@ class FindingsOut(unittest.TestCase):
         filed = []
         saved = (audit.gh, audit.collect, audit.tracker_issue.main)
         audit.gh = listing_gh([*listing, CI_ROW] if ci else listing, other=self.last_read)
-        audit.collect = lambda meta: copy.deepcopy(settings[meta['name']])
+        audit.collect = collect or (lambda meta: copy.deepcopy(settings[meta['name']]))
         audit.tracker_issue.main = lambda *a, **k: filed.append(a) or 0
         for phase, effect in (
             ('collect_requirements', None),
@@ -3735,15 +3752,14 @@ class FindingsOut(unittest.TestCase):
         )
 
     def test_the_ci_refusal_after_the_workers_keeps_the_private_diagnostics(self):
-        class Crashing(dict):
-            def __getitem__(self, name):
-                if name == 'boom':
-                    raise RuntimeError('a collector failed on boom')
-                return super().__getitem__(name)
-
-        settings = Crashing({'canary-private': main_only('canary-private')})
+        settings = {'canary-private': main_only('canary-private')}
         settings['canary-private']['version_tags_deferred'] = True
         real = audit.repo_settings
+
+        def collect(meta):
+            if meta['name'] == 'boom':
+                raise RuntimeError('a collector failed on boom')
+            return copy.deepcopy(settings[meta['name']])
 
         def settings_read(name):
             if name == 'ci':
@@ -3752,7 +3768,7 @@ class FindingsOut(unittest.TestCase):
 
         listing = [self.meta('boom', public=True), self.meta('canary-private')]
         with unittest.mock.patch.object(audit, 'repo_settings', settings_read):
-            code, out, findings = self.run_main(listing, settings)
+            code, out, findings = self.run_main(listing, settings, collect=collect)
         self.assertEqual((code, out, findings), (2, f'{audit.CI_UNPROVEN}\n', None))
         self.assertIn('version tags deferred: canary-private\n', self.private)
         self.assertIn('boom: worker traceback\n', self.private)
@@ -3770,18 +3786,17 @@ class FindingsOut(unittest.TestCase):
         self.assertIn('version tags deferred: turned\n', self.private)
 
     def test_a_crash_before_collect_returns_is_proven_by_its_listing_identity(self):
-        class Crashing(dict):
-            def __getitem__(self, name):
-                raise RuntimeError(f'a collector failed on {name}')
+        def collect(meta):
+            raise RuntimeError(f'a collector failed on {meta["name"]}')
 
         listing = [self.meta('boom', public=True), self.meta('canary-private')]
-        code, out, findings = self.run_main(listing, Crashing())
+        code, out, findings = self.run_main(listing, {}, collect=collect)
         self.assertEqual((code, [r['name'] for r in findings['repos']]), (2, ['boom']))
         self.assertIn(f'- boom  (pub)\n-   [error] {audit.WORKER_FAILED}\n', out)
         self.assertNotIn('canary-private', out)
         self.assertIn(f'- canary-private  (priv)\n-   [error] {audit.WORKER_FAILED}', self.private)
         self.private_at_proof = frozenset({'boom'})
-        code, out, findings = self.run_main(listing, Crashing())
+        code, out, findings = self.run_main(listing, {}, collect=collect)
         self.assertEqual((code, findings['repos']), (2, []))
         self.assertNotIn('boom', out)
 

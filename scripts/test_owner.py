@@ -434,21 +434,30 @@ class Shell(unittest.TestCase):
         self.assertEqual((res.returncode, res.stdout), (1, ''))
         self.assertEqual(self.gh_calls(), ['api users/cplieger --jq .type'] * 4)
 
-    def test_a_row_that_cannot_be_attributed_fails_owner_repos(self):
+    def test_a_row_that_cannot_be_attributed_fails_owner_repos_as_owned_rows_does(self):
+        """With owned_rows' refusal: a name planted in the row never reaches stderr,
+        which the scheduled workflows print to their public logs."""
         good = owner_fixture.repo_row('cplieger', 'mine')
+        planted = 'canary-private'
         for bad in (
-            {**good, 'owner': None},
-            {k: v for k, v in good.items() if k != 'full_name'},
-            {**good, 'full_name': 'escarcelle/mine'},
+            {**good, 'owner': None, 'full_name': f'cplieger/{planted}'},
+            {k: v for k, v in good.items() if k != 'full_name'} | {'name': planted},
+            {**good, 'full_name': f'escarcelle/{planted}'},
             {**good, 'full_name': 'cplieger/'},
             {**good, 'full_name': 'cplieger/..'},
             {**good, 'full_name': 'cplieger/.'},
-            {**good, 'full_name': 'cplieger/mine\n'},
+            {**good, 'full_name': f'cplieger/{planted}\n'},
+            {**good, 'full_name': f'cplieger/{planted}'},
+            {**good, 'name': planted},
         ):
             with self.subTest(bad):
+                with self.assertRaises(owner.OwnerError) as refused:
+                    owner.owned_rows([good, bad], 'cplieger')
                 self.listing([good, bad])
                 res = self.sh('owner_repos cplieger >/dev/null')
                 self.assertNotEqual(res.returncode, 0)
+                self.assertIn(f'{refused.exception}\n', res.stderr)
+                self.assertNotIn(planted, res.stderr)
 
 
 ROOT = SCRIPTS.parent
