@@ -410,9 +410,9 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
                 self.assertEqual(repo['with']['repository'], '${{ matrix.full_name }}')
 
     def test_the_gremlins_fanout_refuses_a_listing_row_with_no_name(self):
-        # An empty row would call mutation-gremlins-repo.yaml with no
-        # `repository`, which measures the calling repository, this ci, and
-        # publishes its badge and tracker issue.
+        # A full name with an empty repository part would call
+        # mutation-gremlins-repo.yaml with no `repository`, which measures the
+        # calling repository, this ci, and publishes its badge and tracker issue.
         self.fanout('weekly-gremlins.yaml', extra=('',), rc=1)
         self.assertIn(': its full_name is not <owner login>/<repository name>\n', self.failed)
         self.assertEqual(self.clones, [])

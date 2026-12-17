@@ -437,9 +437,13 @@ class Shell(unittest.TestCase):
     def test_a_row_that_cannot_be_attributed_fails_owner_repos_as_owned_rows_does(self):
         """With owned_rows' refusal: a name planted in the row never reaches stderr,
         which the scheduled workflows print to their public logs."""
-        good = owner_fixture.repo_row('cplieger', 'mine')
+        good = owner_fixture.repo_row('cplieger', 'mine', private=True, visibility='private')
         planted = 'canary-private'
         for bad in (
+            f'cplieger/{planted}',
+            [f'cplieger/{planted}'],
+            {**good, 'owner': planted},
+            {**good, 'owner': [planted]},
             {**good, 'owner': None, 'full_name': f'cplieger/{planted}'},
             {k: v for k, v in good.items() if k != 'full_name'} | {'name': planted},
             {**good, 'full_name': f'escarcelle/{planted}'},
@@ -456,8 +460,9 @@ class Shell(unittest.TestCase):
                 self.listing([good, bad])
                 res = self.sh('owner_repos cplieger >/dev/null')
                 self.assertNotEqual(res.returncode, 0)
-                self.assertIn(f'{refused.exception}\n', res.stderr)
-                self.assertNotIn(planted, res.stderr)
+                self.assertEqual(
+                    re.sub(r'^jq: error \(at [^)]*\): ', '', res.stderr), f'{refused.exception}\n'
+                )
 
 
 ROOT = SCRIPTS.parent

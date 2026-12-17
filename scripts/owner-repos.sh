@@ -35,9 +35,11 @@ owner_repos() {
   rows=$(gh_walk "$path") || return 1
   # $1 is one of KNOWN_OWNERS here, so it is safe inside the jq program.
   jq -nr "foreach inputs as \$row (0; . + 1; . as \$i | \$row
-    | if (.owner.login | type) != \"string\" or (.full_name | type) != \"string\" then
+    | (if type == \"object\" then . else {} end)
+    | (.owner | if type == \"object\" then .login else null end) as \$login
+    | if (\$login | type) != \"string\" or (.full_name | type) != \"string\" then
       error(\"a repository row names no owner login or full name (row \\(\$i))\")
-    elif .owner.login != \"$1\" then empty
+    elif \$login != \"$1\" then empty
     elif (.full_name | test(\"^$1/[A-Za-z0-9._-]{1,100}\\\\z\") | not)
       or (.full_name | split(\"/\")[1] | . == \".\" or . == \"..\") then
       error(\"repository row \\(\$i): its full_name is not <owner login>/<repository name>\")

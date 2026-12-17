@@ -2772,8 +2772,9 @@ def project(s, listed, proofs, majors):
     pass. A public row stays public only when its first settings read gave the
     listing's id and the proof after every read of the run gives the same public
     repository; its requirements are graded against proven targets alone. A row
-    whose collector failed before that read keeps the listing's id and visibility,
-    so the proof alone decides whether its fixed WORKER_FAILED line is public."""
+    whose collector raised before returning keeps the listing's id and visibility;
+    its fixed WORKER_FAILED line is public only when that proof gives the listed
+    public repository."""
     same = s.get('repo_id') == listed.get(s['name'])
     proof = proofs.get(s['name']) if same else False
     if s['visibility'] == 'public' and proof is not True:

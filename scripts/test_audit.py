@@ -3324,7 +3324,8 @@ class IssueFiling(unittest.TestCase):
         fake = FakeIssues()
         path = self.findings(row('httpx', hard=['no branch protection on default branch']))
         sha = digest(path)
-        changed = Path(path).read_bytes().replace(b'"hard"', b'"hard" ')
+        original = Path(path).read_bytes()
+        changed = original.replace(b'"hard"', b'"hard" ')
         for label, body, given, message in (
             ('one byte changed', changed, sha, 'does not match the digest'),
             (
@@ -3333,11 +3334,10 @@ class IssueFiling(unittest.TestCase):
                 sha,
                 'does not match the digest',
             ),
-            ('another digest', None, '0' * 64, 'does not match the digest'),
+            ('another digest', original, '0' * 64, 'does not match the digest'),
         ):
             with self.subTest(label):
-                if body is not None:
-                    Path(path).write_bytes(body)
+                Path(path).write_bytes(body)
                 code, out, _ = self.file(fake, path, sha=given)
                 self.assertEqual(
                     (code, out),
@@ -3353,6 +3353,8 @@ class IssueFiling(unittest.TestCase):
             ),
         ):
             with self.subTest(label), unittest.mock.patch.dict(os.environ, env):
+                if env:
+                    self.assertEqual(audit.run_identity(), '7.2')
                 path = self.findings(row('httpx'), run=run)
                 code, out, _ = self.file(fake, path)
                 self.assertEqual(
