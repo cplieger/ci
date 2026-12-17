@@ -50,13 +50,24 @@ def answer(req, status, body=b'', headers=None):
 
 
 def client(handler, **kw) -> ghrest.DirectClient:
-    """A DirectClient whose requests reach `handler`, through no proxy and no sleep."""
+    """A DirectClient whose requests reach `handler`, with no sleep. The fake
+    joins the client's own opener, so its NoRedirect and urllib's handlers
+    still run; DirectClient itself takes no handler."""
     kw.setdefault('sleep', lambda _seconds: None)
     kw.setdefault('token', BEARER)
-    return ghrest.DirectClient(https=handler, **kw)
+    c = ghrest.DirectClient(**kw)
+    c.opener.add_handler(handler)
+    return c
 
 
-class Stub(urllib.request.HTTPSHandler):
+class Fake(urllib.request.HTTPSHandler):
+    """An HTTPS handler that opens each request ahead of urllib's own and of
+    any proxy handler, so no request leaves the process."""
+
+    handler_order = 50
+
+
+class Stub(Fake):
     """Answers each request with the next reply: (status, body, headers), or an
     exception it raises in place of an answer."""
 
@@ -73,7 +84,7 @@ class Stub(urllib.request.HTTPSHandler):
         return answer(req, *reply)
 
 
-class FakeGitHub(urllib.request.HTTPSHandler):
+class FakeGitHub(Fake):
     """One owner's repositories by id, with their open issues, labels and
     comments. `moved` maps a (method, path) to the path it answers 301 with,
     `refuse` a (method, path) to the status it answers with, and `before(sent)`

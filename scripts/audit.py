@@ -2401,8 +2401,9 @@ def run_url(ci_id, ci_name):
 
 def issue_intro(ci_name):
     return (
-        f'Findings of the governance audit in {OWNER}/{ci_name}. Each audit run that files '
-        'this repository updates this issue, and the first that finds it clean closes it.'
+        f'Findings of the governance audit in {OWNER}/{ci_name}. The audit runs that file '
+        'this repository update this issue when its findings change, and the first that '
+        'files it clean closes it.'
     )
 
 
@@ -2594,14 +2595,16 @@ def write_failure(write) -> tuple[bool, str]:
 
 
 def raised_by(err, owners):
-    """The write whose request raised `err` or an error `err` was raised while
-    handling, None when no write's request did."""
+    """The write whose request raised `err`, or the error the tracker wrapped
+    in the GhError `err`, None when no write's request did."""
     seen = set()
     while err is not None and id(err) not in seen:
         seen.add(id(err))
         for raised, write in owners:
             if raised is err:
                 return write
+        if not isinstance(err, tracker_issue.GhError):
+            return None
         err = err.__cause__ or err.__context__
     return None
 

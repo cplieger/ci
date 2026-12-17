@@ -3539,6 +3539,18 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('filing stopped', out)
         self.assertEqual(len(self.open_issues('b')), 1)
 
+    def test_an_unexpected_error_while_a_label_refusal_is_read_names_no_write(self):
+        self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]
+        broken = unittest.mock.patch.object(
+            audit.tracker_issue, 'label_exists', side_effect=RecursionError('deep')
+        )
+        path = self.findings(row('a', hard=['x']), row('b', hard=['y']))
+        with broken:
+            _, out, _ = self.file(path)
+        self.assertIn('a: filing failed (a failure outside its writes)', out)
+        self.assertNotIn('filing stopped', out)
+        self.assertIn(' · 0 not reached\n', out)
+
     def test_a_local_failure_after_a_resolved_label_is_no_write_of_its_own(self):
         self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]
         real = Path.read_text

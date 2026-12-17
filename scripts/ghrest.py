@@ -750,7 +750,8 @@ class Client:
         before the attempt is sent; whatever it raises ends the call unsent.
         `after_attempt(method, path, attempt, status)` runs after each attempt of
         every request but a GET, with the HTTP status it answered (None when no
-        answer came back), before the retry policy reads it."""
+        answer came back), before the retry policy reads it; whatever it raises
+        ends the call, never retried."""
         self.run = run or run_process
         self.sleep, self.now, self.pause = sleep, now, pause
         self.max_wait, self.tries, self.timeout = max_wait, tries, timeout
@@ -927,10 +928,17 @@ class Client:
         try:
             resp = self._once(method, path, send, refusals, gone_ok)
         except ApiError as err:
-            self.after_attempt(method, path, attempt, err.status)
+            self._after(method, path, attempt, err.status)
             raise
-        self.after_attempt(method, path, attempt, resp.status)
+        self._after(method, path, attempt, resp.status)
         return resp
+
+    def _after(self, method, path, attempt, status) -> None:
+        try:
+            self.after_attempt(method, path, attempt, status)
+        except Exception as err:
+            # Not an ApiError, so the retry policy cannot read it as the answer.
+            raise RuntimeError(f'after_attempt failed on {method} {path}') from err
 
     def _once(self, method, path, send, refusals, gone_ok=False) -> Response:
         return self._answer(method, path, send(self._left(method, path)), refusals, gone_ok)
@@ -1164,21 +1172,6 @@ def _fields(message) -> dict[str, str]:
     return out
 
 
-# The handler methods urllib dispatches an error or a response to, where a 3xx
-# could be followed: https://docs.python.org/3/library/urllib.request.html#basehandler-objects
-FOLLOWING_METHOD = re.compile(r'http_error_.*|.*_response|redirect_request')
-
-
-def _transport_only(h) -> bool:
-    """`h` is one HTTPSHandler object with no method that could follow a 3xx."""
-    return (
-        not isinstance(h, type)
-        and isinstance(h, urllib.request.HTTPSHandler)
-        and not isinstance(h, urllib.request.HTTPRedirectHandler)
-        and not any(FOLLOWING_METHOD.fullmatch(name) for name in dir(h))
-    )
-
-
 class DirectClient(Client):
     """A Client that sends each request over HTTPS itself to DIRECT_ORIGIN
     only, with the token gh would send, and reads a 3xx as the request's failed
@@ -1187,20 +1180,13 @@ class DirectClient(Client):
 
     refuses_redirects = True
 
-    def __init__(
-        self, *, token=None, https=None, timeout=DIRECT_TIMEOUT, clock=time.monotonic, **kw
-    ):
-        """`https`, the tests' fake, stands in for urllib's HTTPS handler, and
-        then no proxy is read from the environment. It must be one handler
-        object that only opens HTTPS requests: a class, a redirect handler, or
-        one that would answer an error or rewrite a response is refused, as it
-        could follow a 3xx with the token."""
-        if https is not None and not _transport_only(https):
-            raise TypeError('DirectClient takes one HTTPS handler object that follows no redirect')
+    def __init__(self, *, token=None, timeout=DIRECT_TIMEOUT, clock=time.monotonic, **kw):
+        """The opener is urllib's defaults with NoRedirect in place of its
+        redirect handler; a caller hands it no handler, so nothing can join it
+        that follows a 3xx, turns off certificate checks or logs the token."""
         super().__init__(timeout=timeout, **kw)
         self.token, self.clock = token, clock
-        extra = () if https is None else (urllib.request.ProxyHandler({}), https)
-        self.opener = urllib.request.build_opener(NoRedirect(), *extra)
+        self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, method: str, path: str, body=None, headers=()) -> Response:
         if api_base() != DIRECT_ORIGIN:

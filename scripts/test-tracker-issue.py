@@ -1304,6 +1304,10 @@ class IdEntry(unittest.TestCase):
             ('a label without a name', lambda: self.listed(labels=[{'name': 'repo-audit'}, {}])),
             ('labels that are not a list', lambda: self.spoiled_listing(labels=False)),
             ('assignees that are not objects', lambda: self.spoiled_listing(assignees=['x'])),
+            (
+                'an assignee whose login is not text',
+                lambda: self.spoiled_listing(assignees=[{'login': ['x']}]),
+            ),
         ):
             with self.subTest(label):
                 self.github = self.fake.FakeGitHub()
@@ -1312,6 +1316,10 @@ class IdEntry(unittest.TestCase):
                 with self.assertRaises(self.tracker.GhError):
                     self.file('upsert')
                 self.assertEqual(self.writes(), [])
+
+    def test_null_labels_and_assignees_list_as_none(self) -> None:
+        self.spoiled_listing(labels=None, assignees=None)
+        self.assertTrue(self.file('upsert'))
 
     def listed(self, **over) -> None:
         issue = self.github.open_issue(7, 'T')

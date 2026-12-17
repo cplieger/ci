@@ -2043,34 +2043,49 @@ class Direct(unittest.TestCase):
         self.assertTrue(caught.exception.rate_limited)
         self.assertEqual(caught.exception.wait, 1)
 
-    def test_a_redirect_handler_cannot_join_the_direct_client(self):
-        class Follows(github_fake.Stub):
-            def http_error_302(self, req, fp, code, msg, headers):
-                return None
+    def test_the_direct_client_takes_no_handler_and_follows_no_redirect(self):
+        for kw in (
+            {'handlers': (urllib.request.HTTPRedirectHandler,)},
+            {'https': github_fake.Stub()},
+        ):
+            with self.subTest(kw=kw), self.assertRaises(TypeError):
+                ghrest.DirectClient(**kw)
+        handlers = ghrest.DirectClient().opener.handlers
+        followers = [h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler)]
+        self.assertEqual([type(h) for h in followers], [ghrest.NoRedirect])
 
-        class Rewrites(github_fake.Stub):
-            def https_response(self, req, resp):
-                return resp
+    def test_a_joined_fake_keeps_the_client_s_redirect_refusal_and_tls_handler(self):
+        elsewhere = {'Location': 'https://elsewhere.example/repositories/1'}
+        stub = github_fake.Stub((301, {}, elsewhere))
+        c = github_fake.client(stub, tries=1)
+        with self.assertRaises(ghrest.ApiError) as caught:
+            c.get('repositories/1')
+        self.assertEqual(caught.exception.status, 301)
+        # One request, to the API: the token never reached the second host.
+        self.assertEqual([s.path for s in stub.sent], ['repositories/1'])
+        followers = [
+            h for h in c.opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+        ]
+        self.assertEqual([type(h) for h in followers], [ghrest.NoRedirect])
+        # urllib's own HTTPS handler stays beside the fake, verifying
+        # certificates and host names, with no debug output.
+        (own,) = [h for h in c.opener.handlers if type(h) is urllib.request.HTTPSHandler]
+        context = own._context  # noqa: SLF001 - urllib keeps the handler's TLS context private
+        if context is not None:  # None where http.client builds the default context itself
+            self.assertEqual(
+                (context.verify_mode, context.check_hostname), (ssl.CERT_REQUIRED, True)
+            )
+        self.assertFalse(own._debuglevel)  # noqa: SLF001 - as above
 
-        class Both(urllib.request.HTTPRedirectHandler, urllib.request.HTTPSHandler):
-            pass
+    def test_an_answer_hook_that_raises_ends_the_call_unretried(self):
+        def hook(*_a):
+            raise ghrest.ApiError(None, 'hook')
 
-        refused = (
-            urllib.request.HTTPRedirectHandler,
-            urllib.request.HTTPRedirectHandler(),
-            github_fake.Stub,
-            Follows(),
-            Rewrites(),
-            Both(),
-            urllib.request.HTTPHandler(),
-            (github_fake.Stub(),),
-        )
-        for https in refused:
-            with self.subTest(https=https), self.assertRaises(TypeError):
-                ghrest.DirectClient(https=https)
-        with self.assertRaises(TypeError):
-            ghrest.DirectClient(handlers=(urllib.request.HTTPRedirectHandler,))
-        self.assertIsInstance(ghrest.DirectClient(https=github_fake.Stub()), ghrest.DirectClient)
+        stub = github_fake.Stub((201, {}), (201, {}))
+        c = github_fake.client(stub, after_attempt=hook)
+        with self.assertRaises(RuntimeError):
+            c.send('PATCH', 'repositories/1', {})
+        self.assertEqual(len(stub.sent), 1)
 
     def test_each_write_attempt_hands_its_status_to_the_answer_hook(self):
         seen = []

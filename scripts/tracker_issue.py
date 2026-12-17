@@ -158,7 +158,8 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
             issue_number(target, row)
             if not isinstance(row.get('title'), str):
                 raise malformed(target, 'an issue without a title')
-            labels, assignees = row.get('labels', []), row.get('assignees', [])
+            labels = [] if row.get('labels') is None else row['labels']
+            assignees = [] if row.get('assignees') is None else row['assignees']
             if (
                 not isinstance(row.get('body'), str | None)
                 or not isinstance(labels, list)
@@ -167,7 +168,10 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
                     for entry in labels
                 )
                 or not isinstance(assignees, list)
-                or not all(isinstance(entry, dict) for entry in assignees)
+                or not all(
+                    isinstance(entry, dict) and isinstance(entry.get('login'), str | None)
+                    for entry in assignees
+                )
             ):
                 raise malformed(target, 'an issue with a malformed body, labels or assignees')
     return [row for row in rows if 'pull_request' not in row]
@@ -485,8 +489,8 @@ def main_by_id(repo_id: int, argv: list[str], client: ghrest.Client) -> bool:
     True once the mode is done; GhError when a tracker call fails or answers in
     a shape the id entry refuses, raised and not printed, so the caller decides
     what of it to publish. Any other error, a text file that cannot be read
-    among them, and whatever the client's before_write raises pass through as
-    they are."""
+    among them, passes through as it is, as does whatever the client's
+    before_write raises unless it is an ApiError, which a tracker call wraps."""
     args = parse_args(argv, allow_reserved=True, by_id=True)
     if type(repo_id) is not int or repo_id < 1:
         raise GhError(ghrest.ApiError(None, 'not a repository id'))
