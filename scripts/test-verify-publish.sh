@@ -426,6 +426,44 @@ run_step "$LANE"
 chk "V-D2 mirrored lane passes" "$RC" "0"
 chk_has "V-D2 mirrored lane reports ok" "$OUT" \
   "ok: proxy.golang.org github.com/cplieger/probe/yamlenv@v1.1.0"
+# A failed go-nested leg makes the job's result failure, and the lane tags at
+# this commit still say which lanes published: `other`'s leg failed before it
+# tagged, so only yamlenv is read.
+defaults
+export GO_NESTED_RESULT=failure GO_LANES_JSON='["yamlenv","other"]'
+spec '*proxy.golang.org* 0 {"Version":"v1.1.0"}'
+run_step "$LANE"
+chk "V-D3 after a failed leg the lane tagged here is still read back, alone" "$RC|$(sort -u "$CURL_LOG")" "0|$LANE_URL"
+chk_has "V-D3 and reported" "$OUT" "ok: proxy.golang.org github.com/cplieger/probe/yamlenv@v1.1.0"
+chk_lacks "V-D3 with no nothing-read notice" "$OUT" "Nothing was read back"
+defaults
+export GO_NESTED_RESULT=failure GO_LANES_JSON='["yamlenv","other"]'
+spec "*proxy.golang.org* 22 github.com/cplieger/probe/yamlenv@v1.1.0: not found"
+run_step "$LANE"
+chk "V-D4 and one the proxy cannot resolve still fails the job" "$RC" "1"
+chk_has "V-D4 naming it" "$OUT" "::error::proxy.golang.org github.com/cplieger/probe/yamlenv@v1.1.0 is not resolvable"
+# `other`'s leg failed before it tagged and no other lane tagged: nothing is
+# read, and the step says so instead of passing silently.
+defaults
+export GO_NESTED_RESULT=failure GO_LANES_JSON='["other"]'
+spec '*proxy.golang.org* 0 {"Version":"v1.1.0"}'
+run_step "$LANE"
+chk "V-D5 a failed leg that never tagged reads nothing" "$RC|$(lines "$CURL_LOG")" "0|0"
+chk_has "V-D5 and says so" "$OUT" "::notice::Nothing was read back: this run published nothing to a registry."
+
+# ── V-M: a list from detect that is not a JSON array fails the step ─────────
+# Read inside the loop's process substitution, jq's failure would go unseen
+# and the list would read as no item, passing with nothing checked.
+for bad in '{}' 'not json' ''; do
+  for list in SUBPACKAGES_JSON:SUBPACKAGE_RESULT=success HALVES_JSON:HALVES_RESULT=failure GO_LANES_JSON:GO_NESTED_RESULT=failure; do
+    defaults
+    export "${list#*:}" "${list%%:*}=$bad"
+    spec '*proxy.golang.org* 0 {"Version":"v1.1.0"}' "*registry.npmjs.org* 0 {}" "*jsr.io* 0 {}"
+    run_step "$LANE"
+    chk "V-M1 ${list%%:*}='$bad' fails the step, reading nothing" "$RC|$(lines "$CURL_LOG")" "1|0"
+    chk_has "V-M1 ${list%%:*}='$bad' named" "$OUT" "::error::${list%%:*} is not a JSON array: $bad"
+  done
+done
 
 # ── V-E: the arity invariant the file exists for ─────────────────────────────
 # With `probe` on a stale arity, `url` is unset, the function dies under set -u
@@ -442,6 +480,7 @@ chk "V-E1 probe/probe_ts arity agrees: both registries reached, in order" \
 $JSR_URL"
 chk "V-E1 nothing else was requested" "$(lines "$CURL_LOG")" "2"
 chk "V-E1 the run passes" "$RC" "0"
+chk_lacks "V-E1 with no nothing-read notice" "$OUT" "Nothing was read back"
 
 # ── V-F: the two channels ────────────────────────────────────────────────────
 D=$(casedir f1)
@@ -528,6 +567,41 @@ run_step "$HALF"
 chk "V-H5 the half's npm read waits before the lane's proxy read, as npm's bound is the longest" \
   "$RC|$(head -1 "$CURL_LOG")|$(tail -1 "$CURL_LOG")" \
   "0|$HALF_NPM|https://proxy.golang.org/github.com/cplieger/probe/alpha/@v/v1.4.0.info"
+# After failed legs of both matrices the lane tags here still say what
+# published: beta's go-nested leg failed before it tagged, so lane-halves
+# failed its half too, and neither is read; alpha's half and module are.
+defaults
+export HALVES_RESULT=failure HALVES_JSON='["alpha","beta"]' GO_NESTED_RESULT=failure GO_LANES_JSON='["alpha","beta"]'
+HALF_HEAD=$(git -C "$HALF" rev-parse HEAD)
+export GITHUB_SHA="$HALF_HEAD" GH_HEAD="$HALF_HEAD"
+spec "*registry.npmjs.org* 0 {}" "*jsr.io* 0 {}" '*proxy.golang.org* 0 {"Version":"v1.4.0"}'
+run_step "$HALF"
+chk "V-H9 after failed legs the tagged lane's half and module are read back, the untagged lane's are not" \
+  "$RC|$(cat "$CURL_LOG")" "0|$HALF_NPM
+https://jsr.io/@cplieger/alpha/1.4.0_meta.json
+https://proxy.golang.org/github.com/cplieger/probe/alpha/@v/v1.4.0.info"
+# A half that failed after its lane tagged is read too, and reported, while a
+# sibling half that published is read back beside it.
+HALF2="$WORK/half2"
+mkdir -p "$HALF2/alpha/web" "$HALF2/gamma/web"
+git -C "$HALF2" init -q -b main
+for l in alpha gamma; do
+  printf 'module github.com/cplieger/probe/%s\n\ngo 1.26.5\n' "$l" >"$HALF2/$l/go.mod"
+  printf '{"name":"@cplieger/%s","version":"0.0.0"}\n' "$l" >"$HALF2/$l/web/package.json"
+done
+git -C "$HALF2" add alpha gamma
+git -C "$HALF2" -c user.email=probe@ci.local -c user.name=probe -c commit.gpgsign=false commit -qm "feat: two halves"
+git -C "$HALF2" tag alpha/v1.4.0
+git -C "$HALF2" tag gamma/v2.0.0
+defaults
+export HALVES_RESULT=failure HALVES_JSON='["alpha","gamma"]'
+HALF2_HEAD=$(git -C "$HALF2" rev-parse HEAD)
+export GITHUB_SHA="$HALF2_HEAD" GH_HEAD="$HALF2_HEAD"
+spec "*registry.npmjs.org/@cplieger/alpha* 22 {}" "*registry.npmjs.org* 0 {}" "*jsr.io* 0 {}"
+run_step "$HALF2"
+chk "V-H10 a tagged half that failed to publish fails the read-back" "$RC" "1"
+chk_has "V-H10 naming it" "$OUT" "::error::npm @cplieger/alpha@1.4.0 is not published"
+chk_has "V-H10 and the half that published is still read back" "$OUT" "ok: npm @cplieger/gamma@2.0.0"
 
 # A later dev tag of the lane on a child with the same tree: the half lane-halves
 # publishes here is read back, unless npm's dev already names a later build,
@@ -673,5 +747,50 @@ export CHANNEL=dev VERSION=v1.2.3-dev.1 TS_RESULT=success GH_HEAD=$moved GITHUB_
 spec "*registry.npmjs.org* 22 {}"
 run_step "$TAGGED"
 chk "V-R6 one whose branch git cannot walk is verified, and fails" "$RC" "1"
+
+# ── V-J: the job's gate, and the receipts behind it ─────────────────────────
+# Both `if:`s are evaluated as GitHub reads them (workflow_replay.job_condition).
+# A failed job leaves the rest to read back, and the failed job keeps the run
+# red; receipts still need each job they wait on to pass or skip.
+gate() { # <job> <need=result>|channel=<c>... -> true|false; detect succeeded on stable, every other need skipped
+  python3 - "$RELEASE_YAML" "$ROOT/scripts" "$@" <<'PY'
+import sys, yaml
+sys.path.insert(0, sys.argv[2])
+import workflow_replay
+wf, job = yaml.safe_load(open(sys.argv[1])), sys.argv[3]
+needs = {n: {"result": "skipped"} for n in wf["jobs"][job]["needs"]}
+needs["detect"].update(result="success", outputs={"channel": "stable"})
+for kv in sys.argv[4:]:
+    name, result = kv.split("=")
+    if name == "channel":
+        needs["detect"]["outputs"]["channel"] = result
+    else:
+        needs[name]["result"] = result
+print(str(workflow_replay.job_condition(wf, job, {"needs": needs}, [])).lower())
+PY
+}
+chk "V-J1 a failed lane leg still reads back its siblings" "$(gate verify-publish go-nested=failure)" "true"
+chk "V-J1 as does a failed half" "$(gate verify-publish go-nested=success lane-halves=failure)" "true"
+chk "V-J1 or a failed root beside lanes that published" "$(gate verify-publish go=failure go-nested=success)" "true"
+chk "V-J1 or a failed subpackage beside a root that published" "$(gate verify-publish go=success subpackage=failure)" "true"
+chk "V-J2 a run that published reads back" \
+  "$(gate verify-publish go=success)|$(gate verify-publish ts=success)|$(gate verify-publish subpackage=success)|$(gate verify-publish go-nested=success)" \
+  "true|true|true|true"
+chk "V-J3 nothing published, nothing is read" \
+  "$(gate verify-publish)|$(gate verify-publish go=failure)|$(gate verify-publish docker=success)" "false|false|false"
+for need in detect docker go ts subpackage go-nested lane-halves; do
+  chk "V-J4 a cancelled $need stops it" "$(gate verify-publish go=success go-nested=success "$need=cancelled")" "false"
+done
+chk "V-L1 receipts follow a clean read-back" \
+  "$(gate receipts go=success go-nested=success lane-halves=success verify-publish=success)" "true"
+for need in detect docker go ts subpackage go-nested lane-halves; do
+  chk "V-L2 a failed $need records no receipt, though the read-back passed" \
+    "$(gate receipts go=success go-nested=success "$need=failure" verify-publish=success)" "false"
+  chk "V-L2 nor a cancelled $need" \
+    "$(gate receipts go=success go-nested=success "$need=cancelled" verify-publish=success)" "false"
+done
+chk "V-L3 a dev run records no receipt" \
+  "$(gate receipts channel=dev go=success go-nested=success verify-publish=success)" "false"
+chk "V-L4 nor does a read-back that did not pass" "$(gate receipts go=success verify-publish=failure)" "false"
 
 echo "PASS: verify-publish probe contract holds (${PASS} checks)"
