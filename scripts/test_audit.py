@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import copy
 import errno
+import hashlib
 import importlib.util
 import io
 import itertools
@@ -32,6 +33,21 @@ owner_fixture.set_context()
 
 import audit  # noqa: E402
 
+CI_ID = zlib.crc32(b'ci')
+CI_API = f'repositories/{CI_ID}'
+audit.RUN['ci_id'] = CI_ID
+
+
+def repo_id(name: str) -> int:
+    return zlib.crc32(name.encode())
+
+
+def digest(path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+# Every grading run proves ci; archived, so it is not graded.
+CI_ROW = owner_fixture.repo_row('cplieger', 'ci', id=CI_ID, archived=True)
 HOST = 'deploy.example'
 MAIN_BRANCH = {'name': 'main'}
 DEV_RULESET = audit.expected_ruleset('dev')
@@ -2204,7 +2220,8 @@ class MainDefaultIdentity(unittest.TestCase):
     reads, in order, are its `expected` (testdata/audit/main-default.json), with
     its merge-model lines regraded squash-only; the gate is read from the
     committed caller now, so those reads replace the baseline's check-run
-    reads. A public release.yaml caller there is HARD."""
+    reads, and ci is read by its listing id. A public release.yaml caller there
+    is HARD."""
 
     SCENARIOS: ClassVar[list] = json.loads(MAIN_DEFAULT.read_text())['scenarios']
 
@@ -2246,6 +2263,8 @@ class MainDefaultIdentity(unittest.TestCase):
                 None,
             ),
             ('listing without private', lambda m: m.pop('private'), None),
+            ('listing without an id', lambda m: m.pop('id'), None),
+            ('listing with another id', lambda m: m.update(id=m['id'] + 1), None),
         ):
             with self.subTest(label):
                 case = copy.deepcopy(sc)
@@ -2266,6 +2285,16 @@ class MainDefaultIdentity(unittest.TestCase):
         got = audit_over_answers(audit, case)
         self.assertNotIn(rules, got['reads'])
         self.assertNotIn(audit.VISIBILITY_UNRESOLVED, got['errors'])
+        for label, ids in (
+            ('without an id', lambda m: m.pop('id')),
+            ('with another id', lambda m: m.update(id=m['id'] + 1)),
+        ):
+            with self.subTest(f'both private, listing {label}'):
+                hidden = copy.deepcopy(case)
+                ids(hidden['meta'])
+                got = audit_over_answers(audit, hidden)
+                self.assertEqual(got['errors'], [audit.VISIBILITY_UNRESOLVED])
+                self.assertEqual(got['reads'], [repo], 'nothing past the settings is read')
 
     def test_a_repo_whose_settings_are_unreadable_or_unusable_is_fatal(self):
         meta = {'name': 'httpx', 'visibility': 'public', 'private': False}
@@ -2320,6 +2349,24 @@ class MainDefaultIdentity(unittest.TestCase):
                     [got[k] for k in ('hard', 'warn', 'errors')],
                     [want[k] for k in ('hard', 'warn', 'errors')],
                 )
+
+    def test_a_token_that_hides_the_merge_model_gives_an_error_and_no_drift(self):
+        for hidden in (list(audit.GOV_HARD), ['squash_merge_commit_message']):
+            with self.subTest(hidden=hidden):
+                self.merge_model_hidden(hidden)
+
+    def merge_model_hidden(self, hidden: list) -> None:
+        sc = copy.deepcopy(next(sc for sc in self.SCENARIOS if sc['meta']['name'] == 'notes'))
+        self.assertEqual(sc['meta']['visibility'], 'private')
+        for k in hidden:
+            sc['answers']['repos/cplieger/notes'].pop(k)
+        got = audit_over_answers(audit, sc)
+        self.assertIn(audit.MERGE_MODEL_HIDDEN, got['errors'])
+        self.assertFalse([h for h in got['hard'] if h.split('=', 1)[0] in audit.GOV_HARD])
+        self.assertEqual(
+            got['hard'],
+            [h for h in self.squash_only(sc)['hard'] if h.split('=', 1)[0] not in audit.GOV_HARD],
+        )
 
     def test_the_scenarios_cover_the_merge_model_squash_only_would_reject(self):
         repos = [sc['answers'][f'repos/cplieger/{sc["meta"]["name"]}'] for sc in self.SCENARIOS]
@@ -2687,7 +2734,7 @@ class RestTransport(unittest.TestCase):
         _, slept = self.replies(limited, limited, limited)
         self.assertIs(audit.gh_json('repos/cplieger/x'), audit.API_ERROR)
         self.assertIs(audit.gh_json_strict('repos/cplieger/x'), audit.API_ERROR)
-        self.assertIsNone(audit.file_text('x', 'go.mod'))
+        self.assertIsNone(audit.file_text(audit.repo_api('x'), 'go.mod'))
         self.assertEqual(slept, [])
 
     def test_a_definitive_4xx_is_absence_for_gh_json_and_an_error_for_strict(self):
@@ -2707,18 +2754,20 @@ class RestTransport(unittest.TestCase):
     def test_file_text_decodes_a_file_and_reads_a_404_as_absent(self):
         body = {'content': base64.encodebytes(b'module github.com/cplieger/x\n').decode()}
         asked, _ = self.replies(gh_ok(body))
-        self.assertEqual(audit.file_text('x', 'go.mod'), 'module github.com/cplieger/x\n')
+        self.assertEqual(
+            audit.file_text(audit.repo_api('x'), 'go.mod'), 'module github.com/cplieger/x\n'
+        )
         self.assertEqual(asked, ['repos/cplieger/x/contents/go.mod'])
         asked, slept = self.replies(gh_http(404), gh_http(404))
-        self.assertEqual(audit.file_text('x', 'go.mod'), '')
+        self.assertEqual(audit.file_text(audit.repo_api('x'), 'go.mod'), '')
         self.assertEqual((len(asked), slept), (2, [audit.CONTENTS_404_RECHECK_SECONDS]))
 
     def test_a_contents_404_that_a_second_read_contradicts_is_not_absence(self):
         body = {'content': base64.encodebytes(b'{}').decode()}
         self.replies(gh_http(404), gh_ok(body))
-        self.assertEqual(audit.file_text('x', 'renovate.json'), '{}')
+        self.assertEqual(audit.file_text(audit.repo_api('x'), 'renovate.json'), '{}')
         self.replies(gh_http(404), gh_http(502), gh_http(502), gh_http(502), gh_http(502))
-        self.assertIsNone(audit.file_text('x', 'renovate.json'))
+        self.assertIsNone(audit.file_text(audit.repo_api('x'), 'renovate.json'))
 
     def test_a_404_outside_the_contents_api_is_read_once(self):
         asked, slept = self.replies(gh_http(404))
@@ -2727,13 +2776,13 @@ class RestTransport(unittest.TestCase):
 
     def test_file_text_reads_a_definitive_non_404_as_unknown(self):
         self.replies(gh_http(403))
-        self.assertIsNone(audit.file_text('x', 'go.mod'))
+        self.assertIsNone(audit.file_text(audit.repo_api('x'), 'go.mod'))
 
     def test_file_text_of_a_directory_is_unknown_not_content(self):
         self.replies(gh_ok([{'name': 'a.go'}]))
-        self.assertIsNone(audit.file_text('x', 'cmd'))
+        self.assertIsNone(audit.file_text(audit.repo_api('x'), 'cmd'))
         self.replies(gh_ok({'type': 'submodule'}))
-        self.assertIsNone(audit.file_text('x', 'vendor'))
+        self.assertIsNone(audit.file_text(audit.repo_api('x'), 'vendor'))
 
     def test_file_text_reads_content_that_does_not_decode_as_empty(self):
         for body in (
@@ -2743,7 +2792,7 @@ class RestTransport(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 self.replies(gh_ok(body))
-                self.assertEqual(audit.file_text('x', 'go.mod'), '')
+                self.assertEqual(audit.file_text(audit.repo_api('x'), 'go.mod'), '')
 
 
 class Discovery(unittest.TestCase):
@@ -2751,13 +2800,20 @@ class Discovery(unittest.TestCase):
 
     REPOS: ClassVar[list] = [
         owner_fixture.repo_row(
-            'cplieger', 'httpx', created_at='2026-01-01T00:00:00Z', has_issues=True
+            'cplieger',
+            'httpx',
+            id=repo_id('httpx'),
+            created_at='2026-01-01T00:00:00Z',
+            has_issues=True,
         ),
-        owner_fixture.repo_row('cplieger', 'old', archived=True),
-        owner_fixture.repo_row('cplieger', 'loki', fork=True),
+        owner_fixture.repo_row('cplieger', 'old', id=repo_id('old'), archived=True),
+        owner_fixture.repo_row('cplieger', 'loki', id=repo_id('loki'), fork=True),
+        CI_ROW,
     ]
 
-    def run_main(self, fake_gh, *argv: str, collect=None) -> tuple[int, list, list, str]:
+    def run_main(
+        self, fake_gh, *argv: str, collect=None, checkout=CI_ID
+    ) -> tuple[int, list, list, str]:
         """(exit code, paths asked, metas collect() received, stderr) of main()
         when `collect` grades each meta, by default as unreadable, so main()
         reads nothing past the listing and exits 2 on those errors."""
@@ -2783,23 +2839,30 @@ class Discovery(unittest.TestCase):
         saved = (audit.gh, audit.collect)
         audit.gh, audit.collect = recorded, fake_collect
         try:
-            report = audit_run(*argv)
+            report = audit_run(*argv, checkout=checkout)
         finally:
             audit.gh, audit.collect = saved
         self.public = text(report.public)
         return report.code, asked, metas, text(report.private)
 
     def test_the_listing_is_rest_and_drops_archived_repos_and_forks(self):
-        code, asked, metas, _ = self.run_main(listing_gh(self.REPOS))
+        code, asked, metas, _ = self.run_main(listing_gh(self.REPOS, other=settings_gh()))
         self.assertEqual(code, 2)
         self.assertEqual(
-            asked, ['users/cplieger', 'user/repos?affiliation=owner&per_page=100&page=1']
+            asked,
+            [
+                'users/cplieger',
+                'user/repos?affiliation=owner&per_page=100&page=1',
+                'repos/cplieger/ci',
+            ],
+            'after the workers, one proof read of ci',
         )
         self.assertEqual(
             metas,
             [
                 {
                     'name': 'httpx',
+                    'id': repo_id('httpx'),
                     'archived': False,
                     'fork': False,
                     'private': False,
@@ -2823,6 +2886,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual(self.public, 'repo listing failed: OwnerError\n')
         self.assertIn('repo listing failed: a repository row names no owner login', private)
 
+    def test_a_malformed_private_row_reaches_the_private_report_alone(self):
+        canary = {**self.REPOS[0], 'name': 'canary-secret', 'private': True}
+        canary['visibility'] = 'private'
+        for label, row in (
+            ('no owner', {k: v for k, v in canary.items() if k != 'owner'}),
+            ('another owner', {**canary, 'full_name': 'escarcelle/canary-secret'}),
+            ('another name', {**canary, 'full_name': 'cplieger/canary-secret', 'name': 'x'}),
+        ):
+            with self.subTest(label):
+                code, _, metas, private = self.run_main(listing_gh([self.REPOS[0], row]))
+                self.assertEqual((code, metas), (2, []))
+                self.assertEqual(self.public, 'repo listing failed: OwnerError\n')
+                self.assertIn('row 2', private)
+                self.assertIn('canary-secret', private)
+
     def test_a_name_the_owner_does_not_have_is_refused_naming_the_owner(self):
         code, _, metas, private = self.run_main(listing_gh(self.REPOS), '--repo', 'theirs')
         self.assertEqual((code, metas), (2, []))
@@ -2834,9 +2912,14 @@ class Discovery(unittest.TestCase):
         """collect() runs for real over a `gh` that answers both owners' rows in
         every listing: only the own owner's repository is read, at the endpoint
         its account type names."""
+        cis = [
+            owner_fixture.repo_row(login, 'ci', id=repo_id(f'{login}/ci'), archived=True)
+            for login in owner_fixture.ACCOUNT_TYPES
+        ]
         for login in owner_fixture.ACCOUNT_TYPES:
             listing = owner_fixture.LISTING_PATHS[login]
             mine = f'repos/{owner_fixture.OWN_REPO[login]}'
+            own_ci = (f'repos/{login}/ci', f'repositories/{repo_id(f"{login}/ci")}/')
             with (
                 self.subTest(login),
                 unittest.mock.patch.object(audit, 'OWNER', login),
@@ -2844,15 +2927,23 @@ class Discovery(unittest.TestCase):
                 redirect_stdout(io.StringIO()),
             ):
                 code, asked, metas, _ = self.run_main(
-                    listing_gh(owner_fixture.TWO_OWNER_LISTING, login), collect=audit.collect
+                    listing_gh([*owner_fixture.TWO_OWNER_LISTING, *cis], login),
+                    collect=audit.collect,
+                    checkout=repo_id(f'{login}/ci'),
                 )
             self.assertEqual(code, 2, 'every read 404s, so no repo is readable')
             page = f'{listing}{"&" if "?" in listing else "?"}per_page=100&page=1'
             self.assertEqual(asked[:2], [f'users/{login}', page])
             self.assertEqual([m['name'] for m in metas], [mine.rsplit('/', 1)[1]])
             self.assertIn(mine, asked[2:])
+            self.assertEqual(asked[-1], own_ci[0], 'its own ci is proven last')
             self.assertEqual(
-                [p for p in asked[2:] if p != mine and not p.startswith(f'{mine}/')], []
+                [
+                    p
+                    for p in asked[2:]
+                    if p not in (mine, own_ci[0]) and not p.startswith((f'{mine}/', own_ci[1]))
+                ],
+                [],
             )
 
     def test_a_third_owner_is_refused_before_any_call(self):
@@ -2866,6 +2957,7 @@ RUN_ENV: dict = {
     'GITHUB_SERVER_URL': 'https://github.com',
     'GITHUB_REPOSITORY': 'cplieger/ci',
     'GITHUB_RUN_ID': '7',
+    'GITHUB_RUN_ATTEMPT': '1',
 }
 RUN_LINK = 'https://github.com/cplieger/ci/actions/runs/7'
 TITLE = 'Repository audit findings'
@@ -2938,20 +3030,24 @@ class FakeIssues:
             p.stop()
 
 
-def audit_run(*argv: str) -> audit.Report:
-    """The Report main() publishes for `argv`, without main()'s descriptor boundary."""
-    try:
-        return audit.run(audit.parse_args(list(argv)))
-    except audit.UsageError as stop:
-        return audit.Report([stop.text], code=stop.code)
+def audit_run(*argv: str, output: Path | None = None, checkout: int = CI_ID) -> audit.Report:
+    """The Report main() publishes for `argv`, without main()'s descriptor
+    boundary; the step output it hands on goes to `output`, else nowhere, and
+    under Actions the run checked out the repository with id `checkout`."""
+    env = {'GITHUB_REPOSITORY_ID': str(checkout)}
+    if output:
+        env['GITHUB_OUTPUT'] = str(output)
+    with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.dict(audit.RUN):
+        if output is None:
+            os.environ.pop('GITHUB_OUTPUT', None)
+        try:
+            return audit.run(audit.parse_args(list(argv)))
+        except audit.UsageError as stop:
+            return audit.Report([stop.text], code=stop.code)
 
 
 def text(lines: list) -> str:
     return '\n'.join(lines) + '\n'
-
-
-def repo_id(name: str) -> int:
-    return zlib.crc32(name.encode())
 
 
 def settings_gh(other=None, visibility='public', ids=repo_id):
@@ -3010,13 +3106,14 @@ class IssueFiling(unittest.TestCase):
             {'visibility': 'public', 'private': False, 'id': self.ids.get(name, repo_id(name))}
         )
 
-    def findings(self, *rows, scoped=False, visibility='all') -> str:
+    def findings(self, *rows, scoped=False, visibility='all', run=None) -> str:
         path = Path(self.tmp.name) / 'findings.json'
         path.write_text(
             json.dumps(
                 {
                     'scoped': scoped,
                     'visibility': visibility,
+                    'run': audit.run_identity() if run is None else run,
                     'repos': list(rows),
                     'not_public': {'repos': 0, 'hard': 0, 'warnings': 0, 'errors': 0},
                 }
@@ -3024,11 +3121,12 @@ class IssueFiling(unittest.TestCase):
         )
         return str(path)
 
-    def file(self, fake: FakeIssues, path: str, *, dry_run=False) -> tuple[int, str, str]:
-        """(exit code, the published text, what the tracker wrote to the operator sink)."""
+    def file(self, fake: FakeIssues, path: str, *, dry_run=False, sha=None) -> tuple[int, str, str]:
+        """(exit code, the published text, what the tracker wrote to the operator
+        sink), handed the digest of the file's bytes unless `sha` is given."""
         sink = io.StringIO()
         with fake, redirect_stdout(sink), redirect_stderr(sink):
-            report = audit.file_issues(path, dry_run)
+            report = audit.file_issues(path, digest(path) if sha is None else sha, dry_run)
         return report.code, text(report.public), sink.getvalue()
 
     def open_issues(self, fake: FakeIssues, name: str) -> list[dict]:
@@ -3220,7 +3318,49 @@ class IssueFiling(unittest.TestCase):
             with self.subTest(text=text):
                 bad.write_text(text)
                 self.assertEqual(self.file(FakeIssues(), str(bad))[0], 2)
-        self.assertEqual(self.file(FakeIssues(), str(bad) + '.absent')[0], 2)
+        self.assertEqual(self.file(FakeIssues(), str(bad) + '.absent', sha='0' * 64)[0], 2)
+
+    def test_a_file_that_is_not_the_one_the_grading_run_wrote_is_refused_before_any_call(self):
+        fake = FakeIssues()
+        path = self.findings(row('httpx', hard=['no branch protection on default branch']))
+        sha = digest(path)
+        original = Path(path).read_bytes()
+        changed = original.replace(b'"hard"', b'"hard" ')
+        for label, body, given, message in (
+            ('one byte changed', changed, sha, 'does not match the digest'),
+            (
+                'bytes that are not JSON, under the old digest',
+                b'{not',
+                sha,
+                'does not match the digest',
+            ),
+            ('another digest', original, '0' * 64, 'does not match the digest'),
+        ):
+            with self.subTest(label):
+                Path(path).write_bytes(body)
+                code, out, _ = self.file(fake, path, sha=given)
+                self.assertEqual(
+                    (code, out),
+                    (2, f'error: the findings file {message} the grading run handed on\n'),
+                )
+                self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
+        for label, run, env in (
+            ('another run', 'another run', {}),
+            (
+                'an earlier attempt of this run',
+                '7.1',
+                {'GITHUB_ACTIONS': 'true', 'GITHUB_RUN_ATTEMPT': '2'},
+            ),
+        ):
+            with self.subTest(label), unittest.mock.patch.dict(os.environ, env):
+                if env:
+                    self.assertEqual(audit.run_identity(), '7.2')
+                path = self.findings(row('httpx'), run=run)
+                code, out, _ = self.file(fake, path)
+                self.assertEqual(
+                    (code, out), (2, 'error: the findings file comes from another run\n')
+                )
+                self.assertEqual((fake.reads, fake.writes, self.reread), ([], [], []))
 
     def test_a_row_without_its_name_or_lists_refuses_the_file_before_any_call(self):
         fake = FakeIssues()
@@ -3312,32 +3452,50 @@ class FindingsOut(unittest.TestCase):
     last_visibility = 'public'
     last_id = staticmethod(repo_id)
 
+    # What ci's settings answer at its proof: public with its id unless set;
+    # the repos in `private_at_proof` answer private.
+    ci_answer = None
+    private_at_proof: ClassVar[frozenset] = frozenset()
+    # Tag names each repo's id-addressed tag listing answers; the checkout's id.
+    tags: ClassVar[dict] = {}
+    checkout = CI_ID
+
     def last_read(self, *args):
         """The settings answer at the time of the call: a 404 when last_visibility is None."""
+        for name, names in self.tags.items():
+            if gh_path(args) == f'repositories/{repo_id(name)}/tags?per_page=100&page=1':
+                return gh_ok(tag_rows(*names))
+        if gh_path(args) == 'repos/cplieger/ci':
+            return self.ci_answer or settings_gh()(*args)
+        if gh_path(args).removeprefix('repos/cplieger/') in self.private_at_proof:
+            return settings_gh(visibility='private')(*args)
         if self.last_visibility is None:
             return gh_http(404)
         return settings_gh(visibility=self.last_visibility, ids=self.last_id)(*args)
 
     def run_main(
-        self, listing: list, settings: dict, *argv: str, codeowners=None
+        self, listing: list, settings: dict, *argv: str, codeowners=None, ci=True, collect=None
     ) -> tuple[int, str, dict | None]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
+        self.output = Path(tmp.name) / 'output'
         filed = []
         saved = (audit.gh, audit.collect, audit.tracker_issue.main)
-        audit.gh = listing_gh(listing, other=self.last_read)
-        audit.collect = lambda meta: copy.deepcopy(settings[meta['name']])
+        audit.gh = listing_gh([*listing, CI_ROW] if ci else listing, other=self.last_read)
+        audit.collect = collect or (lambda meta: copy.deepcopy(settings[meta['name']]))
         audit.tracker_issue.main = lambda *a, **k: filed.append(a) or 0
         for phase, effect in (
-            ('collect_first_party_majors', None),
+            ('collect_requirements', None),
             ('collect_codeowners', codeowners),
         ):
             patch = unittest.mock.patch.object(audit, phase, side_effect=effect)
             patch.start()
             self.addCleanup(patch.stop)
         try:
-            report = audit_run('--findings-out', str(out_path), *argv)
+            report = audit_run(
+                '--findings-out', str(out_path), *argv, output=self.output, checkout=self.checkout
+            )
         finally:
             audit.gh, audit.collect, audit.tracker_issue.main = saved
         self.private = text(report.private)
@@ -3353,6 +3511,7 @@ class FindingsOut(unittest.TestCase):
         return owner_fixture.repo_row(
             'cplieger',
             name,
+            id=repo_id(name),
             private=not public,
             visibility='public' if public else 'private',
             default_branch=branch,
@@ -3405,6 +3564,319 @@ class FindingsOut(unittest.TestCase):
         )
         self.assertNotIn('secret', out)
         self.assertIn('- secret  (priv)\n-   [HARD] no branch protection', self.private)
+
+    def test_a_run_whose_ci_is_not_proven_public_grades_nothing(self):
+        listing = [self.meta('broken', public=True), self.meta('secret')]
+        settings = {'broken': clean_public('broken'), 'secret': main_only('secret')}
+        for label, ci, answer in (
+            ('not listed', False, None),
+            ('private', True, gh_ok({'visibility': 'private', 'private': True, 'id': CI_ID})),
+            (
+                'another repository',
+                True,
+                gh_ok({'visibility': 'public', 'private': False, 'id': CI_ID + 1}),
+            ),
+            ('unreadable', True, gh_http(404)),
+            ('unusable', True, gh_ok('null')),
+        ):
+            with self.subTest(label):
+                self.ci_answer = answer
+                code, out, findings = self.run_main(listing, settings, ci=ci)
+                self.assertEqual((code, out, findings), (2, f'{audit.CI_UNPROVEN}\n', None))
+                self.assertFalse(self.output.exists(), 'no digest is handed on')
+
+    def test_the_run_wide_notices_are_decided_from_the_public_rows_alone(self):
+        """A private repo whose hooks or merge-model fields the token reads changes
+        no public notice and no abort; the private report has the fleet-wide one."""
+        listing = [self.meta('open', public=True), self.meta('canary-private')]
+        for field, public, private, notice in (
+            ('webhook_readable', False, True, audit.WEBHOOKS_UNREADABLE),
+            ('admin_visible', False, True, audit.UNDER_SCOPED.splitlines()[0]),
+            ('used_by_readable', False, True, audit.USED_BY_UNREADABLE),
+        ):
+            for shown, hidden in ((public, private), (private, public)):
+                with self.subTest(field=field, public=shown):
+                    settings = {
+                        'open': clean_public('open'),
+                        'canary-private': main_only('canary-private'),
+                    }
+                    for s, value in (
+                        (settings['open'], shown),
+                        (settings['canary-private'], hidden),
+                    ):
+                        s[field] = value
+                        s['used_by_attempted'] = field == 'used_by_readable'
+                    with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
+                        _, out, _ = self.run_main(listing, settings)
+                    self.assertEqual(notice in out, not shown, out)
+                    self.assertNotIn('canary-private', out)
+                    self.assertIn('Run-wide notices over every repository:\n', self.private)
+                    self.assertNotIn(notice, self.private, 'one repository reads it')
+
+    def test_a_dependency_turned_private_after_its_own_worker_is_withheld_twice(self):
+        """Its own row and the line of a consumer that read it as a dependency."""
+        consumer = clean_public('consumer')
+        consumer['requirements'] = [
+            {
+                'path': 'go.mod',
+                'shown': 'github.com/cplieger/dep/v2',
+                'repo': 'dep',
+                'lane': '',
+                'major': 2,
+            }
+        ]
+        self.private_at_proof = frozenset({'dep'})
+        self.tags = {'dep': ['v3.0.0']}
+        code, out, findings = self.run_main(
+            [self.meta('consumer', public=True), self.meta('dep', public=True)],
+            {'consumer': consumer, 'dep': clean_public('dep')},
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual([r['name'] for r in findings['repos']], ['consumer'])
+        self.assertIn(
+            '[error] go.mod: requires github.com/cplieger/dep/v2, which names no public cplieger repository\n',
+            out,
+        )
+        self.assertNotIn('- dep ', out)
+        self.assertNotIn('latest is v3', out + self.private)
+        self.assertTrue(findings['repos'][0]['errors'], 'the consumer files nothing')
+        self.assertIn(f'- dep  (unresolved)\n-   [error] {audit.VISIBILITY_CHANGED}', self.private)
+        self.private_at_proof = frozenset()
+        _, out, _ = self.run_main(
+            [self.meta('consumer', public=True), self.meta('dep', public=True)],
+            {'consumer': consumer, 'dep': clean_public('dep')},
+        )
+        self.assertIn('go.mod: requires github.com/cplieger/dep/v2, latest is v3\n', out)
+
+    def test_a_proof_read_that_raises_is_that_repo_s_outcome_alone(self):
+        real = audit.repo_settings
+
+        def raising(raised):
+            def settings(name):
+                if name == raised:
+                    raise RuntimeError('a transport failure')
+                return real(name)
+
+            return settings
+
+        listing = [self.meta('ok', public=True), self.meta('lost', public=True)]
+        settings = {'ok': clean_public('ok'), 'lost': clean_public('lost')}
+        with unittest.mock.patch.object(audit, 'repo_settings', raising('lost')):
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual((code, [r['name'] for r in findings['repos']]), (2, ['ok']))
+        self.assertIn(f'- lost  (unresolved)\n-   [error] {audit.LAST_READ_FAILED}', self.private)
+        with unittest.mock.patch.object(audit, 'repo_settings', raising('ci')):
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual((code, out, findings), (2, f'{audit.CI_UNPROVEN}\n', None))
+
+    def test_the_standards_come_only_from_a_checkout_of_the_proven_ci(self):
+        listing, settings = [self.meta('ok', public=True)], {'ok': clean_public('ok')}
+        self.checkout = CI_ID + 1
+        with unittest.mock.patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}):
+            code, out, findings = self.run_main(listing, settings)
+        self.assertEqual((code, out, findings), (2, f'{audit.CI_UNPROVEN}\n', None))
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop('GITHUB_ACTIONS', None)
+            code, _, findings = self.run_main(listing, settings)
+        self.assertEqual((code, [r['name'] for r in findings['repos']]), (0, ['ok']))
+
+    def test_two_repositories_giving_one_name_or_id_grade_nothing_unless_all_are_private(self):
+        row = self.meta('dup', public=True)
+        hidden = self.meta('canary-private')
+        unresolved = {**self.meta('canary-unresolved'), 'id': row['id'], 'visibility': None}
+        for label, first, other in (
+            ('another id', row, {**row, 'id': 7}),
+            ('another case', row, {**row, 'id': 7, 'name': 'DUP', 'full_name': 'cplieger/DUP'}),
+            ('another name', row, {**row, 'name': 'renamed', 'full_name': 'cplieger/renamed'}),
+            ('a private row with its id', row, {**hidden, 'id': row['id']}),
+            (
+                'a private row with its name',
+                {**row, 'id': 7},
+                {**hidden, 'name': 'dup', 'full_name': 'cplieger/dup'},
+            ),
+            ('an unresolved row with a private one', {**hidden, 'id': row['id']}, unresolved),
+        ):
+            with self.subTest(label):
+                code, out, findings = self.run_main([first, other], {'dup': clean_public('dup')})
+                self.assertEqual((code, out, findings), (2, f'{audit.LISTING_CONFLICT}\n', None))
+
+    def test_the_rows_of_one_repository_grade_once_at_their_least_public_answer(self):
+        open_row, hidden = self.meta('dup', public=True), self.meta('canary-private')
+        settings = {'dup': clean_public('dup'), 'canary-private': main_only('canary-private')}
+        later = {**hidden, 'pushed_at': '2026-12-17T01:00:00Z'}
+        code, out, findings = self.run_main([open_row, dict(open_row), hidden, later], settings)
+        self.assertEqual((code, [r['name'] for r in findings['repos']]), (0, ['dup']), out)
+        self.assertIn('\n1 repositories not proven public: 0 HARD,', out)
+        self.assertIn('\n1 clean · 0 hard failures · ', out)
+        turned = {**open_row, 'visibility': 'private', 'private': True}
+        for label, rows in (
+            ('public first', [open_row, turned]),
+            ('private first', [turned, open_row]),
+        ):
+            with self.subTest(label):
+                code, out, findings = self.run_main(rows, settings)
+                self.assertEqual(findings['repos'], [], out)
+                self.assertNotIn('dup', out)
+                self.assertIn('\n1 repositories not proven public: 0 HARD,', out)
+                self.assertIn('- dup  (unresolved)\n', self.private)
+
+    def test_private_rows_of_two_repositories_giving_one_name_or_id_are_withheld(self):
+        open_row, hidden = self.meta('open', public=True), self.meta('canary-private')
+        settings = {'open': clean_public('open'), 'canary-private': main_only('canary-private')}
+        for label, other in (
+            ('re-created', {**hidden, 'id': repo_id('canary-recreated')}),
+            (
+                'renamed',
+                {**hidden, 'name': 'canary-renamed', 'full_name': 'cplieger/canary-renamed'},
+            ),
+        ):
+            with self.subTest(label):
+                code, out, findings = self.run_main([open_row, hidden, other], settings)
+                self.assertEqual((code, [r['name'] for r in findings['repos']]), (2, ['open']), out)
+                self.assertNotIn('canary', out)
+                self.assertIn(
+                    '\n2 repositories not proven public: 0 HARD, 0 warnings, 2 audit errors', out
+                )
+                self.assertEqual(findings['not_public']['errors'], 2)
+                self.assertIn(f'canary-private: {audit.WITHHELD}\n', self.private)
+
+    def test_a_listing_row_whose_name_is_not_its_full_name_tail_fails_the_listing(self):
+        fork = {**self.meta('canary-private-fork'), 'fork': True, 'name': 'open-fork'}
+        listing = [
+            self.meta('open', public=True),
+            {**self.meta('open-fork', public=True), 'fork': True},
+            fork,
+        ]
+        code, out, findings = self.run_main(listing, {'open': clean_public('open')})
+        self.assertEqual((code, out, findings), (2, 'repo listing failed: OwnerError\n', None))
+        self.assertIn(
+            "'cplieger/canary-private-fork' is listed with name 'open-fork'", self.private
+        )
+
+    def test_the_ci_refusal_after_the_workers_keeps_the_private_diagnostics(self):
+        settings = {'canary-private': main_only('canary-private')}
+        settings['canary-private']['version_tags_deferred'] = True
+        real = audit.repo_settings
+
+        def collect(meta):
+            if meta['name'] == 'boom':
+                raise RuntimeError('a collector failed on boom')
+            return copy.deepcopy(settings[meta['name']])
+
+        def settings_read(name):
+            if name == 'ci':
+                raise RuntimeError('a transport failure')
+            return real(name)
+
+        listing = [self.meta('boom', public=True), self.meta('canary-private')]
+        with unittest.mock.patch.object(audit, 'repo_settings', settings_read):
+            code, out, findings = self.run_main(listing, settings, collect=collect)
+        self.assertEqual((code, out, findings), (2, f'{audit.CI_UNPROVEN}\n', None))
+        self.assertIn('version tags deferred: canary-private\n', self.private)
+        self.assertIn('boom: worker traceback\n', self.private)
+        self.assertIn('a collector failed on boom', self.private)
+
+    def test_the_private_diagnostics_keep_a_row_the_proof_pass_withholds(self):
+        turned = clean_public('turned')
+        turned['version_tags_deferred'] = True
+        self.private_at_proof = frozenset({'turned'})
+        _, out, _ = self.run_main(
+            [self.meta('open', public=True), self.meta('turned', public=True)],
+            {'open': clean_public('open'), 'turned': turned},
+        )
+        self.assertNotIn('turned', out)
+        self.assertIn('version tags deferred: turned\n', self.private)
+
+    def test_a_crash_before_collect_returns_is_proven_by_its_listing_identity(self):
+        def collect(meta):
+            raise RuntimeError(f'a collector failed on {meta["name"]}')
+
+        listing = [self.meta('boom', public=True), self.meta('canary-private')]
+        code, out, findings = self.run_main(listing, {}, collect=collect)
+        self.assertEqual((code, [r['name'] for r in findings['repos']]), (2, ['boom']))
+        self.assertIn(f'- boom  (pub)\n-   [error] {audit.WORKER_FAILED}\n', out)
+        self.assertNotIn('canary-private', out)
+        self.assertIn(f'- canary-private  (priv)\n-   [error] {audit.WORKER_FAILED}', self.private)
+        self.private_at_proof = frozenset({'boom'})
+        code, out, findings = self.run_main(listing, {}, collect=collect)
+        self.assertEqual((code, findings['repos']), (2, []))
+        self.assertNotIn('boom', out)
+
+    def test_forks_are_named_and_counted_only_privately(self):
+        ok = self.meta('ok', public=True)
+        forks = [
+            {**self.meta('canary-private-fork'), 'fork': True},
+            {**self.meta('open-fork', public=True), 'fork': True},
+        ]
+        settings = {'ok': clean_public('ok')}
+        without = self.run_main([ok], settings)
+        self.assertEqual(self.run_main([ok, *forks], settings), without)
+        self.assertIn('forks skipped: canary-private-fork, open-fork', self.private)
+
+    def test_a_withheld_fork_or_archived_row_counts_in_no_public_total(self):
+        open_row = self.meta('open', public=True)
+        settings = {'open': clean_public('open')}
+        without = self.run_main([open_row], settings)
+        for flag in ('fork', 'archived'):
+            hidden = {**self.meta('canary-private'), flag: True}
+            other = {**hidden, 'id': repo_id('canary-recreated')}
+            unflagged = {**hidden, flag: False}
+            for label, rows in (
+                ('flagged', [hidden]),
+                ('flagged on the later page', [unflagged, hidden]),
+                ('flagged on the earlier page', [hidden, unflagged]),
+            ):
+                with self.subTest(flag, rows=label):
+                    self.assertEqual(self.run_main([open_row, *rows, other], settings), without)
+                    self.assertIn(f'canary-private: {audit.WITHHELD}\n', self.private)
+
+    def test_a_repository_archived_on_one_page_is_skipped_in_either_order(self):
+        open_row = self.meta('open', public=True)
+        archived = {**open_row, 'archived': True}
+        settings = {'open': clean_public('open')}
+        skipped = self.run_main([archived], settings)
+        for rows in ([open_row, archived], [archived, open_row]):
+            with self.subTest(first=rows[0]['archived']):
+                self.assertEqual(self.run_main(rows, settings), skipped)
+
+    def test_the_fleet_wide_diagnostics_go_to_the_private_report(self):
+        listing = [self.meta('open', public=True), self.meta('canary-private')]
+        settings = {'open': clean_public('open'), 'canary-private': main_only('canary-private')}
+        settings['canary-private']['version_tags_deferred'] = True
+        _, out, _ = self.run_main(listing, settings)
+        self.assertNotIn('Note: version tags', out)
+        self.assertIn('version tags deferred: canary-private\n', self.private)
+        for s in settings.values():
+            s['admin_visible'] = False
+        code, out, _ = self.run_main(listing, settings)
+        self.assertEqual(code, 2)
+        self.assertIn(audit.UNDER_SCOPED.splitlines()[0], out)
+        self.assertIn(
+            'Run-wide notices over every repository:\n' + audit.UNDER_SCOPED.splitlines()[0],
+            self.private,
+        )
+        settings['canary-private']['crash'] = 'a traceback a worker kept'
+        self.run_main(listing, settings)
+        self.assertIn(
+            'canary-private: worker traceback\n\n- a traceback a worker kept', self.private
+        )
+
+    def test_the_findings_digest_is_handed_on_and_printed(self):
+        code, out, findings = self.run_main(
+            [self.meta('ok', public=True)], {'ok': clean_public('ok')}
+        )
+        self.assertEqual(code, 0, out)
+        [handed] = self.output.read_text().splitlines()
+        self.assertRegex(handed, r'^findings_sha256=[0-9a-f]{64}$')
+        sha = handed.removeprefix('findings_sha256=')
+        self.assertIn(f'\nfindings digest: sha256:{sha}\n', out)
+        self.assertEqual(findings['run'], audit.run_identity())
+
+    def test_a_digest_that_cannot_be_handed_on_exits_2(self):
+        with unittest.mock.patch.object(audit, 'hand_on', return_value='EACCES'):
+            code, out, _ = self.run_main([self.meta('ok', public=True)], {'ok': clean_public('ok')})
+        self.assertEqual(code, 2)
+        self.assertIn('\nfindings digest not handed on: EACCES\n', out)
 
     def test_a_repo_of_unresolved_visibility_is_never_clean(self):
         listing = [self.meta('httpx', public=True)]
@@ -3774,11 +4246,26 @@ class FindingsOut(unittest.TestCase):
         self.assertEqual(report.code, 2)
         self.assertIn('takes no audit option', text(report.public))
 
+    def test_file_issues_needs_the_digest_and_nothing_else_takes_it(self):
+        for argv, message in (
+            (('--file-issues', 'x.json'), 'needs --findings-sha256'),
+            (('--file-issues', 'x.json', '--findings-sha256', 'A' * 64), 'needs --findings-sha256'),
+            (('--file-issues', 'x.json', '--findings-sha256', '0' * 63), 'needs --findings-sha256'),
+            (('--findings-sha256', '0' * 64), 'apply to --file-issues only'),
+        ):
+            with self.subTest(argv=argv):
+                report = audit_run(*argv)
+                self.assertEqual(report.code, 2)
+                self.assertIn(message, text(report.public))
+
     def test_file_options_must_be_distinct_and_named(self):
         for argv, message in (
             (('--private-out', 'a.json', '--findings-out', './a.json'), 'name the same file'),
             (('--dump', 'a.json', '--findings-out', 'a.json'), 'name the same file'),
-            (('--private-out', 'p', '--file-issues', 'p'), 'name the same file'),
+            (
+                ('--private-out', 'p', '--file-issues', 'p', '--findings-sha256', '0' * 64),
+                'name the same file',
+            ),
             (('--private-out=',), 'path is empty'),
             (('--private-out', 'p', '--private-out='), 'path is empty'),
         ):
@@ -3865,11 +4352,13 @@ listing = [
     t.FindingsOut.meta('open', public=True),
     t.FindingsOut.meta('open-crash', public=True),
     {**t.FindingsOut.meta('canary-private-fork'), 'fork': True},
+    {**t.FindingsOut.meta('open-fork', public=True), 'fork': True},
     *(t.FindingsOut.meta(n) for n in names),
+    t.CI_ROW,
 ]
 audit.gh = t.listing_gh(listing, other=t.settings_gh())
 audit.collect = collect
-audit.collect_first_party_majors = lambda *_a: None
+audit.collect_requirements = lambda *_a: None
 audit.collect_codeowners = codeowners
 audit.tracker_issue.main = file
 if mode == 'crash':
@@ -3917,6 +4406,7 @@ class PublicationBoundary(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.driver = self.tmp / 'driver.py'
         self.driver.write_text(BOUNDARY_DRIVER)
+        self.output = self.tmp / 'output'
 
     def run_audit(
         self, mode, *argv, names=HIDDEN[:2], actions=True, stderr='2>&1'
@@ -3926,6 +4416,12 @@ class PublicationBoundary(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != 'GITHUB_ACTIONS'}
         if actions:
             env['GITHUB_ACTIONS'] = 'true'
+        env.update(
+            GITHUB_OUTPUT=str(self.output),
+            GITHUB_RUN_ID='7',
+            GITHUB_RUN_ATTEMPT='1',
+            GITHUB_REPOSITORY_ID=str(CI_ID),
+        )
         tee = self.tmp / 'tee.txt'
         done = subprocess.run(
             [
@@ -3967,12 +4463,18 @@ class PublicationBoundary(unittest.TestCase):
             'traceback is not published)\n',
             published,
         )
-        self.assertIn('\nNote: 1 fork(s) skipped (upstream governance applies)\n', published)
+        self.assertNotIn('fork', published)
         self.assertNotIn('Note: version tags not graded', published)
         self.assertIn(
             '2 repositories not proven public: 1 HARD, 0 warnings, 1 audit errors (', published
         )
-        code, filed = self.run_audit('file', '--file-issues', str(findings))
+        [handed] = self.output.read_text().splitlines()
+        sha = handed.removeprefix('findings_sha256=')
+        self.assertEqual(sha, digest(findings))
+        self.assertIn(f'\nfindings digest: sha256:{sha}\n', published)
+        code, filed = self.run_audit(
+            'file', '--file-issues', str(findings), '--findings-sha256', sha
+        )
         self.assert_private(filed)
         self.assertEqual(code, 0, filed)
         self.assertIn('1 upsert · ', filed)
@@ -4212,6 +4714,7 @@ class Codeowners(unittest.TestCase):
                 {
                     'scoped': False,
                     'visibility': 'all',
+                    'run': 'local',
                     'repos': [row('httpx', warnings=[CODEOWNERS_LINE])],
                     'not_public': {'repos': 0, 'hard': 0, 'warnings': 0, 'errors': 0},
                 }
@@ -4225,13 +4728,14 @@ class Codeowners(unittest.TestCase):
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
-            code = audit.file_issues(str(path), dry_run=False).code
+            os.environ.pop('GITHUB_ACTIONS', None)
+            code = audit.file_issues(str(path), digest(path), dry_run=False).code
         self.assertEqual(code, 0)
         [issue] = fake.issues['httpx']
         self.assertIn(f'[warn] {CODEOWNERS_LINE}', issue['body'])
 
     def test_main_reads_each_graded_repo_and_prints_the_line(self):
-        listing = [FindingsOut.meta('httpx', public=True)]
+        listing = [FindingsOut.meta('httpx', public=True), CI_ROW]
         self.files = {'CODEOWNERS': '* @cplieger\n'}
 
         fake_gh = listing_gh(listing, other=settings_gh(self.fake_gh))
@@ -4240,7 +4744,7 @@ class Codeowners(unittest.TestCase):
         out_path = Path(tmp.name) / 'findings.json'
         saved = (audit.gh, audit.collect)
         audit.gh, audit.collect = fake_gh, lambda meta: clean_public(meta['name'])
-        patch = unittest.mock.patch.object(audit, 'collect_first_party_majors')
+        patch = unittest.mock.patch.object(audit, 'collect_requirements')
         patch.start()
         self.addCleanup(patch.stop)
         try:
@@ -4265,7 +4769,14 @@ class AuditWorkflow(unittest.TestCase):
         job = doc['jobs']['audit']
         steps = {s.get('name'): s for s in job['steps']}
         filing = steps['File audit findings as issues']
-        self.assertEqual(filing['env'], {'GH_TOKEN': '${{ secrets.CI_SCHEDULE }}'})
+        self.assertEqual(
+            filing['env'],
+            {
+                'GH_TOKEN': '${{ secrets.CI_SCHEDULE }}',
+                'FINDINGS_SHA256': '${{ steps.grade.outputs.findings_sha256 }}',
+                'GRADE_OUTCOME': '${{ steps.grade.outcome }}',
+            },
+        )
         rest = copy.deepcopy(doc)
         next(s for s in rest['jobs']['audit']['steps'] if s.get('name') == filing['name']).pop(
             'env'
@@ -4275,8 +4786,12 @@ class AuditWorkflow(unittest.TestCase):
         self.assertNotIn('env', job)
         self.assertIn('!cancelled()', filing['if'])
         self.assertIn("github.event_name == 'schedule'", filing['if'])
-        self.assertIn('--file-issues "$findings"', filing['run'])
+        self.assertIn(
+            '--file-issues "$findings" --findings-sha256 "$FINDINGS_SHA256"', filing['run']
+        )
+        self.assertNotIn('[ -f', filing['run'], 'the digest, not the file, decides')
         grading = steps['Run cross-repo audit']
+        self.assertEqual(grading['id'], 'grade')
         self.assertIn('--findings-out "$RUNNER_TEMP/audit-findings.json"', grading['run'])
         self.assertNotIn('CI_SCHEDULE', json.dumps(grading))
         self.assertNotIn('issues', json.dumps(job.get('permissions', {})))
@@ -4376,7 +4891,6 @@ class FirstPartyMajors(unittest.TestCase):
     def setUp(self):
         self.asked = []
         self.answers = {}
-        self.slow_tags = 0.0
         saved = (audit.gh, audit.REST.sleep)
         audit.gh, audit.REST.sleep = self.fake_gh, lambda _seconds: None
         self.addCleanup(setattr, audit, 'gh', saved[0])
@@ -4386,15 +4900,13 @@ class FirstPartyMajors(unittest.TestCase):
         path = gh_path(args)
         self.asked.append(path)
         self.assertIn(path, self.answers, f'unexpected read {path}')
-        if '/tags?' in path and self.slow_tags:
-            time.sleep(self.slow_tags)
         answer = self.answers[path]
         return gh_http(answer) if isinstance(answer, int) else gh_ok(answer)
 
     def serve(self, files: dict, tags: dict, name: str = 'consumer', tree=None) -> None:
         """Answer `name`'s tree (or `tree`, a body or an HTTP status) and each
         of `files` ({path: text}); `tags` maps a module repo to its tag names,
-        or to the HTTP status its listing fails with."""
+        or to the HTTP status its listing fails with, read by the repo's id."""
         self.answers[f'repos/cplieger/{name}/git/trees/main?recursive=1'] = (
             tree
             if tree is not None
@@ -4405,16 +4917,45 @@ class FirstPartyMajors(unittest.TestCase):
                 text if isinstance(text, (int, dict)) else file_body(text)
             )
         for repo, names in tags.items():
-            self.answers[f'repos/cplieger/{repo}/tags?per_page=100&page=1'] = (
+            self.answers[f'repositories/{repo_id(repo)}/tags?per_page=100&page=1'] = (
                 names if isinstance(names, int) else tag_rows(*names)
             )
 
-    def grade(self, files: dict, tags: dict, *, root=None, latest=None, name='consumer', tree=None):
-        """(stale_majors, errors) of the check on `name`; `root` stands in for
-        the root manifests collect() already read."""
+    @staticmethod
+    def consumer(name: str, root=None) -> dict:
+        return {
+            'name': name,
+            'visibility': 'public',
+            'default_branch': 'main',
+            'errors': [],
+            'root_manifests': root or {},
+        }
+
+    def prove(self, rows: list, owned=None, settings=None) -> None:
+        """The run's proof pass and projection of `rows`: the listing gives each
+        of `owned` (OWNED by default) as public with its id, and each answers its
+        proof public with that id, or with `settings[name]` (an answer or an
+        HTTP status)."""
+        listed = {n: repo_id(n) for n in (self.OWNED if owned is None else owned)}
+        for n in listed:
+            self.answers[f'repos/cplieger/{n}'] = (settings or {}).get(n) or {
+                'visibility': 'public',
+                'private': False,
+                'id': repo_id(n),
+            }
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            proofs, majors = audit.proof_pass(pool, rows, listed)
+        for s in rows:
+            audit.requirement_findings(s, proofs, majors)
+
+    def grade(self, files: dict, tags: dict, *, root=None, name='consumer', tree=None, **proof):
+        """(stale_majors, errors) of the check on `name` after the proof pass
+        (`proof` as prove() takes it); `root` stands in for the root manifests
+        collect() already read."""
         self.serve(files, tags, name, tree)
-        s = {'name': name, 'default_branch': 'main', 'errors': [], 'root_manifests': root or {}}
-        audit.collect_first_party_majors(s, latest or audit.LatestMajors(), self.OWNED | {name})
+        s = self.consumer(name, root)
+        audit.collect_requirements(s)
+        self.prove([s], **proof)
         return s['stale_majors'], s['errors']
 
     def tag_reads(self) -> list:
@@ -4579,42 +5120,39 @@ class FirstPartyMajors(unittest.TestCase):
             ),
         )
 
-    def test_a_module_s_tags_are_read_once_for_every_consumer(self):
-        latest = audit.LatestMajors()
-        for name in ('a', 'b'):
-            got = self.grade(
-                {'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')},
-                {'httpx': ['v5.0.0']},
-                latest=latest,
-                name=name,
-            )
-            self.assertEqual(
-                got[0], ['go.mod: requires github.com/cplieger/httpx/v4, latest is v5']
-            )
-        self.assertEqual(len(self.tag_reads()), 1)
-
-    def test_concurrent_consumers_share_one_tag_read(self):
-        self.slow_tags = 0.05
-        names = [f'c{i}' for i in range(8)]
-        for name in names:
+    def test_a_module_s_tags_and_proof_are_read_once_for_every_consumer(self):
+        rows = []
+        for name in (f'c{i}' for i in range(8)):
             self.serve(
                 {'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')},
                 {'httpx': ['v5.0.0']},
                 name,
             )
-        latest = audit.LatestMajors()
-
-        def grade(name):
-            s = {'name': name, 'default_branch': 'main', 'errors': [], 'root_manifests': {}}
-            audit.collect_first_party_majors(s, latest, self.OWNED | set(names))
-            return s['stale_majors']
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(grade, names))
+            rows.append(self.consumer(name))
+            audit.collect_requirements(rows[-1])
+        self.prove(rows)
         self.assertEqual(
-            results, [['go.mod: requires github.com/cplieger/httpx/v4, latest is v5']] * 8
+            [s['stale_majors'] for s in rows],
+            [['go.mod: requires github.com/cplieger/httpx/v4, latest is v5']] * 8,
         )
         self.assertEqual(len(self.tag_reads()), 1)
+        self.assertEqual(self.asked.count('repos/cplieger/httpx'), 1)
+
+    def test_a_dependency_s_tags_are_read_by_its_listing_id(self):
+        """Its name answering another repository's tags changes nothing."""
+        self.answers['repos/cplieger/httpx/tags?per_page=100&page=1'] = tag_rows('v9.0.0')
+        got = self.grade(
+            {'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')}, {'httpx': ['v5.0.0']}
+        )
+        self.assertEqual(got, (['go.mod: requires github.com/cplieger/httpx/v4, latest is v5'], []))
+        self.assertEqual(
+            self.tag_reads(), [f'repositories/{repo_id("httpx")}/tags?per_page=100&page=1']
+        )
+
+    def test_the_proof_of_a_dependency_follows_its_tag_read(self):
+        self.grade({'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')}, {'httpx': ['v5.0.0']})
+        [tags] = self.tag_reads()
+        self.assertLess(self.asked.index(tags), self.asked.index('repos/cplieger/httpx'))
 
     def test_manifests_under_skipped_directories_are_not_read(self):
         skipped = [
@@ -4626,7 +5164,11 @@ class FirstPartyMajors(unittest.TestCase):
         ]
         tree = {'tree': [{'path': p, 'type': 'blob'} for p in skipped], 'truncated': False}
         self.assertEqual(self.grade({}, {}, tree=tree), ([], []))
-        self.assertEqual(self.asked, ['repos/cplieger/consumer/git/trees/main?recursive=1'])
+        self.assertEqual(
+            self.asked,
+            ['repos/cplieger/consumer/git/trees/main?recursive=1', 'repos/cplieger/consumer'],
+            'the tree, then the proof of the consumer alone',
+        )
 
     def test_the_root_manifests_collect_read_are_not_read_again(self):
         text = go_mod('github.com/cplieger/httpx/v4 v4.0.0')
@@ -4637,25 +5179,59 @@ class FirstPartyMajors(unittest.TestCase):
         # collect() already recorded the unreadable root file as an error.
         self.assertEqual(self.grade({}, {}, root={'go.mod': None}, tree=tree), ([], []))
 
-    def test_a_requirement_naming_no_repository_is_an_error(self):
-        got = self.grade(
-            {
-                'go.mod': go_mod('github.com/cplieger/gone/v2 v2.0.0'),
-                'web/package.json': package_json(dependencies={'@cplieger/gone': '^1.0.0'}),
-            },
-            {},
-        )
+    def test_a_target_not_proven_public_gives_one_line_whatever_its_tags(self):
+        """Not listed as public, turned private or another repository at its proof,
+        or a failed proof read: the one line the consumer's own manifest gives,
+        whatever its tags hold (stale, current, no stable tag, unreadable)."""
+        files = {
+            'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0'),
+            'web/package.json': package_json(dependencies={'@cplieger/httpx': '^4.0.0'}),
+        }
+        want = [
+            'go.mod: requires github.com/cplieger/httpx/v4, which names no public cplieger repository',
+            'web/package.json: requires @cplieger/httpx ^4.0.0, which names no public cplieger repository',
+        ]
+        hid = repo_id('httpx')
+        for tags in (['v5.0.0'], ['v4.0.0'], ['v5.0.0-dev.1'], 500):
+            for case, owned, answer in (
+                ('not listed as public', self.OWNED - {'httpx'}, None),
+                ('turned private', None, {'visibility': 'private', 'private': True, 'id': hid}),
+                (
+                    'another repository',
+                    None,
+                    {'visibility': 'public', 'private': False, 'id': hid + 1},
+                ),
+                ('a failed proof read', None, 404),
+            ):
+                with self.subTest(case=case, tags=tags):
+                    self.asked.clear()
+                    got = self.grade(
+                        files, {'httpx': tags}, owned=owned, settings={'httpx': answer}
+                    )
+                    self.assertEqual(got, ([], want))
+                    if owned is not None:
+                        self.assertEqual([p for p in self.asked if 'httpx' in p], [])
+
+    def test_a_tag_read_that_raises_is_that_requirement_s_error_alone(self):
+        with unittest.mock.patch.object(
+            audit.release_channels, 'tags_by_lane', side_effect=RuntimeError('x')
+        ):
+            got = self.grade(
+                {'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')}, {'httpx': ['v5.0.0']}
+            )
         self.assertEqual(
             got,
             (
                 [],
                 [
-                    'go.mod: requires github.com/cplieger/gone/v2, which names no cplieger repository',
-                    'web/package.json: requires @cplieger/gone ^1.0.0, which names no cplieger repository',
+                    'go.mod: github.com/cplieger/httpx/v4 not graded, because tags of httpx unreadable'
                 ],
             ),
         )
-        self.assertEqual(self.tag_reads(), [])
+
+    def test_a_proof_read_that_raises_proves_nothing(self):
+        with unittest.mock.patch.object(audit, 'repo_settings', side_effect=RuntimeError('x')):
+            self.assertIsNone(audit.still_public('httpx', repo_id('httpx')))
 
     def test_an_unreadable_or_truncated_tree_grades_nothing(self):
         for tree, errors in (
@@ -4712,33 +5288,72 @@ class FirstPartyMajors(unittest.TestCase):
                     ),
                 )
 
-    def test_main_runs_the_check_for_every_repo_and_prints_its_warnings(self):
+    def test_main_proves_each_dependency_after_every_read_of_it(self):
+        """A run scoped to the consumer proves it, its public dependency and ci
+        last; a dependency the listing does not give as public with a usable id
+        (private, unresolved, no id, absent) is never read and gives the one line."""
         listing = [
             FindingsOut.meta('consumer', public=True),
-            {**FindingsOut.meta('httpx'), 'archived': True},
+            {**FindingsOut.meta('httpx', public=True), 'archived': True},
+            FindingsOut.meta('slogx'),
+            {**FindingsOut.meta('envx', public=True), 'visibility': None},
+            {**FindingsOut.meta('reactive', public=True), 'id': 0},
+            CI_ROW,
         ]
         self.answers['users/cplieger'] = {'login': 'cplieger', 'type': 'User'}
         self.answers['user/repos?affiliation=owner&per_page=100&page=1'] = listing
-        self.answers['repos/cplieger/consumer'] = {
-            'visibility': 'public',
-            'private': False,
-            'id': repo_id('consumer'),
-        }
+        proofs = [f'repos/cplieger/{n}' for n in ('ci', 'consumer', 'httpx')]
+        for path in proofs:
+            name = path.rsplit('/', 1)[1]
+            self.answers[path] = {'visibility': 'public', 'private': False, 'id': repo_id(name)}
         for path in audit.CODEOWNERS_PATHS:
             self.answers[f'repos/cplieger/consumer/contents/{path}'] = 404
-        self.serve({'go.mod': go_mod('github.com/cplieger/httpx/v4 v4.0.0')}, {'httpx': ['v5.0.0']})
+        hidden = (
+            'github.com/cplieger/slogx',
+            'github.com/cplieger/envx/v3',
+            'github.com/cplieger/gone/v2',
+        )
+        self.serve(
+            {
+                'go.mod': go_mod(
+                    'github.com/cplieger/httpx/v4 v4.0.0', *(f'{m} v1.0.0' for m in hidden)
+                ),
+                'web/package.json': package_json(dependencies={'@cplieger/reactive': '^1.0.0'}),
+            },
+            {'httpx': ['v5.0.0']},
+        )
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out_path = Path(tmp.name) / 'findings.json'
         saved = audit.collect
         audit.collect = lambda meta: clean_public(meta['name'])
         try:
-            report = audit_run('--findings-out', str(out_path))
+            with unittest.mock.patch.dict(os.environ):
+                os.environ.pop('GITHUB_ACTIONS', None)
+                report = audit_run('--findings-out', str(out_path), '--repo', 'consumer')
         finally:
             audit.collect = saved
         line = 'go.mod: requires github.com/cplieger/httpx/v4, latest is v5'
-        self.assertIn(f'- consumer  (pub)\n-   [warn] {line}\n', text(report.public))
-        self.assertEqual(json.loads(out_path.read_text())['repos'][0]['warnings'], [line])
+        published = text(report.public)
+        self.assertIn(f'- consumer  (pub)\n-   [warn] {line}\n', published)
+        none = 'which names no public cplieger repository'
+        for shown in (
+            *(f'go.mod: requires {m}' for m in hidden),
+            'web/package.json: requires @cplieger/reactive ^1.0.0',
+        ):
+            self.assertIn(f'[error] {shown}, {none}\n', published)
+        [consumer] = json.loads(out_path.read_text())['repos']
+        self.assertEqual((consumer['warnings'], consumer['errors']), ([line], True))
+        self.assertRegex(published, r'\nfindings digest: sha256:[0-9a-f]{64}\n')
+        self.assertEqual(
+            self.tag_reads(), [f'repositories/{repo_id("httpx")}/tags?per_page=100&page=1']
+        )
+        self.assertEqual(
+            [p for p in self.asked if any(n in p for n in ('slogx', 'envx', 'reactive', 'gone'))],
+            [],
+        )
+        self.assertEqual(sorted(self.asked[-3:]), proofs, 'the proofs follow every other read')
+        self.assertEqual([self.asked.count(p) for p in proofs], [1, 1, 1])
 
 
 def public_repo(name: str = 'httpx') -> dict:
@@ -4900,8 +5515,8 @@ class GateByConstruction(unittest.TestCase):
     def test_a_callee_pin_is_read_once_and_must_be_on_ci_main(self):
         pin = 'b' * 40
         answers = {
-            f'repos/cplieger/ci/compare/main...{pin}?per_page=1': {'status': 'behind'},
-            f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
+            f'{CI_API}/compare/main...{pin}?per_page=1': {'status': 'behind'},
+            f'{CI_API}/contents/.github/workflows/ci.yaml?ref={pin}': contents(
                 b'on:\n  workflow_call:\n    inputs:\n      runner: {}\n' + CALLEE_JOBS
             ),
         }
@@ -4914,7 +5529,7 @@ class GateByConstruction(unittest.TestCase):
         ):
             with self.subTest(status=status):
                 sc = {'answers': dict(answers)}
-                key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+                key = f'{CI_API}/compare/main...{pin}?per_page=1'
                 if status is None:
                     del sc['answers'][key]
                 else:
@@ -5061,10 +5676,8 @@ class GateByConstruction(unittest.TestCase):
             'required_status_checks': {'checks': [{'context': 'ci / validate', 'app_id': 15368}]}
         }
         for pin in audit.PIN.findall(SYNCED_CALLER):
-            base[f'repos/cplieger/ci/compare/main...{pin}?per_page=1'] = {'status': 'behind'}
-            base[f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}'] = contents(
-                callee
-            )
+            base[f'{CI_API}/compare/main...{pin}?per_page=1'] = {'status': 'behind'}
+            base[f'{CI_API}/contents/.github/workflows/ci.yaml?ref={pin}'] = contents(callee)
         return base, prot
 
     def test_the_gate_is_collected_and_a_failed_read_grades_nothing(self):
@@ -5104,8 +5717,8 @@ class GateByConstruction(unittest.TestCase):
                 f'{api}/rules/branches/main?per_page=100&page=1',
                 f'{api}/branches/main',
                 caller,
-                f'repos/cplieger/ci/compare/main...{pin}?per_page=1',
-                f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}',
+                f'{CI_API}/compare/main...{pin}?per_page=1',
+                f'{CI_API}/contents/.github/workflows/ci.yaml?ref={pin}',
                 f'{api}/actions/workflows/ci.yaml',
                 f'{api}/actions/permissions',
             )
@@ -5117,7 +5730,7 @@ class GateByConstruction(unittest.TestCase):
             (caller, {'content': '%%%', 'encoding': 'base64'}),
             (caller, {'content': base64.b64encode(b'on: push\n').decode()}),
             (f'{api}/branches/main', {'commit': None}),
-            (f'repos/cplieger/ci/compare/main...{pin}?per_page=1', []),
+            (f'{CI_API}/compare/main...{pin}?per_page=1', []),
             (f'{api}/actions/permissions', []),
             (f'{api}/actions/workflows/ci.yaml', {}),
             (f'{api}/actions/workflows/ci.yaml', {'state': 'paused-by-someone'}),
@@ -5236,7 +5849,8 @@ class GateByConstruction(unittest.TestCase):
         own = (root / audit.SELF_CALLER).read_text()
         callee = (root / audit.CALLER).read_bytes()
         api = 'repos/cplieger/ci'
-        here = f'{api}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}'
+        # ci's caller is its own repository's file; the ci.yaml it calls is read as ci's.
+        here = f'{CI_API}/contents/.github/workflows/ci.yaml?ref={GATE_SHA}'
         base = {
             f'{api}/rules/branches/main?per_page=100&page=1': [],
             f'{api}/branches/main': {'commit': {'sha': GATE_SHA}},
@@ -5277,13 +5891,11 @@ class GateByConstruction(unittest.TestCase):
 
     def test_a_pin_asked_for_at_once_by_several_workers_is_read_once(self):
         pin = 'd' * 40
-        key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+        key = f'{CI_API}/compare/main...{pin}?per_page=1'
         sc = {
             'answers': {
                 key: {'status': 'behind'},
-                f'repos/cplieger/ci/contents/.github/workflows/ci.yaml?ref={pin}': contents(
-                    CALLEE_TEXT
-                ),
+                f'{CI_API}/contents/.github/workflows/ci.yaml?ref={pin}': contents(CALLEE_TEXT),
             },
             'slow': {key},
         }
@@ -5305,7 +5917,7 @@ class GateByConstruction(unittest.TestCase):
     def test_a_pin_that_is_no_ci_commit_is_not_quoted(self):
         """A 40-hex value in the sha position may be a credential, not a commit."""
         pin = 'e' * 40
-        key = f'repos/cplieger/ci/compare/main...{pin}?per_page=1'
+        key = f'{CI_API}/compare/main...{pin}?per_page=1'
         got, _ = self.over({'answers': {}}, lambda: audit.callee_inputs(pin))
         self.assertEqual(got, 'jobs.ci uses a sha that is not a commit of cplieger/ci')
         for body in ({}, {'status': 'unknown'}, {'status': []}, []):

@@ -24,19 +24,26 @@ owner_repos_path() {
   esac
 }
 
-# owner_repos OWNER: one compact repository object per line, each owned by OWNER;
-# a row naming no owner login or full name fails the listing.
+# owner_repos OWNER: one compact repository object per line, each owned by OWNER,
+# with a full_name of OWNER/<name> and a name exactly that <name>. Any other row
+# of OWNER, or one naming no owner login or full name, fails the listing with
+# owned_rows' refusal (owner.py), which names the row by its position only.
 owner_repos() {
   local path rows
   owner_known "$1" owner || return 1
   path=$(owner_repos_path "$1") || return 1
   rows=$(gh_walk "$path") || return 1
   # $1 is one of KNOWN_OWNERS here, so it is safe inside the jq program.
-  jq -r "
-    if (.owner.login | type) != \"string\" or (.full_name | type) != \"string\" then
-      error(\"a repository row names no owner login or full name\")
-    elif .owner.login != \"$1\" then empty
-    elif (.full_name | test(\"^$1/[A-Za-z0-9._-]{1,100}\\\\z\"))
-      and (.full_name | split(\"/\")[1] | . != \".\" and . != \"..\") then @json
-    else error(\"\\(.full_name) is listed with owner $1\") end" <<<"$rows"
+  jq -nr "foreach inputs as \$row (0; . + 1; . as \$i | \$row
+    | (if type == \"object\" then . else {} end)
+    | (.owner | if type == \"object\" then .login else null end) as \$login
+    | if (\$login | type) != \"string\" or (.full_name | type) != \"string\" then
+      error(\"a repository row names no owner login or full name (row \\(\$i))\")
+    elif \$login != \"$1\" then empty
+    elif (.full_name | test(\"^$1/[A-Za-z0-9._-]{1,100}\\\\z\") | not)
+      or (.full_name | split(\"/\")[1] | . == \".\" or . == \"..\") then
+      error(\"repository row \\(\$i): its full_name is not <owner login>/<repository name>\")
+    elif .name != (.full_name | split(\"/\")[1]) then
+      error(\"repository row \\(\$i): its name is not the part of its full_name after the slash\")
+    else @json end)" <<<"$rows"
 }

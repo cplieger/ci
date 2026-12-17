@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -195,25 +196,41 @@ class Listing(unittest.TestCase):
 
     def test_a_row_that_cannot_be_attributed_fails_the_listing(self):
         good = owner_fixture.repo_row('cplieger', 'mine')
-        for bad in (
-            {**good, 'owner': None},
-            {**good, 'owner': {}},
-            {**good, 'owner': 'cplieger'},
-            {k: v for k, v in good.items() if k != 'full_name'},
-            {**good, 'full_name': 7},
-            {**good, 'full_name': 'escarcelle/mine'},
-            {**good, 'full_name': 'cplieger'},
-            {**good, 'full_name': 'cplieger/'},
-            {**good, 'full_name': 'cplieger/a/b'},
-            {**good, 'full_name': 'cplieger/..'},
-            {**good, 'full_name': 'cplieger/.'},
-            {**good, 'full_name': 'cplieger/mine\n'},
-            'cplieger/mine',
+        unattributed = 'a repository row names no owner login or full name (row 2)'
+        full_name = 'repository row 2: its full_name is not <owner login>/<repository name>'
+        name = 'repository row 2: its name is not the part of its full_name after the slash'
+        for bad, message in (
+            ({**good, 'owner': None}, unattributed),
+            ({**good, 'owner': {}}, unattributed),
+            ({**good, 'owner': 'cplieger'}, unattributed),
+            ({k: v for k, v in good.items() if k != 'full_name'}, unattributed),
+            ({**good, 'full_name': 7}, unattributed),
+            ('cplieger/mine', unattributed),
+            ({**good, 'full_name': 'escarcelle/mine'}, full_name),
+            ({**good, 'full_name': 'cplieger'}, full_name),
+            ({**good, 'full_name': 'cplieger/'}, full_name),
+            ({**good, 'full_name': 'cplieger/a/b'}, full_name),
+            ({**good, 'full_name': 'cplieger/..'}, full_name),
+            ({**good, 'full_name': 'cplieger/.'}, full_name),
+            ({**good, 'full_name': 'cplieger/mine\n'}, full_name),
+            ({k: v for k, v in good.items() if k != 'name'}, name),
+            ({**good, 'name': 'other'}, name),
+            ({**good, 'name': 'Mine'}, name),
         ):
             with self.subTest(bad):
                 api = owner_fixture.FakeApi(listing=[good, bad])
-                with self.assertRaises(owner.OwnerError):
+                with self.assertRaises(owner.OwnerError) as caught:
                     owner.owned_repos(api, 'cplieger')
+                err = caught.exception
+                # Every rendering a caller may print names the row and the field only.
+                self.assertEqual(err.args, (message,))
+                self.assertEqual(
+                    (str(err), repr(err), traceback.format_exception_only(err)),
+                    (message, f'OwnerError({message!r})', [f'owner.OwnerError: {message}\n']),
+                )
+                self.assertIsNone(err.__cause__)
+                self.assertIsNone(err.__context__)
+                self.assertTrue(err.detail)
 
     def test_owned_rows_filters_any_listing_and_refuses_an_unknown_owner(self):
         rows = owner_fixture.TWO_OWNER_LISTING
@@ -417,21 +434,35 @@ class Shell(unittest.TestCase):
         self.assertEqual((res.returncode, res.stdout), (1, ''))
         self.assertEqual(self.gh_calls(), ['api users/cplieger --jq .type'] * 4)
 
-    def test_a_row_that_cannot_be_attributed_fails_owner_repos(self):
-        good = owner_fixture.repo_row('cplieger', 'mine')
+    def test_a_row_that_cannot_be_attributed_fails_owner_repos_as_owned_rows_does(self):
+        """With owned_rows' refusal: a name planted in the row never reaches stderr,
+        which the scheduled workflows print to their public logs."""
+        good = owner_fixture.repo_row('cplieger', 'mine', private=True, visibility='private')
+        planted = 'canary-private'
         for bad in (
-            {**good, 'owner': None},
-            {k: v for k, v in good.items() if k != 'full_name'},
-            {**good, 'full_name': 'escarcelle/mine'},
+            f'cplieger/{planted}',
+            [f'cplieger/{planted}'],
+            {**good, 'owner': planted},
+            {**good, 'owner': [planted]},
+            {**good, 'owner': None, 'full_name': f'cplieger/{planted}'},
+            {k: v for k, v in good.items() if k != 'full_name'} | {'name': planted},
+            {**good, 'full_name': f'escarcelle/{planted}'},
             {**good, 'full_name': 'cplieger/'},
             {**good, 'full_name': 'cplieger/..'},
             {**good, 'full_name': 'cplieger/.'},
-            {**good, 'full_name': 'cplieger/mine\n'},
+            {**good, 'full_name': f'cplieger/{planted}\n'},
+            {**good, 'full_name': f'cplieger/{planted}'},
+            {**good, 'name': planted},
         ):
             with self.subTest(bad):
+                with self.assertRaises(owner.OwnerError) as refused:
+                    owner.owned_rows([good, bad], 'cplieger')
                 self.listing([good, bad])
                 res = self.sh('owner_repos cplieger >/dev/null')
                 self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(
+                    re.sub(r'^jq: error \(at [^)]*\): ', '', res.stderr), f'{refused.exception}\n'
+                )
 
 
 ROOT = SCRIPTS.parent

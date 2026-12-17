@@ -322,6 +322,20 @@ class Report(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    def test_a_malformed_private_row_fails_the_run_naming_no_value(self):
+        canary = repo('canary-secret', private=True, visibility='private')
+        for label, row in (
+            ('no owner', {k: v for k, v in canary.items() if k != 'owner'}),
+            ('another owner', {**canary, 'full_name': 'escarcelle/canary-secret'}),
+            ('another name', {**canary, 'name': 'x'}),
+        ):
+            with self.subTest(label):
+                rc, out, _ = self.main(reply(200, USER), reply(200, [repo('knell'), row]))
+                self.assertEqual(rc, 1)
+                self.assertIn('::error::', out)
+                self.assertIn('row 2', out)
+                self.assertNotIn('canary', out)
+
     def main(self, *replies, argv=()):
         client, run, _ = api(*replies)
         out = io.StringIO()

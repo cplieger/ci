@@ -14,7 +14,10 @@ public repo; it exits 1 when a repo failed to file and 2 on an unusable file.
 The run's output is public (the Actions log and job summary), so main() publishes
 only a Report: public repos in full, every other repo only inside fixed totals.
 Their detail, and anything else the run writes to stdout or stderr, goes only to
---private-out, which GitHub Actions runs refuse.
+--private-out, which GitHub Actions runs refuse. grade() proves every repository
+whose data reaches a public line (the row's own, ci, each first-party dependency)
+after the run's last read of it, and hands the findings file to --file-issues
+bound by its digest.
 """
 
 import argparse
@@ -23,6 +26,7 @@ import contextlib
 import errno
 import fcntl
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -35,6 +39,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -58,6 +63,10 @@ except owner.OwnerError:
         'so the owner whose repositories this serves is unknown'
     )
 CI = f'{OWNER}/ci'
+# The run's listing answers grade() sets before any worker starts: ci's id, by
+# which every read of ci is addressed, so a name reassigned during the run cannot
+# answer for ci.
+RUN = {'ci_id': None}
 PRESET = f'github>{OWNER}/.github'
 # They define the standard: they owe no synced CodeQL or security caller, and
 # they do not release through release.yaml.
@@ -428,11 +437,22 @@ def api_status(path):
     return not isinstance(r, ghrest.ApiError), definitive
 
 
-def file_text(repo, path):
-    """Decoded file content; '' when the file is absent (HTTP 404); None on
-    any other failure or a body that is not a file (unknown — do not treat
-    as absent)."""
-    r, definitive = gh_retry(f'repos/{OWNER}/{repo}/contents/{path}')
+def repo_api(name):
+    return f'repos/{OWNER}/{name}'
+
+
+def ci_api():
+    """ci's API path, addressed by the id the run's listing gave it."""
+    if not positive_id(RUN['ci_id']):
+        raise RuntimeError('ci is read before the listing gave its id')
+    return f'repositories/{RUN["ci_id"]}'
+
+
+def file_text(api, path):
+    """Decoded content of the file at `path` of the repository at API path
+    `api`; '' when the file is absent (HTTP 404); None on any other failure or
+    a body that is not a file (unknown — do not treat as absent)."""
+    r, definitive = gh_retry(f'{api}/contents/{path}')
     if not definitive:
         return None
     if isinstance(r, ghrest.ApiError):
@@ -445,12 +465,13 @@ def file_text(repo, path):
 ABSENT = object()
 
 
-def present_file_text(repo, path):
-    """Decoded content of a present file ('' when it is empty); ABSENT on an
-    HTTP 404 alone; None on every other failure, including a body that is not
-    a base64 file that decodes, as for a file above 1 MB:
+def present_file_text(api, path):
+    """Decoded content of a present file at `path` of the repository at API
+    path `api` ('' when it is empty); ABSENT on an HTTP 404 alone; None on every
+    other failure, including a body that is not a base64 file that decodes, as
+    for a file above 1 MB:
     https://docs.github.com/rest/repos/contents#get-repository-content"""
-    r, definitive = gh_retry(f'repos/{OWNER}/{repo}/contents/{path}')
+    r, definitive = gh_retry(f'{api}/contents/{path}')
     if not definitive:
         return None
     if isinstance(r, ghrest.ApiError):
@@ -489,6 +510,7 @@ SYNCED_BYTE_IDENTICAL = {
 }
 
 _canonical_cache = {}
+_canonical_lock = threading.Lock()
 
 
 def canonical_text(path):
@@ -498,14 +520,11 @@ def canonical_text(path):
     against what is actually on ci's default branch, so a run from a feature
     branch or a stale checkout cannot report every repo as drifted against an
     unpublished canonical.
-
-    ci is public, and a private ci is unsupported: a comparison against this
-    text, and the callee input names a finding can quote, reach public lines
-    with no visibility proof of their own.
     """
-    if path not in _canonical_cache:
-        _canonical_cache[path] = file_text('ci', path)
-    return _canonical_cache[path]
+    with _canonical_lock:
+        if path not in _canonical_cache:
+            _canonical_cache[path] = file_text(ci_api(), path)
+        return _canonical_cache[path]
 
 
 def expected_used_by_package(go_module, package_json_text, *, image):
@@ -602,9 +621,9 @@ def tag_row(url, tg):
     return name, sha or ''
 
 
-def tag_pages(name, sha_by_tag):
-    """This repository's tag listing page by page, as tag-name lists for
-    release_channels.collect_tags, recording each tag's commit as the pages are
+def tag_pages(api, sha_by_tag):
+    """The tag listing of the repository at API path `api`, page by page, as
+    tag-name lists for release_channels.collect_tags, recording each tag's commit as the pages are
     read. release_channels.TagListingTruncatedError when the walk hits its page
     cap, which keeps the tag model free of the HTTP client. ghrest.ApiError when
     a page could not be read or does not hold tag objects: a batch is checked
@@ -613,7 +632,7 @@ def tag_pages(name, sha_by_tag):
     try:
         for url, resp in ghrest.walk_pages(
             gh_json_page,
-            f'repos/{OWNER}/{name}/tags',
+            f'{api}/tags',
             release_channels.TAG_PAGE_SIZE,
             release_channels.TAG_PAGE_CAP,
         ):
@@ -748,7 +767,7 @@ def collect_version_tags(name, s, now=None, *, main_channel):
         return
     sha_by_tag = {}
     try:
-        names_ = release_channels.collect_all_tags(tag_pages(name, sha_by_tag))
+        names_ = release_channels.collect_all_tags(tag_pages(repo_api(name), sha_by_tag))
     except release_channels.TagListingTruncatedError as err:
         s['errors'].append(f'tags listing truncated ({err}); version tags not graded')
         return
@@ -1061,7 +1080,7 @@ def callee_inputs_of(text):
 def callee_at(ref, at):
     """callee_inputs_of ci's ci.yaml at `ref`, its problem line prefixed with
     `at`, or API_ERROR on a failed read."""
-    text = present_file_text('ci', f'{CALLER}?ref={ref}')
+    text = present_file_text(ci_api(), f'{CALLER}?ref={ref}')
     if text is None:
         return API_ERROR
     if text is ABSENT:
@@ -1103,7 +1122,7 @@ def callee_inputs(pin):
     with lock:
         if pin in _callee_inputs:
             return _callee_inputs[pin]
-        cmp = gh_json_strict(f'repos/{CI}/compare/main...{pin}?per_page=1')
+        cmp = gh_json_strict(f'{ci_api()}/compare/main...{pin}?per_page=1')
         status = cmp.get('status') if isinstance(cmp, dict) else None
         known = isinstance(status, str) and status in COMPARE_STATUSES
         if cmp is not None and not known:
@@ -1178,7 +1197,7 @@ def collect_gates(name, s, classic):
             s['gates'][branch] = None
             continue
         sha = branch_head(name, branch)
-        text = present_file_text(name, f'{caller}?ref={sha}') if sha else None
+        text = present_file_text(repo_api(name), f'{caller}?ref={sha}') if sha else None
         problems = API_ERROR
         if text is not None:
             # ci's caller calls the ci.yaml of its own commit.
@@ -1311,10 +1330,11 @@ def answer_visibility(answer):
 
 def visibility_of(meta, repo):
     """The repo's visibility when the listing row `meta` and the settings
-    `repo` give the same one, else 'unresolved'. Which rules apply depends on
-    it, so an unresolved repo is not graded."""
+    `repo` give the same one for the same repository id, else 'unresolved'.
+    Which rules apply depends on it, so an unresolved repo is not graded."""
     listed, read = answer_visibility(meta), answer_visibility(repo)
-    return listed if listed == read else 'unresolved'
+    same = positive_id(meta.get('id')) and meta['id'] == repo['id']
+    return listed if listed == read and same else 'unresolved'
 
 
 SETTINGS_UNREADABLE = 'repo settings unreadable (API)'
@@ -1323,6 +1343,10 @@ SETTINGS_DENIED = (
     "repository; AUDIT_PAT must be a classic PAT with the 'repo' scope that reaches it"
 )
 SETTINGS_UNUSABLE = 'repo settings unusable (no settings object with a repository id)'
+MERGE_MODEL_HIDDEN = (
+    "merge-model fields not exposed to this token (it needs a classic PAT with the 'repo' "
+    'scope), so the merge model is not graded'
+)
 
 
 def positive_id(value):
@@ -1374,7 +1398,9 @@ def collect(meta):
     s['main_channel'] = release_channels.has_main_channel(repo)
     # Only a classic `repo`-scope token gets the merge-model fields; a fine-grained
     # one, admin or not, gets none, so their presence is the guard.
-    s['admin_visible'] = 'allow_merge_commit' in repo
+    s['admin_visible'] = all(k in repo for k in GOV_HARD)
+    if not s['admin_visible']:
+        s['errors'].append(MERGE_MODEL_HIDDEN)
     for k in (
         'allow_merge_commit',
         'allow_squash_merge',
@@ -1503,7 +1529,7 @@ def collect(meta):
     # their text below, the Dockerfile for its presence.
     probe_texts = {}
     for probe_file in ('go.mod', 'package.json', 'Dockerfile'):
-        txt = file_text(name, probe_file)
+        txt = file_text(repo_api(name), probe_file)
         probe_texts[probe_file] = txt
         if txt is None:
             s['errors'].append(f'{probe_file} probe unreadable (API)')
@@ -1531,7 +1557,7 @@ def collect(meta):
 
     # A committed dependabot.yml enables Dependabot VERSION update PRs, which
     # compete with Renovate (the settings twin of the security-updates check).
-    dep_txt = file_text(name, '.github/dependabot.yml')
+    dep_txt = file_text(repo_api(name), '.github/dependabot.yml')
     if dep_txt is None:
         s['has_dependabot_yml'] = None
         s['errors'].append('dependabot.yml probe unreadable (API)')
@@ -1547,7 +1573,7 @@ def collect(meta):
         if not s.get('has_dockerfile'):
             continue
         canon = canonical_text(canon_path)
-        got = file_text(name, dest)
+        got = file_text(repo_api(name), dest)
         if canon is None or got is None:
             s['errors'].append(f'{dest} byte-identity probe unreadable (API)')
         elif got and got != canon:
@@ -1570,7 +1596,7 @@ def collect(meta):
         else:
             s['readme_text'] = ''  # definitively absent
         if s.get('has_dockerfile'):
-            comp = file_text(name, 'compose.yaml')
+            comp = file_text(repo_api(name), 'compose.yaml')
             if comp is None:
                 s['errors'].append('compose.yaml probe unreadable (API)')
             else:
@@ -1581,7 +1607,7 @@ def collect(meta):
     # Renovate reaches every repo through the inherited config in .github, so only
     # that file is graded, HARD: without it every repo runs with no preset.
     if name == '.github':
-        inherited = file_text(name, 'org-inherited-config.json')
+        inherited = file_text(repo_api(name), 'org-inherited-config.json')
         if inherited is None:
             s['renovate_preset'] = None
             s['errors'].append('org-inherited-config.json unreadable (API)')
@@ -1717,43 +1743,31 @@ def npm_major(spec):
     return int(m.group(1)) if m else None
 
 
-def latest_stable_majors(repo):
-    """{lane: latest stable major} from the repo's tag listing, the root lane
-    being ''; a string naming the failure when the listing is unusable."""
+def latest_stable_majors(name, repo_id):
+    """{lane: latest stable major} from the tag listing of the repository with
+    id `repo_id`, the root lane being ''; a string naming the failure when the
+    listing is unusable. Read by id, so a name reassigned during the run cannot
+    answer for `name`."""
     try:
-        tags = release_channels.collect_all_tags(tag_pages(repo, {}))
+        tags = release_channels.collect_all_tags(tag_pages(f'repositories/{repo_id}', {}))
+        majors = {
+            lane: release_channels.semver_key(stable[0].rsplit('/', 1)[-1])[0]
+            for lane, (stable, _dev) in release_channels.tags_by_lane(tags).items()
+            if stable
+        }
     except release_channels.TagListingTruncatedError as err:
-        return f'tags of {repo} truncated ({err})'
+        return f'tags of {name} truncated ({err})'
     except ghrest.ApiError:
-        return f'tags of {repo} unreadable (API)'
-    return {
-        lane: release_channels.semver_key(stable[0].rsplit('/', 1)[-1])[0]
-        for lane, (stable, _dev) in release_channels.tags_by_lane(tags).items()
-        if stable
-    }
-
-
-class LatestMajors:
-    """latest_stable_majors per repo, read once per run however many
-    consumers, on however many threads, ask for it."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._entries = {}
-
-    def of(self, repo):
-        with self._lock:
-            entry = self._entries.setdefault(repo, {'lock': threading.Lock()})
-        with entry['lock']:
-            if 'value' not in entry:
-                entry['value'] = latest_stable_majors(repo)
-            return entry['value']
+        return f'tags of {name} unreadable (API)'
+    except Exception:  # one dependency's failure must not stop the run
+        return f'tags of {name} unreadable'
+    return majors
 
 
 def manifest_tree(name, branch, s):
     """The manifest paths on `branch`; [] for a repository without a commit;
     None, with an error line, when the tree is unreadable or truncated."""
-    r, definitive = gh_retry(f'repos/{OWNER}/{name}/git/trees/{branch}?recursive=1')
+    r, definitive = gh_retry(f'{repo_api(name)}/git/trees/{branch}?recursive=1')
     if isinstance(r, ghrest.ApiError):
         if definitive and r.status in (404, 409):
             return []
@@ -1772,9 +1786,9 @@ def manifest_tree(name, branch, s):
     return manifest_paths(body['tree'])
 
 
-def manifest_targets(path, text, s, repos):
-    """[(shown requirement, repo, lane, major)] of manifest `text` at `path`;
-    a requirement naming no repository of `repos` is an error line instead."""
+def manifest_targets(path, text, s):
+    """[(shown requirement, repo, lane, major)] of every first-party requirement
+    in manifest `text` at `path`."""
     targets = []
     if path.rsplit('/', 1)[-1] == 'go.mod':
         for mod in go_requirements(text):
@@ -1791,21 +1805,14 @@ def manifest_targets(path, text, s, repos):
             if major is not None:
                 home = NPM_LANE_HALVES.get(dep, (dep[len(NPM_SCOPE) :], ''))
                 targets.append((f'{dep} {spec}', *home, major))
-    known = []
-    for target in targets:
-        if target[1] in repos:
-            known.append(target)
-        else:
-            s['errors'].append(f'{path}: requires {target[0]}, which names no {OWNER} repository')
-    return known
+    return targets
 
 
-def collect_first_party_majors(s, latest, repos):
-    """s["stale_majors"]: a warning line per first-party requirement on the
-    default branch whose major is below its module's latest stable one.
-    `latest` is the run's LatestMajors, `repos` every repository name the owner
-    has. A failed read is an error line and grades nothing it covers."""
-    s['stale_majors'] = []
+def collect_requirements(s):
+    """s["requirements"]: one record per first-party requirement on the default
+    branch, graded after the run's proof pass (requirement_findings). A failed
+    read is an error line and records nothing it covers."""
+    s['requirements'] = []
     paths = manifest_tree(s['name'], s['default_branch'], s)
     root = s.get('root_manifests') or {}
     for path in paths or []:
@@ -1815,20 +1822,37 @@ def collect_first_party_majors(s, latest, repos):
         if not text:
             # file_text reads an undecodable body as '', so only a non-empty
             # root read is reused.
-            text = present_file_text(s['name'], path)
+            text = present_file_text(repo_api(s['name']), path)
         if text is None or text is ABSENT:
             s['errors'].append(f'{path} unreadable (API), so its first-party majors not graded')
             continue
-        for shown, repo, lane, major in manifest_targets(path, text, s, repos):
-            majors = latest.of(repo)
-            if isinstance(majors, str):
-                s['errors'].append(f'{path}: {shown} not graded, because {majors}')
-                continue
-            newest = majors.get(lane)
-            # No suffix is a v0 or v1 path, current until a v2 exists.
-            required = 1 if major is None else major
-            if newest is not None and required < newest:
-                s['stale_majors'].append(f'{path}: requires {shown}, latest is v{newest}')
+        s['requirements'] += [
+            {'path': path, 'shown': shown, 'repo': repo, 'lane': lane, 'major': major}
+            for shown, repo, lane, major in manifest_targets(path, text, s)
+        ]
+
+
+def requirement_findings(s, proofs, majors):
+    """s["stale_majors"] and error lines from s["requirements"]: a requirement
+    whose major is below its target's latest stable one warns. A target's tags
+    are consulted only when the proof pass proved it public, and every other
+    target gives the one line, so a public line never tells an absent repository
+    from a private one."""
+    s['stale_majors'] = []
+    for r in s.get('requirements') or []:
+        at = f'{r["path"]}: requires {r["shown"]}'
+        if proofs.get(r['repo']) is not True:
+            s['errors'].append(f'{at}, which names no public {OWNER} repository')
+            continue
+        got = majors[r['repo']]
+        if isinstance(got, str):
+            s['errors'].append(f'{r["path"]}: {r["shown"]} not graded, because {got}')
+            continue
+        newest = got.get(r['lane'])
+        # No suffix is a v0 or v1 path, current until a v2 exists.
+        required = 1 if r['major'] is None else r['major']
+        if newest is not None and required < newest:
+            s['stale_majors'].append(f'{at}, latest is v{newest}')
 
 
 # GitHub's lookup order; the first file present is the only one it reads:
@@ -1854,7 +1878,7 @@ def collect_codeowners(s):
     in for either."""
     s['codeowners_wildcard'] = None
     for path in CODEOWNERS_PATHS:
-        text = present_file_text(s['name'], path)
+        text = present_file_text(repo_api(s['name']), path)
         if text is ABSENT:
             continue
         if text is None:
@@ -1886,9 +1910,11 @@ def compliance(s):
     two_channel = bool(s.get('two_channel'))
     main_channel = two_channel and bool(s.get('main_channel'))
     channel_rulesets = CHANNEL_RULESETS if main_channel else ('dev',)
-    for k, exp in GOV_HARD.items():
-        if s.get(k) != exp:
-            hard.append(f'{k}={s.get(k)} (want {exp})')
+    # collect() records the token hiding the merge model as an error.
+    if s.get('admin_visible'):
+        for k, exp in GOV_HARD.items():
+            if s.get(k) != exp:
+                hard.append(f'{k}={s.get(k)} (want {exp})')
     for k, exp in GOV_SOFT.items():
         if s.get(k) != exp:
             warn.append(f'{k}={s.get(k)} (want {exp})')
@@ -2435,13 +2461,28 @@ class OwnerOnly:
             os.unlink(self.tmp)
 
 
-def write_owner_only(path, text):
-    """Write `text` to `path` through OwnerOnly; the errno name of a failure,
+def write_owner_only(path, lines):
+    """Write `lines` to `path` through OwnerOnly; the errno name of a failure,
     else None."""
     try:
-        return OwnerOnly(path).commit(text.splitlines())
+        return OwnerOnly(path).commit(lines)
     except OSError as err:
         return errno_name(err)
+
+
+def hand_on(digest):
+    """Under GitHub Actions, the findings digest as the grading step's output
+    `findings_sha256`, which the filing step requires; the errno name of a
+    failure, else None."""
+    path = os.environ.get('GITHUB_OUTPUT')
+    if path is None:
+        return None
+    try:
+        with open(path, 'a') as out:
+            out.write(f'findings_sha256={digest}\n')
+    except OSError as err:
+        return errno_name(err)
+    return None
 
 
 def write_issue(name, mode, text):
@@ -2502,15 +2543,30 @@ def not_public_ok(totals):
     )
 
 
-def load_findings(path, report):
-    """The findings dict of a file shaped as a full run's --findings-out writes
-    it; None, with the reason in `report`, for any other file. Only the shape is
-    checked: whoever passes the file vouches for where it came from."""
+def run_identity():
+    """This run's id and attempt under GitHub Actions, else 'local'."""
+    if 'GITHUB_ACTIONS' not in os.environ:
+        return 'local'
+    return f'{os.environ.get("GITHUB_RUN_ID")}.{os.environ.get("GITHUB_RUN_ATTEMPT")}'
+
+
+def load_findings(path, digest, report):
+    """The findings dict of a full run's --findings-out file whose bytes have
+    the SHA-256 `digest` the grading run handed on and which that run, this
+    one, wrote; None, with the reason in `report`, for any other file. The file
+    is read once, and its digest checked before it is parsed."""
     try:
-        findings = json.loads(Path(path).read_text())
+        raw = Path(path).read_bytes()
     except OSError as err:
         report.public.append(f'error: findings file unreadable ({type(err).__name__})')
         return None
+    if hashlib.sha256(raw).hexdigest() != digest:
+        report.public.append(
+            'error: the findings file does not match the digest the grading run handed on'
+        )
+        return None
+    try:
+        findings = json.loads(raw)
     except ValueError:
         report.public.append('error: findings file is not JSON')
         return None
@@ -2533,28 +2589,34 @@ def load_findings(path, report):
             'Only a full run files issues.'
         )
         return None
+    if findings.get('run') != run_identity():
+        report.public.append('error: the findings file comes from another run')
+        return None
     return findings
 
 
 def still_public(name, repo_id):
     """True when the repo's settings, read now, give public visibility and the
     id `repo_id`; False when they give another visibility or another id; None
-    when the read fails or its visibility is unresolved. It proves the repo
-    public at this read only: a repo the owner made private and then public
+    when the read fails, raises or its visibility is unresolved. It proves the
+    repo public at this read only: a repo the owner made private and then public
     again since an earlier read passes it."""
-    repo, error = repo_settings(name)
+    try:
+        repo, error = repo_settings(name)
+    except Exception:  # a proof that fails proves nothing
+        return None
     if error or answer_visibility(repo) == 'unresolved':
         return None
     return answer_visibility(repo) == 'public' and repo['id'] == repo_id
 
 
-def file_issues(path, dry_run):
+def file_issues(path, digest, dry_run):
     """The Report of opening, updating or closing each graded repo's audit issue
     from a findings file. Exit code: 0 done, 1 some repo failed to file, 2 an
     unusable file."""
     report = Report()
     say = report.public.append
-    findings = load_findings(path, report)
+    findings = load_findings(path, digest, report)
     if findings is None:
         report.code = 2
         return report
@@ -2623,6 +2685,7 @@ def file_issues(path, dry_run):
 # The listing fields a repo's meta carries into collect() and the summary.
 DISCOVERED = (
     'name',
+    'id',
     'archived',
     'fork',
     'private',
@@ -2639,6 +2702,11 @@ VISIBILITY_CHANGED = (
     'visibility changed during the run (the last settings read no longer gives the '
     'same public repository), so the repository is not graded'
 )
+CI_UNPROVEN = f'{CI} is not proven public, so nothing is graded'
+LISTING_CONFLICT = (
+    'repo listing failed: rows of two repositories give one name or id, and not all are private'
+)
+WITHHELD = 'not graded: rows of another repository in the listing give its name or id'
 LEGEND = (
     'Legend: [HARD] blocks compliance · [warn] advisory · [error] a read '
     'failed or its answers disagree (check skipped) · GHAS scanning N/A on free private '
@@ -2675,40 +2743,143 @@ def fatal_row(meta, error, visibility='unresolved'):
     }
 
 
-def audit_repo(meta, latest, owned):
-    """(settings, (hard, warnings, accepted)) of one repo: its reads, the last
-    proof of a public repo's visibility, and its grading. An exception becomes
-    the row's fixed error with its traceback kept for --private-out, since the
-    check it names is a fact about a repository that may be private."""
-    s = {'visibility': 'unresolved'}
+def crashed_row(s, crash):
+    """The fixed WORKER_FAILED row of the repo `s` names, at the visibility it
+    had reached, its traceback `crash` kept for --private-out."""
+    crashed = fatal_row(s, WORKER_FAILED, s.get('visibility', 'unresolved'))
+    crashed['repo_id'] = s.get('repo_id')
+    crashed['crash'] = crash
+    return crashed
+
+
+def audit_repo(meta):
+    """One repo's collected settings with its requirement records. An exception
+    becomes the row's fixed error with its traceback kept for --private-out,
+    since the check it names is a fact about a repository that may be private."""
+    s = {'name': meta['name'], 'visibility': answer_visibility(meta), 'repo_id': meta.get('id')}
     try:
         s = collect(meta)
-        if not s.get('fatal'):
-            collect_first_party_majors(s, latest, owned)
+        if not s['fatal']:
+            collect_requirements(s)
             collect_codeowners(s)
-        if s['visibility'] == 'public' and not s['fatal']:
-            proof = still_public(meta['name'], s['repo_id'])
-            if proof is not True:
-                s = fatal_row(meta, VISIBILITY_CHANGED if proof is False else LAST_READ_FAILED)
+        return s
+    except Exception:  # one repo's failure must not stop the others
+        return crashed_row(s, traceback.format_exc())
+
+
+def project(s, listed, proofs, majors):
+    """(row, (hard, warnings, accepted)) of one collected repo after the proof
+    pass. A public row stays public only when its first settings read gave the
+    listing's id and the proof after every read of the run gives the same public
+    repository; its requirements are graded against proven targets alone. A row
+    whose collector raised before returning keeps the listing's id and visibility;
+    its fixed WORKER_FAILED line is public only when that proof gives the listed
+    public repository."""
+    same = s.get('repo_id') == listed.get(s['name'])
+    proof = proofs.get(s['name']) if same else False
+    if s['visibility'] == 'public' and proof is not True:
+        if s.get('crash'):
+            s['visibility'] = 'unresolved'
+        else:
+            s = fatal_row(s, VISIBILITY_CHANGED if proof is False else LAST_READ_FAILED)
+    try:
+        if not s['fatal']:
+            requirement_findings(s, proofs, majors)
         return s, compliance(s)
     except Exception:  # one repo's failure must not stop the others
-        crash = traceback.format_exc()
-        crashed = fatal_row(meta, WORKER_FAILED, crashed_visibility(meta, s))
-        crashed['repo_id'] = s.get('repo_id')
-        crashed['crash'] = crash
+        crashed = crashed_row(s, traceback.format_exc())
         return crashed, compliance(crashed)
 
 
-def crashed_visibility(meta, s):
-    """The visibility a crashed repo keeps: 'public' only when a settings read
-    after the crash still proves the public repository it was graded under."""
-    visibility = s.get('visibility', 'unresolved')
-    if visibility != 'public':
-        return visibility
-    try:
-        return 'public' if still_public(meta['name'], s['repo_id']) is True else 'unresolved'
-    except Exception:  # a proof that fails proves nothing
-        return 'unresolved'
+def fleet_diagnostics(rows):
+    """The run-wide notices over every collected repo `rows`, private ones
+    included, with the names of the repos whose version tags were deferred."""
+    graded = [s for s in rows if not s['fatal']]
+    lines = ['Run-wide notices over every repository:']
+    if graded and not any(s['admin_visible'] for s in graded):
+        lines += [*UNDER_SCOPED.splitlines(), '']
+    lines += fleet_notices(rows)
+    deferred = sorted(s['name'] for s in rows if s.get('version_tags_deferred'))
+    if deferred:
+        lines += [workflow_commands.line(t'version tags deferred: {", ".join(deferred)}'), '']
+    return lines if len(lines) > 1 else [*lines, 'none', '']
+
+
+def crash_lines(rows):
+    """The traceback block of each crashed row of `rows`, for the private report
+    alone: a traceback can quote a repository's data."""
+    lines = []
+    for s in rows:
+        if s.get('crash'):
+            lines += [workflow_commands.line(t'{s["name"]}: worker traceback'), '']
+            lines += workflow_commands.lines(s['crash'])
+    return lines
+
+
+def fleet_notices(rows):
+    """The run-wide notices the rows `rows` decide."""
+    lines = []
+    graded = [s for s in rows if not s['fatal']]
+    # A set host with no readable hooks anywhere is an under-scoped token (it
+    # needs the classic 'repo' scope or admin:repo_hook).
+    if WEBHOOK_HOST and graded and not any(s['webhook_readable'] for s in graded):
+        lines += [WEBHOOKS_UNREADABLE, '']
+    # Every dependents page unreadable means github.com HTML is unreachable here.
+    attempted = [s for s in rows if s.get('used_by_attempted')]
+    if attempted and not any(s['used_by_readable'] for s in attempted):
+        lines += [USED_BY_UNREADABLE, '']
+    return lines
+
+
+def listing_rows(rows):
+    """(rows, withheld) of the listing rows `rows`. The rows of one repository, one
+    usable id and one full name compared case-insensitively as GitHub compares
+    names, become its least public one, since a page boundary repeats a row read at
+    another time; at one visibility, an archived row or a fork's is taken, so the
+    page order never decides whether the repository is skipped. Rows of two
+    repositories giving one name or id are withheld when all of them answer
+    private, one row of each in `withheld`; otherwise None."""
+    rank = {'private': 0, 'unresolved': 1, 'public': 2}
+
+    def order(m):
+        return rank[answer_visibility(m)], not (m.get('archived') or m.get('fork'))
+
+    one = {}
+    for m in rows:
+        key = (m['id'] if positive_id(m.get('id')) else None, m['full_name'].casefold())
+        if key not in one or order(m) <= order(one[key]):
+            one[key] = m
+    names = Counter(name for _, name in one)
+    ids = Counter(i for i, _ in one if i is not None)
+    clash = {k for k in one if names[k[1]] > 1 or ids.get(k[0], 0) > 1}
+    if any(answer_visibility(one[k]) != 'private' for k in clash):
+        return None
+    kept = [m for k, m in one.items() if k not in clash]
+    return kept, sorted((one[k] for k in clash), key=lambda m: m['name'])
+
+
+def checkout_is(repo_id):
+    """Under GitHub Actions, whether the repository this run checked out, whose
+    rulesets and templates every row is graded against, has the id `repo_id`;
+    outside Actions the checkout is the operator's own."""
+    if 'GITHUB_ACTIONS' not in os.environ:
+        return True
+    return os.environ.get('GITHUB_REPOSITORY_ID') == str(repo_id)
+
+
+def proof_pass(pool, settings, listed):
+    """(proofs, majors) once every worker has ended: the latest stable majors of
+    each requirement target the listing gives as public, then a settings read of
+    every public row, every such target and ci, each after all the run's other
+    reads of it. A name the listing does not give as public is not proven."""
+    required = {r['repo'] for s in settings for r in s.get('requirements') or ()}
+    targets = sorted(required & listed.keys())
+    tags = pool.map(lambda n: latest_stable_majors(n, listed[n]), targets)
+    majors = dict(zip(targets, tags, strict=True))
+    shown = {s['name'] for s in settings if s['visibility'] == 'public'}
+    names = sorted((shown | required | {'ci'}) & listed.keys())
+    proofs = dict(zip(names, pool.map(lambda n: still_public(n, listed[n]), names), strict=True))
+    return proofs, majors
 
 
 def repo_lines(s, hard, warn, errors):
@@ -2739,8 +2910,31 @@ def grade(args):
     except (ghrest.ApiError, owner.OwnerError) as err:
         out.append(f'repo listing failed: {type(err).__name__}')
         report.private.append(workflow_commands.line(t'repo listing failed: {err}'))
+        if getattr(err, 'detail', None):
+            report.private.append(workflow_commands.line(t'  {err.detail}'))
         report.code = 2
         return report
+    listing = listing_rows(all_metas)
+    if listing is None:
+        out.append(LISTING_CONFLICT)
+        report.code = 2
+        return report
+    all_metas, withheld = listing
+    report.private += [workflow_commands.line(t'{m["name"]}: {WITHHELD}') for m in withheld]
+    # The candidates for a proof: every row the listing itself gives as public
+    # with a usable id, archived ones included (a dependency may be archived).
+    listed = {
+        m['name']: m['id']
+        for m in all_metas
+        if answer_visibility(m) == 'public' and positive_id(m.get('id'))
+    }
+    if 'ci' not in listed or not checkout_is(listed['ci']):
+        out.append(CI_UNPROVEN)
+        report.code = 2
+        return report
+    RUN['ci_id'] = listed['ci']
+    _canonical_cache.clear()
+    _callee_inputs.clear()
     # Forks keep upstream's governance, so they are listed and skipped.
     forks = sorted(m['name'] for m in all_metas if m.get('fork') and not m['archived'])
     metas = [
@@ -2764,48 +2958,52 @@ def grade(args):
             return report
         metas = [m for m in metas if m['name'] in want]
     metas.sort(key=lambda m: m['name'])
-    work = functools.partial(
-        audit_repo, latest=LatestMajors(), owned={m['name'] for m in all_metas}
-    )
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(work, metas))
-    settings = [s for s, _ in results]
+        settings = list(pool.map(audit_repo, metas))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        proofs, majors = proof_pass(pool, settings, listed)
+    # The run-wide notices over every collected repo go to the private report
+    # before either refusal below.
+    report.private += fleet_diagnostics(settings)
+    if proofs.get('ci') is not True:
+        out.append(CI_UNPROVEN)
+        report.private += crash_lines(settings)
+        report.code = 2
+        return report
 
     if args.dump is not None:
-        error = write_owner_only(args.dump, json.dumps(settings, indent=2, sort_keys=True))
+        error = write_owner_only(
+            args.dump, json.dumps(settings, indent=2, sort_keys=True).splitlines()
+        )
         if error:
             out.append(f'dump not written: {error}')
             report.code = 2
 
-    graded = [s for s in settings if not s['fatal']]
+    results = [project(s, listed, proofs, majors) for s in settings]
+    # Every run-wide notice is decided from the repos proven public alone; the
+    # same notices over every collected repo go to the private report.
+    shown = [s for s, _ in results if s['visibility'] == 'public']
+    graded = [s for s in shown if not s['fatal']]
     # No graded repo exposing the merge-model fields means an under-scoped
     # token: abort rather than flag every repo.
     if graded and not any(s['admin_visible'] for s in graded):
         out.extend(UNDER_SCOPED.splitlines())
+        report.private += crash_lines(s for s, _ in results)
         report.code = 2
         return report
 
-    shown = [s for s in settings if s['visibility'] == 'public']
     named = f', {len(set(args.repo))} named repos' if args.repo else ''
     out.append(
         workflow_commands.line(
-            t'GOVERNANCE COMPLIANCE — {len(settings)} repos (visibility={args.visibility}{named})'
+            t'GOVERNANCE COMPLIANCE — {len(results)} repos (visibility={args.visibility}{named})'
         )
     )
     out += [LEGEND, '']
     if forks:
-        out += [f'Note: {len(forks)} fork(s) skipped (upstream governance applies)', '']
         report.private.append(workflow_commands.line(t'forks skipped: {", ".join(forks)}'))
     if not WEBHOOK_HOST:
         out += ['Note: deploy-trigger webhook check skipped (AUDIT_WEBHOOK_HOST unset).', '']
-    # A set host with no readable hooks anywhere is an under-scoped token (it
-    # needs the classic 'repo' scope or admin:repo_hook).
-    elif graded and not any(s['webhook_readable'] for s in graded):
-        out += [WEBHOOKS_UNREADABLE, '']
-    # Every dependents page unreadable means github.com HTML is unreachable here.
-    attempted = [s for s in settings if s.get('used_by_attempted')]
-    if attempted and not any(s['used_by_readable'] for s in attempted):
-        out += [USED_BY_UNREADABLE, '']
+    out += fleet_notices(shown)
     deferred = sorted(s['name'] for s in shown if s.get('version_tags_deferred'))
     if deferred:
         out += [
@@ -2840,9 +3038,7 @@ def grade(args):
             ('in_grace', bool(grace)),
         ):
             totals[public][key] += n
-        if s.get('crash'):
-            report.private += [workflow_commands.line(t'{s["name"]}: worker traceback'), '']
-            report.private += workflow_commands.lines(s['crash'])
+        report.private += crash_lines([s])
         (out if public else report.private).extend(lines)
         if public:
             rows.append(
@@ -2859,6 +3055,10 @@ def grade(args):
             )
 
     seen, hidden = totals[True], totals[False]
+    # A fork or an archived repository is never graded, so it counts in no total.
+    counted = sum(1 for m in withheld if not m.get('archived') and not m.get('fork'))
+    hidden['repos'] += counted
+    hidden['errors'] += counted
     if hidden['repos']:
         out.append(
             f'{hidden["repos"]} repositories not proven public: {hidden["hard"]} HARD, '
@@ -2879,13 +3079,22 @@ def grade(args):
         findings = {
             'scoped': bool(args.repo),
             'visibility': args.visibility,
+            'run': run_identity(),
             'repos': rows,
             'not_public': {k: hidden[k] for k in NOT_PUBLIC_TOTALS},
         }
-        error = write_owner_only(args.findings_out, json.dumps(findings, indent=2, sort_keys=True))
+        lines = json.dumps(findings, indent=2, sort_keys=True).splitlines()
+        error = write_owner_only(args.findings_out, lines)
         if error:
             out.append(f'findings file not written: {error}')
             report.code = 2
+        else:
+            digest = hashlib.sha256(encoded(lines)).hexdigest()
+            out.append(f'findings digest: sha256:{digest}')
+            error = hand_on(digest)
+            if error:
+                out.append(f'findings digest not handed on: {error}')
+                report.code = 2
     # An output failure's exit 2 stays above drift's exit 1.
     if seen['hard'] or hidden['hard']:
         report.code = max(report.code, 1)
@@ -2956,6 +3165,11 @@ def parse_args(argv):
         '--findings-out file, then exit (needs a token that writes issues)',
     )
     ap.add_argument(
+        '--findings-sha256',
+        metavar='HEX',
+        help='with --file-issues: the digest the grading run printed for its findings file',
+    )
+    ap.add_argument(
         '--dry-run',
         action='store_true',
         help="with --file-issues: print each repo's planned action and write no issue",
@@ -2967,8 +3181,15 @@ def parse_args(argv):
         raise UsageError(
             'audit.py: error: --file-issues reads its findings file and takes no audit option\n'
         )
-    if args.dry_run and not args.file_issues:
-        raise UsageError('audit.py: error: --dry-run applies to --file-issues only\n')
+    if (args.dry_run or args.findings_sha256 is not None) and not args.file_issues:
+        raise UsageError(
+            'audit.py: error: --dry-run and --findings-sha256 apply to --file-issues only\n'
+        )
+    if args.file_issues and not re.fullmatch(r'[0-9a-f]{64}', args.findings_sha256 or ''):
+        raise UsageError(
+            'audit.py: error: --file-issues needs --findings-sha256, the 64 hex digits '
+            'the grading run printed\n'
+        )
     paths = [
         p
         for p in (args.private_out, args.dump, args.findings_out, args.file_issues)
@@ -2988,7 +3209,9 @@ def parse_args(argv):
 
 
 def run(args):
-    return file_issues(args.file_issues, args.dry_run) if args.file_issues else grade(args)
+    if args.file_issues:
+        return file_issues(args.file_issues, args.findings_sha256, args.dry_run)
+    return grade(args)
 
 
 def crash_line(err):
@@ -3002,8 +3225,12 @@ def crash_line(err):
     return ' <- '.join([f'audit failed: {type(err).__name__}', *reversed(frames)])
 
 
+def encoded(lines):
+    return ''.join(f'{line}\n' for line in lines).encode(errors='replace')
+
+
 def write_lines(fd, lines):
-    data = ''.join(f'{line}\n' for line in lines).encode(errors='replace')
+    data = encoded(lines)
     while data:
         data = data[os.write(fd, data) :]
 
