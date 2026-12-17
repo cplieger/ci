@@ -1,0 +1,24 @@
+name: probe-crash-max-parallel
+on:
+  push:
+    branches: [probe/crash-suite-max-parallel]
+permissions: {}
+jobs:
+  capped:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/crash-suite.yaml
+    with:
+      working-directory: scripts/go-zip-check
+      legs: '[["-a"],["-b"]]'
+      sharded-legs: '[["-c"]]'
+      shards: 2
+      max-parallel: 1
+      timeout-minutes: 10
+  uncapped:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/crash-suite.yaml
+    with:
+      working-directory: scripts/go-zip-check
+      timeout-minutes: 10
