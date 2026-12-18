@@ -162,9 +162,9 @@ jobs:
 
       # Go's Windows exception handling can write below a goroutine stack under -race and
       # crash the runtime (https://github.com/golang/go/issues/81238), so a run that dies
-      # with that fatal error runs once more. A retry that dies of it too prints an error
-      # line naming the crash, since a red run's error lines are what triage reads; drop
-      # the rerun and that line once the Go pin carries the fix.
+      # with that fatal error runs once more. A retry that dies of it too adds the
+      # test-race-crash marker, which Check results turns into an error line naming the
+      # crash; drop the rerun and the marker once the Go pin carries the fix.
       - name: Test (race)
         id: test-race
         continue-on-error: true
@@ -182,8 +182,7 @@ jobs:
             grep -q "$crash" "$log" || exit 1
             gha_annotate warning 'the race tests hit Go runtime crash golang/go#81238, so they run once more'
             race && exit 0
-            grep -q "$crash" "$log" &&
-              gha_annotate error 'the race tests hit Go runtime crash golang/go#81238 on the retry too; rerun the failed jobs once'
+            if grep -q "$crash" "$log"; then echo test-race-crash >> "$RUNNER_TEMP/_ci_failures"; fi
             exit 1
           ) || { echo "test" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
@@ -226,6 +225,9 @@ jobs:
           failures="$RUNNER_TEMP/_ci_failures"
           awk '$2 == "failure" { print "step " $1 }' <<<"$STEP_OUTCOMES" >> "$failures"
           if [ -s "$failures" ]; then
+            if grep -qx test-race-crash "$failures"; then
+              echo "::error::the race tests hit Go runtime crash golang/go#81238 on both tries"
+            fi
             echo "::error::Failed validation steps:"
             sort -u "$failures" >&2
             exit 1
