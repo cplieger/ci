@@ -15,7 +15,8 @@ extend = "configs/ruff.toml"
 # reproducible, S311; every workflow command writer imports workflow_commands,
 # audit.py workflow_yaml, and audit.py and its contract test gate_contract;
 # every gremlins publisher imports measurement; the owner readers import owner,
-# and their tests owner_fixture; the tests that stub gh import gh_stub).
+# and their tests owner_fixture; the tests that stub gh import gh_stub, and
+# those that fake the HTTPS API github_fake).
 # Their siblings escape INP001 through their shebang; a library module has none,
 # and scripts/ is not a package.
 "scripts/trackerlib.py" = ["INP001"]
@@ -32,6 +33,7 @@ extend = "configs/ruff.toml"
 "scripts/owner.py" = ["INP001"]
 "scripts/owner_fixture.py" = ["INP001"]
 "scripts/gh_stub.py" = ["INP001"]
+"scripts/github_fake.py" = ["INP001"]
 # scripts/test-*.py and scripts/test_*.py run under the stdlib unittest runner
 # (no pytest here); flake8-pytest-style reads its assertion methods as pytest
 # misuse. The test_*.py modules are discovered by `unittest discover`, carry no

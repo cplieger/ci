@@ -12,21 +12,30 @@ Every outcome is read from the response `gh api -i` prints, on a non-2xx exit to
   page is an absolute URL on the API base, bound to the listing asked for
   (walk_pages, the one traversal; shell callers use `ghrest.py walk`).
 - Shell callers send every other `gh api` call through `ghrest.py api` (gh-api.sh).
+- DirectClient sends the same requests over HTTPS itself, under the same policy,
+  and follows no redirect: gh follows one silently, so a request addressed by
+  repository id could be answered for another repository.
 
 Stdlib only, but for the CLI's error line (workflow_commands).
 """
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import itertools
 import json
 import math
 import os
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, overload
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -721,6 +730,8 @@ def error_detail(resp: Response) -> str:
 
 
 class Client:
+    refuses_redirects = False
+
     def __init__(
         self,
         run=None,
@@ -731,11 +742,15 @@ class Client:
         timeout=None,
         pause=None,
         deadline=None,
+        before_write=None,
     ):
+        """`before_write(method, path, attempt)` runs before each attempt of every
+        request but a GET, `attempt` counting from 1, after any wait and just
+        before the attempt is sent; whatever it raises ends the call unsent."""
         self.run = run or run_process
         self.sleep, self.now, self.pause = sleep, now, pause
         self.max_wait, self.tries, self.timeout = max_wait, tries, timeout
-        self.deadline = deadline
+        self.deadline, self.before_write = deadline, before_write
 
     def request(self, method: str, path: str, body=None, headers=()) -> Response:
         """The 2xx response to one request, after the retry policy above; a DELETE
@@ -758,13 +773,33 @@ class Client:
     def call(self, method: str, path: str, args: list[str], stdin: bytes | None) -> Response:
         """request() for `gh <args>` already built, `-i` among them: `method` and
         `path` are what `args` sends, and decide its retries and its error text."""
+        return self._attempts(
+            method, path, lambda timeout: self._gh(method, path, args, stdin, timeout)
+        )
+
+    def _attempts(self, method: str, path: str, send) -> Response:
+        """The retry policy over `send(timeout)`, one attempt's transport: the
+        Response it got, or the ApiError of a request that got none."""
         if '://' in path:
             _on_base(path, api_base())
         waited, backoff, refusals, transmitted = 0, BACKOFF, 0, False
         for attempt in range(1, self.tries + 1):
+            if self.before_write is not None and method != 'GET':
+                # Outside the handling below, so nothing the hook raises is retried.
+                if self.deadline is not None:
+                    try:
+                        self.deadline.check(f'{method} {path}')
+                    except DeadlineError as err:
+                        err.transmitted = transmitted
+                        raise
+                self.before_write(method, path, attempt)
             try:
                 return self._once(
-                    method, path, args, stdin, refusals, gone_ok=transmitted and method == 'DELETE'
+                    method,
+                    path,
+                    send,
+                    refusals,
+                    gone_ok=transmitted and method == 'DELETE',
                 )
             except NotFoundError:
                 raise
@@ -884,8 +919,11 @@ class Client:
         left = self.deadline.left()
         return left if self.timeout is None else min(self.timeout, left)
 
-    def _once(self, method, path, args, stdin, refusals, gone_ok=False) -> Response:
-        timeout = self._left(method, path)
+    def _once(self, method, path, send, refusals, gone_ok=False) -> Response:
+        return self._answer(method, path, send(self._left(method, path)), refusals, gone_ok)
+
+    def _gh(self, method, path, args, stdin, timeout) -> Response:
+        """One attempt through `gh api -i`: the response it printed."""
         try:
             proc = self.run(args, stdin, timeout)
         except subprocess.TimeoutExpired:
@@ -906,9 +944,16 @@ class Client:
                 f'{method} {path}: no HTTP response ({detail})',
                 transmitted=transmitted_loss(detail),
             )
+        return resp
+
+    def _answer(self, method, path, resp, refusals, gone_ok) -> Response:
+        """`resp` when it is a 2xx, or the 404 that confirms a retried DELETE;
+        the ApiError the policy above reads it as otherwise."""
         if 200 <= resp.status < 300:
             return resp
         where = f'{method} {path}: HTTP {resp.status}'
+        if self.refuses_redirects and 300 <= resp.status < 400:
+            raise ApiError(resp.status, f'{where}, a 3xx answer, which is never followed')
         detail = error_detail(resp)
         if resp.status == 404:
             if gone_ok:
@@ -1074,6 +1119,161 @@ class Client:
 DEFAULT = Client()
 get, get_or_none, pages, send = DEFAULT.get, DEFAULT.get_or_none, DEFAULT.pages, DEFAULT.send
 runs = DEFAULT.runs
+
+# The REST version DirectClient asks for, the one the id-route probes were read under:
+# https://docs.github.com/en/rest/about-the-rest-api/api-versions
+API_VERSION = '2022-11-28'
+USER_AGENT = 'cplieger-ci-ghrest'
+DIRECT_TIMEOUT = 60
+DIRECT_ORIGIN = 'https://api.github.com/'
+MAX_BODY = 32 << 20
+# What urllib wraps for a failure that can come only before any byte of the request left.
+NOT_SENT = (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)
+TOKEN_TEXT = re.compile(r'[!-~]+')
+UNSAFE_SEGMENT = re.compile(r'\.{1,2}|.*(?:%2e|%2f|%5c|\\|;).*|', re.IGNORECASE)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx handed back as the request's answer, before its Location is read."""
+
+    def _answer(self, *_args):
+        return None
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _answer
+
+
+def _fields(message) -> dict[str, str]:
+    """A response's header fields as parse() gives them: names lowercased, a
+    repeated field comma-joined."""
+    out: dict[str, str] = {}
+    for name in message:
+        out.setdefault(name.lower(), ', '.join(v.strip() for v in message.get_all(name)))
+    return out
+
+
+class DirectClient(Client):
+    """A Client that sends each request over HTTPS itself to DIRECT_ORIGIN
+    only, with the token gh would send, and reads a 3xx as the request's failed
+    answer instead of following it. A `gh` command line is gh's own, so call()
+    refuses one."""
+
+    refuses_redirects = True
+
+    def __init__(self, *, token=None, handlers=(), timeout=DIRECT_TIMEOUT, **kw):
+        """`handlers` join urllib's own, replacing the one of their kind; a
+        redirect handler among them is refused, as it would follow a 3xx."""
+        if any(isinstance(h, urllib.request.HTTPRedirectHandler) for h in handlers):
+            raise TypeError('DirectClient follows no redirect')
+        super().__init__(timeout=timeout, **kw)
+        self.token = token
+        self.opener = urllib.request.build_opener(NoRedirect(), *handlers)
+
+    def request(self, method: str, path: str, body=None, headers=()) -> Response:
+        if api_base() != DIRECT_ORIGIN:
+            raise ApiError(
+                None, f'{method} {path}: the direct client talks only to {DIRECT_ORIGIN}'
+            )
+        token = self._token()
+        stdin = None if body is None else json.dumps(body).encode()
+        return self._attempts(
+            method, path, lambda timeout: self._direct(method, path, headers, stdin, timeout, token)
+        )
+
+    def call(self, *_call) -> Response:
+        raise TypeError('DirectClient sends requests, not gh command lines')
+
+    def _token(self) -> str:
+        """GH_TOKEN, else GITHUB_TOKEN, else what `gh auth token` holds for the
+        API's host: the token gh itself would send."""
+        token = self.token or os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+        if not token:
+            proc = self.run(['auth', 'token', '--hostname', 'github.com'], None, DIRECT_TIMEOUT)
+            out = proc.stdout if isinstance(proc.stdout, str) else (proc.stdout or b'').decode()
+            token = out.strip() if proc.returncode == 0 else ''
+        if not TOKEN_TEXT.fullmatch(token):
+            raise ApiError(None, 'no usable GitHub token: set GH_TOKEN')
+        self.token = token
+        return token
+
+    def _direct(self, method, path, headers, stdin, timeout, token) -> Response:
+        """One attempt: the response the API gave, a 3xx among them, its body
+        read within `timeout` seconds and MAX_BODY bytes."""
+        if '://' in path:
+            url = _on_base(path, DIRECT_ORIGIN)
+        else:
+            rest = path.removeprefix('/')
+            if '#' in rest or any(map(UNSAFE_SEGMENT.fullmatch, rest.partition('?')[0].split('/'))):
+                raise ApiError(None, f'{method} {path}: not a path below the API root')
+            url = DIRECT_ORIGIN + rest
+        req = urllib.request.Request(url, data=stdin, method=method)  # noqa: S310 - DIRECT_ORIGIN
+        req.add_header('Accept', 'application/vnd.github+json')
+        req.add_header('X-GitHub-Api-Version', API_VERSION)
+        req.add_header('User-Agent', USER_AGENT)
+        for header in headers:
+            name, _, value = header.partition(':')
+            req.add_header(name.strip(), value.strip())
+        if stdin is not None:
+            req.add_header('Content-Type', 'application/json')
+        req.add_header('Authorization', f'Bearer {token}')
+        where = f'{method} {path}'
+        try:
+            with self.opener.open(req, timeout=timeout) as resp:
+                body = self._body(resp, resp.status, where, timeout)
+                return Response(resp.status, _fields(resp.headers), body)
+        except urllib.error.HTTPError as err:
+            with err:
+                body = b''
+                # A redirect is refused on its status, so its body is never read; an
+                # error's status and headers stand without the body it lost.
+                if not 300 <= err.code < 400:
+                    with contextlib.suppress(ApiError):
+                        body = self._body(err, err.code, where, timeout)
+                return Response(err.code, _fields(err.headers), body)
+        except ApiError:
+            raise
+        except urllib.error.URLError as err:
+            raise ApiError(
+                None,
+                f'{method} {path}: no HTTP response ({type(err.reason).__name__})',
+                transmitted=not isinstance(err.reason, NOT_SENT),
+            ) from None
+        except TimeoutError:
+            raise RequestTimeoutError(
+                None, f'{method} {path}: no answer within {timeout}s', transmitted=True
+            ) from None
+        except (OSError, http.client.HTTPException) as err:
+            raise ApiError(
+                None,
+                f'{method} {path}: the answer was lost ({type(err).__name__})',
+                transmitted=True,
+            ) from None
+
+    def _body(self, fp, status, where, timeout) -> bytes:
+        """The body of an answer with `status`, read in chunks; ApiError, the status
+        kept, past MAX_BODY bytes or `timeout` seconds, or when the read fails."""
+        end = None if timeout is None else self.now() + timeout
+        # read1 returns after one read of the socket, so each wait is the socket's own.
+        read = getattr(fp, 'read1', fp.read)
+        chunks, size = [], 0
+        try:
+            while True:
+                chunk = read(min(1 << 16, MAX_BODY - size + 1))
+                size += len(chunk)
+                if size > MAX_BODY or (end is not None and self.now() > end):
+                    raise ApiError(
+                        status,
+                        f'{where}: HTTP {status}, a body past {MAX_BODY} bytes or {timeout}s',
+                        transmitted=True,
+                    )
+                if not chunk:
+                    return b''.join(chunks)
+                chunks.append(chunk)
+        except (OSError, http.client.HTTPException) as err:
+            raise ApiError(
+                status,
+                f'{where}: HTTP {status}, its body was lost ({type(err).__name__})',
+                transmitted=True,
+            ) from None
 
 
 def fail(err: Exception) -> None:
