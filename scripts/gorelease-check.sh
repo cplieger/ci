@@ -50,7 +50,7 @@ if [ "$major" != "$prev_major" ]; then
 fi
 
 # renovate: datasource=go depName=golang.org/x/exp
-XEXP_VERSION=v0.0.0-20261218184656-f97f08242f11
+XEXP_VERSION=v0.0.0-20261218190411-d2ce13eaf1d9
 # gorelease type-checks the module, so its binary needs a toolchain at least as new as the
 # module's go directive. A bare GOTOOLCHAIN=auto resolves only x/exp's own minimum, and a module
 # on a newer Go then fails to load at both versions (`package requires newer Go version`, seen on
