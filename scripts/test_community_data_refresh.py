@@ -65,7 +65,7 @@ class Plan(unittest.TestCase):
         api = owner_api()
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            'nope not refreshed. The repositories are access, go, langtag, subflux',
+            'nope not refreshed. The repositories are access, arrapi, go, langtag, subflux',
         ):
             cdr.plan(api, 'nope')
         self.assertEqual(api.paths, [])
@@ -102,7 +102,7 @@ class Plan(unittest.TestCase):
                 api.listing += [owner_fixture.repo_row('cplieger', 'go', **{field: True})]
                 rows, out = self.plan('', api)
                 self.assertEqual(rows, rows_of('cplieger', ['langtag']))
-                self.assertIn('repository access, go, subflux,', out)
+                self.assertIn('repository access, arrapi, go, subflux,', out)
                 with self.assertRaisesRegex(cdr.RefusedError, 'non-fork repository go'):
                     self.plan('go', api)
 

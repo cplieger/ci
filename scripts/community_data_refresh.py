@@ -40,6 +40,21 @@ REPOS = {
             'webauthn/testdata/aaguid.json',
         ),
     },
+    'arrapi': {
+        'branch': 'dev',
+        'paths': (
+            'releasename/upstream/patterns_gen.go',
+            'releasename/upstream/testdata/upstream.json',
+            'releasename/upstream/testdata/golden/fixtures.json',
+            'releasename/upstream/testdata/golden/labels.json',
+        ),
+        'upstreams': {
+            'trash-guides': 'https://github.com/TRaSH-Guides/Guides',
+            'sonarr': 'https://github.com/Sonarr/Sonarr',
+            'radarr': 'https://github.com/Radarr/Radarr',
+        },
+        'labels': ('candidate', 'out-of-model'),
+    },
     'go': {
         'branch': 'dev',
         'paths': (
