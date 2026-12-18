@@ -238,9 +238,10 @@ class Harness(unittest.TestCase):
         return self.run_body(analyze_step(name)['run'], cwd, {**WORKFLOW_ENV, **(env or {})}, **kw)
 
 
-def run_detect(harness: Harness, files: dict[str, str]) -> dict[str, str]:
-    """Run the meta detect body in a fixture on its fail-safe full-battery path."""
+def run_detect(harness: Harness, files: dict[str, str], event: str = '') -> dict[str, str]:
+    """Run the meta detect body in a fixture on its fail-safe full-battery path, as event."""
     body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
+    body = body.replace('${{ github.event_name }}', event)
     body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
     repo = git_repo(harness.tmp / f'detect-{len(list(harness.tmp.glob("detect-*")))}', files)
     run = harness.run_body(body, repo)
