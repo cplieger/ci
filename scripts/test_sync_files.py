@@ -76,13 +76,16 @@ elif args[:1] == ['fetch'] or args in (
     ['write-tree'],
 ):
     # GitHub's test merge of the target's open sync PR, as fx['merges'][repo@base] gives it
-    # ({'tree', 'parents', 'live'}); with none the fetch fails. The clone's base is
-    # 'base-sha', the destination's live tip 'live' ('base-sha' unless given) and the
-    # staged tree 'staged-tree'. Real git's answers are Carries' to show.
+    # ({'tree', 'parents', 'live', 'fail'}); with none the fetch fails, and 'fail' names
+    # the one read that then fails. The clone's base is 'base-sha', the destination's live
+    # tip 'live' ('base-sha' unless given) and the staged tree 'staged-tree'. Real git's
+    # answers are Carries' to show.
     meta = json.loads(pathlib.Path('.stub.json').read_text())
     merge = fx.get('merges', {}).get(f"{meta['repo']}@{meta['base']}")
     if args[0] == 'fetch':
         sys.exit(0 if merge else 128)
+    if merge.get('fail') == args[0]:
+        sys.exit(1)
     if args[0] == 'cat-file':
         print(f"tree {merge['tree']}")
         print(''.join(f'parent {p}\n' for p in merge['parents']) + '\nmerge')
@@ -397,35 +400,28 @@ class MainDefault(unittest.TestCase):
 
     def test_an_open_pull_request_whose_merge_gives_this_runs_tree_is_not_pushed(self):
         merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
-        green = checks((15368, 'completed', 'success'), sha='sha-d-9', repo='d')
         got = run_sync(
             SCRIPTS / 'sync-files.py',
             MAIN_MANIFEST,
-            {**MAIN_FIXTURE, 'merges': {'cplieger/d@default': merge}, 'api': green},
+            {**MAIN_FIXTURE, 'merges': {'cplieger/d@default': merge}},
         )
         self.assertEqual(got['rc'], 0, got['stderr'])
-        d = [
-            c[1]
-            for c in got['git']
-            if c[1][0] in ('fetch', 'cat-file', 'rev-parse', 'write-tree', 'commit', 'push')
-        ]
-        self.assertEqual(
-            d[-4:],
+        calls = [c[1] for c in got['git']]
+        self.assertIn(
             [
-                [
-                    'fetch',
-                    '--quiet',
-                    '--depth',
-                    '1',
-                    'origin',
-                    '+refs/pull/9/merge:refs/sync/merge',
-                    '+refs/heads/main:refs/sync/base',
-                ],
-                ['cat-file', '-p', 'refs/sync/merge'],
-                ['rev-parse', 'HEAD', 'refs/sync/base'],
-                ['write-tree'],
+                'fetch',
+                '--quiet',
+                '--depth',
+                '1',
+                'origin',
+                '+refs/pull/9/merge:refs/sync/merge',
+                '+refs/heads/main:refs/sync/base',
             ],
+            calls,
         )
+        # The live tip comes from carries(): the decision reads it once.
+        self.assertNotIn(['rev-parse', 'HEAD'], calls)
+        self.assertEqual(len([c for c in calls if c[0] == 'push']), 1)
         self.assertIn(
             '  open sync PR #9 already merges to these files: not pushed\n', got['stdout']
         )
@@ -564,9 +560,12 @@ class MainDefault(unittest.TestCase):
         self.assertIn('· 0 open PRs kept ·', got['stdout'])
         self.assertNotIn('refs/pull/9/merge', json.dumps(got['git']))
 
-    def test_a_pull_request_with_no_test_merge_or_one_of_another_base_head_or_tree_is_pushed(self):
+    def test_a_pull_request_whose_test_merge_is_missing_differs_or_cannot_be_read_is_pushed(self):
         for merge in (
             None,
+            {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9'], 'fail': 'cat-file'},
+            {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9'], 'fail': 'rev-parse'},
+            {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9'], 'fail': 'write-tree'},
             {'tree': 'staged-tree', 'parents': ['older-base', 'sha-d-9']},
             {'tree': 'staged-tree', 'parents': ['base-sha', 'another-head']},
             {'tree': 'tree-with-a-file-no-longer-synced', 'parents': ['base-sha', 'sha-d-9']},
@@ -593,6 +592,26 @@ class MainDefault(unittest.TestCase):
                 self.assertIn('· 0 open PRs kept ·', got['stdout'])
                 # Read before the push to decide, and again after it, before saying it was refreshed.
                 self.assertEqual(api_calls(got['gh'], 'd'), [lookup('d'), lookup('d')])
+
+    def test_a_pull_request_listing_no_head_commit_is_pushed_unread(self):
+        merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
+        row = listed('d', 9, 'repo-sync/ci/default')
+        row['head']['sha'] = None
+        got = run_sync(
+            SCRIPTS / 'sync-files.py',
+            MAIN_MANIFEST,
+            {
+                **MAIN_FIXTURE,
+                'pulls': {**MAIN_FIXTURE['pulls'], 'cplieger/d': [row]},
+                'merges': {'cplieger/d@default': merge},
+                'api': checks((15368, 'completed', 'failure'), sha='sha-d-9', repo='d'),
+            },
+        )
+        self.assertEqual(got['rc'], 0, got['stderr'])
+        self.assertEqual([c[1][0] for c in got['git'] if c[1][0] == 'push'], ['push', 'push'])
+        self.assertIn('· 0 open PRs kept ·', got['stdout'])
+        self.assertNotIn('refs/pull/9/merge', json.dumps(got['git']))
+        self.assertEqual(api_calls(got['gh'], 'd'), [lookup('d'), lookup('d')])
 
     def test_a_pull_request_merged_before_the_push_lands_gets_a_new_one(self):
         got = run_sync(
@@ -1416,11 +1435,11 @@ class Carries(unittest.TestCase):
         self.head = self.commit(self.base, {'.editorconfig': 'new\n'})
         self.files = {'.editorconfig': 'new\n'}
 
-    def test_a_test_merge_that_gives_this_runs_tree_is_kept(self):
+    def test_a_test_merge_that_gives_this_runs_tree_answers_the_live_tip(self):
         self.merge(self.base, self.head)
         self.assertEqual(self.carries(self.head, self.files), self.base)
 
-    def test_a_base_moved_elsewhere_under_a_fresh_test_merge_is_kept(self):
+    def test_a_fresh_test_merge_on_a_moved_base_answers_the_moved_tip(self):
         moved = self.commit(self.base, {'main.go': 'package main\n'})
         self.plumb('update-ref', 'refs/heads/main', moved)
         self.merge(moved, self.head)

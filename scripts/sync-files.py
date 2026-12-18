@@ -4,9 +4,8 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR whose merge already gives the tree this run would push keeps its head
-unless its required check is red and the base sha GitHub lists for it is not the branch's live
-tip (sync_repo).
+closed; an open sync PR whose merge already gives the tree this run would push keeps its head,
+except where sync_repo pushes it again to re-run a red check.
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
@@ -278,12 +277,12 @@ def close_stale_pr(repo, base, row):
 
 def carries(clone_dir, number, head, into):
     """`into`'s live tip when merging open sync PR `number` at `head` into it gives exactly the
-    tree this run would push, the checked-out base plus the staged files: a push would then
-    only restart the PR's checks. The merge is GitHub's own test merge,
-    refs/pull/<number>/merge, whose parents are the base and the head it merged, read
-    together with that tip. A base that moved since the clone, a test merge of another base
-    or head, one GitHub has not made or is still remaking (a conflict, a base it has not
-    caught up with), or any git failure answers None, and the branch is pushed again."""
+    tree this run would push, the checked-out base plus the staged files, else None. The
+    merge is GitHub's own test merge, refs/pull/<number>/merge, whose parents are the base
+    and the head it merged, read together with that tip. A base that moved since the clone,
+    a test merge of another base or head, one GitHub has not made or is still remaking (a
+    conflict, a base it has not caught up with), or any git failure answers None, and the
+    branch is pushed again; with a tip, sync_repo decides whether the PR is kept."""
     refs = [f'+refs/pull/{number}/merge:refs/sync/merge', f'+refs/heads/{into}:refs/sync/base']
     fetch = ['git', 'fetch', '--quiet', '--depth', '1', 'origin', *refs]
     if run(fetch, cwd=clone_dir, check=False).returncode != 0:
@@ -518,8 +517,7 @@ def red_and_idle(repo, sha, branch):
     """Whether the required check at the head `sha` of the open sync PR from `branch` completed
     without success, a cancelled run included, and no pull-request run of the CI workflow at
     `sha` is still queued or running: a push would cancel that run before its own check exists.
-    Every other state, an unreadable one included, answers no and keeps the head, so the sweep
-    reports it once the head is past STALE_AFTER."""
+    Every other state, an unreadable one included, answers no."""
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
