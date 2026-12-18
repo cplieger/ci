@@ -4,9 +4,8 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR whose merge already gives the tree this run would push keeps its head
-unless its required check is red and the base sha GitHub lists for it is not the branch's live
-tip (sync_repo).
+closed; an open sync PR whose merge already gives the tree this run would push keeps its head,
+except where sync_repo pushes it again to re-run a red check.
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
@@ -277,30 +276,30 @@ def close_stale_pr(repo, base, row):
 
 
 def carries(clone_dir, number, head, into):
-    """Whether merging open sync PR `number` at `head` into `into` gives exactly the tree this
-    run would push, the checked-out base plus the staged files: a push would then only
-    restart the PR's checks. The merge is GitHub's own test merge, refs/pull/<number>/merge,
-    whose parents are the base and the head it merged, read together with `into`'s live tip.
-    A base that moved since the clone, a test merge of another base or head, one GitHub has
-    not made or is still remaking (a conflict, a base it has not caught up with), or any
-    git failure answers no, and the branch is pushed again."""
+    """`into`'s live tip when merging open sync PR `number` at `head` into it gives exactly the
+    tree this run would push, the checked-out base plus the staged files, else None. The
+    merge is GitHub's own test merge, refs/pull/<number>/merge, whose parents are the base
+    and the head it merged, read together with that tip. A base that moved since the clone,
+    a test merge of another base or head, one GitHub has not made or is still remaking (a
+    conflict, a base it has not caught up with), or any git failure answers None, and the
+    branch is pushed again; with a tip, sync_repo decides whether the PR is kept."""
     refs = [f'+refs/pull/{number}/merge:refs/sync/merge', f'+refs/heads/{into}:refs/sync/base']
     fetch = ['git', 'fetch', '--quiet', '--depth', '1', 'origin', *refs]
     if run(fetch, cwd=clone_dir, check=False).returncode != 0:
-        return False
+        return None
     # cat-file shows the parents a depth-1 fetch keeps out of rev-parse.
     merge = run(['git', 'cat-file', '-p', 'refs/sync/merge'], cwd=clone_dir, check=False)
     tips = run(['git', 'rev-parse', 'HEAD', 'refs/sync/base'], cwd=clone_dir, check=False)
     staged = run(['git', 'write-tree'], cwd=clone_dir, check=False)
     if merge.returncode or tips.returncode or staged.returncode:
-        return False
+        return None
     header = merge.stdout.split('\n\n', 1)[0].splitlines()
     tree = [line.split()[1] for line in header if line.startswith('tree ')]
     parents = [line.split()[1] for line in header if line.startswith('parent ')]
     checked_out, live = tips.stdout.split()
-    return (
-        live == checked_out and parents == [checked_out, head] and tree == [staged.stdout.strip()]
-    )
+    if live == checked_out and parents == [checked_out, head] and tree == [staged.stdout.strip()]:
+        return live
+    return None
 
 
 def sync_repo(repo, base, dest_map, source_root, dry_run):
@@ -338,14 +337,14 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         row = open_pull(repo, base)
         head = ((row or {}).get('head') or {}).get('sha')
         onto = ((row or {}).get('base') or {}).get('ref')
-        if head and onto == into and carries(clone_dir, row['number'], head, into):
+        live = carries(clone_dir, row['number'], head, into) if head and onto == into else None
+        if live is not None:
             number = row['number']
             # Observed, not documented by GitHub: the listed base sha moves with each push of
             # the head and stays put when only the base branch moves, so a red check is pushed
             # again only once that sha is not the live tip.
             listed = row['base'].get('sha')
-            live = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir).stdout.strip()
-            if listed in (None, live) or not check_failed(repo, head, branch):
+            if listed in (None, live) or not red_and_idle(repo, head, branch):
                 print(f'  open sync PR #{number} already merges to these files: not pushed')
                 return 'kept'
             print(
@@ -514,12 +513,11 @@ def arm(pr, merge_checked):
         workflow_commands.say(t'  WARN: failed to merge {repo}#{number}')
 
 
-def check_failed(repo, sha, branch):
+def red_and_idle(repo, sha, branch):
     """Whether the required check at the head `sha` of the open sync PR from `branch` completed
-    without success, a cancelled run included, with no pull-request run of the CI workflow at
-    `sha` still queued or running: a push would cancel that run before its own check exists.
-    Every other state, an unreadable one included, answers no and keeps the head, so the sweep
-    reports it once the head is past STALE_AFTER."""
+    without success, a cancelled run included, and no pull-request run of the CI workflow at
+    `sha` is still queued or running: a push would cancel that run before its own check exists.
+    Every other state, an unreadable one included, answers no."""
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
