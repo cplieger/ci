@@ -4,8 +4,8 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR whose merge already gives the tree this run would push, and whose
-required check did not fail, is not pushed again, so the sync does not restart its checks.
+closed; an open sync PR whose merge already gives the tree this run would push is not pushed
+again unless its required check failed and its newest CI run tested another base (sync_repo).
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
@@ -338,12 +338,17 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         head = ((row or {}).get('head') or {}).get('sha')
         onto = ((row or {}).get('base') or {}).get('ref')
         if head and onto == into and carries(clone_dir, row['number'], head, into):
-            if not check_failed(repo, head, branch):
-                print(f'  open sync PR #{row["number"]} already merges to these files: not pushed')
+            number = row['number']
+            live = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir).stdout.strip()
+            tested = tested_base(repo, number, head, branch)
+            if tested == (into, live) or not check_failed(repo, head, branch):
+                print(f'  open sync PR #{number} already merges to these files: not pushed')
                 return 'kept'
+            seen = f'{tested[0]}@{(tested[1] or "")[:10]}' if tested else 'an unrecorded base'
             print(
-                f'  open sync PR #{row["number"]} already merges to these files, but its required '
-                'check failed: pushing it again to re-run that check on the current base'
+                f'  open sync PR #{number} already merges to these files, but its required check '
+                f'failed on {seen} rather than {into}@{live[:10]}: pushing it again to re-run '
+                'that check on the current base'
             )
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
@@ -553,6 +558,29 @@ def ci_runs(api, repo, sha, branch):
         raise
 
 
+def tested_base(repo, number, head, branch):
+    """The base, as (ref, sha), on which the newest pull-request run of the CI workflow at
+    `head` tested sync PR `number`: GitHub records it with each run, so a base that moved since
+    the run never reads as tested. None when no run of that pull request is listed or the runs
+    cannot be read."""
+    import release_maintenance
+
+    api = release_maintenance.Api(run=RUN, pause=PACER.pause)
+    try:
+        runs = ci_runs(api, repo, head, branch)
+    except release_maintenance.GhError:
+        return None
+    tested = {}
+    for ci in runs:
+        for pr in ci.get('pull_requests') or []:
+            if pr.get('number') == number:
+                tested[ci.get('id') or 0] = pr.get('base') or {}
+    if not tested:
+        return None
+    newest = tested[max(tested)]
+    return newest.get('ref'), newest.get('sha')
+
+
 def stale_reason(repo, row, state, check):
     """Why a pull request whose head is past STALE_AFTER has not merged, as (reason, ours):
     `ours` is whether this engine can act on it, so a consumer's own check that is red or still
@@ -637,7 +665,7 @@ def arm_open_prs(mapping, workers):
     at once, an expired token or a narrowed scope, is warnings on a green run until a head
     stays unchanged past the window, which a sync refreshing every head each day postpones.
     A target whose lookup fails is warned and skipped, and does not change the exit."""
-    # Imported where a check is read, here and in check_failed, so file propagation loads
+    # Imported in each function that reads a check or a run, so file propagation loads
     # the tracker modules only for a target whose open sync PR it may keep.
     import release_maintenance
 

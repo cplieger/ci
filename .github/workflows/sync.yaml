@@ -15,8 +15,8 @@ name: Sync shared files
 # run a day collects the day's merges into one wave. It runs at 03:17 UTC, 04:17
 # Paris time in winter, after the first hours of the night that cplieger/go's
 # Renovate keeps for its module batch. An open sync pull request whose merge
-# already gives the files is not pushed again unless its ci / validate failed
-# (sync-files.py check_failed), so the sync does not restart its checks. A fix
+# already gives the files is pushed again only to re-run a failed ci / validate
+# on a base its last run did not test (sync-files.py sync_repo). A fix
 # that cannot wait is dispatched by hand, and a dispatch naming repositories
 # syncs only those, so a wave can go in batches.
 on:
