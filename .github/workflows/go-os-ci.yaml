@@ -162,7 +162,9 @@ jobs:
 
       # Go's Windows exception handling can write below a goroutine stack under -race and
       # crash the runtime (https://github.com/golang/go/issues/81238), so a run that dies
-      # with that fatal error runs once more; drop the rerun once the Go pin carries the fix.
+      # with that fatal error runs once more. A retry that dies of it too adds the
+      # test-race-crash marker, which Check results turns into an error line naming the
+      # crash; drop the rerun and the marker once the Go pin carries the fix.
       - name: Test (race)
         id: test-race
         continue-on-error: true
@@ -175,10 +177,13 @@ jobs:
             . "$CI_TOOLS/gha-log.sh"
             log="$RUNNER_TEMP/test-race.log"
             race() { go test -count=1 -race ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./... 2>&1 | tee "$log"; }
+            crash='fatal error: exception dispatched below goroutine stack bottom'
             race && exit 0
-            grep -q 'fatal error: exception dispatched below goroutine stack bottom' "$log" || exit 1
+            grep -q "$crash" "$log" || exit 1
             gha_annotate warning 'the race tests hit Go runtime crash golang/go#81238, so they run once more'
-            race
+            race && exit 0
+            if grep -q "$crash" "$log"; then echo test-race-crash >> "$RUNNER_TEMP/_ci_failures"; fi
+            exit 1
           ) || { echo "test" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
       # vet type-checks test files, which a cross `go build` skips.
@@ -220,8 +225,11 @@ jobs:
           failures="$RUNNER_TEMP/_ci_failures"
           awk '$2 == "failure" { print "step " $1 }' <<<"$STEP_OUTCOMES" >> "$failures"
           if [ -s "$failures" ]; then
+            if grep -qx test-race-crash "$failures"; then
+              echo "::error::the race tests hit Go runtime crash golang/go#81238 on both tries"
+            fi
             echo "::error::Failed validation steps:"
-            sort -u "$failures" >&2
+            grep -vx test-race-crash "$failures" | sort -u >&2
             exit 1
           fi
           echo "All validation steps passed"
