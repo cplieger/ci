@@ -299,6 +299,11 @@ jobs:
                 if [ -n "$r" ]; then read_edges=$(printf '%s\n%s\t%s' "$read_edges" "$d" "$r"); fi
               done <<< "$reads"
             done <<< "$mod_dirs"
+            # go-work gates nothing, so a pull request run spends a runner on it for a
+            # warning no merge waits for; the push of the merge runs it.
+            if [ "${{ github.event_name }}" = pull_request ]; then
+              run_go_work=false
+            fi
             if [ "$run_go_work" = true ]; then
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
               # The siblings whose heads go-work builds each module with, for its report.
@@ -601,8 +606,9 @@ jobs:
 
   # Builds every module's head against the others' heads and reports each module
   # that fails, for its owner's next pin bump; the go.work exists only in this
-  # checkout. It reports without blocking, so validate does not need it: make it
-  # blocking again if a failure only it reported ever turns a push's pins build red.
+  # checkout. It reports without blocking, so validate does not need it, and detect
+  # runs it on pushes only: make it blocking again, on pull requests too, if a
+  # failure only it reported ever turns a push's pins build red.
   go-work:
     needs: detect
     if: ${{ needs.detect.outputs.run_go_work == 'true' }}
