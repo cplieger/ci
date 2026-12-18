@@ -14,6 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CRASH = 'fatal error: exception dispatched below goroutine stack bottom'
 ERROR_LINE = '::error::the race tests hit Go runtime crash golang/go#81238 on both tries'
+FAILED_LINE = '::error::Failed validation steps:'
 
 
 def step(match) -> dict:
@@ -77,6 +78,7 @@ class RaceRerun(unittest.TestCase):
         calls, rc, markers, out = self.run_step([(2, f'{CRASH}\n'), (0, 'ok\n')])
         self.assertEqual((calls, rc, markers), (2, 0, []))
         self.assertIn('golang/go#81238', out)
+        self.assertNotIn('::error::', out)
 
     def test_the_crash_twice_fails_with_the_crash_marker(self):
         steps = [(2, f'{CRASH}\n'), (2, f'{CRASH}\n'), (0, '')]
@@ -86,12 +88,15 @@ class RaceRerun(unittest.TestCase):
 
     def test_a_crash_then_a_test_failure_carries_no_crash_marker(self):
         steps = [(2, f'{CRASH}\n'), (1, '--- FAIL: TestX\n'), (0, '')]
-        self.assertEqual(self.run_step(steps)[:3], (2, 1, ['test']))
+        calls, rc, markers, out = self.run_step(steps)
+        self.assertEqual((calls, rc, markers), (2, 1, ['test']))
+        self.assertNotIn('::error::', out)
 
 
 class CheckResults(unittest.TestCase):
     def run_check(self, markers: list[str]):
-        """Run Check results over the race step's failure and `markers`: (exit code, stdout)."""
+        """Run Check results over the race step's failure and `markers`: (exit code, stdout,
+        stderr)."""
         check = step(lambda s: s.get('name') == 'Check results')
         with tempfile.TemporaryDirectory() as tmp:
             if markers:
@@ -106,17 +111,25 @@ class CheckResults(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            return done.returncode, done.stdout
+            return done.returncode, done.stdout, done.stderr
 
     def test_the_crash_marker_becomes_the_error_line(self):
-        rc, out = self.run_check(['test-race-crash', 'test'])
+        rc, out, err = self.run_check(['test-race-crash', 'test'])
         self.assertEqual(rc, 1)
-        self.assertIn(ERROR_LINE, out.splitlines())
+        self.assertEqual(out.splitlines(), [ERROR_LINE, FAILED_LINE])
+        self.assertEqual(err.splitlines(), ['step test-race', 'test'])
 
     def test_a_plain_test_failure_names_no_crash(self):
-        rc, out = self.run_check(['test'])
+        rc, out, err = self.run_check(['test'])
         self.assertEqual(rc, 1)
-        self.assertNotIn('golang/go#81238', out)
+        self.assertEqual(out.splitlines(), [FAILED_LINE])
+        self.assertEqual(err.splitlines(), ['step test-race', 'test'])
+
+    def test_the_race_outcome_alone_is_a_failed_step(self):
+        rc, out, err = self.run_check([])
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.splitlines(), [FAILED_LINE])
+        self.assertEqual(err.splitlines(), ['step test-race'])
 
 
 if __name__ == '__main__':

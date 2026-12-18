@@ -229,7 +229,7 @@ jobs:
               echo "::error::the race tests hit Go runtime crash golang/go#81238 on both tries"
             fi
             echo "::error::Failed validation steps:"
-            sort -u "$failures" >&2
+            grep -vx test-race-crash "$failures" | sort -u >&2
             exit 1
           fi
           echo "All validation steps passed"
