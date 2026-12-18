@@ -1,4 +1,5 @@
-"""go-os-ci.yaml's race step runs the tests once more only after golang/go#81238's crash."""
+"""go-os-ci.yaml's race step runs the tests once more only after golang/go#81238's crash, and
+names the crash in an error line only when the retry dies of it too."""
 
 from __future__ import annotations
 
@@ -12,6 +13,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CRASH = 'fatal error: exception dispatched below goroutine stack bottom'
+ERROR_LINE = (
+    '::error::the race tests hit Go runtime crash golang/go#81238 on the retry too;'
+    ' rerun the failed jobs once'
+)
 
 
 def race_step() -> str:
@@ -72,9 +77,20 @@ class RaceRerun(unittest.TestCase):
         self.assertEqual((calls, rc, markers), (2, 0, []))
         self.assertIn('golang/go#81238', out)
 
-    def test_the_crash_twice_fails(self):
+    def test_the_crash_twice_fails_with_an_error_line(self):
         steps = [(2, f'{CRASH}\n'), (2, f'{CRASH}\n'), (0, '')]
-        self.assertEqual(self.run_step(steps)[:3], (2, 1, ['test']))
+        calls, rc, markers, out = self.run_step(steps)
+        self.assertEqual((calls, rc, markers), (2, 1, ['test']))
+        self.assertIn(ERROR_LINE, out)
+
+    def test_a_crash_then_a_test_failure_prints_no_error_line(self):
+        steps = [(2, f'{CRASH}\n'), (1, '--- FAIL: TestX\n'), (0, '')]
+        calls, rc, markers, out = self.run_step(steps)
+        self.assertEqual((calls, rc, markers), (2, 1, ['test']))
+        self.assertNotIn('::error::', out)
+
+    def test_a_pass_after_the_crash_prints_no_error_line(self):
+        self.assertNotIn('::error::', self.run_step([(2, f'{CRASH}\n'), (0, 'ok\n')])[3])
 
 
 if __name__ == '__main__':
