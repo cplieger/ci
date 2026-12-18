@@ -1,5 +1,5 @@
 # validate is the one required check: a job that detect skips counts as passed,
-# and every other job's failure fails it. The detect step owns the surface rules
+# and the failure of any job it needs fails it. The detect step owns the surface rules
 # and the web-frontend probe order.
 name: CI
 
@@ -299,6 +299,11 @@ jobs:
                 if [ -n "$r" ]; then read_edges=$(printf '%s\n%s\t%s' "$read_edges" "$d" "$r"); fi
               done <<< "$reads"
             done <<< "$mod_dirs"
+            # go-work gates nothing, so only a push selects it: on a pull request or a
+            # manual run it would hold a runner for a warning no merge waits on.
+            if [ "${{ github.event_name }}" != push ]; then
+              run_go_work=false
+            fi
             if [ "$run_go_work" = true ]; then
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
               # The siblings whose heads go-work builds each module with, for its report.
@@ -529,7 +534,7 @@ jobs:
           {
             echo "## CI dispatch"
             echo ""
-            echo "| Surface | Detected | Path |"
+            echo "| Surface | Selected | Path |"
             echo "|---|---|---|"
             echo "| go       | $run_go | . |"
             echo "| go-nested | $run_go_nested | $go_nested_dirs |"
@@ -602,7 +607,8 @@ jobs:
   # Builds every module's head against the others' heads and reports each module
   # that fails, for its owner's next pin bump; the go.work exists only in this
   # checkout. It reports without blocking, so validate does not need it: make it
-  # blocking again if a failure only it reported ever turns a push's pins build red.
+  # blocking again, and select it on pull requests, if a failure only it reported
+  # ever turns a push's pins build red.
   go-work:
     needs: detect
     if: ${{ needs.detect.outputs.run_go_work == 'true' }}

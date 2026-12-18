@@ -113,10 +113,21 @@ REQUIRES_ALPHA = f'\nrequire {ALPHA} v1.9.9\n'
 class GoWorkDetect(Harness):
     def test_a_sibling_required_by_version_tests_every_module_together(self):
         files = {**ROOTLESS, **module('beta', 'example.com/r/beta', REQUIRES_ALPHA)}
-        out = run_detect(self, files)
+        out = run_detect(self, files, 'push')
         self.assertEqual(out['run_go_work'], 'true')
         self.assertEqual(json.loads(out['go_work_dirs']), ['alpha', 'beta', 'gamma'])
         self.assertTrue(job_runs('go-work', out))
+
+    def test_only_a_push_selects_the_workspace_job(self):
+        files = {**ROOTLESS, **module('beta', 'example.com/r/beta', REQUIRES_ALPHA)}
+        for event in ('pull_request', 'workflow_dispatch', 'merge_group', ''):
+            with self.subTest(event=event):
+                out = run_detect(self, files, event)
+                self.assertEqual(
+                    (out['run_go_work'], out['go_work_dirs'], out['go_work_heads']),
+                    ('false', '[]', '{}'),
+                )
+                self.assertFalse(job_runs('go-work', out))
 
     def test_a_require_block_and_a_root_module_count(self):
         block = '\nrequire (\n\t"example.com/x/other" v1.0.0 // indirect\n\texample.com/r/sub v0.1.0\n)\n'
@@ -125,7 +136,7 @@ class GoWorkDetect(Harness):
             'main.go': 'package main\n',
             **module('sub', 'example.com/r/sub'),
         }
-        out = run_detect(self, files)
+        out = run_detect(self, files, 'push')
         self.assertEqual(out['run_go_work'], 'true')
         self.assertEqual(json.loads(out['go_work_dirs']), ['.', 'sub'])
 
@@ -157,7 +168,7 @@ class GoWorkDetect(Harness):
         }
         for name, files in cases.items():
             with self.subTest(case=name):
-                out = run_detect(self, files)
+                out = run_detect(self, files, 'push')
                 self.assertEqual(out['run_go_work'], 'false')
                 self.assertEqual(out['go_work_dirs'], '[]')
                 self.assertFalse(job_runs('go-work', out))
@@ -347,23 +358,43 @@ class ModuleGraphDetect(Harness):
         repo = self.tmp / f'graph-{len(list(self.tmp.glob("graph-*")))}'
         return pr_detect(self, repo, pull_request(repo, files, changes, removed))
 
-    def test_a_go744_shaped_pull_request_runs_both_legs_and_the_report(self):
+    def push(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
+        """The detect outputs of the push that merges the same change."""
+        repo = self.tmp / f'graph-{len(list(self.tmp.glob("graph-*")))}'
+        run = self.run_detect_event(repo, 'push', pull_request(repo, files, changes))
+        self.assertEqual(run.rc, 0, run.out)
+        return run.outputs
+
+    def test_a_go744_shaped_change_runs_both_legs_on_its_pull_request_and_the_report_on_its_push(
+        self,
+    ):
         # A sibling's change and the dependent's regenerated golden file in one pull request.
-        out = self.detect(PAIR, {'alpha/m.go': EDIT, 'beta/testdata/golden.json': '{}\n'})
+        change = {'alpha/m.go': EDIT, 'beta/testdata/golden.json': '{}\n'}
+        out = self.detect(PAIR, change)
         self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        out = self.push(PAIR, change)
         self.assertEqual(out['run_go_work'], 'true')
         self.assertEqual(json.loads(out['go_work_heads']), {'beta': ['alpha']})
+
+    def test_a_pull_request_runs_no_workspace_job(self):
+        out = self.detect(PAIR, {'alpha/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        self.assertEqual(
+            (out['run_go_work'], out['go_work_dirs'], out['go_work_heads']), ('false', '[]', '{}')
+        )
+        self.assertFalse(job_runs('go-work', out))
+        self.assertTrue(job_runs('go-work', self.push(PAIR, {'alpha/m.go': EDIT})))
 
     def test_a_sibling_only_change_keeps_its_dependent_s_leg(self):
         out = self.detect(PAIR, {'alpha/m.go': EDIT})
         self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
-        self.assertEqual(json.loads(out['go_work_heads']), {'beta': ['alpha']})
 
     def test_the_report_lists_a_sibling_reached_through_another_module(self):
         out = self.detect(CHAIN, {'gamma/m.go': EDIT})
         self.assertEqual(json.loads(out['go_nested_dirs']), ['gamma'])
         self.assertEqual(
-            json.loads(out['go_work_heads']), {'beta': ['alpha'], 'gamma': ['alpha', 'beta']}
+            json.loads(self.push(CHAIN, {'gamma/m.go': EDIT})['go_work_heads']),
+            {'beta': ['alpha'], 'gamma': ['alpha', 'beta']},
         )
 
     def test_a_changed_module_set_keeps_every_module(self):
@@ -483,7 +514,11 @@ class ModuleGraphDetect(Harness):
         out = self.detect(declared, change)
         self.assertEqual(json.loads(out['go_nested_dirs']), ['lib', 'reader'])
         self.assertEqual([r['dir'] for r in json.loads(out['go_os_matrix'])], ['reader'])
-        self.assertEqual((out['run_go_work'], out['go_work_heads']), ('false', '{}'))
+        pushed = self.push(declared, change)
+        self.assertEqual(
+            (pushed['run_go_work'], pushed['go_work_dirs'], pushed['go_work_heads']),
+            ('false', '[]', '{}'),
+        )
         out = self.detect(declared, {'reader/m.go': EDIT})
         self.assertEqual(json.loads(out['go_nested_dirs']), ['reader'])
 
@@ -495,6 +530,7 @@ class ModuleGraphDetect(Harness):
         }
         out = self.detect(files, {'alpha/m.go': EDIT})
         self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta', 'reader'])
+        out = self.push(files, {'alpha/m.go': EDIT})
         self.assertEqual(json.loads(out['go_work_heads']), {'beta': ['alpha']})
 
     def test_a_declaration_alone_is_a_change_to_its_module(self):
@@ -569,9 +605,10 @@ class ModuleGraphDetect(Harness):
         files = {**module('alpha', ALPHA), **module('beta', 'example.com/r/beta', replace)}
         out = self.detect(files, {'alpha/m.go': EDIT})
         self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        out = self.push(files, {'alpha/m.go': EDIT})
         self.assertEqual((out['run_go_work'], out['go_work_heads']), ('false', '{}'))
 
-    def test_a_push_reports_the_same_siblings(self):
+    def test_a_push_reports_the_siblings_each_module_builds_with(self):
         repo = self.tmp / 'push'
         before = pull_request(repo, PAIR, {'alpha/m.go': EDIT, 'beta/m.go': EDIT})
         body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
