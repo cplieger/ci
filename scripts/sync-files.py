@@ -4,10 +4,13 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed. Files are only added or updated. A failed target never stops the rest, and the exit is
-then non-zero. --arm-open-prs is sync.yaml's auto-merge sweep (arm_open_prs). Repos run on
---workers threads (fanout.py), a repo's targets and PR writes in turn (by_repo), each target's
-log printed whole in target order (repo, then base).
+closed; an open sync PR whose merge already gives the tree this run would push, and whose
+required check did not fail, is not pushed again, so the sync does not restart its checks.
+Files are only added or updated. A failed
+target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
+auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
+and PR writes in turn (by_repo), each target's log printed whole in target order (repo, then
+base).
 """
 
 import argparse
@@ -20,6 +23,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import fanout
 import ghrest
@@ -39,9 +43,12 @@ PR_LABEL = 'dependencies'
 CLOSE_COMMENT = "Closing: the target branch already contains this sync's content."
 # Measured over the merged sync pull requests of eight repositories, created to
 # merged ran 0.2h to 23.1h, so 48h sits clear of the longest observed merge and
-# of two daily scheduled waves. Past it, arm_open_prs grades a pull request by
-# what is holding it rather than waiting longer.
+# spans two daily scheduled waves. A head older than that, counted from its own
+# commit, is graded by what is holding its pull request rather than waited on.
 STALE_AFTER = dt.timedelta(hours=48)
+# The file the synced CI caller lands as; its pull-request runs at a head tell a check not
+# started yet from one that will never come.
+CI_WORKFLOW = 'ci.yaml'
 # The App whose installation token sync.yaml pushes with, so commit and push name one actor.
 GIT_USER = 'tribble-trouble[bot]'
 GIT_EMAIL = '338123824+tribble-trouble[bot]@users.noreply.github.com'
@@ -216,9 +223,11 @@ def add_label(repo, number):
         )
 
 
-def ensure_pr(repo, base, into, changed):
-    """Open the sync PR into `into` unless one is open."""
-    if open_pull(repo, base) is not None:
+def ensure_pr(repo, base, into, changed, seen):
+    """Open the sync PR into `into` unless one is open. `seen` is the open one read before the
+    push, None when there was none; it is read again, since GitHub can merge it before the
+    push lands."""
+    if seen is not None and open_pull(repo, base) is not None:
         print('  PR already open; force-push refreshed it')
         return
     # GitHub renders a newline in a PR body as a line break: one line per paragraph.
@@ -266,8 +275,35 @@ def close_stale_pr(repo, base, row):
     print(f'  closed stale sync PR #{number}')
 
 
+def carries(clone_dir, number, head, into):
+    """Whether merging open sync PR `number` at `head` into `into` gives exactly the tree this
+    run would push, the checked-out base plus the staged files: a push would then only
+    restart the PR's checks. The merge is GitHub's own test merge, refs/pull/<number>/merge,
+    whose parents are the base and the head it merged, read together with `into`'s live tip.
+    A base that moved since the clone, a test merge of another base or head, one GitHub has
+    not made or is still remaking (a conflict, a base it has not caught up with), or any
+    git failure answers no, and the branch is pushed again."""
+    refs = [f'+refs/pull/{number}/merge:refs/sync/merge', f'+refs/heads/{into}:refs/sync/base']
+    fetch = ['git', 'fetch', '--quiet', '--depth', '1', 'origin', *refs]
+    if run(fetch, cwd=clone_dir, check=False).returncode != 0:
+        return False
+    # cat-file shows the parents a depth-1 fetch keeps out of rev-parse.
+    merge = run(['git', 'cat-file', '-p', 'refs/sync/merge'], cwd=clone_dir, check=False)
+    tips = run(['git', 'rev-parse', 'HEAD', 'refs/sync/base'], cwd=clone_dir, check=False)
+    staged = run(['git', 'write-tree'], cwd=clone_dir, check=False)
+    if merge.returncode or tips.returncode or staged.returncode:
+        return False
+    header = merge.stdout.split('\n\n', 1)[0].splitlines()
+    tree = [line.split()[1] for line in header if line.startswith('tree ')]
+    parents = [line.split()[1] for line in header if line.startswith('parent ')]
+    checked_out, live = tips.stdout.split()
+    return (
+        live == checked_out and parents == [checked_out, head] and tree == [staged.stdout.strip()]
+    )
+
+
 def sync_repo(repo, base, dest_map, source_root, dry_run):
-    """Sync one target. Returns 'changed', 'clean', or 'dry'."""
+    """Sync one target. Returns 'changed', 'kept', 'clean', or 'dry'."""
     branch = branch_for(base)
     with tempfile.TemporaryDirectory(prefix='sync-') as tmp:
         clone_dir = Path(tmp) / 'repo'
@@ -298,12 +334,23 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         if dry_run:
             return 'dry'
 
+        row = open_pull(repo, base)
+        head = ((row or {}).get('head') or {}).get('sha')
+        onto = ((row or {}).get('base') or {}).get('ref')
+        if head and onto == into and carries(clone_dir, row['number'], head, into):
+            if not check_failed(repo, head, branch):
+                print(f'  open sync PR #{row["number"]} already merges to these files: not pushed')
+                return 'kept'
+            print(
+                f'  open sync PR #{row["number"]} already merges to these files, but its required '
+                'check failed: pushing it again to re-run that check on the current base'
+            )
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
             ['git', 'push', '--quiet', '--force', 'origin', f'HEAD:refs/heads/{branch}'],
             cwd=clone_dir,
         )
-        ensure_pr(repo, base, into, changed)
+        ensure_pr(repo, base, into, changed, row)
         return 'changed'
 
 
@@ -446,7 +493,7 @@ def arm_default(repo, number):
 
 def arm(pr, merge_checked):
     """Arm or merge one open sync PR. Every refusal is only a warning: arm_open_prs
-    grades the sweep on how long each pull request has been open, not on whether this
+    grades the sweep on how long each pull request's head has waited, not on whether this
     minute's arm succeeded."""
     repo, base, number, _created = pr
     workflow_commands.say(t'Enabling auto-merge on {repo}#{number}')
@@ -459,26 +506,56 @@ def arm(pr, merge_checked):
         workflow_commands.say(t'  WARN: failed to merge {repo}#{number}')
 
 
-def validate_state(api, repo, sha):
-    """The required check at `sha` as 'green', 'red', 'pending' or 'absent'; None when its
-    listing could not be read. 'absent' is GitHub holding no run of the check at all,
-    which no waiting clears, where 'pending' is one still running."""
+def check_failed(repo, sha, branch):
+    """Whether the required check at the head `sha` of the open sync PR from `branch` concluded
+    without success, a cancelled run included. A pull request's CI does not run again when its
+    base moves, so a push from the current base is what re-runs that check there. Every other
+    state answers no: a missing or unreadable check keeps the head, so the sweep reports it once
+    the head is past STALE_AFTER."""
+    import release_maintenance
+
+    api = release_maintenance.Api(run=RUN, pause=PACER.pause)
+    return validate_state(api, repo, sha, branch) == 'red'
+
+
+def validate_state(api, repo, sha, branch):
+    """The required check at `sha` as 'green', 'red', 'pending', 'queued' or 'absent'; None
+    when a listing could not be read. 'pending' is the check still running; 'queued' is no
+    run of the check yet while a pull-request run of the repository's CI workflow from
+    `branch` at `sha` is still queued or running, which creates it; 'absent' is neither,
+    which no waiting clears."""
     import release_maintenance
 
     try:
         runs = release_maintenance.validate_runs(api, repo, sha)
+        ci = [] if runs else ci_runs(api, repo, sha, branch)
     except release_maintenance.GhError:
         return None
     if not runs:
-        return 'absent'
-    if any(r['status'] == 'completed' and r['conclusion'] != 'success' for r in runs):
+        return 'queued' if any(r.get('status') != 'completed' for r in ci) else 'absent'
+    if any(r.get('status') == 'completed' and r.get('conclusion') != 'success' for r in runs):
         return 'red'
-    return 'pending' if any(r['status'] != 'completed' for r in runs) else 'green'
+    return 'pending' if any(r.get('status') != 'completed' for r in runs) else 'green'
+
+
+def ci_runs(api, repo, sha, branch):
+    """The runs of `repo`'s CI workflow that pull-request pushes to `branch` started at
+    `sha`, so a dispatched run or another branch's never counts; none when the repository
+    has no such workflow, which then never answers the check."""
+    import release_maintenance
+
+    scope = f'head_sha={sha}&event=pull_request&branch={quote(branch, safe="")}'
+    try:
+        return api.runs(f'repos/{repo}/actions/workflows/{CI_WORKFLOW}/runs?{scope}')
+    except release_maintenance.GhError as err:
+        if err.status == 404:
+            return []
+        raise
 
 
 def stale_reason(repo, row, state, check):
-    """Why a pull request open past STALE_AFTER has not merged, as (reason, ours): `ours`
-    is whether this engine can act on it, so a consumer's own check that is red or still
+    """Why a pull request whose head is past STALE_AFTER has not merged, as (reason, ours):
+    `ours` is whether this engine can act on it, so a consumer's own check that is red or still
     running is never reported as a sync failure. A check GitHub never created is this
     engine's: the workflow that would answer it is a file this engine syncs. `row` is a
     fresh read of the pull request, None when it failed."""
@@ -486,23 +563,41 @@ def stale_reason(repo, row, state, check):
         return 'could not be read', True
     if not row.get('auto_merge'):
         return ('a draft, which no run can arm' if row.get('draft') else 'not armed'), True
-    answer = state(repo, (row.get('head') or {}).get('sha') or '')
+    head = row.get('head') or {}
+    answer = state(repo, head.get('sha') or '', head.get('ref') or '')
     reasons = {
         None: (f'armed, and its `{check}` could not be read', True),
         'absent': (f'armed, and no `{check}` run exists at its head', True),
         'green': (f'armed with `{check}` green, and GitHub has not merged it', True),
         'pending': (f'armed, and its own `{check}` is still running', False),
+        'queued': (f'armed, and its own CI run has not reached `{check}` yet', False),
         'red': (f'armed, waiting on its own red `{check}`', False),
     }
     return reasons[answer]
 
 
+def head_age(repo, row, now, opened_for):
+    """How long the pull request's head has waited, from its commit's committer date, which
+    the engine stamps just before each push: a refreshed head starts a new wait. A head
+    pushed from elsewhere keeps its own commit's date. `opened_for`, the pull request's own
+    age, when the head, its commit or the date cannot be read."""
+    sha = ((row or {}).get('head') or {}).get('sha')
+    if not sha:
+        return opened_for
+    try:
+        stamp = REST.get(f'repos/{repo}/commits/{sha}')['commit']['committer']['date']
+        return now - dt.datetime.fromisoformat(stamp)
+    except ghrest.ApiError, KeyError, TypeError, ValueError:
+        return opened_for
+
+
 def graded(prs, now, state, check):
-    """The swept pull requests open past STALE_AFTER as (stuck, waiting), each entry
-    `repo#number (<hours>h, <reason>)` in sweep order: the ones this engine can act on,
-    and the ones waiting on their own repository's required check. `prs` is the listing
-    read before the arms, so each candidate is read again: one this sweep merged is in
-    neither list."""
+    """The swept pull requests whose head is older than STALE_AFTER as (stuck, waiting),
+    each entry `repo#number (<hours>h, <reason>)` in sweep order with the head's age: the
+    ones this engine can act on, and the ones waiting on their own repository's
+    required check. `prs` is the listing read before the arms, so each candidate is read
+    again: one this sweep merged is in neither list. A pull request opened inside the window
+    is not read at all: its head became its head no earlier than it opened."""
     stuck, waiting = [], []
     for repo, _base, number, created in prs:
         age = now - dt.datetime.fromisoformat(created)
@@ -510,6 +605,9 @@ def graded(prs, now, state, check):
             continue
         row = fresh(repo, number)
         if row is not None and row.get('state') != 'open':
+            continue
+        age = head_age(repo, row, now, age)
+        if age <= STALE_AFTER:
             continue
         reason, ours = stale_reason(repo, row, state, check)
         entry = f'{repo}#{number} ({age // dt.timedelta(hours=1)}h, {reason})'
@@ -532,16 +630,15 @@ def publish_stuck(stale):
 
 
 def arm_open_prs(mapping, workers):
-    """Arm or merge every open sync PR a fresh read finds; 1 when one of them is open past
-    STALE_AFTER and this engine can act on it, else 0. One past the window that is armed
+    """Arm or merge every open sync PR a fresh read finds; 1 when the head of one of them is
+    past STALE_AFTER and this engine can act on it, else 0. One past the window that is armed
     and waiting on its own repository's red or running required check is a warning:
     nothing here can clear another repository's check. So a failure that refuses every arm
-    at once, an expired token or a narrowed scope, is warnings on a green run until its
-    oldest pull request crosses the window, and that is the longest this contract can take
-    to report one. A target whose lookup fails is warned and skipped, and does not change
-    the exit."""
-    # Imported here, so an import-time break in its tracker modules stops only the
-    # sweep, never file propagation.
+    at once, an expired token or a narrowed scope, is warnings on a green run until a head
+    stays unchanged past the window, which a sync refreshing every head each day postpones.
+    A target whose lookup fails is warned and skipped, and does not change the exit."""
+    # Imported where a check is read, here and in check_failed, so file propagation loads
+    # the tracker modules only for a target whose open sync PR it may keep.
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
@@ -643,7 +740,7 @@ def main():
         print('nothing to sync (empty mapping after filters)')
         return
 
-    counts = {'changed': 0, 'clean': 0, 'dry': 0}
+    counts = {'changed': 0, 'kept': 0, 'clean': 0, 'dry': 0}
     failures = []
     repos = by_repo(sorted(mapping, key=target_key))
     outcomes = fanout.ordered(
@@ -664,7 +761,8 @@ def main():
     print()
     workflow_commands.say(
         t'{total} {noun}: {counts["changed"]} synced · '
-        t'{counts["clean"]} already in sync · {counts["dry"]} with pending diffs (dry-run) · '
+        t'{counts["clean"]} already in sync · {counts["kept"]} open PRs kept · '
+        t'{counts["dry"]} with pending diffs (dry-run) · '
         t'{len(failures)} failed{failed}'
     )
     if failures:
