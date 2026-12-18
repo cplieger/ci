@@ -70,8 +70,6 @@ elif args == ['rev-parse', '--abbrev-ref', 'HEAD']:
 elif args[:1] == ['push']:
     meta = json.loads(pathlib.Path('.stub.json').read_text())
     pathlib.Path(os.environ['TMPDIR'], 'pushed-' + meta['repo'].replace('/', '-')).touch()
-elif args == ['rev-parse', 'HEAD']:
-    print('base-sha')
 elif args[:1] == ['fetch'] or args in (
     ['cat-file', '-p', 'refs/sync/merge'],
     ['rev-parse', 'HEAD', 'refs/sync/base'],
@@ -412,7 +410,7 @@ class MainDefault(unittest.TestCase):
             if c[1][0] in ('fetch', 'cat-file', 'rev-parse', 'write-tree', 'commit', 'push')
         ]
         self.assertEqual(
-            d[-5:],
+            d[-4:],
             [
                 [
                     'fetch',
@@ -426,7 +424,6 @@ class MainDefault(unittest.TestCase):
                 ['cat-file', '-p', 'refs/sync/merge'],
                 ['rev-parse', 'HEAD', 'refs/sync/base'],
                 ['write-tree'],
-                ['rev-parse', 'HEAD'],
             ],
         )
         self.assertIn(
@@ -1421,19 +1418,19 @@ class Carries(unittest.TestCase):
 
     def test_a_test_merge_that_gives_this_runs_tree_is_kept(self):
         self.merge(self.base, self.head)
-        self.assertTrue(self.carries(self.head, self.files))
+        self.assertEqual(self.carries(self.head, self.files), self.base)
 
     def test_a_base_moved_elsewhere_under_a_fresh_test_merge_is_kept(self):
         moved = self.commit(self.base, {'main.go': 'package main\n'})
         self.plumb('update-ref', 'refs/heads/main', moved)
         self.merge(moved, self.head)
-        self.assertTrue(self.carries(self.head, self.files))
+        self.assertEqual(self.carries(self.head, self.files), moved)
 
     def test_a_test_merge_of_an_older_base_is_pushed_again(self):
         # The newer base has the same tree, so only the parent check can tell.
         self.merge(self.base, self.head)
         self.plumb('update-ref', 'refs/heads/main', self.commit(self.base, {}))
-        self.assertFalse(self.carries(self.head, self.files))
+        self.assertIsNone(self.carries(self.head, self.files))
 
     def test_a_base_that_moves_after_the_clone_is_pushed_again(self):
         def move():
@@ -1442,7 +1439,7 @@ class Carries(unittest.TestCase):
             self.merge(moved, self.head)
 
         self.merge(self.base, self.head)
-        self.assertFalse(self.carries(self.head, self.files, after_clone=move))
+        self.assertIsNone(self.carries(self.head, self.files, after_clone=move))
 
     def test_a_test_merge_github_has_not_remade_since_the_base_moved_is_pushed_again(self):
         # The old test merge still matches the clone's base, head and tree: only the live tip
@@ -1452,23 +1449,23 @@ class Carries(unittest.TestCase):
             self.plumb('update-ref', 'refs/heads/main', moved)
 
         self.merge(self.base, self.head)
-        self.assertFalse(self.carries(self.head, self.files, after_clone=move))
+        self.assertIsNone(self.carries(self.head, self.files, after_clone=move))
 
     def test_a_head_with_a_file_this_run_no_longer_writes_is_pushed_again(self):
         head = self.commit(
             self.base, {'.editorconfig': 'new\n', '.github/workflows/perf-trend.yaml': 'on: push\n'}
         )
         self.merge(self.base, head)
-        self.assertFalse(self.carries(head, self.files))
+        self.assertIsNone(self.carries(head, self.files))
 
     def test_a_head_missing_a_file_this_run_writes_is_pushed_again(self):
         self.merge(self.base, self.head)
-        self.assertFalse(self.carries(self.head, {**self.files, '.prettierrc.json': '{}\n'}))
+        self.assertIsNone(self.carries(self.head, {**self.files, '.prettierrc.json': '{}\n'}))
 
     def test_no_test_merge_or_one_of_another_head_is_pushed_again(self):
-        self.assertFalse(self.carries(self.head, self.files))
+        self.assertIsNone(self.carries(self.head, self.files))
         self.merge(self.base, self.head)
-        self.assertFalse(
+        self.assertIsNone(
             self.carries(self.commit(self.base, {'.editorconfig': 'new\n', 'x': 'y\n'}), self.files)
         )
 
