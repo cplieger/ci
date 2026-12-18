@@ -464,9 +464,9 @@ class MainDefault(unittest.TestCase):
 
     def test_a_current_pull_request_listing_an_older_base_is_pushed_again_only_when_red(self):
         """A pull request's CI does not run again when its base moves, so one whose check failed
-        or was cancelled is pushed again, which re-runs that check on the current base. Every
-        other state keeps the head: a missing or unreadable check is graded by the sweep once
-        the head is past the window."""
+        or was cancelled is pushed again, which re-runs that check on the current base, unless a
+        newer run at the head is in flight. Every other state keeps the head: a missing or
+        unreadable check is graded by the sweep once the head is past the window."""
         merge = {'tree': 'staged-tree', 'parents': ['base-sha', 'sha-d-9']}
         pulls = {
             **MAIN_FIXTURE['pulls'],
@@ -485,12 +485,20 @@ class MainDefault(unittest.TestCase):
 
         none = checks(sha='sha-d-9', repo='d')
         unreadable = {'GET repos/cplieger/d/commits/sha-d-9/check-runs': 403}
+        no_runs = {'GET repos/cplieger/d/actions/workflows/ci.yaml/runs': 403}
         cases = (
             ('green', check('completed', 'success'), {}, True),
             ('running', check('in_progress'), {}, True),
             ('ci run queued', none | ci_run('queued'), {}, True),
             ('red', check('completed', 'failure'), {}, False),
             ('cancelled', check('completed', 'cancelled'), {}, False),
+            (
+                'red, a newer run in flight',
+                check('completed', 'failure') | ci_run('queued'),
+                {},
+                True,
+            ),
+            ('red, the runs unreadable', check('completed', 'failure'), no_runs, True),
             ('ci run done without it', none | ci_run('completed'), {}, True),
             ('no ci workflow', none, {}, True),
             ('unreadable', {}, unreadable, True),
@@ -512,12 +520,8 @@ class MainDefault(unittest.TestCase):
                 pushes = [c for c in got['git'] if c[1][0] == 'push']
                 self.assertEqual(len(pushes), 1 if kept else 2, got['stdout'])
                 self.assertEqual('· 1 open PRs kept ·' in got['stdout'], kept, got['stdout'])
-                self.assertEqual(
-                    'its required check at this head is red and GitHub lists its base as '
-                    'main@older-base, while main is at base-sha: pushing it again' in got['stdout'],
-                    not kept,
-                    got['stdout'],
-                )
+                # Only the push line names the listed base.
+                self.assertEqual('main@older-base' in got['stdout'], not kept, got['stdout'])
                 reads = [c for c in api_calls(got['gh'], 'd') if '/check-runs?' in c[1]]
                 self.assertEqual(len(reads), 1, got['gh'])
 

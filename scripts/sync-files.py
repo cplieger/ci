@@ -5,8 +5,8 @@ Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped fi
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
 closed; an open sync PR whose merge already gives the tree this run would push keeps its head
-unless its required check is red and its base branch has moved since GitHub set its base
-(sync_repo).
+unless its required check is red and the base sha GitHub lists for it is not the branch's live
+tip (sync_repo).
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
@@ -340,9 +340,9 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         onto = ((row or {}).get('base') or {}).get('ref')
         if head and onto == into and carries(clone_dir, row['number'], head, into):
             number = row['number']
-            # GitHub sets a pull request's base sha when its head is pushed or its base is
-            # edited, never when the base branch moves, and CI does not re-run when it moves:
-            # a red check is pushed again only once the listed sha is not the live tip.
+            # Observed, not documented by GitHub: the listed base sha moves with each push of
+            # the head and stays put when only the base branch moves, so a red check is pushed
+            # again only once that sha is not the live tip.
             listed = row['base'].get('sha')
             live = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir).stdout.strip()
             if listed in (None, live) or not check_failed(repo, head, branch):
@@ -515,15 +515,20 @@ def arm(pr, merge_checked):
 
 
 def check_failed(repo, sha, branch):
-    """Whether the required check at the head `sha` of the open sync PR from `branch` concluded
-    without success, a cancelled run included. A pull request's CI does not run again when its
-    base moves, so a push from the current base is what re-runs that check there. Every other
-    state answers no: a missing or unreadable check keeps the head, so the sweep reports it once
-    the head is past STALE_AFTER."""
+    """Whether the required check at the head `sha` of the open sync PR from `branch` completed
+    without success, a cancelled run included, with no pull-request run of the CI workflow at
+    `sha` still queued or running: a push would cancel that run before its own check exists.
+    Every other state, an unreadable one included, answers no and keeps the head, so the sweep
+    reports it once the head is past STALE_AFTER."""
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
-    return validate_state(api, repo, sha, branch) == 'red'
+    if validate_state(api, repo, sha, branch) != 'red':
+        return False
+    try:
+        return all(r.get('status') == 'completed' for r in ci_runs(api, repo, sha, branch))
+    except release_maintenance.GhError:
+        return False
 
 
 def validate_state(api, repo, sha, branch):
