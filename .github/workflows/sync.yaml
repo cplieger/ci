@@ -15,10 +15,10 @@ name: Sync shared files
 # run a day collects the day's merges into one wave. It runs at 03:17 UTC, 04:17
 # Paris time in winter, after the first hours of the night that cplieger/go's
 # Renovate keeps for its module batch. An open sync pull request whose merge
-# already gives the files is pushed again only to re-run a failed ci / validate
-# whose run GitHub records on another base (sync-files.py sync_repo). A fix
-# that cannot wait is dispatched by hand, and a dispatch naming repositories
-# syncs only those, so a wave can go in batches.
+# already gives the files keeps its head unless its ci / validate is red and
+# its base branch has moved since GitHub set its base (sync-files.py
+# sync_repo). A fix that cannot wait is dispatched by hand, and a dispatch
+# naming repositories syncs only those, so a wave can go in batches.
 on:
   schedule:
     - cron: "17 3 * * *"

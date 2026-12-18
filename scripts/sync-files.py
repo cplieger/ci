@@ -4,8 +4,8 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR whose merge already gives the tree this run would push is pushed again
-only when its required check failed and GitHub's record of its last CI run names another base
+closed; an open sync PR whose merge already gives the tree this run would push keeps its head
+unless its required check is red and its base branch has moved since GitHub set its base
 (sync_repo).
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
@@ -340,15 +340,18 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         onto = ((row or {}).get('base') or {}).get('ref')
         if head and onto == into and carries(clone_dir, row['number'], head, into):
             number = row['number']
+            # GitHub sets a pull request's base sha when its head is pushed or its base is
+            # edited, never when the base branch moves, and CI does not re-run when it moves:
+            # a red check is pushed again only once the listed sha is not the live tip.
+            listed = row['base'].get('sha')
             live = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir).stdout.strip()
-            tested = tested_base(repo, number, head, branch)
-            if tested in (None, (into, live)) or not check_failed(repo, head, branch):
+            if listed in (None, live) or not check_failed(repo, head, branch):
                 print(f'  open sync PR #{number} already merges to these files: not pushed')
                 return 'kept'
             print(
                 f'  open sync PR #{number} already merges to these files, but its required check '
-                f'failed and its last CI run tested {tested[0]}@{tested[1][:10]}, not '
-                f'{into}@{live[:10]}: pushing it again to re-run that check on the current base'
+                f'at this head is red and GitHub lists its base as {into}@{listed[:10]}, while '
+                f'{into} is at {live[:10]}: pushing it again to run CI on the current base'
             )
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
@@ -556,32 +559,6 @@ def ci_runs(api, repo, sha, branch):
         if err.status == 404:
             return []
         raise
-
-
-def tested_base(repo, number, head, branch):
-    """The base, as (ref, sha), that GitHub recorded for sync PR `number` in the newest (by
-    run_number) pull-request run of the CI workflow at `head`, once that run has completed. The
-    record is a snapshot taken with the run, so a base that moved since never reads as tested.
-    None while that run is queued or running, when no run of the pull request is listed, when
-    the record lacks either value, or when the runs cannot be read."""
-    import release_maintenance
-
-    api = release_maintenance.Api(run=RUN, pause=PACER.pause)
-    try:
-        runs = ci_runs(api, repo, head, branch)
-    except release_maintenance.GhError:
-        return None
-    mine = [
-        (ci.get('run_number') or 0, ci.get('status'), pr.get('base') or {})
-        for ci in runs
-        for pr in ci.get('pull_requests') or []
-        if pr.get('number') == number
-    ]
-    if not mine:
-        return None
-    _, status, base = max(mine, key=lambda m: m[0])
-    tested = base.get('ref'), base.get('sha')
-    return tested if status == 'completed' and all(tested) else None
 
 
 def stale_reason(repo, row, state, check):
