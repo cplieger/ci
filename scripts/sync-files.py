@@ -4,8 +4,9 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR whose merge already gives the tree this run would push is not pushed
-again unless its required check failed and its newest CI run tested another base (sync_repo).
+closed; an open sync PR whose merge already gives the tree this run would push is pushed again
+only when its required check failed and GitHub's record of its last CI run names another base
+(sync_repo).
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
@@ -341,14 +342,13 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
             number = row['number']
             live = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir).stdout.strip()
             tested = tested_base(repo, number, head, branch)
-            if tested == (into, live) or not check_failed(repo, head, branch):
+            if tested in (None, (into, live)) or not check_failed(repo, head, branch):
                 print(f'  open sync PR #{number} already merges to these files: not pushed')
                 return 'kept'
-            seen = f'{tested[0]}@{(tested[1] or "")[:10]}' if tested else 'an unrecorded base'
             print(
                 f'  open sync PR #{number} already merges to these files, but its required check '
-                f'failed on {seen} rather than {into}@{live[:10]}: pushing it again to re-run '
-                'that check on the current base'
+                f'failed and its last CI run tested {tested[0]}@{tested[1][:10]}, not '
+                f'{into}@{live[:10]}: pushing it again to re-run that check on the current base'
             )
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
@@ -559,10 +559,11 @@ def ci_runs(api, repo, sha, branch):
 
 
 def tested_base(repo, number, head, branch):
-    """The base, as (ref, sha), on which the newest pull-request run of the CI workflow at
-    `head` tested sync PR `number`: GitHub records it with each run, so a base that moved since
-    the run never reads as tested. None when no run of that pull request is listed or the runs
-    cannot be read."""
+    """The base, as (ref, sha), that GitHub recorded for sync PR `number` in the newest (by
+    run_number) pull-request run of the CI workflow at `head`, once that run has completed. The
+    record is a snapshot taken with the run, so a base that moved since never reads as tested.
+    None while that run is queued or running, when no run of the pull request is listed, when
+    the record lacks either value, or when the runs cannot be read."""
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
@@ -570,15 +571,17 @@ def tested_base(repo, number, head, branch):
         runs = ci_runs(api, repo, head, branch)
     except release_maintenance.GhError:
         return None
-    tested = {}
-    for ci in runs:
-        for pr in ci.get('pull_requests') or []:
-            if pr.get('number') == number:
-                tested[ci.get('id') or 0] = pr.get('base') or {}
-    if not tested:
+    mine = [
+        (ci.get('run_number') or 0, ci.get('status'), pr.get('base') or {})
+        for ci in runs
+        for pr in ci.get('pull_requests') or []
+        if pr.get('number') == number
+    ]
+    if not mine:
         return None
-    newest = tested[max(tested)]
-    return newest.get('ref'), newest.get('sha')
+    _, status, base = max(mine, key=lambda m: m[0])
+    tested = base.get('ref'), base.get('sha')
+    return tested if status == 'completed' and all(tested) else None
 
 
 def stale_reason(repo, row, state, check):

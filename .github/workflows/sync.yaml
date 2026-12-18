@@ -16,7 +16,7 @@ name: Sync shared files
 # Paris time in winter, after the first hours of the night that cplieger/go's
 # Renovate keeps for its module batch. An open sync pull request whose merge
 # already gives the files is pushed again only to re-run a failed ci / validate
-# on a base its last run did not test (sync-files.py sync_repo). A fix
+# whose run GitHub records on another base (sync-files.py sync_repo). A fix
 # that cannot wait is dispatched by hand, and a dispatch naming repositories
 # syncs only those, so a wave can go in batches.
 on:
