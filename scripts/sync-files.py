@@ -4,8 +4,9 @@
 Per manifest target (a repo, or a repo and a `base:`): clone, copy the mapped files, commit
 `chore(sync): ...`, force-push `repo-sync/ci/default` (`repo-sync/ci/<base>` for a base target)
 and keep one `dependencies` PR open. No diff, no PR; an open sync PR whose diff evaporated is
-closed; an open sync PR whose merge already gives the tree this run would push, and whose
-required check did not fail, is not pushed again, so the sync does not restart its checks.
+closed; an open sync PR whose merge already gives the tree this run would push keeps its head
+unless its required check is red and the base sha GitHub lists for it is not the branch's live
+tip (sync_repo).
 Files are only added or updated. A failed
 target never stops the rest, and the exit is then non-zero. --arm-open-prs is sync.yaml's
 auto-merge sweep (arm_open_prs). Repos run on --workers threads (fanout.py), a repo's targets
@@ -338,12 +339,19 @@ def sync_repo(repo, base, dest_map, source_root, dry_run):
         head = ((row or {}).get('head') or {}).get('sha')
         onto = ((row or {}).get('base') or {}).get('ref')
         if head and onto == into and carries(clone_dir, row['number'], head, into):
-            if not check_failed(repo, head, branch):
-                print(f'  open sync PR #{row["number"]} already merges to these files: not pushed')
+            number = row['number']
+            # Observed, not documented by GitHub: the listed base sha moves with each push of
+            # the head and stays put when only the base branch moves, so a red check is pushed
+            # again only once that sha is not the live tip.
+            listed = row['base'].get('sha')
+            live = run(['git', 'rev-parse', 'HEAD'], cwd=clone_dir).stdout.strip()
+            if listed in (None, live) or not check_failed(repo, head, branch):
+                print(f'  open sync PR #{number} already merges to these files: not pushed')
                 return 'kept'
             print(
-                f'  open sync PR #{row["number"]} already merges to these files, but its required '
-                'check failed: pushing it again to re-run that check on the current base'
+                f'  open sync PR #{number} already merges to these files, but its required check '
+                f'at this head is red and GitHub lists its base as {into}@{listed[:10]}, while '
+                f'{into} is at {live[:10]}: pushing it again to run CI on the current base'
             )
         run(['git', 'commit', '--quiet', '-m', COMMIT_SUBJECT], cwd=clone_dir)
         run(
@@ -507,15 +515,20 @@ def arm(pr, merge_checked):
 
 
 def check_failed(repo, sha, branch):
-    """Whether the required check at the head `sha` of the open sync PR from `branch` concluded
-    without success, a cancelled run included. A pull request's CI does not run again when its
-    base moves, so a push from the current base is what re-runs that check there. Every other
-    state answers no: a missing or unreadable check keeps the head, so the sweep reports it once
-    the head is past STALE_AFTER."""
+    """Whether the required check at the head `sha` of the open sync PR from `branch` completed
+    without success, a cancelled run included, with no pull-request run of the CI workflow at
+    `sha` still queued or running: a push would cancel that run before its own check exists.
+    Every other state, an unreadable one included, answers no and keeps the head, so the sweep
+    reports it once the head is past STALE_AFTER."""
     import release_maintenance
 
     api = release_maintenance.Api(run=RUN, pause=PACER.pause)
-    return validate_state(api, repo, sha, branch) == 'red'
+    if validate_state(api, repo, sha, branch) != 'red':
+        return False
+    try:
+        return all(r.get('status') == 'completed' for r in ci_runs(api, repo, sha, branch))
+    except release_maintenance.GhError:
+        return False
 
 
 def validate_state(api, repo, sha, branch):
@@ -637,7 +650,7 @@ def arm_open_prs(mapping, workers):
     at once, an expired token or a narrowed scope, is warnings on a green run until a head
     stays unchanged past the window, which a sync refreshing every head each day postpones.
     A target whose lookup fails is warned and skipped, and does not change the exit."""
-    # Imported where a check is read, here and in check_failed, so file propagation loads
+    # Imported in each function that reads a check or a run, so file propagation loads
     # the tracker modules only for a target whose open sync PR it may keep.
     import release_maintenance
 
