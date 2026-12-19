@@ -75,21 +75,6 @@ REPOS = {
             'names/testdata/names.golden',
         ),
     },
-    'subflux': {
-        'branch': 'dev',
-        'paths': (
-            'internal/release/patterns_gen.go',
-            'internal/release/testdata/upstream.json',
-            'internal/release/testdata/golden/fixtures.json',
-            'internal/release/testdata/golden/labels.json',
-        ),
-        'upstreams': {
-            'trash-guides': 'https://github.com/TRaSH-Guides/Guides',
-            'sonarr': 'https://github.com/Sonarr/Sonarr',
-            'radarr': 'https://github.com/Radarr/Radarr',
-        },
-        'labels': ('candidate', 'out-of-model'),
-    },
 }
 # The events of a scheduled or hand-started run on the base branch; a pull
 # request's run of the same workflow uploads an artifact anyone can shape.
