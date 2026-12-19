@@ -65,9 +65,21 @@ class Plan(unittest.TestCase):
         api = owner_api()
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            'nope not refreshed. The repositories are access, arrapi, go, langtag',
+            r'\Anope not refreshed\. The repositories are access, arrapi, go, langtag\Z',
         ):
             cdr.plan(api, 'nope')
+        self.assertEqual(api.paths, [])
+
+    def test_subflux_is_not_refreshed_since_arrapi_ships_its_patterns(self):
+        listing = [owner_fixture.repo_row('cplieger', n) for n in ('arrapi', 'subflux')]
+        rows, _ = self.plan('', owner_fixture.FakeApi(listing=listing))
+        self.assertEqual(rows, rows_of('cplieger', ['arrapi']))
+        api = owner_fixture.FakeApi(listing=listing)
+        with self.assertRaisesRegex(
+            cdr.RefusedError,
+            r'\Asubflux not refreshed\. The repositories are access, arrapi, go, langtag\Z',
+        ):
+            cdr.plan(api, 'arrapi, subflux')
         self.assertEqual(api.paths, [])
 
     def test_two_owners_each_plan_only_their_own_repository(self):
@@ -1661,8 +1673,9 @@ class Notices(unittest.TestCase):
 
 
 RENDERS_FILE = Path(__file__).resolve().parent / 'testdata/community-data/renders.json'
-# GitHub's answers to POST markdown (mode gfm, context cplieger/arrapi), keyed by
-# the text sent.
+# GitHub's answers to POST markdown with mode gfm, keyed by the text sent. The
+# answers that hold an issue reference were captured with the context
+# cplieger/arrapi; the others do not depend on the context.
 RENDERS = json.loads(RENDERS_FILE.read_text())
 RATE_LIMITED = 'x-ratelimit-remaining: 0\nx-ratelimit-reset: 1\n'
 
