@@ -818,7 +818,7 @@ class PlainWriters(unittest.TestCase):
         cdr = load(SCRIPTS / 'community_data_refresh.py')
         plan = self.tmp / 'plan.json'
         plan.write_text('[]')
-        a = argparse.Namespace(repo='cplieger/subflux', plan=str(plan))
+        a = argparse.Namespace(repo='cplieger/arrapi', plan=str(plan))
         with unittest.mock.patch.object(cdr, 'apply_issues', return_value=[INJECT]):
             return self.call(lambda: cdr.cmd_issues(a))
 
