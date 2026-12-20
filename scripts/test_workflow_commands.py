@@ -320,7 +320,7 @@ class Writers(unittest.TestCase):
                 intake.main(['title'])
 
         for name, write, stream, want in (
-            ('intake', title, 'out', f'::error::{wc.escape_data(wc.shown(HOSTILE))}'),
+            ('intake', title, 'out', '::error::100%25\\r\\n::add-mask::x'),
             (
                 'gorelease-accept',
                 lambda: ga.annotate('warning', HOSTILE, 2),

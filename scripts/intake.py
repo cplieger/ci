@@ -216,7 +216,9 @@ def read_repository(event: str) -> dict:
     """The `repository` object of the event payload at `event`."""
     try:
         repository = json.loads(Path(event).read_text()).get('repository')
-    except (OSError, ValueError, AttributeError) as exc:
+    except OSError as exc:
+        raise inventory.InventoryError(f'event payload {event}: {exc.strerror}') from None
+    except (ValueError, AttributeError) as exc:
         raise inventory.InventoryError(f'event payload {event}: {exc}') from None
     if not isinstance(repository, dict):
         raise inventory.InventoryError(f'event payload {event} holds no repository object')
@@ -248,7 +250,7 @@ def check_synced(args) -> list[str]:
         try:
             return (Path(args.sync_source) / source).read_bytes()
         except OSError as exc:
-            raise inventory.InventoryError(f'sync source {source}: {exc}') from None
+            raise inventory.InventoryError(f'sync source {source}: {exc.strerror}') from None
 
     def overwritten(path: str) -> bool:
         # Synced at the base too, any change is lost. An arriving path is kept only

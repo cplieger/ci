@@ -1256,7 +1256,7 @@ def load_sync_owned(path: str) -> list[re.Pattern]:
     try:
         text = Path(path).read_text()
     except OSError as exc:
-        raise InventoryError(f'sync-owned set {path}: {exc}') from None
+        raise InventoryError(f'sync-owned set {path}: {exc.strerror}') from None
     patterns = [
         line.strip()
         for line in text.splitlines()
@@ -1524,7 +1524,7 @@ def canonical_copy(canonical: Path, path: str) -> str | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise InventoryError(f'canonical copy {canonical / path}: {exc}') from None
+        raise InventoryError(f'canonical copy {canonical / path}: {exc.strerror}') from None
     return data.decode(errors='surrogateescape')
 
 
@@ -1746,7 +1746,7 @@ def _security_shas(path: str | None) -> set[str]:
     try:
         return {line.strip() for line in Path(path).read_text().splitlines() if line.strip()}
     except OSError as exc:
-        raise InventoryError(f'security SHAs {path}: {exc}') from None
+        raise InventoryError(f'security SHAs {path}: {exc.strerror}') from None
 
 
 def parse_args(argv: list[str] | None = None):

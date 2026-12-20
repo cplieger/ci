@@ -883,13 +883,15 @@ class Hotfix(IntakeCase):
         modules = {
             '.gitmodules': '[submodule "lib"]\n\tpath = vendor/lib\n\turl = ./lib\n\tignore = all\n'
         }
-        git(self.fx.dir, 'checkout', '-q', 'dev')
+        # The base and dev hold the submodule and its .gitmodules; the head moves only the gitlink.
+        git(self.fx.dir, 'checkout', '-q', '-b', 'lib-base', self.fx.base)
         self.gitlink(on_dev)
-        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', self.fx.change(modules))
-        git(self.fx.dir, 'checkout', '-q', 'head')
+        base = self.fx.change(modules)
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', base)
+        git(self.fx.dir, 'checkout', '-q', '-b', 'lib-head', base)
         self.gitlink(other)
         self.assert_refused(
-            self.hotfix(modules),
+            self.fx.run('hotfix/login', self.fx.change({}), base=base),
             f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
         )
 
@@ -955,6 +957,21 @@ class Title(unittest.TestCase):
         ):
             with self.subTest(title=title):
                 self.assertEqual(intake.check_title(title), [])
+
+    def test_a_title_holding_a_line_break_is_one_shown_annotation(self):
+        out = []
+        with (
+            unittest.mock.patch.dict(os.environ, {'PR_TITLE': 'a\\b\r\n::add-mask::x'}),
+            unittest.mock.patch(
+                'builtins.print', lambda *a, **_: out.append(' '.join(map(str, a)))
+            ),
+        ):
+            code = intake.main(['title'])
+        self.assertEqual((code, len(out)), (1, 1), out)
+        self.assertTrue(
+            out[0].startswith("::error::pull request title 'a\\\\b\\r\\n::add-mask::x' is not `"),
+            out[0],
+        )
 
     def test_refused(self):
         for title in (

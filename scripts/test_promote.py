@@ -1151,6 +1151,7 @@ class Checks(unittest.TestCase):
 
     def test_a_summary_value_is_a_code_span_of_its_shown_text(self):
         self.assertEqual(promote.md_literal('bad\nname'), '` bad\\nname `')
+        self.assertEqual((promote.md_literal(''), promote.md_literal('  ')), ('', '`  `'))
         self.assertEqual(promote.md_literal('a `b` ``c'), '``` a `b` ``c ```')
         (held,) = promote.held_lines({'sub': ['go.mod: x v1\nhint']})
         self.assertIn('(` go.mod: x v1\\nhint `)', held)
@@ -2429,10 +2430,10 @@ class Preview(unittest.TestCase):
                 fx.publish()
                 rc, text, stdout, _ = self.run_preview(fx, m, t)
                 self.assertEqual(rc, 0, text)
-                self.assertIn(
-                    f'### {"root" if lane == "." else lane}: refused\n\n'
-                    f'[module-path.major-outside] ` {refusal}',
+                self.assertRegex(
                     text,
+                    f'### {"root" if lane == "." else lane}: refused\n\n'
+                    rf'\[module-path\.major-outside\] ` {re.escape(refusal)}[^`\n]* `\n',
                 )
                 self.assertEqual(self.plan_line(stdout), f'- release-plan: {plan}')
 
@@ -2444,8 +2445,10 @@ class Preview(unittest.TestCase):
             fx.publish()
             rc, text, stdout, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
-        self.assertIn(
-            f'### sub: refused\n\n[manifest.path-parenthesised] ` sub/go.mod {UNNUMBERABLE}', text
+        self.assertRegex(
+            text,
+            rf'### sub: refused\n\n\[manifest\.path-parenthesised\] ` sub/go\.mod '
+            rf'{re.escape(UNNUMBERABLE)}[^`\n]* `\n',
         )
         self.assertIn('### ok ok/v1.1.0', text)
         self.assertEqual(
@@ -2460,11 +2463,28 @@ class Preview(unittest.TestCase):
             fx.publish()
             rc, text, stdout, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
-        self.assertIn(
-            f'### root: refused\n\n[manifest.path-parenthesised] ` go.mod {UNNUMBERABLE}', text
+        self.assertRegex(
+            text,
+            rf'### root: refused\n\n\[manifest\.path-parenthesised\] ` go\.mod '
+            rf'{re.escape(UNNUMBERABLE)}[^`\n]* `\n',
         )
         self.assertIn('No lane is priced until that module directive is readable.', text)
         self.assertEqual(self.plan_line(stdout), '- release-plan: {".":"refused"}')
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_held_lane_previews_its_dev_pin_as_a_code_span(self):
+        lane = {'version': '', 'refused': '', 'refused_code': '', 'kind_note': '', 'h_tag': ''}
+        plan = {'sub': {**lane, 'held': 'sub/go.mod: github.com/cplieger/x v1.0.0-dev.1\tx'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = go_repo(fx)
+            fx.publish()
+            with unittest.mock.patch.object(promote, 'plan_at_r', return_value=('0' * 40, plan)):
+                rc, text, _, _ = self.run_preview(fx, m, t)
+        self.assertEqual(rc, 0, text)
+        self.assertIn(
+            'dev version (` sub/go.mod: github.com/cplieger/x v1.0.0-dev.1\\tx `), so', text
+        )
 
     def test_a_root_nobody_can_number_plans_its_unnumberable_code(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2722,14 +2742,11 @@ class Preview(unittest.TestCase):
             ({'declared_refusal': 'x'}, 'printed no declared_refusal_code'),
             (
                 {'declared_refusal': 'x', 'declared_refusal_code': ''},
-                "printed declared_refusal 'x' beside declared_refusal_code ''",
+                'printed declared_refusal without declared_refusal_code',
             ),
             (
                 {'declared_refusal': '', 'declared_refusal_code': 'module-path.major-outside'},
-                (
-                    "printed declared_refusal '' beside declared_refusal_code "
-                    "'module-path.major-outside'"
-                ),
+                'printed declared_refusal_code without declared_refusal',
             ),
         ):
 

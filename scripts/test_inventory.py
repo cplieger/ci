@@ -2011,7 +2011,7 @@ class SyncOnlyChange(FixtureCase):
         self.assertEqual((proc.returncode, proc.stdout), (2, ''))
         self.assertRegex(
             proc.stderr,
-            r'\Ainventory: canonical copy \S+/canonical/\.editorconfig: \[Errno \d+\] [^\n]+\n\Z',
+            r'\Ainventory: canonical copy \S+/canonical/\.editorconfig: Is a directory\n\Z',
         )
 
 

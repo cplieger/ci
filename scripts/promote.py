@@ -163,10 +163,15 @@ def write_summary(text: str) -> None:
 
 
 def md_literal(value: str) -> str:
-    """VALUE as a Markdown code span, which shows it on one line character for character."""
+    """VALUE's shown text as a Markdown code span, which renders it literally; empty for an
+    empty VALUE."""
     text = workflow_commands.shown(value)
+    if not text:
+        return ''
     fence = '`' * (1 + max(map(len, re.findall('`+', text)), default=0))
-    return f'{fence} {text} {fence}'
+    # CommonMark strips one padding space from each end unless the span is all spaces.
+    pad = ' ' if text.strip(' ') else ''
+    return f'{fence}{pad}{text}{pad}{fence}'
 
 
 def write_outputs(values: dict[str, str]) -> None:
@@ -843,7 +848,7 @@ def cmd_snapshot(args) -> int:
             if not TARGET_RE.fullmatch(args.target):
                 print(
                     workflow_commands.command(
-                        'error', f"refused: '{args.target}' is not a commit SHA"
+                        'error', f'refused: {args.target!r} is not a commit SHA'
                     ),
                     file=sys.stderr,
                 )
@@ -938,7 +943,8 @@ def _declared_refusal(out: dict[str, str]) -> tuple[str, str]:
     code = _field(out, 'declared_refusal_code', 'compute.sh')
     if bool(refused) != bool(code):
         raise GhError(
-            f"compute.sh printed declared_refusal '{refused}' beside declared_refusal_code '{code}'"
+            f'compute.sh printed {"declared_refusal" if refused else "declared_refusal_code"} '
+            f'without {"declared_refusal_code" if refused else "declared_refusal"}'
         )
     return refused, code
 
