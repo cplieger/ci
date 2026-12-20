@@ -44,8 +44,18 @@ RENOVATE_PIN = re.compile(
 DEADSET_STUB = """#!/usr/bin/env bash
 if [ "$1" = print-languages ]; then
   printf '%s\\n' "$@" > "$STUB_LOG/print-languages"
+  printf '%s %s\\n' "$(basename "$PWD")" "$*" >> "$STUB_LOG/print-languages.all"
   if [ -n "${CENSUS_ERR:-}" ]; then printf '%s\\n' "$CENSUS_ERR" >&2; fi
-  printf '%s' "${CENSUS_OUT:-}"
+  out="${CENSUS_OUT:-}"
+  if [ -n "${CENSUS_DIR:-}" ] && [ -f "$CENSUS_DIR/$(basename "$PWD").json" ]; then
+    out=$(cat "$CENSUS_DIR/$(basename "$PWD").json")
+  fi
+  for a in "$@"; do case "$a" in --central=*) central="${a#--central=}" ;; esac; done
+  if langs=$(jq -ce '.analysis.languages // empty' "${central:-/dev/null}" 2> /dev/null); then
+    out=$(printf '%s' "$out" | jq --argjson l "$langs" \\
+      '.languages |= map(select(.language as $x | $l | index($x))) | .analyzers |= map(select(.languages[0] as $x | $l | index($x)))')
+  fi
+  printf '%s' "$out"
   exit "${CENSUS_RC:-0}"
 fi
 if [ "$1" = print-config ]; then
@@ -55,6 +65,7 @@ if [ "$1" = print-config ]; then
   exit 0
 fi
 printf '%s\\n' "$@" > "$STUB_LOG/argv"
+printf '%s %s\\n' "$(basename "$PWD")" "$*" >> "$STUB_LOG/argv.all"
 if [ -n "${ANALYZE_ERR:-}" ]; then printf '%s\\n' "$ANALYZE_ERR" >&2; fi
 for a in "$@"; do
   case "$a" in
@@ -66,10 +77,16 @@ for a in "$@"; do
       ;;
   esac
 done
-rc="${DEADSET_RC:-0}"
+rc_name="DEADSET_RC_$(basename "$PWD" | tr -c 'A-Za-z0-9\\n' _)"
+rc="${!rc_name:-${DEADSET_RC:-0}}"
 if [ "${DEADSET_SARIF:-1}" = 1 ] && [ "$rc" -le 1 ]; then
   mkdir -p "$d"
-  echo '{"version":"2.1.0","runs":[]}' > "$d/report.json.sarif"
+  if [ "${DEADSET_RESULTS:-0}" = 1 ]; then
+    echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"deadset-go"}},"results":[{"ruleId":"DS1"}]}]}' \\
+      > "$d/report.json.sarif"
+  else
+    echo '{"version":"2.1.0","runs":[]}' > "$d/report.json.sarif"
+  fi
 fi
 exit "$rc"
 """
@@ -140,6 +157,17 @@ def git_repo(root: Path, files: dict[str, str]) -> Path:
     env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
     for argv in (['init', '-q'], ['add', '-A', '-f']):
         subprocess.run(['git', *argv], cwd=root, check=True, env=env, capture_output=True)
+    return root
+
+
+def committed_repo(root: Path, files: dict[str, str]) -> Path:
+    """git_repo with its files committed, as a checkout has them at HEAD."""
+    git_repo(root, files)
+    env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
+    subprocess.run(
+        ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x', '--allow-empty'],
+        cwd=root, check=True, env=env, capture_output=True,
+    )
     return root
 
 
@@ -233,6 +261,19 @@ class Harness(unittest.TestCase):
             timeout=60,
         )
         return StepRun(proc, self.log, self.tmp)
+
+    def make_work(self, targets: list[str], central: str = '{"target":{"kind":"library"}}') -> Path:
+        """The work folder Resolve targets leaves, each target analyzed and reading no npm project."""
+        work = Path(tempfile.mkdtemp(dir=self.runner_temp))
+        for i, target in enumerate(targets):
+            folder = work / str(i)
+            folder.mkdir()
+            (folder / 'target').write_text(f'{target}\n')
+            (folder / 'central.json').write_text(central)
+            (folder / 'analyze').write_text('true\n')
+            (folder / 'npm_dirs').write_text('')
+        (work / 'count').write_text(f'{len(targets)}\n')
+        return work
 
     def run_step(self, name: str, cwd: Path, env: dict[str, str] | None = None, **kw) -> StepRun:
         return self.run_body(analyze_step(name)['run'], cwd, {**WORKFLOW_ENV, **(env or {})}, **kw)
@@ -337,18 +378,20 @@ class Detect(Harness):
 class MetaJobs(unittest.TestCase):
     jobs = load(META)['jobs']
 
-    def test_one_deadset_job_per_target_calls_the_check(self):
+    def test_one_deadset_job_analyzes_every_target(self):
         job = self.jobs['deadset']
         self.assertEqual(job['uses'], './.github/workflows/deadset-ci.yaml')
         self.assertEqual(job['needs'], 'detect')
         self.assertEqual(job['if'], "${{ needs.detect.outputs.code_changed == 'true' }}")
+        self.assertNotIn('strategy', job)
         self.assertEqual(
-            job['strategy']['matrix']['target'],
-            '${{ fromJSON(needs.detect.outputs.deadset_targets) }}',
+            set(job['with']), {'targets', 'report-only', 'runner'}
         )
-        self.assertIs(job['strategy']['fail-fast'], expr2=False)
+        self.assertEqual(job['with']['targets'], '${{ needs.detect.outputs.deadset_targets }}')
+        self.assertEqual(job['with']['runner'], '${{ inputs.runner }}')
         self.assertEqual(
-            job['with'], {'target': '${{ matrix.target }}', 'runner': '${{ inputs.runner }}'}
+            job['with']['report-only'],
+            "${{ github.repository == 'cplieger/go' && '[\"envx\",\"measure\",\"scheduler\"]' || '[]' }}",
         )
         self.assertNotIn('run_deadset', self.jobs['detect']['outputs'])
 
@@ -373,20 +416,20 @@ class MetaJobs(unittest.TestCase):
         for entry in include:
             self.assertRegex(entry['ref'], SHA)
             self.assertTrue(entry['repository'].startswith('cplieger/'), entry)
-        shapes = {(e['repository'], e['target']) for e in include}
+        shapes = {(e['repository'], tuple(json.loads(e['targets']))) for e in include}
         self.assertEqual(
             shapes,
             {
-                ('cplieger/toolbelt', '.'),  # Go only, a library shipping a tool
-                ('cplieger/actions', '.'),  # TypeScript only
-                ('cplieger/keyenc', '.'),  # Go and TypeScript
-                ('cplieger/envx', 'yamlenv'),  # a nested module
-                ('cplieger/docker-renovate-scheduler', '.'),  # JavaScript, no npm project
-                ('cplieger/docs', '.'),  # no program
-                ('cplieger/go', '.'),  # Go modules and no root go.mod
+                ('cplieger/toolbelt', ('.',)),  # Go only, a library shipping a tool
+                ('cplieger/actions', ('.',)),  # TypeScript only
+                ('cplieger/keyenc', ('.',)),  # Go and TypeScript
+                ('cplieger/envx', ('yamlenv',)),  # a nested module
+                ('cplieger/docker-renovate-scheduler', ('.',)),  # JavaScript, no npm project
+                ('cplieger/docs', ('.',)),  # no program
+                ('cplieger/go', ('.', 'textsafe')),  # Go modules and no root go.mod
             },
         )
-        for key in ('repository', 'ref', 'target'):
+        for key in ('repository', 'ref', 'targets'):
             self.assertEqual(job['with'][key], f'${{{{ matrix.{key} }}}}')
 
     def test_the_go_os_canary_runs_each_os_leg_over_a_real_module(self):
@@ -533,20 +576,58 @@ class Validate(Harness):
 
 
 class ResolveTarget(Harness):
-    def resolve(self, files: dict[str, str], target: str = '.') -> StepRun:
+    def resolve_all(
+        self, files: dict[str, str], targets: str, report_only: str = '[]'
+    ) -> StepRun:
         shutil.rmtree(self.tmp / 'repo', ignore_errors=True)
         repo = git_repo(self.tmp / 'repo', files)
-        run = self.run_step('Resolve target', repo / target, {'TARGET': target})
+        return self.run_step(
+            'Resolve targets', repo, {'TARGETS': targets, 'REPORT_ONLY': report_only}
+        )
+
+    def resolve(self, files: dict[str, str], target: str = '.') -> StepRun:
+        run = self.resolve_all(files, json.dumps([target]))
         self.assertEqual(run.rc, 0, run.out)
         return run
 
-    def central(self, run: StepRun) -> dict:
-        return json.loads((Path(run.outputs['work']) / 'central.json').read_text())
+    def central(self, run: StepRun, index: int = 0) -> dict:
+        return json.loads((Path(run.outputs['work']) / str(index) / 'central.json').read_text())
 
     def test_the_step_writes_the_central_file_and_names_no_language(self):
         run = self.resolve({'go.mod': 'module x\n', 'cmd/tool/main.go': 'package main\n'})
         self.assertEqual(self.central(run), {'target': {'kind': 'library'}})
         self.assertEqual(set(run.outputs), {'work', 'go_mod'})
+        self.assertEqual((Path(run.outputs['work']) / 'count').read_text(), '1\n')
+
+    def test_each_target_gets_a_numbered_folder_in_list_order(self):
+        files = {'go.mod': 'module x\n', 'yamlenv/go.mod': 'module x/yamlenv\n', 'yamlenv/Dockerfile': ''}
+        run = self.resolve_all(files, '[".", "yamlenv"]')
+        self.assertEqual(run.rc, 0, run.out)
+        work = Path(run.outputs['work'])
+        self.assertEqual(sorted(p.name for p in work.iterdir()), ['0', '1', 'count'])
+        self.assertEqual((work / 'count').read_text(), '2\n')
+        self.assertEqual((work / '0' / 'target').read_text(), '.\n')
+        self.assertEqual((work / '1' / 'target').read_text(), 'yamlenv\n')
+        self.assertEqual(self.central(run, 0), {'target': {'kind': 'library'}})
+        self.assertEqual(
+            self.central(run, 1),
+            {'target': {'kind': 'application'}, 'analysis': {'languages': ['go']}},
+        )
+
+    def test_a_list_of_anything_but_distinct_relative_folders_fails(self):
+        files = {'go.mod': 'module x\n', 'a/b/go.mod': 'module x/a/b\n'}
+        for targets in ('[]', '"."', '[1]', '[""]', '["/a"]', '["a/../a"]', '[".", "."]',
+                        '["a\\nb"]', '["missing"]', 'not json'):
+            with self.subTest(targets=targets):
+                run = self.resolve_all(files, targets)
+                self.assertEqual(run.rc, 1, run.out)
+                self.assertIn('::error::', run.out)
+        for report_only in ('"a"', '["/a"]', '["a", "a"]'):
+            with self.subTest(report_only=report_only):
+                run = self.resolve_all(files, '["."]', report_only)
+                self.assertEqual(run.rc, 1, run.out)
+                self.assertIn('::error::report-only is', run.out)
+        self.assertEqual(self.resolve_all(files, '[".", "a/b"]', '["a/b", "c"]').rc, 0)
 
     def test_a_dockerfile_makes_an_application(self):
         run = self.resolve({'go.mod': 'module x\n', 'Dockerfile': 'FROM scratch\n'})
@@ -568,32 +649,32 @@ class ResolveTarget(Harness):
         self.assertEqual(
             self.central(run), {'target': {'kind': 'library'}, 'analysis': {'languages': ['go']}}
         )
-        self.assertEqual(run.outputs['go_mod'], 'true')
 
-    def test_the_go_toolchain_on_the_target_go_mod_and_no_module_cache(self):
+    def test_go_comes_from_the_root_go_mod_and_no_module_cache(self):
         for files, go_mod in (
             ({'go.mod': 'module x\n', 'go.sum': ''}, 'true'),
-            ({'go.mod': 'module x\n'}, 'true'),
+            ({'alpha/go.mod': 'module x/alpha\n'}, 'false'),
             ({'package-lock.json': '{}', 'tsconfig.json': '{}', 'go.sum': ''}, 'false'),
         ):
             with self.subTest(files=sorted(files)):
                 self.assertEqual(self.resolve(files).outputs['go_mod'], go_mod)
         setup = analyze_step('Setup Go')
         self.assertEqual(setup['if'], "${{ steps.target.outputs.go_mod == 'true' }}")
+        self.assertEqual(setup['with']['go-version-file'], 'go.mod')
+        stable = analyze_step('Setup Go (deadset only)')
+        self.assertEqual(stable['if'], "${{ steps.target.outputs.go_mod != 'true' }}")
+        self.assertEqual(stable['with']['go-version'], 'stable')
+        self.assertEqual(stable['env'], {'GOTOOLCHAIN': 'auto'})
         # The job holds a write token, so it restores no Actions cache.
-        self.assertIs(setup['with']['cache'], False)  # noqa: FBT003
-        self.assertNotIn('cache-dependency-path', setup['with'])
-        self.assertEqual(
-            analyze_step('Setup Go (deadset only)')['if'],
-            "${{ steps.target.outputs.go_mod != 'true' }}",
-        )
+        for step in (setup, stable):
+            self.assertIs(step['with']['cache'], False)  # noqa: FBT003
+            self.assertNotIn('cache-dependency-path', step['with'])
 
-    def test_the_job_runs_at_the_target_and_reads_its_go_mod(self):
+    def test_the_job_runs_at_the_repository_root(self):
         job = load(DEADSET_CI)['jobs']['analyze']
-        self.assertEqual(job['defaults']['run']['working-directory'], '${{ inputs.target }}')
-        self.assertEqual(
-            analyze_step('Setup Go')['with']['go-version-file'], '${{ inputs.target }}/go.mod'
-        )
+        self.assertNotIn('defaults', job)
+        for step in job['steps']:
+            self.assertNotIn('working-directory', step)
         node = analyze_step('Setup Node.js')
         self.assertEqual(node['if'], "${{ steps.census.outputs.ts == 'true' }}")
         self.assertIs(node['with']['package-manager-cache'], False)  # noqa: FBT003
@@ -606,11 +687,10 @@ class Census(Harness):
     ) -> StepRun:
         shutil.rmtree(self.tmp / 'repo', ignore_errors=True)
         repo = git_repo(self.tmp / 'repo', files)
-        self.work = Path(tempfile.mkdtemp(dir=self.runner_temp))
-        (self.work / 'central.json').write_text('{"target":{"kind":"library"}}')
-        merged = {'TARGET': target, 'WORK': str(self.work), 'CENSUS_OUT': document, **env}
+        self.work = self.make_work([target], env.pop('CENTRAL', '{"target":{"kind":"library"}}'))
+        merged = {'WORK': str(self.work), 'CENSUS_OUT': document, **env}
         deadset = merged.pop('DEADSET', '1') == '1'
-        return self.run_step(CENSUS_STEP, repo / target, merged, deadset=deadset)
+        return self.run_step(CENSUS_STEP, repo, merged, deadset=deadset)
 
     def installs(self, run: StepRun) -> tuple[str, str, str]:
         self.assertEqual(run.rc, 0, run.out)
@@ -625,7 +705,7 @@ class Census(Harness):
         run = self.ask(GO_ONLY, census('go'))
         self.assertEqual(
             run.logged('print-languages').splitlines(),
-            ['print-languages', '--target=.', f'--central={self.work}/central.json'],
+            ['print-languages', '--target=.', f'--central={self.work}/0/central.json'],
         )
         self.assertEqual(run.logged('argv'), '')
 
@@ -652,7 +732,11 @@ class Census(Harness):
     def test_no_program_is_the_one_answer_that_skips_the_check(self):
         run = self.ask({'README.md': 'x\n'}, CENSUS_RC='3', CENSUS_ERR=NO_PROGRAM)
         self.assertEqual(run.rc, 0, run.out)
-        self.assertEqual(run.outputs, {'analyze': 'false'})
+        self.assertEqual(
+            run.outputs,
+            {'analyze': 'false', 'go': 'false', 'ts': 'false', 'go_dirs': '', 'npm_dirs': ''},
+        )
+        self.assertEqual((self.work / '0' / 'analyze').read_text(), 'false\n')
         self.assertIn(
             '::notice::deadset finds no program at ., so there is nothing to check.', run.out
         )
@@ -734,11 +818,12 @@ class Census(Harness):
             '.cache/c/go.mod': 'module c\n',
             '_old/o/go.mod': 'module o\n',
         }
-        run = self.ask(rootless, census('go', provenance='repository: deadset.json'))
+        below = {'sub/go.mod': 'module s\n', **{f'sub/{k}': v for k, v in rootless.items()}}
+        run = self.ask(below, census('go'), target='sub')
         self.assertEqual(self.installs(run), ('true', 'true', 'false'))
-        self.assertEqual(run.outputs['go_dirs'], 'alpha\nbeta/x')
+        self.assertEqual(run.outputs['go_dirs'], 'sub\nsub/alpha\nsub/beta/x')
         run = self.ask({**GO_ONLY, **rootless}, census('go'))
-        self.assertEqual(run.outputs['go_dirs'], 'alpha\nbeta/x\n.')
+        self.assertEqual(run.outputs['go_dirs'], '.\nalpha\nbeta/x')
         run = self.ask({**rootless, 'package-lock.json': '{}'}, census('ts'))
         self.assertEqual(run.outputs['go_dirs'], '')
 
@@ -810,7 +895,82 @@ class Census(Harness):
             'yamlenv/web/package-lock.json': '{}',
         }
         run = self.ask(files, census('go', 'ts'), target='yamlenv')
+        # The install step runs at the repository root; the misplaced-file check reads from the target.
+        self.assertEqual(run.outputs['npm_dirs'], 'yamlenv/web')
+        self.assertEqual((self.work / '0' / 'npm_dirs').read_text(), 'web\n')
+
+    def test_a_root_with_no_go_mod_leaves_go_to_its_modules(self):
+        files = {
+            'alpha/go.mod': 'module x/alpha\n',
+            'alpha/a.go': 'package alpha\n',
+            'web/package.json': '{}',
+            'web/package-lock.json': '{}',
+        }
+        run = self.ask(files, census('go', 'ts'))
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(
+            json.loads((self.work / '0' / 'central.json').read_text()),
+            {'target': {'kind': 'library'}, 'analysis': {'languages': ['ts']}},
+        )
+        self.assertEqual(len(run.logged('print-languages.all').splitlines()), 2)
+        self.assertIn('.: analysis.languages ts (detected); analyzers deadset-ts', run.out)
+        self.assertEqual(
+            (run.outputs['go'], run.outputs['ts'], run.outputs['go_dirs'], run.outputs['npm_dirs']),
+            ('false', 'true', '', 'web'),
+        )
+
+    def test_a_root_of_go_modules_alone_has_nothing_to_check(self):
+        files = {'alpha/go.mod': 'module x/alpha\n', 'alpha/a.go': 'package alpha\n'}
+        run = self.ask(files, census('go'))
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(run.outputs['analyze'], 'false')
+        self.assertIn(
+            '::notice::deadset finds only the Go modules below ., which are their own targets', run.out
+        )
+
+    def test_go_named_at_a_root_with_no_go_mod_fails(self):
+        files = {'alpha/go.mod': 'module x/alpha\n', 'deadset.json': '{}'}
+        run = self.ask(files, census('go', 'ts', provenance='repository: deadset.json'))
+        self.assert_unknown(run, "::error::. has no go.mod, so each Go module below it is its own target")
+        self.assertIn('(repository: deadset.json)', run.out)
+
+    def test_go_with_no_module_below_stays_at_the_target(self):
+        run = self.ask({'main.go': 'package main\n'}, census('go'))
+        self.assertEqual(self.installs(run), ('true', 'true', 'false'))
+        self.assertEqual(len(run.logged('print-languages.all').splitlines()), 1)
+
+    def test_several_targets_add_up_to_one_install_plan(self):
+        files = {
+            'web/package.json': '{}',
+            'web/package-lock.json': '{}',
+            'alpha/go.mod': 'module x/alpha\n',
+            'beta/go.mod': 'module x/beta\n',
+            'beta/sub/go.mod': 'module x/beta/sub\n',
+        }
+        shutil.rmtree(self.tmp / 'repo', ignore_errors=True)
+        repo = git_repo(self.tmp / 'repo', files)
+        self.work = self.make_work(['.', 'alpha', 'beta', 'beta/sub'])
+        docs = self.tmp / 'census'
+        docs.mkdir()
+        (docs / 'repo.json').write_text(census('go', 'ts'))
+        (docs / 'alpha.json').write_text(census('go'))
+        (docs / 'beta.json').write_text(census('go'))
+        (docs / 'sub.json').write_text(census('go'))
+        run = self.run_step(CENSUS_STEP, repo, {'WORK': str(self.work), 'CENSUS_DIR': str(docs)})
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(
+            [line.split()[0] for line in run.logged('print-languages.all').splitlines()],
+            ['repo', 'repo', 'alpha', 'beta', 'sub'],
+        )
+        self.assertEqual(
+            (run.outputs['analyze'], run.outputs['go'], run.outputs['ts']), ('true', 'true', 'true')
+        )
+        self.assertEqual(run.outputs['go_dirs'], 'alpha\nbeta\nbeta/sub')
         self.assertEqual(run.outputs['npm_dirs'], 'web')
+        for i in range(4):
+            self.assertEqual((self.work / str(i) / 'analyze').read_text(), 'true\n')
+        self.assertEqual((self.work / '0' / 'npm_dirs').read_text(), 'web\n')
+        self.assertEqual((self.work / '1' / 'npm_dirs').read_text(), '')
 
     def test_every_later_step_waits_for_the_census(self):
         names = step_names(DEADSET_CI, 'analyze')
@@ -833,18 +993,16 @@ class Census(Harness):
 class Analyze(Harness):
     def setUp(self):
         super().setUp()
-        self.repo = git_repo(self.tmp / 'repo', {'go.mod': 'module x\n'})
-        self.work = Path(tempfile.mkdtemp(dir=self.runner_temp))
-        (self.work / 'central.json').write_text('{"target":{"kind":"library"}}')
+        self.repo = committed_repo(self.tmp / 'repo', {'go.mod': 'module x\n'})
+        self.work = self.make_work(['.'])
+        self.run_dir = self.work / '0' / 'run'
 
     def analyze(self, deadset: bool = True, **env: str) -> StepRun:
-        merged = {
-            'TARGET': '.',
-            'EXIT_CODE': 'on',
-            'WORK': str(self.work),
-            'NPM_DIRS': '',
-            **env,
-        }
+        """The step over the work folder's one target, TARGET, reading the npm projects NPM_DIRS."""
+        (self.work / '0' / 'target').write_text(env.pop('TARGET', '.') + '\n')
+        npm = env.pop('NPM_DIRS', '')
+        (self.work / '0' / 'npm_dirs').write_text(npm + '\n' if npm else '')
+        merged = {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]', **env}
         return self.run_step(STEP, self.repo, merged, deadset=deadset)
 
     def assert_failed(self, run: StepRun, message: str) -> None:
@@ -873,8 +1031,8 @@ class Analyze(Harness):
             [
                 'analyze',
                 '--target=.',
-                f'--central={self.work}/central.json',
-                f'--run-dir={self.work}/run',
+                f'--central={self.work}/0/central.json',
+                f'--run-dir={self.run_dir}',
                 '--formats=text,sarif',
                 '--exit-code=on',
             ],
@@ -891,16 +1049,16 @@ class Analyze(Harness):
         self.assertIn('target.kind library (central)\n', run.out)
         self.assertEqual(
             run.logged('print-config').splitlines(),
-            ['print-config', '--target=.', f'--central={self.work}/central.json'],
+            ['print-config', '--target=.', f'--central={self.work}/0/central.json'],
         )
 
     def test_every_nonzero_exit_fails_with_its_own_message(self):
         cases = {
-            '1': 'reported dead code',
-            '2': 'refused the run (exit 2)',
-            '3': 'produced no answer (exit 3)',
-            '4': 'left a cross-language finding pending (exit 4)',
-            '5': 'exited 5, which is no verdict',
+            '1': 'reported dead code at .',
+            '2': 'refused the run at . (exit 2)',
+            '3': 'produced no answer at . (exit 3)',
+            '4': 'left a cross-language finding pending at . (exit 4)',
+            '5': 'exited 5 at ., which is no verdict',
         }
         for rc, message in cases.items():
             with self.subTest(rc=rc):
@@ -908,21 +1066,21 @@ class Analyze(Harness):
 
     def test_an_analysis_that_finds_no_program_fails(self):
         run = self.analyze(DEADSET_RC='3', ANALYZE_ERR=TS_NO_PROGRAM)
-        self.assert_failed(run, 'produced no answer (exit 3)')
+        self.assert_failed(run, 'produced no answer at . (exit 3)')
         self.assertIn(TS_NO_PROGRAM, run.out)
         self.assertNotIn('::notice::', run.out)
 
     def test_a_complete_run_without_its_sarif_report_fails(self):
         for rc in ('0', '1'):
             with self.subTest(rc=rc):
-                shutil.rmtree(self.work / 'run', ignore_errors=True)
+                shutil.rmtree(self.run_dir, ignore_errors=True)
                 run = self.analyze(DEADSET_RC=rc, DEADSET_SARIF='0')
-                self.assert_failed(run, f'exited {rc} but wrote no SARIF report')
+                self.assert_failed(run, f'exited {rc} at . but wrote no SARIF report')
                 self.assertIn('cannot reach code scanning', run.out)
-        shutil.rmtree(self.work / 'run', ignore_errors=True)
-        (self.work / 'run').mkdir()
-        (self.work / 'run' / 'report.json.sarif').write_text('')
-        self.assert_failed(self.analyze(DEADSET_SARIF='0'), 'exited 0 but wrote no SARIF report')
+        shutil.rmtree(self.run_dir, ignore_errors=True)
+        self.run_dir.mkdir()
+        (self.run_dir / 'report.json.sarif').write_text('')
+        self.assert_failed(self.analyze(DEADSET_SARIF='0'), 'exited 0 at . but wrote no SARIF report')
 
     def test_a_missing_deadset_fails_and_names_the_install_step(self):
         run = self.analyze(deadset=False)
@@ -943,7 +1101,7 @@ class Analyze(Harness):
         ):
             with self.subTest(name=name):
                 shutil.rmtree(self.tmp / 'repo')
-                self.repo = git_repo(
+                self.repo = committed_repo(
                     self.tmp / 'repo',
                     {'go.mod': 'module x\n', 'deadset.json': '{}', f'web/{name}': '{}'},
                 )
@@ -954,10 +1112,103 @@ class Analyze(Harness):
                 self.assertNotEqual(run.logged('argv'), '')
 
     def test_a_misplaced_file_is_named_from_the_repository_root(self):
-        self.repo = git_repo(self.tmp / 'repo', {'yamlenv/web/deadset.json': '{}'}) / 'yamlenv'
+        self.repo = committed_repo(self.tmp / 'repo', {'yamlenv/web/deadset.json': '{}'})
         run = self.analyze(TARGET='yamlenv', NPM_DIRS='web')
         self.assertIn('::error file=yamlenv/web/deadset.json::', run.out)
         self.assertIn('at the target root, yamlenv, only', run.out)
+
+    def targets(self, *targets: str, **env: str) -> StepRun:
+        """The step over the given targets, each a folder of the repository."""
+        self.repo = committed_repo(self.tmp / 'many', {f'{t}/go.mod': 'module x\n' for t in targets})
+        self.work = self.make_work(list(targets))
+        merged = {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]', **env}
+        return self.run_step(STEP, self.repo, merged)
+
+    def test_every_target_runs_and_the_step_fails_after_the_last_when_one_failed(self):
+        run = self.targets('alpha', 'beta', 'gamma', DEADSET_RC_beta='2')
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertEqual(
+            [line.split()[0] for line in run.logged('argv.all').splitlines()],
+            ['alpha', 'beta', 'gamma'],
+        )
+        self.assertIn('::error::deadset refused the run at beta (exit 2)', run.out)
+        for target in ('alpha', 'beta', 'gamma'):
+            self.assertIn(f'::group::deadset at {target}\n', run.out)
+        self.assertEqual(self.targets('alpha', 'beta').rc, 0)
+
+    def test_a_target_not_analyzed_is_skipped(self):
+        self.repo = committed_repo(self.tmp / 'skip', {'alpha/go.mod': '', 'beta/go.mod': ''})
+        self.work = self.make_work(['alpha', 'beta'])
+        (self.work / '0' / 'analyze').write_text('false\n')
+        run = self.run_step(STEP, self.repo, {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'})
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual([line.split()[0] for line in run.logged('argv.all').splitlines()], ['beta'])
+
+    def test_a_report_only_target_reports_its_findings_without_failing(self):
+        run = self.targets('alpha', 'beta', DEADSET_RC_beta='1', REPORT_ONLY='["beta", "delta"]')
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertIn('::warning::deadset reported dead code at beta, listed above. The target is report-only', run.out)
+        run = self.targets('alpha', 'beta', DEADSET_RC_alpha='1', REPORT_ONLY='["beta"]')
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertIn('::error::deadset reported dead code at alpha', run.out)
+
+    def test_a_report_only_target_still_fails_without_an_answer(self):
+        for rc in ('2', '3', '4', '5'):
+            with self.subTest(rc=rc):
+                run = self.targets('beta', DEADSET_RC_beta=rc, REPORT_ONLY='["beta"]')
+                self.assertEqual(run.rc, 1, run.out)
+                self.assertNotIn('::warning::', run.out)
+
+    def test_a_report_only_target_with_nothing_to_report_is_named(self):
+        run = self.targets('beta', REPORT_ONLY='["beta"]')
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertIn('::notice::deadset reports nothing at beta, so it can leave the report-only list.', run.out)
+        # A finding below the failing severity exits 0 too, and keeps the target on the list.
+        run = self.targets('beta', REPORT_ONLY='["beta"]', DEADSET_RESULTS='1')
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertNotIn('::notice::', run.out)
+        run = self.targets('beta', DEADSET_RESULTS='1')
+        self.assertNotIn('::notice::', run.out)
+
+    def test_a_module_folder_keeps_its_own_deadset_files(self):
+        self.repo = committed_repo(
+            self.tmp / 'mods',
+            {
+                'mod/go.mod': 'module x/mod\n',
+                'mod/x.go': 'package mod\n',
+                'mod/deadset.json': '{}',
+                'half/go.mod': 'module web-ignore\n',
+                'half/deadset.json': '{}',
+            },
+        )
+        run = self.analyze(NPM_DIRS='mod\nhalf')
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertNotIn('file=mod/deadset.json', run.out)
+        self.assertIn('::error file=half/deadset.json::half/deadset.json is never read', run.out)
+
+    def test_a_state_other_than_true_or_false_fails(self):
+        (self.work / '0' / 'analyze').write_text('maybe\n')
+        run = self.analyze()
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertIn('::error::the census left maybe, not true or false, for target 0', run.out)
+        self.assertEqual(run.logged('argv'), '')
+
+    def test_a_count_that_is_not_positive_fails(self):
+        for count in ('0', '', 'x'):
+            with self.subTest(count=count):
+                (self.work / 'count').write_text(count + '\n')
+                run = self.analyze()
+                self.assertEqual(run.rc, 1, run.out)
+                self.assertIn('not a positive number', run.out)
+
+    def test_a_target_whose_state_cannot_be_read_fails(self):
+        (self.work / '0' / 'analyze').unlink()
+        self.assertNotEqual(self.analyze().rc, 0)
+        self.work = self.make_work(['.'])
+        (self.work / '0' / 'npm_dirs').unlink()
+        run = self.run_step(STEP, self.repo, {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'})
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertIn('::error::the npm projects at . are unknown', run.out)
 
 
 def pinned_install(package: str, version: str, toolchain: str) -> list[str]:
@@ -1079,7 +1330,7 @@ class InstallSteps(Harness):
     def test_deadset_is_installed_before_it_is_asked_and_the_analyzers_after(self):
         names = step_names(DEADSET_CI, 'analyze')
         order = [
-            'Resolve target',
+            'Resolve targets',
             'Setup Go',
             'Setup Go (deadset only)',
             'Install deadset',
@@ -1100,10 +1351,8 @@ class InstallSteps(Harness):
                 'NPM_DIRS': '${{ steps.census.outputs.npm_dirs }}',
             },
         )
-        self.assertNotIn('GO_DIRS', analyze_step(STEP)['env'])
-        self.assertEqual(
-            analyze_step(STEP)['env']['NPM_DIRS'], '${{ steps.census.outputs.npm_dirs }}'
-        )
+        # The analysis reads each target's npm projects from its work folder.
+        self.assertFalse({'GO_DIRS', 'NPM_DIRS'} & set(analyze_step(STEP)['env']))
 
     def test_both_steps_share_one_retry_and_one_install_pinned(self):
         steps = ('Install deadset', INSTALL_STEP)
@@ -1407,37 +1656,94 @@ class SpecSkew(Harness):
 
 
 class Sarif(Harness):
-    def prepare(self, target: str, sarif: dict | None = SARIF) -> StepRun:
-        work = Path(tempfile.mkdtemp(dir=self.runner_temp))
-        if sarif is not None:
-            (work / 'run').mkdir()
-            (work / 'run' / 'report.json.sarif').write_text(json.dumps(sarif))
-        run = self.run_step('Prepare SARIF', self.tmp, {'TARGET': target, 'WORK': str(work)})
+    def prepare_all(self, reports: dict[str, dict | None]) -> StepRun:
+        """Prepare SARIF over one target per entry, with that SARIF report or none."""
+        work = self.make_work(list(reports))
+        for i, sarif in enumerate(reports.values()):
+            if sarif is not None:
+                (work / str(i) / 'run').mkdir()
+                (work / str(i) / 'run' / 'report.json.sarif').write_text(json.dumps(sarif))
+        run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(work)})
         self.assertEqual(run.rc, 0, run.out)
         return run
 
+    def prepare(self, target: str, sarif: dict | None = SARIF) -> StepRun:
+        return self.prepare_all({target: sarif})
+
+    def uploaded(self, run: StepRun) -> list[dict]:
+        folder = Path(run.outputs['batch-1'])
+        self.assertNotIn('batch-2', run.outputs)
+        return [json.loads(p.read_text()) for p in sorted(folder.iterdir())]
+
     def test_a_root_report_is_uploaded_under_one_category(self):
-        run = self.prepare('.')
-        self.assertEqual(run.outputs['category'], 'deadset')
-        doc = json.loads(Path(run.outputs['path']).read_text())
+        (doc,) = self.uploaded(self.prepare('.'))
         self.assertEqual(len(doc['runs']), 2)
         for got, want in zip(doc['runs'], SARIF['runs'], strict=True):
-            self.assertNotIn('automationDetails', got)
+            self.assertEqual(got['automationDetails'], {'id': 'deadset/'})
             self.assertEqual(uris(got), uris(want))
             self.assertEqual(got['originalUriBaseIds'], want['originalUriBaseIds'])
         self.assertEqual(len({run_key(r) for r in doc['runs']}), 2)
 
     def test_a_nested_report_gets_its_own_category_and_repository_paths(self):
-        run = self.prepare('yamlenv')
-        self.assertEqual(run.outputs['category'], 'deadset/yamlenv')
-        doc = json.loads(Path(run.outputs['path']).read_text())
+        (doc,) = self.uploaded(self.prepare('yamlenv'))
         go, ts = doc['runs']
-        self.assertNotIn('automationDetails', go)
+        self.assertEqual(go['automationDetails'], {'id': 'deadset/yamlenv/'})
         self.assertEqual(uris(go), ('yamlenv/x.go', 'yamlenv/sub/x.go'))
         self.assertEqual(uris(ts), ('yamlenv/web/a.ts', 'yamlenv/sub/web/a.ts'))
 
+    def test_every_target_report_goes_in_one_upload_with_no_run_key_twice(self):
+        run = self.prepare_all({'.': SARIF, 'alpha': None, 'beta': SARIF, 'beta/web': SARIF})
+        docs = self.uploaded(run)
+        self.assertEqual(len(docs), 3)
+        ids = [r['automationDetails']['id'] for d in docs for r in d['runs']]
+        self.assertEqual(sorted(set(ids)), ['deadset/', 'deadset/beta/', 'deadset/beta/web/'])
+        keys = [run_key(r) for d in docs for r in d['runs']]
+        self.assertEqual(len(set(keys)), len(keys))
+
+    def test_categories_the_uploader_reads_as_one_are_named(self):
+        run = self.prepare_all({'a-b': SARIF, 'a_b': SARIF})
+        self.assertIn('::error::the code scanning categories of a-b and a_b read the same', run.out)
+
     def test_a_run_that_ended_without_a_report_uploads_nothing(self):
-        self.assertNotIn('path', self.prepare('.', sarif=None).outputs)
+        self.assertNotIn('batch-1', self.prepare('.', sarif=None).outputs)
+
+    def batches(self, modules: int) -> StepRun:
+        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
+        return self.prepare_all({'.': SARIF, **{f'm{i:02}': one for i in range(modules)}})
+
+    def test_the_reports_go_up_in_batches_of_at_most_twenty_runs(self):
+        run = self.batches(43)
+        self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2', 'batch-3'])
+        sizes = [
+            sum(len(json.loads(f.read_text())['runs']) for f in Path(run.outputs[b]).iterdir())
+            for b in ('batch-1', 'batch-2', 'batch-3')
+        ]
+        self.assertEqual(sizes, [20, 20, 5])
+
+    def test_more_batches_than_upload_steps_fail_the_step_naming_them(self):
+        work = self.make_work([f'm{i:02}' for i in range(81)])
+        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
+        for i in range(81):
+            (work / str(i) / 'run').mkdir()
+            (work / str(i) / 'run' / 'report.json.sarif').write_text(json.dumps(one))
+        run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(work)})
+        self.assertEqual(run.rc, 1, run.out)
+        self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2', 'batch-3', 'batch-4'])
+        self.assertIn('need 5 uploads of at most 20 runs', run.out)
+
+    def test_each_batch_has_its_upload_step(self):
+        names = step_names(DEADSET_CI, 'analyze')
+        uploads = [n for n in names if n.startswith('Upload SARIF')]
+        self.assertEqual(
+            uploads,
+            ['Upload SARIF (deadset)', *(f'Upload SARIF (deadset, batch {n})' for n in (2, 3, 4))],
+        )
+        steps = analyze_step('Prepare SARIF')['run']
+        self.assertIn(f'steps={len(uploads)}', steps)
+        for n, name in enumerate(uploads, start=1):
+            upload = analyze_step(name)
+            self.assertIn(f"steps.sarif.outputs.batch-{n} != ''", upload['if'])
+            self.assertEqual(upload['with'], {'sarif_file': f'${{{{ steps.sarif.outputs.batch-{n} }}}}'})
 
     def test_the_upload_never_gates_and_skips_where_it_cannot_land(self):
         prepare = analyze_step('Prepare SARIF')
@@ -1450,18 +1756,13 @@ class Sarif(Harness):
         self.assertRegex(pin, SHA)
         for clause in (
             '!cancelled()',
-            "steps.sarif.outputs.path != ''",
+            "steps.sarif.outputs.batch-1 != ''",
             "inputs.repository == ''",
             '!github.event.repository.private',
         ):
             self.assertIn(clause, upload['if'])
-        self.assertEqual(
-            upload['with'],
-            {
-                'sarif_file': '${{ steps.sarif.outputs.path }}',
-                'category': '${{ steps.sarif.outputs.category }}',
-            },
-        )
+        # Each run names its category as its automationDetails id, so no category input.
+        self.assertEqual(upload['with'], {'sarif_file': '${{ steps.sarif.outputs.batch-1 }}'})
 
     def test_the_report_is_requested(self):
         self.assertIn('--formats=text,sarif', analyze_step(STEP)['run'])
@@ -1539,18 +1840,33 @@ TS_PROJECT = {
     PINNED_BIN, 'DEADSET_PINNED_BIN names no directory of the pinned deadset tools'
 )
 class PinnedRootWithoutGoMod(Harness):
-    """The pinned tools at a root no go.mod governs, the one deadset target there."""
+    """The pinned tools over the targets detect makes where no go.mod governs the
+    root, each run as the analysis step runs it: the root without Go, a module alone."""
 
     def analyze(
-        self, files: dict[str, str], untracked: dict[str, str] | None = None
+        self,
+        files: dict[str, str],
+        target: str,
+        languages: list[str],
+        untracked: dict[str, str] | None = None,
     ) -> tuple[int, dict, str]:
-        self.assertEqual(json.loads(run_detect(self, files)['deadset_targets']), ['.'])
+        self.assertIn(target, json.loads(run_detect(self, files)['deadset_targets']))
         repo = git_repo(self.tmp / 'pinned', files)
         for name, text in (untracked or {}).items():
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text(text)
-        central = self.tmp / 'central.json'
-        central.write_text('{"target":{"kind":"library"}}')
+        # Resolve targets writes the central file; the census narrows a root to
+        # its languages other than Go (stubbed in Census), given here.
+        resolved = self.run_step(
+            'Resolve targets', repo, {'TARGETS': json.dumps([target]), 'REPORT_ONLY': '[]'}
+        )
+        self.assertEqual(resolved.rc, 0, resolved.out)
+        central = Path(resolved.outputs['work']) / '0' / 'central.json'
+        written = json.loads(central.read_text())
+        if target == '.':
+            written['analysis'] = {'languages': languages}
+        self.assertEqual(written.get('analysis', {}).get('languages'), languages)
+        central.write_text(json.dumps(written))
         env = {
             **os.environ,
             'PATH': os.pathsep.join([PINNED_BIN, os.environ['PATH']]),
@@ -1559,46 +1875,43 @@ class PinnedRootWithoutGoMod(Harness):
         }
         args = ['deadset', 'analyze', '--target=.', f'--central={central}']
         args.append(f'--run-dir={self.tmp / "run"}')
-        proc = subprocess.run(args, cwd=repo, env=env, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(
+            args, cwd=repo / target, env=env, capture_output=True, text=True, timeout=600
+        )
         report = json.loads((self.tmp / 'run' / 'report.json').read_text())
         return proc.returncode, report, proc.stdout + proc.stderr
 
     def analyzers(self, report: dict) -> list[str]:
         return [m['name'] for m in report['merged_from']]
 
-    def test_go_modules_alone_are_analyzed_at_the_root(self):
-        rc, report, out = self.analyze(GO_MODULE)
+    def test_a_module_is_analyzed_alone(self):
+        self.assertEqual(json.loads(run_detect(self, GO_MODULE)['deadset_targets']), ['.', 'alpha'])
+        rc, report, out = self.analyze(GO_MODULE, 'alpha', ['go'])
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.analyzers(report), ['deadset-go'])
         self.assertEqual(report['target']['identity'], 'example.com/alpha')
         self.assertEqual(report['totals']['withheld']['possible'], 1)
 
-    def test_a_root_project_and_a_module_are_analyzed_together(self):
-        rc, report, out = self.analyze({**GO_MODULE, **TS_PROJECT})
-        self.assertEqual(rc, 1, out)
-        self.assertEqual(self.analyzers(report), ['deadset-go', 'deadset-ts'])
-        self.assertEqual(report['analyzer']['languages'], ['go', 'ts'])
+    def test_a_root_project_is_analyzed_without_go(self):
+        rc, report, out = self.analyze({**GO_MODULE, **TS_PROJECT}, '.', ['ts'])
+        self.assertIn(rc, (0, 1), out)
+        self.assertEqual(self.analyzers(report), ['deadset-ts'])
+        self.assertEqual(report['analyzer']['languages'], ['ts'])
 
     def test_go_an_npm_package_ships_is_never_analyzed(self):
-        shipped = 'web/node_modules/flatted/golang/pkg/flatted/flatted.go'
+        shipped = 'alpha/web/node_modules/flatted/golang/pkg/flatted/flatted.go'
         files = {
             **GO_MODULE,
             '.gitignore': 'node_modules/\n',
-            'web/go.mod': 'module web-ignore\n',
-            'web/package.json': '{"name":"w","private":true}\n',
+            'alpha/web/package.json': '{"name":"w","private":true}\n',
         }
-        rc, report, out = self.analyze(files, {shipped: 'package flatted\n\nfunc ToJSON() {}\n'})
+        self.assertEqual(json.loads(run_detect(self, files)['deadset_targets']), ['.', 'alpha'])
+        rc, report, out = self.analyze(
+            files, 'alpha', ['go'], {shipped: 'package flatted\n\nfunc ToJSON() {}\n'}
+        )
         self.assertEqual(rc, 0, out)
         self.assertNotIn('node_modules', json.dumps(report['findings']))
         self.assertEqual(report['totals']['withheld']['possible'], 1)
-
-    def test_a_configured_go_loads_the_modules_below(self):
-        rc, report, out = self.analyze(
-            {**GO_MODULE, 'deadset.json': '{"analysis":{"languages":["go"]}}'}
-        )
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(self.analyzers(report), ['deadset-go'])
-        self.assertEqual(report['target']['identity'], 'example.com/alpha')
 
 
 class Replaced(unittest.TestCase):

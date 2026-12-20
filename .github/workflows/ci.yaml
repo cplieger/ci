@@ -453,14 +453,12 @@ jobs:
             fi
 
             # deadset-ci.yaml asks deadset whether the root holds a program, so
-            # the root is always a dead-code target. Under a root go.mod,
-            # deadset-go's `./...` stops at a nested module, so each one is its
-            # own target; with no root go.mod, deadset-go analyzes every module
-            # below the root in one report (deadset-go README).
-            deadset_targets='["."]'
-            if [ -f go.mod ]; then
-              deadset_targets=$(jq -cn --argjson b "$go_nested_dirs" '["."] + $b')
-            fi
+            # the root is always a dead-code target, and each nested Go module is
+            # its own: under a root go.mod, deadset-go's `./...` stops at one, and
+            # a root with no go.mod leaves Go to its modules, which one run over
+            # all of them would load as one program. A pull request's modules are
+            # the ones go-nested keeps above.
+            deadset_targets=$(jq -cn --argjson b "$go_nested_dirs" '["."] + $b')
           fi
 
           # Outside the code_changed gate, so a change to docs/monitoring.md
@@ -784,13 +782,15 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.detect.outputs.deadset_targets) }}
     uses: ./.github/workflows/deadset-ci.yaml
     with:
-      target: ${{ matrix.target }}
+      targets: ${{ needs.detect.outputs.deadset_targets }}
+      # In these cplieger/go modules, the runs module by module report what
+      # the one run over every module never did: scheduler's test-only store
+      # controls, which the go repository removes, and methods of test types
+      # that fmt or slog call, which deadset-go is to stop reporting. A module
+      # leaves the list once deadset reports nothing there, which the job names.
+      report-only: ${{ github.repository == 'cplieger/go' && '["envx","measure","scheduler"]' || '[]' }}
       runner: ${{ inputs.runner }}
 
   # The tier 2 performance gate. perf-ci.yaml's plan job measures the `pr` set
@@ -806,7 +806,8 @@ jobs:
 
   # The pinned deadset tools over one Go-only, one TypeScript-only, one mixed
   # repository, one nested module, one with JavaScript but no npm project, one
-  # of Go modules with no root go.mod and one with no program, so a pin set
+  # of Go modules with no root go.mod (its root and one of its modules) and one
+  # with no program, so a pin set
   # that makes deadset refuse or give no answer fails here before a release
   # carries it. `off` still fails exit 2 and 3, except print-languages finding
   # no language, which skips the cplieger/docs row; findings at the frozen
@@ -824,30 +825,30 @@ jobs:
         include:
           - repository: cplieger/toolbelt
             ref: be5ca9d079dcbf283cf78b029f17266b424fcd13
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/actions
             ref: b68763ca439c55fc9c425b249c0c1c356abcb268
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/keyenc
             ref: 10c129978fbaa619debc2a27ecf62c76d438cd76
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/envx
             ref: 742555f1312abdb307361e4c1873fea4b02ad5be
-            target: yamlenv
+            targets: '["yamlenv"]'
           - repository: cplieger/docker-renovate-scheduler
             ref: 67f927923c241d5e50ca2a1377db368b1a89e02b
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/docs
             ref: 0df62b0d75ac1d8b0289e476c2b81730783e2bde
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/go
             ref: 85a60345f20fdd2ebc75d4b9022cbcad9a041297
-            target: '.'
+            targets: '[".", "textsafe"]'
     uses: ./.github/workflows/deadset-ci.yaml
     with:
       repository: ${{ matrix.repository }}
       ref: ${{ matrix.ref }}
-      target: ${{ matrix.target }}
+      targets: ${{ matrix.targets }}
       exit-code: 'off'
       runner: ${{ inputs.runner }}
 
