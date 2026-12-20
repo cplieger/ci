@@ -30,10 +30,10 @@ def declared(doc: dict) -> dict:
     return (doc[True]['workflow_call'] or {}).get('inputs') or {}
 
 
-def race_step(name: str) -> dict:
-    steps = load(name)['jobs']['validate']['steps']
-    (step,) = [s for s in steps if s.get('id') == 'test-race']
-    return step
+def race_steps(name: str) -> list[dict]:
+    """Each job's race step: go-ci.yaml's validate, go-os-ci.yaml's first-run and fresh-runner."""
+    jobs = load(name)['jobs'].values()
+    return [s for job in jobs for s in job.get('steps') or [] if s.get('id') == 'test-race']
 
 
 class GoTestTimeoutTest(unittest.TestCase):
@@ -60,14 +60,16 @@ class GoTestTimeoutTest(unittest.TestCase):
         self.assertEqual(job['with'].get(INPUT), '${{ vars.GO_TEST_TIMEOUT }}')
 
     def test_the_race_step_passes_it_only_when_set(self) -> None:
-        for name in ('go-ci.yaml', 'go-os-ci.yaml'):
-            with self.subTest(workflow=name):
-                step = race_step(name)
-                self.assertEqual(step['env'].get('GO_TEST_TIMEOUT'), FORWARD)
-                self.assertIn('${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"}', step['run'])
-                self.assertNotIn(
-                    'inputs.', step['run'], 'the input reaches the shell through env only'
-                )
+        for name, count in (('go-ci.yaml', 1), ('go-os-ci.yaml', 2)):
+            steps = race_steps(name)
+            self.assertEqual(len(steps), count, name)
+            for step in steps:
+                with self.subTest(workflow=name):
+                    self.assertEqual(step['env'].get('GO_TEST_TIMEOUT'), FORWARD)
+                    self.assertIn('${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"}', step['run'])
+                    self.assertNotIn(
+                        'inputs.', step['run'], 'the input reaches the shell through env only'
+                    )
 
     def test_the_expansion_gives_no_flag_when_empty_and_one_word_when_set(self) -> None:
         script = 'set -- ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"}; printf "%s|" "$#" "$@"'

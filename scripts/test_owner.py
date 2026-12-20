@@ -602,7 +602,8 @@ WORKFLOWS = SCRIPTS.parent / '.github' / 'workflows'
 CHECK_STEP = 'Check the repository input'
 CHECKING_JOBS = (
     ('deadset-ci.yaml', 'analyze'),
-    ('go-os-ci.yaml', 'validate'),
+    ('go-os-ci.yaml', 'first-run'),
+    ('go-os-ci.yaml', 'fresh-runner'),
     ('perf-ci.yaml', 'build'),
     ('perf-ci.yaml', 'compare'),
     ('perf-ci.yaml', 'plan'),

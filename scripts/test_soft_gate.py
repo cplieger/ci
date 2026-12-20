@@ -83,7 +83,8 @@ class SoftGateContract(unittest.TestCase):
             ('go-ci.yaml', 'validate'),
             ('ts-ci.yaml', 'validate'),
             ('shell-ci.yaml', 'validate'),
-            ('go-os-ci.yaml', 'validate'),
+            ('go-os-ci.yaml', 'first-run'),
+            ('go-os-ci.yaml', 'fresh-runner'),
             ('ci.yaml', 'repo'),
             ('ci.yaml', 'scripts'),
         ):
