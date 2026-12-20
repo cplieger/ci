@@ -1,10 +1,11 @@
 """go-os-ci.yaml runs the race tests again on a fresh runner only when golang/go#81238's crash
-alone failed them: the race step reads its one run, first-run's Check results hands a crash-only
-run to fresh-runner, and validate gives the verdict of both."""
+alone failed them on Windows: the race step reads its one run, first-run's Check results hands a
+crash-only run to fresh-runner, and validate gives the verdict of both."""
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -37,6 +38,9 @@ SHARED = (
 OK = 'ok  \texample.com/m/ok\t1.028s\n'
 NO_TESTS = '?   \texample.com/m/none\t[no test files]\n'
 END = 'FAIL\n'
+SHA = '42744a0873c9e98bc8684bab0937cfe252bd52c2'
+# The one go call the race step makes: the whole suite, under -race, uncached.
+RUN = ['test -count=1 -race ./...']
 
 
 def jobs() -> dict:
@@ -47,29 +51,45 @@ def step(job: str, name: str) -> dict:
     return next(s for s in jobs()[job]['steps'] if s.get('name') == name)
 
 
-def crashed(pkg: str) -> str:
-    """A package's output when the crash kills its test binary, as job 156225240326 printed it."""
+def crashed(pkg: str, before: str = '') -> str:
+    """A package's output when the crash kills its test binary: job 156225240326's first try,
+    trimmed (its second runtime fatal error comes during the traceback)."""
     return (
-        f'{CRASH}\n'
-        'PC=0x7ff6d1c2 m=4 sigcode=0\n'
-        'goroutine 0 gp=0xc000102380 m=4 mp=0xc000100008 [idle]:\n'
+        '2026/12/20 13:13:40 INFO filesafe: no directory sync on this platform\n'
+        f'{before}{CRASH}\n'
+        '\n'
+        'goroutine 239 gp=0xc0005c63c0 m=38 mp=0xc0000d3008 [running]:\n'
+        'runtime.throw({0x140668256?, 0x14010afa5?})\n'
+        '\tC:/hostedtoolcache/windows/go/1.27.5/x64/src/runtime/panic.go:1245 +0x4d\n'
+        'runtime: g 239: unexpected return pc for sigtramp called from 0x7ffac60f3436\n'
         'fatal error: unsafe.Slice: len out of range\n'
-        'exit status 2\n'
+        'panic during panic\n'
+        '\n'
+        'runtime stack:\n'
+        'fatal error: unsafe.Slice: len out of range\n'
+        'stack trace unavailable\n'
         f'FAIL\texample.com/m/{pkg}\t2.234s\n'
     )
 
 
 class RaceStep(unittest.TestCase):
-    def run_step(self, rc: int, text: str):
-        """Run the race step with a stub `go` that prints `text` and exits `rc`: (the calls it
-        took, the step's exit code, the failure markers it wrote, its stdout)."""
+    def run_step(self, rc: int, text: str, runner_os: str = 'Windows', tee_rc: int = 0):
+        """Run the race step with a stub `go` that prints `text` and exits `rc`: (the argument
+        lists it was called with, the step's exit code, the failure markers it wrote, its
+        stdout)."""
         with tempfile.TemporaryDirectory() as tmp:
             temp = Path(tmp)
             stub = temp / 'bin'
             stub.mkdir()
             (temp / 'out').write_text(text, newline='')
+            if tee_rc:
+                # tee keeps the whole log and still fails, as a full disk would make it.
+                (stub / 'tee').write_text(
+                    f'#!/bin/bash\n{shutil.which("tee")} "$@"\nexit {tee_rc}\n'
+                )
+                (stub / 'tee').chmod(0o755)
             (stub / 'go').write_text(
-                f'#!/bin/bash\necho x >> "$STUB/calls"\ncat "$STUB/out"\nexit {rc}\n'
+                f'#!/bin/bash\necho "$*" >> "$STUB/calls"\ncat "$STUB/out"\nexit {rc}\n'
             )
             (stub / 'go').chmod(0o755)
             env = {
@@ -77,6 +97,7 @@ class RaceStep(unittest.TestCase):
                 'PATH': f'{stub}:{os.environ["PATH"]}',
                 'STUB': tmp,
                 'RUNNER_TEMP': tmp,
+                'RUNNER_OS': runner_os,
                 'CI_TOOLS': str(ROOT / 'scripts'),
                 'GO_TEST_TIMEOUT': '',
             }
@@ -88,25 +109,29 @@ class RaceStep(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            calls = len((temp / 'calls').read_text().split())
+            calls = (temp / 'calls').read_text().splitlines()
             failures = temp / '_ci_failures'
             markers = failures.read_text().split() if failures.exists() else []
             return calls, done.returncode, markers, done.stdout
 
-    def assert_failed(self, text: str):
+    def assert_crash_only(self, text: str) -> str:
         calls, rc, markers, out = self.run_step(1, text)
-        self.assertEqual((calls, rc, markers), (1, 1, ['test']))
+        self.assertEqual((calls, rc, markers), (RUN, 1, ['test-race-crash', 'test']))
+        return out
+
+    def assert_failed(self, text: str, rc: int = 1, **kw):
+        calls, got, markers, out = self.run_step(rc, text, **kw)
+        self.assertEqual((calls, got, markers), (RUN, 1, ['test']))
         self.assertNotIn('golang/go#81238', out)
 
-    def test_a_pass_runs_once(self):
-        self.assertEqual(self.run_step(0, OK)[:3], (1, 0, []))
+    def test_a_pass_runs_the_whole_suite_once(self):
+        self.assertEqual(self.run_step(0, OK)[:3], (RUN, 0, []))
 
     def test_a_test_failure_is_a_failure(self):
         self.assert_failed(f'--- FAIL: TestX (0.00s)\nFAIL\nFAIL\texample.com/m/a\t0.1s\n{END}')
 
     def test_the_crash_alone_adds_the_crash_marker_and_runs_once(self):
-        calls, rc, markers, out = self.run_step(1, crashed('a') + OK + NO_TESTS + END)
-        self.assertEqual((calls, rc, markers), (1, 1, ['test-race-crash', 'test']))
+        out = self.assert_crash_only(crashed('a') + OK + NO_TESTS + END)
         self.assertIn(
             '::warning::Go runtime crash golang/go#81238 killed the race tests of example.com/m/a,'
             ' and nothing else failed',
@@ -114,33 +139,52 @@ class RaceStep(unittest.TestCase):
         )
 
     def test_the_crash_in_two_packages_names_both(self):
-        _, _, markers, out = self.run_step(1, crashed('a') + OK + crashed('c') + END)
-        self.assertEqual(markers, ['test-race-crash', 'test'])
+        out = self.assert_crash_only(crashed('a') + OK + crashed('c') + END)
         self.assertIn('the race tests of example.com/m/a, example.com/m/c,', out)
 
     def test_windows_line_ends_read_the_same(self):
-        text = (crashed('a') + OK + END).replace('\n', '\r\n')
-        self.assertEqual(self.run_step(1, text)[2], ['test-race-crash', 'test'])
+        self.assert_crash_only((crashed('a') + OK + END).replace('\n', '\r\n'))
+
+    def test_the_crash_after_output_with_no_line_end_still_reads(self):
+        self.assert_crash_only(crashed('a', before='=== progress 3/9 ') + END)
+
+    def test_the_crash_off_windows_is_a_failure(self):
+        self.assert_failed(crashed('a') + END, runner_os='macOS')
+
+    def test_the_crash_with_another_go_exit_code_is_a_failure(self):
+        self.assert_failed(crashed('a') + END, rc=2)
+
+    def test_a_log_that_could_not_be_kept_is_a_failure(self):
+        self.assert_failed(crashed('a') + END, tee_rc=1)
+
+    def test_an_output_cut_before_gos_closing_fail_line_is_a_failure(self):
+        self.assert_failed(crashed('a'))
+
+    def test_another_runtime_fatal_error_before_the_crash_is_a_failure(self):
+        text = 'fatal error: concurrent map writes\n' + crashed('a') + END
+        self.assert_failed(text)
 
     def test_the_crash_beside_a_test_failure_elsewhere_is_a_failure(self):
         other = '--- FAIL: TestY (0.00s)\nFAIL\nFAIL\texample.com/m/b\t0.3s\n'
         self.assert_failed(crashed('a') + other + END)
 
-    def test_the_crash_beside_a_package_that_failed_without_it_is_a_failure(self):
-        self.assert_failed(crashed('a') + 'exit status 1\nFAIL\texample.com/m/b\t0.5s\n' + END)
-
-    def test_the_crash_does_not_cover_a_later_package_after_an_ok_line(self):
-        text = f'{CRASH}\n{OK}exit status 1\nFAIL\texample.com/m/b\t0.5s\n{END}'
-        self.assert_failed(text)
-
     def test_a_test_failure_before_the_crash_in_its_package_is_a_failure(self):
         self.assert_failed('--- FAIL: TestA (0.01s)\n' + crashed('a') + END)
+
+    def test_an_indented_subtest_failure_is_a_failure(self):
+        self.assert_failed('    --- FAIL: TestA/case (0.01s)\n' + crashed('a') + END)
 
     def test_a_panic_before_the_crash_in_its_package_is_a_failure(self):
         self.assert_failed('panic: boom\n' + crashed('a') + END)
 
     def test_the_crash_beside_a_race_report_is_a_failure(self):
         self.assert_failed('==================\nWARNING: DATA RACE\n' + crashed('a') + END)
+
+    def test_the_crash_beside_a_package_that_failed_without_it_is_a_failure(self):
+        self.assert_failed(crashed('a') + 'exit status 1\nFAIL\texample.com/m/b\t0.5s\n' + END)
+
+    def test_the_crash_does_not_cover_a_later_package_after_an_ok_line(self):
+        self.assert_failed(f'{CRASH}\n{OK}exit status 1\nFAIL\texample.com/m/b\t0.5s\n{END}')
 
     def test_the_crash_beside_a_timeout_is_a_failure(self):
         timeout = 'panic: test timed out after 10m0s\nFAIL\texample.com/m/b\t600.1s\n'
@@ -150,8 +194,11 @@ class RaceStep(unittest.TestCase):
         build = '# example.com/m/b\nb.go:3:1: syntax error\nFAIL\texample.com/m/b [build failed]\n'
         self.assert_failed(build + crashed('a') + END)
 
+    def test_the_crash_beside_an_unknown_fail_record_is_a_failure(self):
+        self.assert_failed(crashed('a') + 'FAIL\texample.com/m/b\tsomething new\n' + END)
+
     def test_the_crash_with_no_failed_package_is_a_failure(self):
-        self.assert_failed(f'{CRASH}\ngo: error loading module requirements\n')
+        self.assert_failed(f'{CRASH}\ngo: error loading module requirements\n{END}')
 
 
 class CheckResults(unittest.TestCase):
@@ -190,7 +237,7 @@ class CheckResults(unittest.TestCase):
         rc, out, err, output = self.run_check(
             'first-run', ['test-race-crash', 'test'], ('test-race',)
         )
-        self.assertEqual((rc, out, err, output), (0, [HANDED_OFF], [], 'crashed=true\n'))
+        self.assertEqual((rc, out, err, output), (0, [HANDED_OFF], [], 'result=crash-only\n'))
 
     def test_first_run_keeps_a_real_failure_beside_the_crash(self):
         rc, out, err, output = self.run_check(
@@ -209,7 +256,7 @@ class CheckResults(unittest.TestCase):
 
     def test_first_run_passes_with_nothing_failed(self):
         rc, out, _, output = self.run_check('first-run', [], ())
-        self.assertEqual((rc, out, output), (0, ['All validation steps passed'], ''))
+        self.assertEqual((rc, out, output), (0, ['All validation steps passed'], 'result=passed\n'))
 
     def test_fresh_runner_fails_the_crash_as_incomplete(self):
         rc, out, err, output = self.run_check(
@@ -228,15 +275,44 @@ class CheckResults(unittest.TestCase):
         )
 
 
+class RepositoryInput(unittest.TestCase):
+    def run_input_check(self, ref: str):
+        check = step('first-run', 'Check the repository input')
+        env = {
+            **os.environ,
+            'CI_TOOLS': str(ROOT / 'scripts'),
+            'GITHUB_REPOSITORY_OWNER': 'cplieger',
+            'REPOSITORY': 'cplieger/grelot',
+            'REF': ref,
+        }
+        done = subprocess.run(
+            [*SHELL, check['run']], env=env, capture_output=True, text=True, check=False
+        )
+        return done.returncode, done.stdout
+
+    def test_a_call_with_repository_passes_a_full_commit_sha(self):
+        self.assertEqual(
+            step('first-run', 'Check the repository input')['env']['REF'], '${{ inputs.ref }}'
+        )
+        self.assertEqual(self.run_input_check(SHA)[0], 0)
+        for ref in ('', 'main', 'v1.2.3', SHA[:12], SHA.upper()):
+            with self.subTest(ref=ref):
+                rc, out = self.run_input_check(ref)
+                self.assertEqual(rc, 1)
+                self.assertIn('is not a full commit SHA', out)
+
+
 class Wiring(unittest.TestCase):
-    def test_fresh_runner_runs_only_after_first_run_handed_off(self):
+    def test_fresh_runner_runs_only_after_a_crash_only_first_run(self):
         flow = jobs()
         self.assertEqual(
-            flow['first-run']['outputs'], {'crashed': '${{ steps.check.outputs.crashed }}'}
+            flow['first-run']['outputs'], {'result': '${{ steps.check.outputs.result }}'}
         )
         self.assertEqual(step('first-run', 'Check results')['id'], 'check')
         self.assertEqual(flow['fresh-runner']['needs'], 'first-run')
-        self.assertEqual(flow['fresh-runner']['if'], "needs.first-run.outputs.crashed == 'true'")
+        self.assertEqual(
+            flow['fresh-runner']['if'], "needs.first-run.outputs.result == 'crash-only'"
+        )
 
     def test_fresh_runner_repeats_first_runs_steps_through_the_race_tests(self):
         flow = jobs()
@@ -259,22 +335,35 @@ class Wiring(unittest.TestCase):
         validate = jobs()['validate']
         self.assertEqual(validate['needs'], ['first-run', 'fresh-runner'])
         self.assertEqual(validate['if'], 'always()')
+        verdict = next(s for s in validate['steps'] if s['name'] == 'Verdict')
+        self.assertEqual(
+            verdict['env'],
+            {
+                'FIRST_RUN': '${{ needs.first-run.result }}',
+                'RESULT': '${{ needs.first-run.outputs.result }}',
+                'FRESH_RUNNER': '${{ needs.fresh-runner.result }}',
+            },
+        )
 
     def test_validate_passes_only_a_complete_run(self):
         verdict = next(s for s in jobs()['validate']['steps'] if s['name'] == 'Verdict')
         cases = {
-            ('success', '', 'skipped'): 0,
-            ('success', 'true', 'success'): 0,
+            ('success', 'passed', 'skipped'): 0,
+            ('success', 'crash-only', 'success'): 0,
+            ('success', '', 'skipped'): 1,
+            ('success', 'true', 'success'): 1,
             ('failure', '', 'skipped'): 1,
             ('cancelled', '', 'skipped'): 1,
-            ('success', 'true', 'failure'): 1,
-            ('success', 'true', 'cancelled'): 1,
-            ('success', 'true', 'skipped'): 1,
-            ('success', '', 'success'): 1,
+            ('failure', 'passed', 'skipped'): 1,
+            ('cancelled', 'passed', 'skipped'): 1,
+            ('success', 'crash-only', 'failure'): 1,
+            ('success', 'crash-only', 'cancelled'): 1,
+            ('success', 'crash-only', 'skipped'): 1,
+            ('success', 'passed', 'success'): 1,
         }
-        for (first, crash, fresh), want in cases.items():
-            with self.subTest(first=first, crashed=crash, fresh=fresh):
-                env = {**os.environ, 'FIRST_RUN': first, 'CRASHED': crash, 'FRESH_RUNNER': fresh}
+        for (first, result, fresh), want in cases.items():
+            with self.subTest(first=first, result=result, fresh=fresh):
+                env = {**os.environ, 'FIRST_RUN': first, 'RESULT': result, 'FRESH_RUNNER': fresh}
                 done = subprocess.run(
                     [*SHELL, verdict['run']], env=env, capture_output=True, text=True, check=False
                 )
