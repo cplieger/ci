@@ -546,8 +546,18 @@ class Surfaces(unittest.TestCase):
             'entrypoint.sh': 'pins',
             'registries.env': 'pins',
             'bundled-tools.json': 'bundled-tools',
-            'testdata/mod/go.mod': 'gomod',
+            'testdata/mod/go.mod': None,
+            'pkg/testdata/Dockerfile': None,
+            'fixtures/package.json': None,
+            'web/fixtures/app/package-lock.json': None,
+            'TestData/go.mod': 'gomod',
+            'Fixtures/package.json': 'package-json',
+            'testdata-tools/go.mod': 'gomod',
+            'fixtures-tools/package.json': 'package-json',
             'tests/Dockerfile': None,
+            'Tests/Dockerfile': None,
+            'web/Examples/go.mod': None,
+            'mytests/Dockerfile': 'dockerfile',
             'web/node_modules/x/package.json': None,
             'examples/go.mod': None,
             '.github/workflows/ci.yaml': None,
@@ -2224,6 +2234,21 @@ class NonMachinePath(FixtureCase):
                 )
             ],
         )
+
+    def test_a_file_deleted_on_main_that_the_target_keeps_is_refused(self):
+        self.assertEqual(
+            self.failing(self.fx.dominance('B', 'M_del', 'T')),
+            [('main.go', 'deleted, where the target still has it')],
+        )
+
+    def test_a_file_deleted_on_main_and_on_dev_passes(self):
+        for target in ('T_del', 'T_del_readded'):
+            with self.subTest(target=target):
+                result = self.fx.dominance('B', 'M_del', target)
+                self.assertEqual(
+                    (result['verdict'], result['paths'][0]['reason']),
+                    ('pass', 'deleted on main and on dev'),
+                )
 
     def test_dockerfile_change_beyond_its_pins_fails_closed(self):
         result = self.fx.dominance('B', 'M_dockerfile', 'T')
