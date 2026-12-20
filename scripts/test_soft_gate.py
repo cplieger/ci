@@ -70,7 +70,9 @@ def run_check(step, outcomes, marker_lines=()):
         for m in MARKERS:
             body = body.replace(m, f'"{marker}"')
         rendered = ''.join(f'{sid} {outcomes.get(sid, "skipped")}\n' for sid in listed(step))
-        env = {**os.environ, 'STEP_OUTCOMES': rendered}
+        # The runner gives every step a GITHUB_OUTPUT file; a check may write its result there.
+        output = pathlib.Path(tmp) / 'output'
+        env = {**os.environ, 'STEP_OUTCOMES': rendered, 'GITHUB_OUTPUT': str(output)}
         return subprocess.run(
             ['bash', '-c', body], env=env, capture_output=True, text=True, check=False
         )
@@ -83,7 +85,8 @@ class SoftGateContract(unittest.TestCase):
             ('go-ci.yaml', 'validate'),
             ('ts-ci.yaml', 'validate'),
             ('shell-ci.yaml', 'validate'),
-            ('go-os-ci.yaml', 'validate'),
+            ('go-os-ci.yaml', 'first-run'),
+            ('go-os-ci.yaml', 'fresh-runner'),
             ('ci.yaml', 'repo'),
             ('ci.yaml', 'scripts'),
         ):

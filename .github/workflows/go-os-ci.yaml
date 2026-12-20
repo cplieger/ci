@@ -4,6 +4,8 @@ name: Go OS CI
 # linux and each OS the module runs on, at amd64 and arm64. ci.yaml calls it once
 # per OS a module's .go-os declares; go-ci.yaml already runs govulncheck, module
 # verification, wiregen drift and dependency review for the same module on Linux.
+# first-run runs them all, fresh-runner runs the race tests again on a new runner
+# when only golang/go#81238's crash failed them, and validate gives the verdict.
 
 on:
   workflow_call:
@@ -31,7 +33,9 @@ on:
         type: string
         default: ''
       ref:
-        description: The commit of `repository` to test.
+        description: >-
+          The full lowercase commit SHA of `repository` to test, which a call with
+          `repository` must pass; a call without `repository` passes none.
         type: string
         default: ''
       go-test-timeout:
@@ -46,19 +50,23 @@ permissions:
   contents: read
 
 jobs:
-  validate:
+  # The anchored steps (&name) run again in fresh-runner, which names each one by its alias.
+  first-run:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    outputs:
+      result: ${{ steps.check.outputs.result }}
     # go-ci.yaml's validate job explains the value.
-    env:
+    env: &env
       GOWORK: 'off'
-    defaults:
+    defaults: &defaults
       run:
         # Git Bash on Windows, so every step body is the same script on each runner.
         shell: bash
         working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Check out the ci source
+      - &ci-source
+        name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -67,27 +75,45 @@ jobs:
           persist-credentials: false
 
       # Every later step reads the workspace as the repository's own.
-      - name: Move the ci source out of the workspace
+      - &move-ci-source
+        name: Move the ci source out of the workspace
         working-directory: '.'
         run: |
           set -euo pipefail
           mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
 
       # A caller-named repository is checked before anything is fetched from it.
-      - name: Check the repository input
+      - &check-repository
+        name: Check the repository input
         if: ${{ inputs.repository != '' }}
         working-directory: '.'
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           REPOSITORY: ${{ inputs.repository }}
+          REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
           . "$CI_TOOLS/owner.sh"
           owner=$(ci_owner)
           owner_repo "$owner" "$REPOSITORY"
+          # fresh-runner checks the ref out again, so a branch or tag could move in between.
+          if ! [[ $REF =~ ^[0-9a-f]{40}$ ]]; then
+            gha_annotate error "ref '%s' is not a full lowercase commit SHA, which a call with repository must pass" "$REF"
+            exit 1
+          fi
 
-      - name: Checkout
+      # Without repository, both jobs test the run's own commit, so a ref there is refused.
+      - &check-ref
+        name: Check the ref input
+        if: ${{ inputs.repository == '' && inputs.ref != '' }}
+        working-directory: '.'
+        run: |
+          echo "::error::ref is set without repository: it names a commit of repository, and a call on its own repository tests the run's commit"
+          exit 1
+
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repository || github.repository }}
@@ -97,7 +123,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Setup Go
+      - &setup-go
+        name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ inputs.go-version-file }}
@@ -106,7 +133,8 @@ jobs:
       # Before any step builds code: Setup Go may have restored the module cache
       # from the Actions cache, and this checks the cached source against the
       # hashes recorded when each module was downloaded.
-      - name: Verify modules
+      - &verify-modules
+        name: Verify modules
         run: go mod verify
 
       - name: Install golangci-lint
@@ -123,7 +151,8 @@ jobs:
       #   || { echo "<step name>" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
       # (scripts/test_soft_gate.py). RUNNER_TEMP rather than /tmp, so the
       # marker has one path on every runner OS.
-      - name: C toolchain
+      - &c-toolchain
+        name: C toolchain
         id: c-toolchain
         continue-on-error: true
         # CGO_ENABLED=1 (which -race needs) is set on this step and the race step
@@ -160,12 +189,13 @@ jobs:
         continue-on-error: true
         run: ( golangci-lint run --allow-parallel-runners --timeout=5m ./... ) || { echo "golangci-lint" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
-      # Go's Windows exception handling can write below a goroutine stack under -race and
-      # crash the runtime (https://github.com/golang/go/issues/81238), so a run that dies
-      # with that fatal error runs once more. A retry that dies of it too adds the
-      # test-race-crash marker, which Check results turns into an error line naming the
-      # crash; drop the rerun and the marker once the Go pin carries the fix.
-      - name: Test (race)
+      # Go's Windows exception dispatch can write below a goroutine stack and crash the
+      # runtime on some hosts (https://github.com/golang/go/issues/81238). When a Windows
+      # run's every failed package died of that crash and nothing else failed, the step
+      # adds the test-race-crash marker, and first-run hands the race tests to fresh-runner.
+      # Delete the marker and fresh-runner once the Go pin carries the fix.
+      - &test-race
+        name: Test (race)
         id: test-race
         continue-on-error: true
         env:
@@ -176,13 +206,27 @@ jobs:
           (
             . "$CI_TOOLS/gha-log.sh"
             log="$RUNNER_TEMP/test-race.log"
-            race() { go test -count=1 -race ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./... 2>&1 | tee "$log"; }
-            crash='fatal error: exception dispatched below goroutine stack bottom'
-            race && exit 0
-            grep -q "$crash" "$log" || exit 1
-            gha_annotate warning 'the race tests hit Go runtime crash golang/go#81238, so they run once more'
-            race && exit 0
-            if grep -q "$crash" "$log"; then echo test-race-crash >> "$RUNNER_TEMP/_ci_failures"; fi
+            go test -count=1 -race ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./... 2>&1 | tee "$log"
+            status="${PIPESTATUS[*]}"
+            [ "$status" = "0 0" ] && exit 0
+            # Only a Windows run whose tests failed (go exit 1), with its whole output kept, reads on.
+            [ "$RUNNER_OS" = Windows ] && [ "$status" = "1 0" ] || exit 1
+            # The packages the crash killed: in each one's output the crash comes before its FAIL
+            # line, and the only other runtime fatal error is the one its own traceback ends in
+            # (golang/go#83101); no other failure record shows anywhere, even inside a line, and
+            # go's closing FAIL line ends the output.
+            died=$(awk -v crash='fatal error: exception dispatched below goroutine stack bottom' \
+              -v after='fatal error: unsafe.Slice: len out of range' '
+              { sub(/\r$/, ""); last = $0 }
+              /^fatal error: / && !index($0, crash) && !(seen && $0 == after) { bad = 1 }
+              index($0, crash) { seen = 1 }
+              /--- FAIL: |WARNING: DATA RACE|panic: / { bad = 1 }
+              /^FAIL\t/ { if (seen && /^FAIL\t[^\t]+\t[0-9.]+s$/) print $2; else bad = 1 }
+              /^(ok  |\?   |FAIL)\t/ { seen = 0 }
+              END { exit (bad || last != "FAIL") }
+            ' "$log") && [ -n "$died" ] || exit 1
+            gha_annotate warning 'Go runtime crash golang/go#81238 killed the race tests of %s, and nothing else failed' "${died//$'\n'/, }"
+            echo test-race-crash >> "$RUNNER_TEMP/_ci_failures"
             exit 1
           ) || { echo "test" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
@@ -207,11 +251,15 @@ jobs:
           [ "$rc" -eq 0 ] || { echo "cross-vet" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
       # A soft step's outcome is checked as well as its marker: a step killed
-      # whole (the OOM killer takes its shell with the test) writes none. A
-      # step whose id ends in -attempt is retried by a later step.
+      # whole (the OOM killer takes its shell with the test) writes none. The
+      # result output is `passed`, or `crash-only` when the crash marker explains
+      # every failure: first-run (HAND_OFF true) then passes, and fresh-runner
+      # (HAND_OFF false) fails.
       - name: Check results
+        id: check
         if: always()
         env:
+          HAND_OFF: 'true'
           # One `<id> <outcome>` line per soft step: never toJSON(steps), whose
           # step outputs can pass the kernel's 128 KiB limit for one variable.
           STEP_OUTCOMES: |
@@ -220,16 +268,79 @@ jobs:
             lint-golangci-lint ${{ steps.lint-golangci-lint.outcome }}
             test-race ${{ steps.test-race.outcome }}
             cross-vet-release-targets ${{ steps.cross-vet-release-targets.outcome }}
-        run: |
+        run: &check-results |
           set -euo pipefail
           failures="$RUNNER_TEMP/_ci_failures"
           awk '$2 == "failure" { print "step " $1 }' <<<"$STEP_OUTCOMES" >> "$failures"
-          if [ -s "$failures" ]; then
-            if grep -qx test-race-crash "$failures"; then
-              echo "::error::the race tests hit Go runtime crash golang/go#81238 on both tries"
-            fi
-            echo "::error::Failed validation steps:"
-            grep -vx test-race-crash "$failures" | sort -u >&2
-            exit 1
+          if [ ! -s "$failures" ]; then
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+            echo "All validation steps passed"
+            exit 0
           fi
-          echo "All validation steps passed"
+          found=$(LC_ALL=C sort -u "$failures")
+          if [ "$found" = "$(printf '%s\n' 'step test-race' test test-race-crash)" ]; then
+            if [ "$HAND_OFF" = true ]; then
+              echo "result=crash-only" >> "$GITHUB_OUTPUT"
+              echo "::warning::only Go runtime crash golang/go#81238 failed the race tests, so fresh-runner runs them on a new runner"
+              exit 0
+            fi
+            echo "::error::INCOMPLETE golang/go#81238: the Go runtime crash failed the race tests on a fresh runner too"
+          fi
+          echo "::error::Failed validation steps:"
+          grep -vx test-race-crash <<<"$found" >&2
+          exit 1
+
+  # first-run's race tests again, on a new runner: golang/go#81238's crash follows the host and
+  # can recur on the same runner. Delete this job, the crash-only result and HAND_OFF with the
+  # crash marker once the Go pin carries the fix.
+  fresh-runner:
+    needs: first-run
+    if: needs.first-run.outputs.result == 'crash-only'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    env: *env
+    defaults: *defaults
+    steps:
+      - *ci-source
+      - *move-ci-source
+      - *check-repository
+      - *check-ref
+      - *checkout
+      - *setup-go
+      - *verify-modules
+      - *c-toolchain
+      - *test-race
+      - name: Check results
+        if: always()
+        env:
+          HAND_OFF: 'false'
+          STEP_OUTCOMES: |
+            c-toolchain ${{ steps.c-toolchain.outcome }}
+            test-race ${{ steps.test-race.outcome }}
+        run: *check-results
+
+  # The verdict, under the job name the module's check has always had: first-run completed every
+  # check, or only golang/go#81238's crash failed its race tests and fresh-runner passed them in full.
+  # An unknown or missing result fails.
+  validate:
+    needs: [first-run, fresh-runner]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 1
+    steps:
+      - name: Verdict
+        env:
+          FIRST_RUN: ${{ needs.first-run.result }}
+          RESULT: ${{ needs.first-run.outputs.result }}
+          FRESH_RUNNER: ${{ needs.fresh-runner.result }}
+        run: |
+          set -euo pipefail
+          case "$FIRST_RUN/$RESULT/$FRESH_RUNNER" in
+            success/passed/skipped) echo "first-run completed every check" ;;
+            success/crash-only/success) echo "fresh-runner passed the race tests golang/go#81238 failed on first-run" ;;
+            *)
+              echo "::error::the module's checks did not complete: first-run must pass, or fresh-runner must pass after a crash-only first run"
+              printf -- '- first-run %s with result "%s", fresh-runner %s\n' "$FIRST_RUN" "$RESULT" "$FRESH_RUNNER"
+              exit 1
+              ;;
+          esac

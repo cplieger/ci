@@ -726,11 +726,12 @@ class GoWorkStep(Harness):
 
 class GoWorkWiring(unittest.TestCase):
     def test_each_module_job_builds_on_its_own_pins_on_every_event(self):
-        for path in (GO_CI, GO_OS_CI):
-            with self.subTest(workflow=path.name):
-                flow = yaml.safe_load(path.read_text())
-                self.assertEqual(flow['jobs']['validate']['env'], {'GOWORK': 'off'})
-                self.assertNotIn('workspace-dirs', flow[True]['workflow_call']['inputs'])
+        for path, names in ((GO_CI, ('validate',)), (GO_OS_CI, ('first-run', 'fresh-runner'))):
+            flow = yaml.safe_load(path.read_text())
+            for name in names:
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertEqual(flow['jobs'][name]['env'], {'GOWORK': 'off'})
+            self.assertNotIn('workspace-dirs', flow[True]['workflow_call']['inputs'])
         self.assertNotIn('if', workflow_step(GO_CI, 'Verify modules'))
 
     def test_modules_are_verified_hard_before_any_step_builds_code(self):

@@ -160,7 +160,8 @@ class SourceCheckout(unittest.TestCase):
         self.assertLessEqual(
             {
                 'deadset-ci.yaml:analyze',
-                'go-os-ci.yaml:validate',
+                'go-os-ci.yaml:first-run',
+                'go-os-ci.yaml:fresh-runner',
                 'perf-ci.yaml:build',
                 'perf-ci.yaml:compare',
                 'perf-ci.yaml:plan',
