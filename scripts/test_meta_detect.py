@@ -358,6 +358,12 @@ class ModuleGraphDetect(Harness):
         repo = self.tmp / f'graph-{len(list(self.tmp.glob("graph-*")))}'
         return pr_detect(self, repo, pull_request(repo, files, changes, removed))
 
+    def test_a_pull_request_analyzes_the_changed_module_and_those_that_reach_it(self):
+        files = {**PAIR, **module('delta', 'example.com/r/delta')}
+        out = self.detect(files, {'alpha/m.go': EDIT})
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+        self.assertEqual(json.loads(out['deadset_targets']), ['.', 'alpha', 'beta'])
+
     def push(self, files: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
         """The detect outputs of the push that merges the same change."""
         repo = self.tmp / f'graph-{len(list(self.tmp.glob("graph-*")))}'
@@ -766,33 +772,32 @@ GO_MODULES_ONLY = {
 
 
 class RootLessDeadset(Harness):
-    """With no root go.mod, deadset-go analyzes every module from the root in one run."""
+    """With no root go.mod, the root and each module are deadset targets."""
 
     def resolve_root(self, files: dict[str, str]):
         repo = git_repo(self.tmp / f'resolve-{len(list(self.tmp.glob("resolve-*")))}', files)
-        return self.run_step('Resolve target', repo, {'TARGET': '.'})
+        return self.run_step('Resolve targets', repo, {'TARGETS': '["."]', 'REPORT_ONLY': '[]'})
 
-    def test_go_modules_alone_have_one_target_and_keep_their_go_jobs(self):
+    def test_each_module_is_a_target_beside_the_root_and_keeps_its_go_jobs(self):
         out = run_detect(self, GO_MODULES_ONLY)
-        self.assertEqual(json.loads(out['deadset_targets']), ['.'])
+        self.assertEqual(json.loads(out['deadset_targets']), ['.', 'alpha', 'beta'])
         self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
 
-    def test_the_root_of_module_halves_is_the_one_target_and_names_no_language(self):
+    def test_the_root_of_module_halves_names_no_language(self):
         out = run_detect(self, ROOTLESS)
-        self.assertEqual(json.loads(out['deadset_targets']), ['.'])
+        self.assertEqual(json.loads(out['deadset_targets']), ['.', 'alpha', 'beta', 'gamma'])
         self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta', 'gamma'])
         run = self.resolve_root(ROOTLESS)
         self.assertEqual(run.rc, 0, run.out)
-        central = json.loads(Path(run.outputs['work'], 'central.json').read_text())
+        central = json.loads(Path(run.outputs['work'], '0', 'central.json').read_text())
         self.assertEqual(central, {'target': {'kind': 'library'}})
-        self.assertEqual(run.outputs['go_mod'], 'false')
 
     def test_a_module_under_static_or_dist_adds_no_target(self):
         for d in ('dist/x', 'static/x', 'alpha/dist/x'):
             with self.subTest(d=d):
                 files = {**GO_MODULES_ONLY, **module(d, f'example.com/r/{d}')}
                 out = run_detect(self, files)
-                self.assertEqual(json.loads(out['deadset_targets']), ['.'])
+                self.assertEqual(json.loads(out['deadset_targets']), ['.', 'alpha', 'beta'])
                 self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
 
 
