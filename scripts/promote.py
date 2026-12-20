@@ -157,9 +157,21 @@ def git(clone: Path, *args: str, stdin: str | None = None, env: dict | None = No
 def write_summary(text: str) -> None:
     path = os.environ.get('GITHUB_STEP_SUMMARY')
     if path:
-        with open(path, 'a') as fh:
+        with open(path, 'a', errors='backslashreplace') as fh:
             fh.write(text)
     workflow_commands.say_lines(text)
+
+
+def md_literal(value: str) -> str:
+    """VALUE's shown text as a Markdown code span, which renders it literally; empty for an
+    empty VALUE."""
+    text = workflow_commands.shown(value)
+    if not text:
+        return ''
+    fence = '`' * (1 + max(map(len, re.findall('`+', text)), default=0))
+    # CommonMark strips one padding space from each end unless the span is all spaces.
+    pad = ' ' if text.strip(' ') else ''
+    return f'{fence}{pad}{text}{pad}{fence}'
 
 
 def write_outputs(values: dict[str, str]) -> None:
@@ -248,8 +260,9 @@ def held_lanes(repo: inventory.Repo, target: str) -> dict[str, list[str]]:
 def held_lines(held: dict[str, list[str]]) -> list[str]:
     return [
         f'Held back: lane `{lane}` pins a first-party dependency at a dev version '
-        f'({"; ".join(found)}). It publishes from the first stable run whose tree pins it '
-        'only at stable versions; the other lanes publish as planned.'
+        f'({"; ".join(map(md_literal, found))}). It publishes from the first '
+        'stable run whose tree pins it only at stable versions; the other lanes publish as '
+        'planned.'
         for lane, found in sorted(held.items())
     ]
 
@@ -416,14 +429,15 @@ def check_dominance(
         )
     except inventory.InventoryError as exc:
         return [f'dominance: uncomparable: {exc}']
+    rows = inventory.render_dominance(result)
     if result['verdict'] == 'pass':
-        workflow_commands.say_lines(inventory.render_dominance(result))
+        for row in rows:
+            workflow_commands.say(t'{workflow_commands.shown(row)}')
         return []
-    lines = inventory.render_dominance(result).splitlines()
     return [
-        line if line.startswith('dominance:') else f'dominance: {line}'
-        for line in lines
-        if not line.startswith('ok ')
+        row if row.startswith('dominance:') else f'dominance: {row}'
+        for row in rows
+        if not row.startswith('ok ')
     ]
 
 
@@ -929,7 +943,8 @@ def _declared_refusal(out: dict[str, str]) -> tuple[str, str]:
     code = _field(out, 'declared_refusal_code', 'compute.sh')
     if bool(refused) != bool(code):
         raise GhError(
-            f'compute.sh printed declared_refusal {refused!r} beside declared_refusal_code {code!r}'
+            f'compute.sh printed {"declared_refusal" if refused else "declared_refusal_code"} '
+            f'without {"declared_refusal_code" if refused else "declared_refusal"}'
         )
     return refused, code
 
@@ -1127,7 +1142,7 @@ def cmd_preview(args) -> int:
                 lines += [
                     f'### {name}: refused',
                     '',
-                    f'[{lane["refused_code"]}] {lane["refused"]}',
+                    f'[{lane["refused_code"]}] {md_literal(lane["refused"])}',
                     '',
                 ]
             elif lane.get('held'):
@@ -1135,7 +1150,8 @@ def cmd_preview(args) -> int:
                     f'### {name}: held back',
                     '',
                     (
-                        f'It pins a first-party dependency at a dev version ({lane["held"]}), so '
+                        'It pins a first-party dependency at a dev version '
+                        f'({md_literal(lane["held"])}), so '
                         'it publishes from the first stable run whose tree pins it only at stable '
                         'versions.'
                     ),
@@ -1189,7 +1205,8 @@ def check_declared_major(plan: dict[str, dict[str, str]]) -> list[str]:
 
 def refused_lines(plan: dict[str, dict[str, str]]) -> list[str]:
     return [
-        f'[{lane["refused_code"]}] Held back: lane `{key}` publishes nothing at R. {lane["refused"]}'
+        f'[{lane["refused_code"]}] Held back: lane `{key}` publishes nothing at R. '
+        f'{md_literal(lane["refused"])}'
         for key, lane in sorted(plan.items())
         if key != '.' and lane['refused']
     ]
@@ -1270,10 +1287,10 @@ def cmd_check(args) -> int:
         refusals, plan, held, at_r = [f'a read failed: {err}'], None, {}, {}
     lines = [f'## Promotion checks: {args.repo}', '']
     if refusals:
-        lines += [f'- {r}' for r in refusals]
+        lines += [f'- {md_literal(r)}' for r in refusals]
         write_summary('\n'.join(lines) + '\n')
         for r in refusals:
-            print(workflow_commands.command('error', r), file=sys.stderr)
+            print(workflow_commands.command('error', workflow_commands.shown(r)), file=sys.stderr)
         return 1
     Path(args.plan_file).write_text(
         json.dumps({'repo': args.repo, 'digest': digest, **plan}, indent=2) + '\n'

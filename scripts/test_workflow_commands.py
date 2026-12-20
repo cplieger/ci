@@ -298,6 +298,17 @@ class ShellCommand(unittest.TestCase):
                 self.assertEqual((out.returncode, out.stdout), (2, ''))
 
 
+class Shown(unittest.TestCase):
+    def test_no_two_values_are_shown_alike(self):
+        values = ['a\nb', 'a\\nb', 'x\udcff', 'x\\udcff', 'tab\t', '\\', '\u2028', 'é ok']
+        shown = [wc.shown(v) for v in values]
+        self.assertEqual(
+            shown,
+            ['a\\nb', 'a\\\\nb', 'x\\udcff', 'x\\\\udcff', 'tab\\t', '\\\\', '\\u2028', 'é ok'],
+        )
+        self.assertTrue(all(s.isprintable() and len(s.splitlines()) == 1 for s in shown))
+
+
 class Writers(unittest.TestCase):
     """Each script's own writer passes a hostile value through as one escaped line."""
 
@@ -309,7 +320,7 @@ class Writers(unittest.TestCase):
                 intake.main(['title'])
 
         for name, write, stream, want in (
-            ('intake', title, 'out', f'::error::{ESCAPED}'),
+            ('intake', title, 'out', '::error::100%25\\r\\n::add-mask::x'),
             (
                 'gorelease-accept',
                 lambda: ga.annotate('warning', HOSTILE, 2),
