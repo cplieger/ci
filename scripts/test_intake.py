@@ -806,6 +806,17 @@ class Hotfix(IntakeCase):
             'docs/empty.md: added, where dev has no such file',
         )
 
+    def test_a_deleted_file_dev_still_has_is_refused(self):
+        self.assert_refused(
+            self.hotfix({'go.sum': None}), 'go.sum: deleted, where dev still has it'
+        )
+
+    def test_a_deleted_file_dev_deleted_too_is_allowed(self):
+        git(self.fx.dir, 'checkout', '-q', 'dev')
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', self.fx.change({'go.sum': None}))
+        git(self.fx.dir, 'checkout', '-q', 'head')
+        self.assert_allowed(self.hotfix({'go.sum': None}))
+
     def test_a_go_mod_with_one_line_moved_to_devs_version_is_allowed(self):
         self.assert_allowed(self.hotfix({'go.mod': GO_MOD.replace('v1.4.0', 'v1.4.2')}))
         self.assert_refused(

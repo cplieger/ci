@@ -37,6 +37,14 @@ package main
 @@ file main.go
 package main
 // the hotfix, rewritten on dev
+@@ commit M_del parent B
+@@ delete main.go
+@@ commit T_del parent B
+@@ delete main.go
+@@ commit T_del_readded parent T_del
+@@ file main.go
+package main
+// dev work after the deletion
 @@ commit T_elsewhere parent B
 @@ file main.go
 package main

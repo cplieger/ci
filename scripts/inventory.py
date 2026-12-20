@@ -290,22 +290,13 @@ def release_lines(versioning: str, value: str) -> frozenset | None:
     return lines() if lines else None
 
 
-# Renovate's :ignoreModulesAndTests (config:recommended), which the two-branch
-# preset also applies on main, so the engine reads exactly the package files
-# Renovate updates on main:
-# https://docs.renovatebot.com/presets-default/#ignoremodulesandtests
-IGNORED_DIRS = frozenset(
-    {
-        'node_modules',
-        'bower_components',
-        'vendor',
-        'examples',
-        '__tests__',
-        'test',
-        'tests',
-        '__fixtures__',
-    }
-)
+# The folders Renovate leaves alone on a two-branch repo's main, by the .github
+# presets: default.json's global ignorePaths, matched as written, and the
+# two-branch rule that turns example and test folders off on main, matched in
+# any case as matchFileNames is:
+# https://github.com/cplieger/.github/blob/main/two-branch.json
+IGNORED_DIRS = frozenset({'node_modules', 'bower_components', 'vendor', 'fixtures', 'testdata'})
+IGNORED_DIRS_ANY_CASE = frozenset({'examples', '__tests__', 'test', 'tests', '__fixtures__'})
 # Renovate's dockerfile manager file patterns:
 # https://docs.renovatebot.com/modules/manager/dockerfile/
 _DOCKERFILE = re.compile(
@@ -342,7 +333,12 @@ def surface_kind(path: str) -> str | None:
 
     Workflow and composite-action pins are not surfaces: they ship nothing."""
     parts = path.split('/')
-    if parts[0] == '.github' or IGNORED_DIRS.intersection(parts[:-1]):
+    dirs = parts[:-1]
+    if (
+        parts[0] == '.github'
+        or IGNORED_DIRS.intersection(dirs)
+        or IGNORED_DIRS_ANY_CASE.intersection(d.lower() for d in dirs)
+    ):
         return None
     kind = _SURFACE_NAMES.get(parts[-1])
     if kind:
@@ -1540,7 +1536,8 @@ def _copy(repo: Repo, rev: str, path: str) -> str | None:
     try:
         return repo.blob(rev, path)
     except GitReadError:
-        entry = repo.output('ls-tree', '-z', rev, '--', path).split('\t', 1)[0].split(' ')
+        entry = repo.output('ls-tree', '-z', rev, '--', f':(literal){path}')
+        entry = entry.split('\t', 1)[0].split(' ')
         if entry[:2] == ['160000', 'commit']:
             return f'Subproject commit {entry[2]}\n'
         raise
@@ -1549,12 +1546,16 @@ def _copy(repo: Repo, rev: str, path: str) -> str | None:
 def uncarried(
     repo: Repo, base: str, head: str, path: str, rev: str, name: str, earlier: Collection[str] = ()
 ) -> str | None:
-    """Why `rev`'s copy of `path` does not carry what base..head added to it, None when
+    """Why `rev`'s copy of `path` does not carry what base..head did to it, None when
     it does: every added line is a line of that copy or of one at an `earlier` revision,
-    and a file the range added exists in one of them. Removed lines are not judged.
-    `name` names `rev` in the reason."""
+    a file the range added exists in one of them, and a file the range deleted is
+    missing from one of them. Removed lines are not judged. `name` names `rev` in the
+    reason."""
     copy = _copy(repo, rev, path)
-    older = [c for c in (_copy(repo, r, path) for r in earlier) if c not in (None, copy)]
+    copies = [_copy(repo, r, path) for r in earlier]
+    if _copy(repo, head, path) is None and _copy(repo, base, path) is not None:
+        return None if copy is None or None in copies else f'deleted, where {name} still has it'
+    older = [c for c in copies if c not in (None, copy)]
     lines = {line for c in (copy, *older) if c for line in c.removesuffix('\n').split('\n')}
     missing = next(((n, t) for n, t in added_lines(repo, base, head, path) if t not in lines), None)
     if missing:
@@ -1595,10 +1596,13 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         return entry
     kind = surface_kind(path)
     if kind is None:
-        # As a surface value dev held and moved on from carries main's, so does a line.
+        # As a surface value dev held and moved on from carries main's, so does a line
+        # or a deletion.
         earlier = _dev_shas(repo, base, target, path)
         if problem := uncarried(repo, base, main, path, target, 'the target', earlier):
             entry.update(status='fail', reason=problem)
+        elif repo.blob(main, path) is None:
+            entry['reason'] = 'deleted on main and on dev'
         else:
             entry['reason'] = (
                 "every line main added is a line of the target's or an earlier dev copy"
