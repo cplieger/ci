@@ -28,6 +28,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import workflow_commands
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
@@ -291,11 +293,22 @@ def release_lines(versioning: str, value: str) -> frozenset | None:
 
 
 # The folders Renovate leaves alone on a two-branch repo's main, by the .github
-# presets: default.json's global ignorePaths, matched as written, and the
-# two-branch rule that turns example and test folders off on main, matched in
-# any case as matchFileNames is:
+# presets: default.json's global ignorePaths, each `**/<folders>/**` entry as its
+# run of folder names, matched as written, and the two-branch rule that turns
+# example and test folders off on main, matched in any case as matchFileNames is:
+# https://github.com/cplieger/.github/blob/main/default.json
 # https://github.com/cplieger/.github/blob/main/two-branch.json
-IGNORED_DIRS = frozenset({'node_modules', 'bower_components', 'vendor', 'fixtures', 'testdata'})
+IGNORED_DIRS = frozenset(
+    {
+        ('node_modules',),
+        ('bower_components',),
+        ('vendor',),
+        ('fixtures',),
+        ('testdata',),
+        ('.mise', 'locks'),
+        ('.config', 'mise', 'locks'),
+    }
+)
 IGNORED_DIRS_ANY_CASE = frozenset({'examples', '__tests__', 'test', 'tests', '__fixtures__'})
 # Renovate's dockerfile manager file patterns:
 # https://docs.renovatebot.com/modules/manager/dockerfile/
@@ -336,7 +349,9 @@ def surface_kind(path: str) -> str | None:
     dirs = parts[:-1]
     if (
         parts[0] == '.github'
-        or IGNORED_DIRS.intersection(dirs)
+        or any(
+            tuple(dirs[i : i + len(run)]) == run for run in IGNORED_DIRS for i in range(len(dirs))
+        )
         or IGNORED_DIRS_ANY_CASE.intersection(d.lower() for d in dirs)
     ):
         return None
@@ -905,6 +920,13 @@ class Repo:
         """The NUL-separated records a `-z` git command prints."""
         return [p for p in self.output(*args).split('\0') if p]
 
+    def changed(self, a: str, b: str) -> list[str]:
+        """The paths whose tree entry differs between commits `a` and `b`, a gitlink
+        included whatever a config or `.gitmodules` says to ignore."""
+        return self.names(
+            'diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', a, b
+        )
+
     def paths(self, sha: str) -> list[str]:
         if sha not in self._trees:
             entries = {}
@@ -1139,7 +1161,7 @@ def diff(repo: Repo, a: str, b: str, lane: str | None, security: set[str]) -> di
 
 def _changed_by(repo: Repo, a: str, b: str, path: str, identity: str, security: set[str]) -> bool:
     """Whether a commit of `a..b` from the security set moved this identity."""
-    for sha in repo.git('log', '--format=%H', f'{a}..{b}', '--', path).split():
+    for sha in repo.git('log', '--format=%H', f'{a}..{b}', '--', f':(literal){path}').split():
         if not any(sha.startswith(s) for s in security):
             continue
         parent = repo.first_parent(sha)
@@ -1454,7 +1476,7 @@ def moved_pins(repo: Repo, a: str, b: str, paths: list[str]) -> set[str]:
 def dominance(
     repo: Repo, base: str, main: str, target: str, owned: list[re.Pattern], canonical: Path
 ) -> dict:
-    changed = repo.names('diff', '--no-renames', '--name-only', '-z', base, main)
+    changed = repo.changed(base, main)
     pins = moved_pins(repo, base, main, changed)
     results = []
     for path in changed:
@@ -1512,10 +1534,12 @@ _HUNK = re.compile(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 def added_lines(repo: Repo, base: str, head: str, path: str) -> list[tuple[int, str]]:
     """(line number at `head`, text without its newline) of each line base..head adds to `path`."""
     # --text gives a binary file lines too, split at LF as git splits any file, and
-    # --submodule=short prints a gitlink as the line _copy reads, whatever the config says.
+    # --submodule=short prints a gitlink as the line _copy reads, whatever a config
+    # or `.gitmodules` says.
     diff = repo.output(
         'diff',
         '--no-renames',
+        '--ignore-submodules=none',
         '--no-ext-diff',
         '--no-textconv',
         '--no-color',
@@ -1575,10 +1599,14 @@ def uncarried(
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
-        at_t, at_m = _copy(repo, target, path), _copy(repo, main, path)
-        if at_t == at_m:
+        at_t = repo.entry(target, path)
+        if at_t == repo.entry(main, path):
             entry['reason'] = 'sync-owned, target equals main'
-        elif at_t is not None and at_t == canonical_copy(canonical, path):
+        elif (
+            at_t is not None
+            and at_t[0] in ('100644', '100755')
+            and repo.blob(target, path) == canonical_copy(canonical, path)
+        ):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
         else:
             entry.update(
@@ -1589,7 +1617,7 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     deps = regenerated_by(path)
     if deps:
         moved = [d for d in deps if d in pins]
-        if _copy(repo, target, path) == _copy(repo, main, path):
+        if repo.entry(target, path) == repo.entry(main, path):
             entry['reason'] = f'regenerated by {" or ".join(deps)}, target equals main'
         elif moved:
             entry['reason'] = f'regenerated by {" and ".join(moved)}, follows that pin'
@@ -1620,7 +1648,7 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         return entry
     if not repo.has(main, path):
         if repo.has(target, path):
-            entry.update(status='fail', reason='deleted on main, target still has it')
+            entry.update(status='fail', reason='deleted, where the target still has it')
         else:
             entry['reason'] = 'deleted on main and on dev'
         return entry
@@ -1689,7 +1717,9 @@ def _judge_slots(repo, base, main, target, path, at_b, at_m, at_t) -> list[dict]
     return out
 
 
-def render_dominance(result: dict) -> str:
+def render_dominance(result: dict) -> list[str]:
+    """The report's rows, data as read: a sink shows each row on its own line
+    (workflow_commands.shown)."""
     out = []
     for p in result['paths']:
         path = p['path']
@@ -1707,9 +1737,7 @@ def render_dominance(result: dict) -> str:
     out.append(
         f'dominance: {result["verdict"].upper()} ({len(result["paths"])} path(s) main changed since {result["base"][:12]})'
     )
-    # A reader splits the report into lines, so a name or a git message holding a
-    # control character is shown escaped.
-    return '\n'.join(''.join(c if c.isprintable() else repr(c)[1:-1] for c in line) for line in out)
+    return out
 
 
 def _security_shas(path: str | None) -> set[str]:
@@ -1780,7 +1808,10 @@ def run(args) -> int:
         raise InventoryError(f'canonical dir {canonical} does not exist')
     base, main, target = (repo.commit(r) for r in (args.base, args.main, args.target))
     result = dominance(repo, base, main, target, owned, canonical)
-    print(json.dumps(result, indent=2) if args.format == 'json' else render_dominance(result))
+    if args.format == 'json':
+        print(json.dumps(result, indent=2))
+    else:
+        print('\n'.join(map(workflow_commands.shown, render_dominance(result))))
     return {'pass': 0, 'fail': 1, 'uncomparable': 2}[result['verdict']]
 
 

@@ -34,6 +34,12 @@ def escape_line(value: str) -> str:
     return value.replace('\r', '\\r').replace('\n', '\\n')
 
 
+def shown(value: str) -> str:
+    """VALUE on one line, no two values alike: a backslash and each character that
+    is not printable written as a Python string literal writes it."""
+    return ''.join(c if c.isprintable() and c != '\\' else repr(c)[1:-1] for c in value)
+
+
 def escape_property(value: str) -> str:
     """VALUE as a command's property value: the message escaping plus : and ,."""
     return escape_data(value).replace(':', '%3A').replace(',', '%2C')

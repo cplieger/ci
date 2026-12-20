@@ -18,6 +18,7 @@ from pathlib import Path
 import gh_stub
 import inventory
 import owner_fixture
+import workflow_commands
 
 SCRIPTS = Path(__file__).resolve().parent
 FIXTURES = SCRIPTS / 'testdata' / 'inventory'
@@ -590,6 +591,13 @@ class Surfaces(unittest.TestCase):
             'mytests/Dockerfile': 'dockerfile',
             'web/node_modules/x/package.json': None,
             'examples/go.mod': None,
+            '.mise/locks/go.mod': None,
+            'tools/.config/mise/locks/x/package.json': None,
+            '.mise/go.mod': 'gomod',
+            'locks/go.mod': 'gomod',
+            '.config/mise/go.mod': 'gomod',
+            'mise/locks/go.mod': 'gomod',
+            '.Mise/locks/go.mod': 'gomod',
             '.github/workflows/ci.yaml': None,
             '.github/Dockerfile': None,
             'jsr.json': None,
@@ -2224,7 +2232,7 @@ class WholeSurfaceAddedOrDeleted(FixtureCase):
             with self.subTest(target=target):
                 self.assertEqual(
                     self.failing(self.fx.dominance('B_del', 'M_del', target)),
-                    [('Dockerfile.tools', 'deleted on main, target still has it')],
+                    [('Dockerfile.tools', 'deleted, where the target still has it')],
                 )
 
 
@@ -2324,11 +2332,11 @@ class NonMachinePath(FixtureCase):
             self.failing(self.fx.dominance('B', 'M_cr', 'B')),
             [('notes\r.md', "line 1 'a note' is not a line of the target, which has no such file")],
         )
-        report = inventory.render_dominance(self.fx.dominance('B', 'M_cr', 'B')).splitlines()
+        report = inventory.render_dominance(self.fx.dominance('B', 'M_cr', 'B'))
         self.assertEqual(len(report), 2)
-        self.assertTrue(report[0].startswith('FAIL notes\\r.md: line 1 '), report[0])
+        self.assertTrue(report[0].startswith('FAIL notes\r.md: line 1 '), report[0])
 
-    def test_a_report_line_escapes_control_characters_in_a_git_message(self):
+    def test_a_report_row_keeps_its_data_for_the_sink_to_show(self):
         reason = 'git cat-file blob 1:a\r/go.mod: fatal: bad object\nhint'
         result = {
             'verdict': 'uncomparable',
@@ -2337,12 +2345,17 @@ class NonMachinePath(FixtureCase):
                 {'path': 'a\r/go.mod', 'status': 'uncomparable', 'reason': reason, 'records': []}
             ],
         }
-        report = inventory.render_dominance(result).splitlines()
+        report = inventory.render_dominance(result)
+        self.assertEqual(report[0], f'UNCOMPARABLE a\r/go.mod: {reason}')
+        self.assertEqual(len(report), 2)
+        shown = workflow_commands.shown(report[0])
         self.assertEqual(
-            report[0],
+            shown,
             'UNCOMPARABLE a\\r/go.mod: git cat-file blob 1:a\\r/go.mod: fatal: bad object\\nhint',
         )
-        self.assertEqual(len(report), 2)
+        literal = {**result['paths'][0], 'path': 'a\\r/go.mod'}
+        (row, _) = inventory.render_dominance({**result, 'paths': [literal]})
+        self.assertNotEqual(workflow_commands.shown(row).split(':')[0], shown.split(':')[0])
 
     def test_names_a_bare_path_cannot_carry_are_judged_as_written(self):
         names = ['with space.md', '"quoted.md', 'tab\tname.md', 'line\nfeed.md', 'byte\udcff.md']
@@ -2385,9 +2398,28 @@ class NonMachinePath(FixtureCase):
             self.fx.dominance('G', 'G_M', 'G_T', **owned)['paths'][0]['reason'],
             'sync-owned, target equals main',
         )
+        neither = [('deps/lib', 'sync-owned, target equals neither main nor the canonical copy')]
+        self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_other', **owned)), neither)
+        # A file holding the gitlink's line is not the gitlink, nor is a gitlink a synced file.
+        self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_file', **owned)), neither)
+        line = {'deps/lib': f'Subproject commit {moved}\n'}
         self.assertEqual(
-            self.failing(self.fx.dominance('G', 'G_M', 'G_T_other', **owned)),
-            [('deps/lib', 'sync-owned, target equals neither main nor the canonical copy')],
+            self.failing(self.fx.dominance('G', 'G_T_other', 'G_T', canonical=line, **owned)),
+            neither,
+        )
+
+    def test_a_gitlink_change_is_read_whatever_the_config_says_to_ignore(self):
+        config = ['git', '-C', str(self.fx.dir), 'config']
+        subprocess.run([*config, 'diff.ignoreSubmodules', 'all'], check=True)
+        self.addCleanup(subprocess.run, [*config, '--unset', 'diff.ignoreSubmodules'], check=True)
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_M', 'G_T_other')),
+            [
+                (
+                    'deps/lib',
+                    f"line 1 'Subproject commit {'2' * 40}' is not a line of the target's copy",
+                )
+            ],
         )
 
     def test_a_gitlink_in_a_regenerated_tree_is_compared_by_its_line(self):
@@ -2397,13 +2429,14 @@ class NonMachinePath(FixtureCase):
             (result['verdict'], result['paths'][0]['reason']),
             ('pass', f'{reason}, target equals main'),
         )
+        changed = [('licenses/crates/vendored', f'{reason}, changed on main without it')]
+        self.assertEqual(self.failing(self.fx.dominance('G', 'G_M_crate', 'G')), changed)
         self.assertEqual(
-            self.failing(self.fx.dominance('G', 'G_M_crate', 'G')),
-            [('licenses/crates/vendored', f'{reason}, changed on main without it')],
+            self.failing(self.fx.dominance('G', 'G_M_crate', 'G_T_crate_file')), changed
         )
 
     def test_a_gitlink_deleted_on_main_must_be_gone_from_dev(self):
-        # Two of them sit at surface names, whose parsers cannot read a gitlink.
+        # Decided by tree membership before any parser reads the path: no parser reads a gitlink.
         result = self.fx.dominance('G', 'G_M_del', 'G_T_del')
         self.assertEqual(
             [(p['path'], p['status'], p['reason']) for p in result['paths']],
@@ -2416,10 +2449,17 @@ class NonMachinePath(FixtureCase):
         self.assertEqual(
             self.failing(self.fx.dominance('G', 'G_M_del', 'G_T')),
             [
-                ('Dockerfile.tools', 'deleted on main, target still has it'),
+                ('Dockerfile.tools', 'deleted, where the target still has it'),
                 ('deps/lib', 'deleted, where the target still has it'),
-                ('services/go.mod', 'deleted on main, target still has it'),
+                ('services/go.mod', 'deleted, where the target still has it'),
             ],
+        )
+
+    def test_a_security_commit_is_found_under_a_folder_whose_name_opens_a_pathspec(self):
+        (item,) = self.fx.diff('S', 'S_M', security=[self.fx.sha['S_M']])['direct']
+        self.assertEqual(
+            (item['file'], item['identity'], item['security']),
+            (':lib/go.mod', 'example.com/a', True),
         )
 
     def test_a_path_absent_at_both_ends_has_nothing_to_carry(self):

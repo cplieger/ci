@@ -1103,6 +1103,31 @@ class Checks(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('sync-owned, target equals neither main nor the canonical copy', summary)
 
+    def test_a_refusal_is_one_summary_item_whatever_it_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = go_repo(fx)
+            fx.publish()
+            hostile = (['a\nb\udcff\\n'], '', {})
+            with (
+                unittest.mock.patch.object(promote, 'run_checks', return_value=hostile),
+                redirect_stderr(io.StringIO()),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                rc, plan, summary = self.run_check(fx, m, t)
+        self.assertEqual((rc, plan), (1, None))
+        self.assertIn('\n- a\\nb\\udcff\\\\n\n', summary)
+        self.assertIn('- - a\\nb\\udcff\\\\n\n', out.getvalue())
+
+    def test_held_and_refused_lines_show_each_value_on_one_line(self):
+        (held,) = promote.held_lines({'sub': ['go.mod: x v1\nhint']})
+        self.assertIn('(go.mod: x v1\\nhint)', held)
+        plan = {'sub': {'refused_code': 'c', 'refused': 'bad\nname'}}
+        self.assertEqual(
+            promote.refused_lines(plan),
+            ['[c] Held back: lane `sub` publishes nothing at R. bad\\nname'],
+        )
+
     def test_dominance_fails_closed_until_classify_repos_publishes_the_sync_set(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)

@@ -872,10 +872,11 @@ class Hotfix(IntakeCase):
         self.gitlink(on_dev)
         self.assert_allowed(self.hotfix({}))
         self.gitlink(other)
-        self.assert_refused(
-            self.hotfix({}),
-            f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
-        )
+        head = self.fx.change({})
+        refused = f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy"
+        self.assert_refused(self.fx.run('hotfix/login', head), refused)
+        git(self.fx.dir, 'config', 'diff.ignoreSubmodules', 'all')
+        self.assert_refused(self.fx.run('hotfix/login', head), refused)
 
     def test_a_hotfix_head_from_a_fork_is_refused(self):
         self.assert_refused(

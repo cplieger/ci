@@ -157,7 +157,8 @@ def git(clone: Path, *args: str, stdin: str | None = None, env: dict | None = No
 def write_summary(text: str) -> None:
     path = os.environ.get('GITHUB_STEP_SUMMARY')
     if path:
-        with open(path, 'a') as fh:
+        # A name read as surrogate escapes is written as its escape, not refused.
+        with open(path, 'a', errors='backslashreplace') as fh:
             fh.write(text)
     workflow_commands.say_lines(text)
 
@@ -248,8 +249,9 @@ def held_lanes(repo: inventory.Repo, target: str) -> dict[str, list[str]]:
 def held_lines(held: dict[str, list[str]]) -> list[str]:
     return [
         f'Held back: lane `{lane}` pins a first-party dependency at a dev version '
-        f'({"; ".join(found)}). It publishes from the first stable run whose tree pins it '
-        'only at stable versions; the other lanes publish as planned.'
+        f'({"; ".join(map(workflow_commands.shown, found))}). It publishes from the first '
+        'stable run whose tree pins it only at stable versions; the other lanes publish as '
+        'planned.'
         for lane, found in sorted(held.items())
     ]
 
@@ -416,14 +418,15 @@ def check_dominance(
         )
     except inventory.InventoryError as exc:
         return [f'dominance: uncomparable: {exc}']
+    rows = inventory.render_dominance(result)
     if result['verdict'] == 'pass':
-        workflow_commands.say_lines(inventory.render_dominance(result))
+        for row in rows:
+            workflow_commands.say(t'{workflow_commands.shown(row)}')
         return []
-    lines = inventory.render_dominance(result).splitlines()
     return [
-        line if line.startswith('dominance:') else f'dominance: {line}'
-        for line in lines
-        if not line.startswith('ok ')
+        row if row.startswith('dominance:') else f'dominance: {row}'
+        for row in rows
+        if not row.startswith('ok ')
     ]
 
 
@@ -1127,7 +1130,7 @@ def cmd_preview(args) -> int:
                 lines += [
                     f'### {name}: refused',
                     '',
-                    f'[{lane["refused_code"]}] {lane["refused"]}',
+                    f'[{lane["refused_code"]}] {workflow_commands.shown(lane["refused"])}',
                     '',
                 ]
             elif lane.get('held'):
@@ -1135,7 +1138,8 @@ def cmd_preview(args) -> int:
                     f'### {name}: held back',
                     '',
                     (
-                        f'It pins a first-party dependency at a dev version ({lane["held"]}), so '
+                        'It pins a first-party dependency at a dev version '
+                        f'({workflow_commands.shown(lane["held"])}), so '
                         'it publishes from the first stable run whose tree pins it only at stable '
                         'versions.'
                     ),
@@ -1189,7 +1193,8 @@ def check_declared_major(plan: dict[str, dict[str, str]]) -> list[str]:
 
 def refused_lines(plan: dict[str, dict[str, str]]) -> list[str]:
     return [
-        f'[{lane["refused_code"]}] Held back: lane `{key}` publishes nothing at R. {lane["refused"]}'
+        f'[{lane["refused_code"]}] Held back: lane `{key}` publishes nothing at R. '
+        f'{workflow_commands.shown(lane["refused"])}'
         for key, lane in sorted(plan.items())
         if key != '.' and lane['refused']
     ]
@@ -1270,7 +1275,7 @@ def cmd_check(args) -> int:
         refusals, plan, held, at_r = [f'a read failed: {err}'], None, {}, {}
     lines = [f'## Promotion checks: {args.repo}', '']
     if refusals:
-        lines += [f'- {r}' for r in refusals]
+        lines += [f'- {workflow_commands.shown(r)}' for r in refusals]
         write_summary('\n'.join(lines) + '\n')
         for r in refusals:
             print(workflow_commands.command('error', r), file=sys.stderr)
