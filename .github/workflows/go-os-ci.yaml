@@ -33,7 +33,9 @@ on:
         type: string
         default: ''
       ref:
-        description: The full commit SHA of `repository` to test, which a call with `repository` must pass.
+        description: >-
+          The full lowercase commit SHA of `repository` to test, which a call with
+          `repository` must pass; a call without `repository` passes none.
         type: string
         default: ''
       go-test-timeout:
@@ -97,9 +99,18 @@ jobs:
           owner_repo "$owner" "$REPOSITORY"
           # fresh-runner checks the ref out again, so a branch or tag could move in between.
           if ! [[ $REF =~ ^[0-9a-f]{40}$ ]]; then
-            gha_annotate error "ref '%s' is not a full commit SHA, which a call with repository must pass" "$REF"
+            gha_annotate error "ref '%s' is not a full lowercase commit SHA, which a call with repository must pass" "$REF"
             exit 1
           fi
+
+      # Without repository, both jobs test the run's own commit, so a ref there is refused.
+      - &check-ref
+        name: Check the ref input
+        if: ${{ inputs.repository == '' && inputs.ref != '' }}
+        working-directory: '.'
+        run: |
+          echo "::error::ref is set without repository: it names a commit of repository, and a call on its own repository tests the run's commit"
+          exit 1
 
       - &checkout
         name: Checkout
@@ -200,14 +211,16 @@ jobs:
             [ "$status" = "0 0" ] && exit 0
             # Only a Windows run whose tests failed (go exit 1), with its whole output kept, reads on.
             [ "$RUNNER_OS" = Windows ] && [ "$status" = "1 0" ] || exit 1
-            # The packages the crash killed: in each one's output the crash comes before any other
-            # runtime fatal error and before its FAIL line; no other failure record shows anywhere,
-            # and go's closing FAIL line ends the output.
-            died=$(awk -v crash='fatal error: exception dispatched below goroutine stack bottom' '
+            # The packages the crash killed: in each one's output the crash comes before its FAIL
+            # line, and the only other runtime fatal error is the one its own traceback ends in
+            # (golang/go#83101); no other failure record shows anywhere, even inside a line, and
+            # go's closing FAIL line ends the output.
+            died=$(awk -v crash='fatal error: exception dispatched below goroutine stack bottom' \
+              -v after='fatal error: unsafe.Slice: len out of range' '
               { sub(/\r$/, ""); last = $0 }
-              /^fatal error: / && !seen && !index($0, crash) { bad = 1 }
+              /^fatal error: / && !index($0, crash) && !(seen && $0 == after) { bad = 1 }
               index($0, crash) { seen = 1 }
-              /^[ \t]*--- FAIL|^WARNING: DATA RACE|^panic: / { bad = 1 }
+              /--- FAIL: |WARNING: DATA RACE|panic: / { bad = 1 }
               /^FAIL\t/ { if (seen && /^FAIL\t[^\t]+\t[0-9.]+s$/) print $2; else bad = 1 }
               /^(ok  |\?   |FAIL)\t/ { seen = 0 }
               END { exit (bad || last != "FAIL") }
@@ -291,6 +304,7 @@ jobs:
       - *ci-source
       - *move-ci-source
       - *check-repository
+      - *check-ref
       - *checkout
       - *setup-go
       - *verify-modules
@@ -325,7 +339,8 @@ jobs:
             success/passed/skipped) echo "first-run completed every check" ;;
             success/crash-only/success) echo "fresh-runner passed the race tests golang/go#81238 failed on first-run" ;;
             *)
-              echo "::error::first-run ${FIRST_RUN} with result '${RESULT}', fresh-runner ${FRESH_RUNNER}"
+              echo "::error::the module's checks did not complete: first-run must pass, or fresh-runner must pass after a crash-only first run"
+              printf -- '- first-run %s with result "%s", fresh-runner %s\n' "$FIRST_RUN" "$RESULT" "$FRESH_RUNNER"
               exit 1
               ;;
           esac

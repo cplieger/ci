@@ -29,6 +29,7 @@ SHARED = (
     'Check out the ci source',
     'Move the ci source out of the workspace',
     'Check the repository input',
+    'Check the ref input',
     'Checkout',
     'Setup Go',
     'Verify modules',
@@ -39,8 +40,9 @@ OK = 'ok  \texample.com/m/ok\t1.028s\n'
 NO_TESTS = '?   \texample.com/m/none\t[no test files]\n'
 END = 'FAIL\n'
 SHA = '42744a0873c9e98bc8684bab0937cfe252bd52c2'
-# The one go call the race step makes: the whole suite, under -race, uncached.
-RUN = ['test -count=1 -race ./...']
+# The one go call the race step makes, its arguments each ended by a unit separator: the whole
+# suite, under -race, uncached.
+RUN = ['test\x1f-count=1\x1f-race\x1f./...\x1f']
 
 
 def jobs() -> dict:
@@ -89,7 +91,7 @@ class RaceStep(unittest.TestCase):
                 )
                 (stub / 'tee').chmod(0o755)
             (stub / 'go').write_text(
-                f'#!/bin/bash\necho "$*" >> "$STUB/calls"\ncat "$STUB/out"\nexit {rc}\n'
+                f'#!/bin/bash\nprintf "%s\\037" "$@" >> "$STUB/calls"\necho >> "$STUB/calls"\ncat "$STUB/out"\nexit {rc}\n'
             )
             (stub / 'go').chmod(0o755)
             env = {
@@ -159,6 +161,17 @@ class RaceStep(unittest.TestCase):
 
     def test_an_output_cut_before_gos_closing_fail_line_is_a_failure(self):
         self.assert_failed(crashed('a'))
+
+    def test_another_runtime_fatal_error_after_the_crash_is_a_failure(self):
+        self.assert_failed(
+            crashed('a').replace('stack trace unavailable', 'fatal error: out of memory') + END
+        )
+
+    def test_a_test_failure_on_a_line_with_other_output_is_a_failure(self):
+        self.assert_failed('=== progress 3/9 --- FAIL: TestY (0.01s)\n' + crashed('a') + END)
+
+    def test_the_crashed_packages_own_record_in_another_form_is_a_failure(self):
+        self.assert_failed(crashed('a').replace('\t2.234s', '\tsomething new') + END)
 
     def test_another_runtime_fatal_error_before_the_crash_is_a_failure(self):
         text = 'fatal error: concurrent map writes\n' + crashed('a') + END
@@ -299,7 +312,20 @@ class RepositoryInput(unittest.TestCase):
             with self.subTest(ref=ref):
                 rc, out = self.run_input_check(ref)
                 self.assertEqual(rc, 1)
-                self.assertIn('is not a full commit SHA', out)
+                self.assertIn('is not a full lowercase commit SHA', out)
+
+    def test_a_ref_without_repository_is_refused(self):
+        check = step('first-run', 'Check the ref input')
+        self.assertEqual(check['if'], "${{ inputs.repository == '' && inputs.ref != '' }}")
+        done = subprocess.run(
+            [*SHELL, check['run']],
+            env=dict(os.environ),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('::error::ref is set without repository', done.stdout)
 
 
 class Wiring(unittest.TestCase):

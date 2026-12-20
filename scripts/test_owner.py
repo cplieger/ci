@@ -652,6 +652,8 @@ class RepositoryInput(unittest.TestCase):
                 'PATH': os.environ['PATH'],
                 'CI_TOOLS': str(SCRIPTS),
                 'REPOSITORY': repository,
+                # go-os-ci.yaml's check also requires ref to be a full commit SHA.
+                'REF': '0123456789abcdef0123456789abcdef01234567',
                 'GITHUB_REPOSITORY_OWNER': owner_,
                 'GITHUB_REPOSITORY': f'{owner_}/ci',
             },
