@@ -157,10 +157,16 @@ def git(clone: Path, *args: str, stdin: str | None = None, env: dict | None = No
 def write_summary(text: str) -> None:
     path = os.environ.get('GITHUB_STEP_SUMMARY')
     if path:
-        # A name read as surrogate escapes is written as its escape, not refused.
         with open(path, 'a', errors='backslashreplace') as fh:
             fh.write(text)
     workflow_commands.say_lines(text)
+
+
+def md_literal(value: str) -> str:
+    """VALUE as a Markdown code span, which shows it on one line character for character."""
+    text = workflow_commands.shown(value)
+    fence = '`' * (1 + max(map(len, re.findall('`+', text)), default=0))
+    return f'{fence} {text} {fence}'
 
 
 def write_outputs(values: dict[str, str]) -> None:
@@ -249,7 +255,7 @@ def held_lanes(repo: inventory.Repo, target: str) -> dict[str, list[str]]:
 def held_lines(held: dict[str, list[str]]) -> list[str]:
     return [
         f'Held back: lane `{lane}` pins a first-party dependency at a dev version '
-        f'({"; ".join(map(workflow_commands.shown, found))}). It publishes from the first '
+        f'({"; ".join(map(md_literal, found))}). It publishes from the first '
         'stable run whose tree pins it only at stable versions; the other lanes publish as '
         'planned.'
         for lane, found in sorted(held.items())
@@ -837,7 +843,7 @@ def cmd_snapshot(args) -> int:
             if not TARGET_RE.fullmatch(args.target):
                 print(
                     workflow_commands.command(
-                        'error', f'refused: {args.target!r} is not a commit SHA'
+                        'error', f"refused: '{args.target}' is not a commit SHA"
                     ),
                     file=sys.stderr,
                 )
@@ -932,7 +938,7 @@ def _declared_refusal(out: dict[str, str]) -> tuple[str, str]:
     code = _field(out, 'declared_refusal_code', 'compute.sh')
     if bool(refused) != bool(code):
         raise GhError(
-            f'compute.sh printed declared_refusal {refused!r} beside declared_refusal_code {code!r}'
+            f"compute.sh printed declared_refusal '{refused}' beside declared_refusal_code '{code}'"
         )
     return refused, code
 
@@ -1130,7 +1136,7 @@ def cmd_preview(args) -> int:
                 lines += [
                     f'### {name}: refused',
                     '',
-                    f'[{lane["refused_code"]}] {workflow_commands.shown(lane["refused"])}',
+                    f'[{lane["refused_code"]}] {md_literal(lane["refused"])}',
                     '',
                 ]
             elif lane.get('held'):
@@ -1139,7 +1145,7 @@ def cmd_preview(args) -> int:
                     '',
                     (
                         'It pins a first-party dependency at a dev version '
-                        f'({workflow_commands.shown(lane["held"])}), so '
+                        f'({md_literal(lane["held"])}), so '
                         'it publishes from the first stable run whose tree pins it only at stable '
                         'versions.'
                     ),
@@ -1194,7 +1200,7 @@ def check_declared_major(plan: dict[str, dict[str, str]]) -> list[str]:
 def refused_lines(plan: dict[str, dict[str, str]]) -> list[str]:
     return [
         f'[{lane["refused_code"]}] Held back: lane `{key}` publishes nothing at R. '
-        f'{workflow_commands.shown(lane["refused"])}'
+        f'{md_literal(lane["refused"])}'
         for key, lane in sorted(plan.items())
         if key != '.' and lane['refused']
     ]
@@ -1275,10 +1281,10 @@ def cmd_check(args) -> int:
         refusals, plan, held, at_r = [f'a read failed: {err}'], None, {}, {}
     lines = [f'## Promotion checks: {args.repo}', '']
     if refusals:
-        lines += [f'- {workflow_commands.shown(r)}' for r in refusals]
+        lines += [f'- {md_literal(r)}' for r in refusals]
         write_summary('\n'.join(lines) + '\n')
         for r in refusals:
-            print(workflow_commands.command('error', r), file=sys.stderr)
+            print(workflow_commands.command('error', workflow_commands.shown(r)), file=sys.stderr)
         return 1
     Path(args.plan_file).write_text(
         json.dumps({'repo': args.repo, 'digest': digest, **plan}, indent=2) + '\n'

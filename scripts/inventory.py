@@ -598,7 +598,7 @@ def parse_npm_lock(path: str, text: str) -> tuple[list[Record], str]:
     for key, entry in packages.items():
         if key == '':
             continue
-        entry = _section(path, entry, f'packages[{key!r}]')
+        entry = _section(path, entry, f"packages['{key}']")
         install = key.rpartition('node_modules/')[2]
         name = _string(path, entry['name'], f'{key} name') if 'name' in entry else install
         # A key outside node_modules is a workspace directory, never an alias.
@@ -1047,7 +1047,7 @@ class Repo:
                 continue
             bad = [r for r in records if _unordered(r)]
             if bad:
-                refused += [f'{path}: {r.identity} {r.value!r} is not {r.versioning}' for r in bad]
+                refused += [f"{path}: {r.identity} '{r.value}' is not {r.versioning}" for r in bad]
             else:
                 readable.append(path)
         return readable, refused
@@ -1317,7 +1317,7 @@ def _beats(t: Record, m: Record, history: set) -> tuple[bool | None, str]:
         # Equal text is no proof of a valid version, so the comparator parses both.
         order = cmp(t.value, m.value)
         if order is None:
-            return None, f'{m.versioning} cannot order {t.value!r} against {m.value!r}'
+            return None, f"{m.versioning} cannot order '{t.value}' against '{m.value}'"
     else:
         order = 0 if t.value == m.value else (cmp(t.value, m.value) if cmp else None)
     # Role before value: a newer copy in another role must not carry what an equal one cannot.
@@ -1376,7 +1376,7 @@ def judge(
     for where, records in (('on main', main), ('at base', base_records)):
         for r in records:
             if _unordered(r):
-                return 'uncomparable', f'{r.value!r} {where} is not {r.versioning}'
+                return 'uncomparable', f"'{r.value}' {where} is not {r.versioning}"
     base = Counter(r.state for r in base_records)
     held = Counter(r.state for r in main)
     left, common = held - base, held & base
@@ -1533,9 +1533,9 @@ _HUNK = re.compile(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 
 def added_lines(repo: Repo, base: str, head: str, path: str) -> list[tuple[int, str]]:
     """(line number at `head`, text without its newline) of each line base..head adds to `path`."""
-    # --text gives a binary file lines too, split at LF as git splits any file, and
-    # --submodule=short prints a gitlink as the line _copy reads, whatever a config
-    # or `.gitmodules` says.
+    # --text gives a binary file lines too, split at LF as git splits any file;
+    # --ignore-submodules=none lists a gitlink whatever a config or `.gitmodules`
+    # says to ignore, and --submodule=short prints it as the line _copy reads.
     diff = repo.output(
         'diff',
         '--no-renames',
@@ -1590,7 +1590,7 @@ def uncarried(
     if missing:
         where = f"{name}'s copy" if copy is not None else f'{name}, which has no such file'
         nor = ', nor of an earlier dev copy' if older else ''
-        return f'line {missing[0]} {missing[1]!r} is not a line of {where}{nor}'
+        return f"line {missing[0]} '{missing[1]}' is not a line of {where}{nor}"
     if copy is None and not older and not repo.has(base, path):
         return f'added, where {name} has no such file'
     return None
@@ -1790,7 +1790,7 @@ def run(args) -> int:
         readable, refused = repo.readable_surfaces(repo.commit(args.rev))
         print(json.dumps(readable, indent=2))
         for reason in refused:
-            print(f'inventory: {reason}', file=sys.stderr)
+            print(f'inventory: {workflow_commands.shown(reason)}', file=sys.stderr)
         return 2 if refused else 0
     if args.cmd == 'diff':
         a, b = repo.commit(args.from_rev), repo.commit(args.to_rev)
@@ -1820,7 +1820,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run(args)
     except InventoryError as exc:
-        print(f'inventory: {exc}', file=sys.stderr)
+        print(f'inventory: {workflow_commands.shown(str(exc))}', file=sys.stderr)
         return 2
 
 

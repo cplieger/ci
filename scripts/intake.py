@@ -57,7 +57,7 @@ def check_title(title: str) -> list[str]:
         return []
     return [
         (
-            f'pull request title {title!r} is not `<type>[(scope)][!]: <description>` '
+            f"pull request title '{title}' is not `<type>[(scope)][!]: <description>` "
             f'with a type of {", ".join(TITLE_TYPES)}'
         )
     ]
@@ -312,12 +312,12 @@ def check_intake(args) -> list[str]:
     if kind is None:
         return [
             (
-                f'{args.head_ref!r} is not a branch main takes: '
+                f"'{args.head_ref}' is not a branch main takes: "
                 'only Renovate, sync, rebuild and hotfix heads'
             )
         ]
     if args.head_repo != args.repository:
-        return [f'{args.head_ref!r} comes from {args.head_repo!r}, not from {args.repository!r}']
+        return [f"'{args.head_ref}' comes from '{args.head_repo}', not from '{args.repository}'"]
     repo = inventory.Repo(args.git_dir)
     base_tip, head = repo.commit(args.base_sha), repo.commit(args.head_sha)
     base = repo.git('merge-base', base_tip, head).strip()
@@ -365,10 +365,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             refusals = check_intake(args)
     except inventory.InventoryError as exc:
-        print(workflow_commands.command('error', f'intake: {exc}'))
+        print(workflow_commands.command('error', f'intake: {workflow_commands.shown(str(exc))}'))
         return 2
     for reason in refusals:
-        print(workflow_commands.command('error', reason))
+        print(workflow_commands.command('error', workflow_commands.shown(reason)))
     if refusals:
         return 1
     print(f'{args.cmd}: allowed')

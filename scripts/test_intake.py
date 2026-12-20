@@ -878,6 +878,21 @@ class Hotfix(IntakeCase):
         git(self.fx.dir, 'config', 'diff.ignoreSubmodules', 'all')
         self.assert_refused(self.fx.run('hotfix/login', head), refused)
 
+    def test_a_gitlink_is_read_whatever_a_checked_out_gitmodules_ignores(self):
+        on_dev, other = '1' * 40, '2' * 40
+        modules = {
+            '.gitmodules': '[submodule "lib"]\n\tpath = vendor/lib\n\turl = ./lib\n\tignore = all\n'
+        }
+        git(self.fx.dir, 'checkout', '-q', 'dev')
+        self.gitlink(on_dev)
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', self.fx.change(modules))
+        git(self.fx.dir, 'checkout', '-q', 'head')
+        self.gitlink(other)
+        self.assert_refused(
+            self.hotfix(modules),
+            f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
+        )
+
     def test_a_hotfix_head_from_a_fork_is_refused(self):
         self.assert_refused(
             self.hotfix({'main.go': self.FIXED}, head_repo='someone/demo'),
