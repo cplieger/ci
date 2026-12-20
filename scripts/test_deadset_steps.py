@@ -1700,9 +1700,46 @@ class Sarif(Harness):
         keys = [run_key(r) for d in docs for r in d['runs']]
         self.assertEqual(len(set(keys)), len(keys))
 
-    def test_categories_the_uploader_reads_as_one_are_named(self):
-        run = self.prepare_all({'a-b': SARIF, 'a_b': SARIF})
-        self.assertIn('::error::the code scanning categories of a-b and a_b read the same', run.out)
+    def split(self, first: str, first_sarif: dict, second: str, second_sarif: dict) -> StepRun:
+        """first, 18 one-run reports, then second: first's runs and the 18 fill batch 1, so second is batch 2."""
+        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
+        fill = 20 - len(first_sarif['runs'])
+        run = self.prepare_all({first: first_sarif, **{f'm{i:02}': one for i in range(fill)}, second: second_sarif})
+        self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2'])
+        return run
+
+    def second_batch(self, run: StepRun) -> list[tuple[str, str]]:
+        """The category and tool of every run in batch 2."""
+        docs = [json.loads(p.read_text()) for p in Path(run.outputs['batch-2']).iterdir()]
+        return sorted((r['automationDetails']['id'], r['tool']['driver']['name']) for d in docs for r in d['runs'])
+
+    def test_categories_the_uploader_reads_as_one_in_two_uploads_are_named(self):
+        run = self.split('a-b', SARIF, 'a_b', SARIF)
+        self.assertEqual(self.second_batch(run), [('deadset/a_b/', 'deadset-go'), ('deadset/a_b/', 'deadset-ts')])
+        self.assertIn('::error::the upload action refuses the batch that holds a_b, since a-b, in an earlier upload', run.out)
+
+    def test_folders_apart_only_in_case_are_named_across_uploads(self):
+        run = self.split('Foo', SARIF, 'foo', SARIF)
+        self.assertEqual(self.second_batch(run), [('deadset/foo/', 'deadset-go'), ('deadset/foo/', 'deadset-ts')])
+        self.assertIn('::error::the upload action refuses the batch that holds foo, since Foo, in an earlier upload', run.out)
+
+    def test_alike_categories_in_one_upload_are_not_named(self):
+        run = self.prepare_all({'a-b': SARIF, 'Foo': SARIF, 'a_b': SARIF, 'foo': SARIF})
+        self.assertEqual(len(self.uploaded(run)), 4)
+        self.assertNotIn('::error::', run.out)
+
+    def test_alike_categories_of_different_analyzers_do_not_clash(self):
+        go = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
+        ts = {'version': '2.1.0', 'runs': [sarif_run('deadset-ts', 'ts', 'a.ts')]}
+        run = self.split('a-b', go, 'a_b', ts)
+        self.assertEqual(self.second_batch(run), [('deadset/a_b/', 'deadset-ts')])
+        self.assertNotIn('::error::', run.out)
+
+    def test_a_tool_name_that_is_not_a_string_is_left_to_the_uploader(self):
+        odd = sarif_run('deadset-go', 'go', 'x.go')
+        odd['tool']['driver']['name'] = 42
+        (doc,) = self.uploaded(self.prepare('.', {'version': '2.1.0', 'runs': [odd]}))
+        self.assertEqual(doc['runs'][0]['tool']['driver']['name'], 42)
 
     def test_a_run_that_ended_without_a_report_uploads_nothing(self):
         self.assertNotIn('batch-1', self.prepare('.', sarif=None).outputs)

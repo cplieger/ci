@@ -274,8 +274,10 @@ jobs:
               exit 1
             fi
             if ! answered "$dir" "$target"; then exit 1; fi
-            # deadset-go loads every module below the target, the target's own
-            # included, skipping the directories its module search skips.
+            # The Go modules whose go.mod git tracks below the target, its own
+            # included, outside the folders deadset-go's module search skips:
+            # when the census names deadset-go, the install step downloads their
+            # requirements, so any of them the analysis loads is ready.
             mods=()
             if ! files=$(cd "$target" && git ls-files -- ':(glob)**/go.mod'); then
               gha_annotate error 'git ls-files failed at %s, so the modules deadset-go loads there are unknown.' "$target"
@@ -330,7 +332,6 @@ jobs:
                   ;;
               esac
             done
-            # Each module deadset-go loads has its requirements downloaded.
             if [ "$target_go" = true ]; then
               go=true
               for mod in "${mods[@]}"; do go_dirs+=("$(under "$target" "$mod")"); done
@@ -541,8 +542,8 @@ jobs:
               gha_annotate error 'the npm projects at %s are unknown, so nothing was checked there.' "$target"
               return 1
             fi
-            # A project folder that is one of the Go modules ci tests is a target
-            # of its own, which reads its deadset files.
+            # A project folder that is a Go module ci validates is skipped: its
+            # deadset files are that module's, read when that module is analyzed.
             while IFS= read -r project; do
               if [ -z "$project" ] || [ "$project" = . ]; then continue; fi
               rel="$project"
@@ -641,7 +642,8 @@ jobs:
       # (populateRunAutomationDetails in https://github.com/github/codeql-action/blob/v4.39.7/src/upload-lib.ts),
       # so each run carries its target's category as that id, `deadset/` at the
       # root and `deadset/<dir>/` for a nested target, which also drops
-      # deadset's per-language ids; an upload replaces its category's alerts.
+      # deadset's per-language ids; an upload replaces, for each tool it
+      # carries, that tool's alerts in the category.
       # GitHub takes at most 20 runs in one upload, and the action combines a
       # folder's reports into one, so the reports go into batch folders of at
       # most 20 runs, one per upload step below.
@@ -659,9 +661,14 @@ jobs:
           steps=4
           batch=0
           runs=0
-          # The action keeps one upload per job for each category and tool, by
-          # their names with every character outside [A-Za-z0-9_] read as `_`.
-          declare -A keys=()
+          # An upload step registers each category and tool it sends, both with
+          # every character outside [A-Za-z0-9_] read as `_` and letters
+          # upper-cased (upload-lib.ts above, validateUniqueCategory), and the
+          # action refuses a later upload step that sends one registered by an
+          # earlier step; within one upload they may repeat. The keys here are
+          # the action's for ASCII folder and tool names, and a run whose tool
+          # name is not a string is left to the action.
+          declare -A keys=() key_batch=()
           count=$(cat "$WORK/count")
           if ! [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
             gha_annotate error 'the target count in %s is %s, not a positive number, so nothing was checked.' "$WORK" "$count"
@@ -678,17 +685,30 @@ jobs:
               category="deadset/$target/"
               prefix="$target/"
             fi
-            key=$(printf '%s' "$category" | tr -c 'A-Za-z0-9_' _)
-            if [ -n "${keys[$key]:-}" ]; then
-              gha_annotate error 'the code scanning categories of %s and %s read the same to the upload action, so it may refuse one of their uploads. Rename one of the folders.' "${keys[$key]}" "$target"
-            fi
-            keys[$key]=$target
             n=$(jq '.runs | length' "$sarif")
             if [ "$runs" -gt 0 ] && [ $((runs + n)) -gt "$limit" ]; then
               batch=$((batch + 1))
               runs=0
             fi
             runs=$((runs + n))
+            run_keys=$(jq -r --arg id "$category" '
+              def key: if type == "string" then gsub("[^A-Za-z0-9_]"; "_") | ascii_upcase
+                elif . == null then "_" else empty end;
+              .runs[] | objects | "\($id | key)_\(.tool?.driver?.name? | key)"
+            ' "$sarif")
+            clash=""
+            while IFS= read -r key; do
+              if [ -z "$key" ]; then continue; fi
+              if [ -z "${keys[$key]:-}" ]; then
+                keys[$key]=$target
+                key_batch[$key]=$batch
+              elif [ "${key_batch[$key]}" -lt "$batch" ]; then
+                clash=${keys[$key]}
+              fi
+            done <<< "$run_keys"
+            if [ -n "$clash" ]; then
+              gha_annotate error 'the upload action refuses the batch that holds %s, since %s, in an earlier upload, has a code scanning category that reads the same for one analyzer. Rename one of the folders.' "$target" "$clash"
+            fi
             mkdir -p "$WORK/upload/$batch"
             jq --arg prefix "$prefix" --arg id "$category" '
               (.. | objects | select(.uriBaseId == "%SRCROOT%" and (.uri | type) == "string") | .uri) |= "\($prefix)\(.)"

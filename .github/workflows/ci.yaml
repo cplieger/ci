@@ -788,8 +788,11 @@ jobs:
       # In these cplieger/go modules, the runs module by module report what
       # the one run over every module never did: scheduler's test-only store
       # controls, which the go repository removes, and methods of test types
-      # that fmt or slog call, which deadset-go is to stop reporting. A module
-      # leaves the list once deadset reports nothing there, which the job names.
+      # that fmt or slog call, which deadset-go is to stop reporting. A run that
+      # analyzes such a module and gets exit 0 with no finding there, such as a
+      # push to dev that changes code, prints a notice; the ci maintainer then
+      # drops the module here, and cplieger/go takes that with its next pin of
+      # cplieger/ci.
       report-only: ${{ github.repository == 'cplieger/go' && '["envx","measure","scheduler"]' || '[]' }}
       runner: ${{ inputs.runner }}
 
@@ -807,12 +810,12 @@ jobs:
   # The pinned deadset tools over one Go-only, one TypeScript-only, one mixed
   # repository, one nested module, one with JavaScript but no npm project, one
   # of Go modules with no root go.mod (its root and one of its modules) and one
-  # with no program, so a pin set
-  # that makes deadset refuse or give no answer fails here before a release
-  # carries it. `off` still fails exit 2 and 3, except print-languages finding
-  # no language, which skips the cplieger/docs row; findings at the frozen
-  # commits do not. Refresh a ref only when its repository stops representing
-  # its shape.
+  # with no program, so a pin set that makes deadset refuse or give no answer
+  # fails here before a release carries it. `off` still fails exit 2 and 3,
+  # except print-languages finding no language at a target, which skips that
+  # target, as it does the cplieger/docs row's; findings at the frozen commits
+  # do not. Refresh a ref only when its repository stops representing its
+  # shape.
   deadset-canary:
     needs: detect
     if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.code_changed == 'true' }}
