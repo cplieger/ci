@@ -386,6 +386,17 @@ class RegeneratedTree(IntakeCase):
             'licenses/crates/libc/COPYING: mode 100755',
         )
 
+    def test_a_file_turned_directory_in_the_tree_is_allowed(self):
+        self.assert_allowed(
+            self.renovate(
+                {
+                    'Dockerfile': FCLONES_BUMPED,
+                    'licenses/crates/MANIFEST': None,
+                    'licenses/crates/MANIFEST/aho-corasick': 'aho-corasick 1.1.4\n',
+                }
+            )
+        )
+
     def test_a_licenses_path_outside_the_tree_is_refused(self):
         self.assert_refused(
             self.renovate({'Dockerfile': FCLONES_BUMPED, 'licenses/other/LICENSE': 'x\n'}),
@@ -809,6 +820,11 @@ class Hotfix(IntakeCase):
     def test_a_deleted_file_dev_still_has_is_refused(self):
         self.assert_refused(
             self.hotfix({'go.sum': None}), 'go.sum: deleted, where dev still has it'
+        )
+
+    def test_a_deleted_file_dev_edited_is_refused(self):
+        self.assert_refused(
+            self.hotfix({'main.go': None}), 'main.go: deleted, where dev still has it'
         )
 
     def test_a_deleted_file_dev_deleted_too_is_allowed(self):
