@@ -4974,7 +4974,7 @@ try:
     with github.patch():
         audit.main()
 except https_fake.PeerFaultError:
-    sys.exit(t.FAULT_EXIT)
+    os._exit(t.FAULT_EXIT)  # no shutdown flush can replace the status
 """
 SECRET = 'canary-secret-value'
 HIDDEN = ('canary-private-one', 'canary-private-two', 'canary-private-fork')
@@ -4982,9 +4982,10 @@ LEAKS = ('print', 'stderr', 'fd1', 'fd2', 'child1', 'child2', 'system1', 'system
 
 
 class PublicationBoundary(unittest.TestCase):
-    """main() run as audit.yaml runs it: a subprocess whose stdout and stderr go
-    through `2>&1 | tee`. What any code, child process or traceback writes never
-    reaches the published bytes; only the Report's public lines do."""
+    """main() run as audit.yaml runs it: a subprocess whose stdout goes through
+    `| tee`, its stderr joined to it unless a test redirects it. What audit.main(),
+    its child processes or a traceback writes never reaches the published text;
+    only the Report's public lines do."""
 
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -4995,8 +4996,8 @@ class PublicationBoundary(unittest.TestCase):
     def run_audit(
         self, mode, *argv, names=HIDDEN[:2], actions=True, stderr='2>&1'
     ) -> tuple[int, str]:
-        """(exit code, the published bytes) of one run; the bytes `tee` kept are
-        the bytes the step printed. `stderr` is the script's stderr redirection."""
+        """(exit code, the published text) of one run; the text `tee` kept is the
+        text the step printed. `stderr` is the driver's stderr redirection."""
         env = {k: v for k, v in os.environ.items() if k != 'GITHUB_ACTIONS'}
         if actions:
             env['GITHUB_ACTIONS'] = 'true'
@@ -5009,8 +5010,8 @@ class PublicationBoundary(unittest.TestCase):
         tee = self.tmp / 'tee.txt'
         # The run's status is Python's; a tee failure is reported on stderr.
         script = (
-            f'python3 "$@" {stderr} | tee "$TEE"; s=("${{PIPESTATUS[@]}}"); '
-            '[ "${s[1]}" = 0 ] || echo "tee exited ${s[1]}" >&2; exit "${s[0]}"'
+            f'set +e; python3 "$@" {stderr} | tee "$TEE"; s=("${{PIPESTATUS[@]}}"); '
+            '[ "${s[1]}" = 0 ] || printf \'tee exited %s\\n\' "${s[1]}" >&2; exit "${s[0]}"'
         )
         done = subprocess.run(
             [

@@ -128,14 +128,15 @@ class Connection:
         )
         self.peer.sent.append(sent)
         self.method, self.reply = method, self.peer.answer(sent)
-        if isinstance(self.reply, BaseException):
+        # type() rather than isinstance(): an answer's own __class__ is not trusted.
+        if issubclass(type(self.reply), BaseException):
             raise self.reply
-        if not isinstance(self.reply, Reply | Late):
+        if not issubclass(type(self.reply), Reply | Late):
             self.peer.faults.append('an answer that is not a Reply, a Late or an exception')
             raise TypeError('a test peer answers a Reply, a Late or an exception')
 
     def getresponse(self):
-        if isinstance(self.reply, Late):
+        if issubclass(type(self.reply), Late):
             raise self.reply.error
         status, body, headers = self.reply
         fields = dict(headers or {})
@@ -172,17 +173,27 @@ class Peer:
 
     @contextlib.contextmanager
     def patch(self):
-        """Replaces http.client.HTTPSConnection with a connection to this peer while
-        the context is open. However the context closes, an exception included, a
-        fault recorded by then raises PeerFaultError."""
+        """On entry, http.client.HTTPSConnection becomes a factory of connections to
+        this peer; on exit, the factory it replaced is back. A fault recorded by then
+        raises PeerFaultError however the context closes, except that a
+        KeyboardInterrupt stays one and carries the faults as a note."""
         try:
             with unittest.mock.patch.object(
                 http.client, 'HTTPSConnection', lambda *a, **kw: Connection(self, *a, **kw)
             ):
                 yield self
-        finally:
+        except KeyboardInterrupt as stop:
             if self.faults:
-                raise PeerFaultError(f'test peer faults: {self.faults}')
+                stop.add_note(f'test peer faults: {self.faults}')
+            raise
+        except BaseException:
+            self.raise_faults()
+            raise
+        self.raise_faults()
+
+    def raise_faults(self):
+        if self.faults:
+            raise PeerFaultError(f'test peer faults: {self.faults}')
 
 
 class Served(Peer):
@@ -194,8 +205,8 @@ class Served(Peer):
 
 
 def install(test: unittest.TestCase, peer: Peer) -> Peer:
-    """`peer` takes the place of http.client.HTTPSConnection until `test` ends or a
-    later install takes it; a fault fails the test."""
+    """Registers `peer.patch()` with `test`'s cleanups, so `peer` answers until a
+    later install or the end of `test`; a fault fails the test."""
     test.enterContext(peer.patch())
     return peer
 

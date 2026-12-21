@@ -2306,8 +2306,15 @@ class FakeContract(unittest.TestCase):
         return [text for _test, text in result.failures]
 
     def test_an_answer_that_is_not_a_reply_fails_the_test(self):
-        [failure] = self.failures(fake.Stub((200, {})), f'{API}x', TypeError)
-        self.assertIn('an answer that is not a Reply, a Late or an exception', failure)
+        class Disguised:
+            @property
+            def __class__(self):
+                raise RuntimeError('an answer that hides its class')
+
+        for answer in ((200, {}), Disguised()):
+            with self.subTest(answer=type(answer).__name__):
+                [failure] = self.failures(fake.Stub(answer), f'{API}x', TypeError)
+                self.assertIn('an answer that is not a Reply, a Late or an exception', failure)
 
     def test_a_request_to_a_host_the_peer_does_not_serve_fails_the_test(self):
         [failure] = self.failures(fake.Stub(), 'https://elsewhere.example/x', ghrest.ApiError)
@@ -2328,6 +2335,21 @@ class FakeContract(unittest.TestCase):
         self.assertIsInstance(left, fake.PeerFaultError)
         self.assertIn('elsewhere.example', str(left))
         self.assertIsInstance(left.__context__, KeyError)
+
+    def test_an_interrupt_stays_an_interrupt_with_the_fault_noted(self):
+        def fault_then_stop():
+            with contextlib.suppress(ghrest.ApiError):
+                ghrest.request('GET', 'https://elsewhere.example/x', timeout=5)
+            raise KeyboardInterrupt
+
+        peer, left = fake.Stub(), None
+        try:
+            with peer.patch():
+                fault_then_stop()
+        except (fake.PeerFaultError, KeyboardInterrupt) as err:
+            left = err
+        self.assertIsInstance(left, KeyboardInterrupt)
+        self.assertIn('elsewhere.example', ' '.join(left.__notes__))
 
     def test_a_reply_is_answered(self):
         fake.install(self, fake.Stub(fake.Reply(200, {'ok': True})))
