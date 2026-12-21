@@ -150,11 +150,12 @@ TIMES_NAME = 'gremlins-out.json.times'
 # before the pass runs, whose digest the supervisor channel seals.
 INVENTORY_NAME = 'gremlins-inventory.json'
 
-# A mutant gremlins applied and ran a test process against. The other statuses
-# are reported without one (internal/engine/executor.go:459-472 at v0.10.0).
-# ERRORED stays out: that mutant reached no verdict, so counting it as executed
-# would let a pass claim more verdicts than the ledger counted test processes
-# for, and let gremlins-shard.COMPLETED price a mutant that produced no measure.
+# A mutant whose test process reached a verdict. NOT COVERED, SKIPPED and a dry
+# run's RUNNABLE start none (internal/engine/executor.go:459-472 at v0.10.0).
+# ERRORED stays out, whether or not a test process started: it reached no verdict,
+# so counting it as executed would let a pass claim more verdicts than the ledger
+# counted test processes for, and let gremlins-shard.COMPLETED price a mutant that
+# produced no measure.
 EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED_OUT', 'RUN_TIMED_OUT', 'NOT_VIABLE'})
 
 # Identities a refusal names before counting the rest: enough to find the file.
@@ -640,19 +641,11 @@ def mutant_key(mutation: dict) -> tuple:
 def fold_passes(mod: Module) -> tuple[dict, list[str]]:
     """Fold one module's mutation passes into one result in gremlins' own schema.
 
-    Every pass analyses the whole module and reports the mutants outside its
-    `--coverage-profile` as NOT COVERED, so a mutant's verdict is the one pass
-    that executed it. Two passes executing one mutant is refused: their profiles
-    overlapped, so one of the two verdicts times that mutant by another package's
-    suite. Every pass reports every mutant of the module, so each one is held to
-    the whole inventory the run registered before its first test, and the
-    verdicts are bounded by the test processes the ledger counted:
-    gremlins v0.10.0 reports a mutant whose Apply failed as ERRORED
-    (internal/engine/executor.go:490-496) and one whose test command reached no
-    verdict as ERRORED too (:708-746 and getTestFailedStatus :969-980), so
-    neither is silent and neither is a verdict. The inventory digest and the
-    test-process count stay the host's own record of what ran.
-    Each pass is self-checked, and named by the id the manifest gave it.
+    Every pass reports the mutants outside its --coverage-profile as NOT COVERED, so a
+    mutant's verdict is the one pass that executed it; two passes executing one mutant
+    (overlapping profiles) are refused. Each pass is self-checked, held to the whole
+    inventory the run registered before its first test, and its verdicts are bounded
+    by the test processes the ledger counted (EXECUTED_STATUSES).
     """
     dir_, passes = mod.dir, mod.passes
     problems: list[str] = []

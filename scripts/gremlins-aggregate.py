@@ -81,7 +81,8 @@ def enabled_mutators(config: object) -> frozenset[str]:
 
     gremlins reads only the top-level `mutants.<type>.enabled` key
     (configuration.MutantTypeEnabledKey). A type with no enabled value (absent or null)
-    keeps its default; any other non-bool reads as off.
+    keeps its default. Only a YAML bool is read as a value, as the central config's
+    probe requires of every entry; gremlins itself also casts a string such as "true".
     """
     mutants = config.get('mutants') if isinstance(config, dict) else None
     mutants = mutants if isinstance(mutants, dict) else {}
@@ -155,28 +156,13 @@ def badge_color(efficacy: float) -> str:
 
 
 def load_run(path: Path):
-    """Parse one gremlins `--output` JSON into (mutants, summary).
+    """Parse one gremlins v0.10.0 `--output` JSON into (mutants, summary).
 
-    gremlins v0.10.0 layout, whose mutants_total counts every mutant listed:
-        {"go_module": ..., "test_efficacy": 81.8, "mutations_coverage": 78.5,
-         "mutants_total": 14, "mutants_killed": 9, "mutants_lived": 2,
-         "mutants_not_viable": 0, "mutants_not_covered": 3,
-         "files": [{"file_name": "calc.go",
-                    "mutations": [{"type": "...", "status": "LIVED",
-                                   "line": 10, "column": 11}]}]}
-
-    Returns None for anything that isn't a real gremlins result (e.g. the
-    {"gremlins_error": true} marker the workflow writes when a run fails, or a
-    truncated/invalid file). The discriminator is the presence of the "files"
-    key — present on every genuine result, absent on the error marker. Skipped
-    runs don't count toward `attempts`, so a repo whose every attempt errored
-    publishes nothing instead of a misleading 0%.
-
-    Each mutation is normalised to the shape the rest of this module already
-    expects ({"status", "type", "position": {"file", "row", "column"}}) so the
-    cross-run bucketing in aggregate() is unchanged. Per-run efficacy and
-    coverage are read straight from gremlins' own top-level fields rather than
-    recomputed, so the numbers always match what gremlins reports.
+    None for anything that is not a real result: the {"gremlins_error": true} marker
+    a failed run leaves, or a truncated or invalid file; only a real one has "files".
+    Each mutation is normalised to {"status", "type", "position": {"file", "row",
+    "column"}}, and the run's efficacy and coverage are gremlins' own top-level
+    fields, never recomputed.
     """
     try:
         with open(path) as fp:

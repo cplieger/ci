@@ -96,9 +96,10 @@ COMPLETION = re.compile(
 # Every line gremlins prints per mutant, whatever became of it, ERRORED included,
 # in the shape internal/report/report.go:662-666 gives it: the status
 # right-aligned to the longest name (report.go:773-787), the mutant type, its
-# position and its id. The first of them is where a pass stopped analysing and
-# started dispatching, and an ERRORED line left out would charge that mutant's
-# wall time to setup. FLAKY needs --confirm-kills, which no run passes.
+# position and its id. The first of them ends the pass's setup in the cost split
+# (gremlins dispatches while it still analyses, so it is the earliest mutant time on
+# record), and an ERRORED line left out would charge that mutant's wall time to
+# setup. FLAKY needs --confirm-kills, which no run passes.
 REPORTED = re.compile(
     r'^\s*(?:KILLED|LIVED|RUN TIMED OUT|TIMED OUT|NOT VIABLE|NOT COVERED|SKIPPED|RUNNABLE|ERRORED)'
     rf'\s+\S+ at .+:\d+:\d+{MUTANT_ID}\s*$'

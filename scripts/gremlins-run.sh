@@ -148,8 +148,8 @@ timeout_coefficient() {
 
 # Floor under a per-package mutant's timeout (gremlins --timeout-min). gremlins
 # caps a package's budget, its own 60 s floor included, at the whole run's
-# timeout, which only this flag raises, so on a fast suite a mutant would get
-# seconds to fail a waiting test
+# timeout, the suite's time times the coefficient, which only this flag floors,
+# so on a fast suite a mutant would get seconds to fail a waiting test
 # (https://github.com/go-gremlins/gremlins/blob/v0.10.0/internal/engine/executor.go#L224,
 # #L268 and #L315).
 MUTANT_TIMEOUT_MIN=60s
