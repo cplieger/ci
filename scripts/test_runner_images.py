@@ -307,9 +307,10 @@ def served(tag: str) -> str:
 
 class Promoted(unittest.TestCase):
     """promoted over a fake ghcr.io: the token endpoint answers `token`; a
-    manifest HEAD serves the sha256 of the tag, after a 503 for a ref in
-    `retried`, a 404 for one in `missing`, `status_for`'s code for its ref and
-    no answer for one in `down`."""
+    manifest HEAD serves the sha256 of the tag with the manifest's length, as
+    GHCR does, after a 503 (with `retry_after` as its Retry-After) for a ref in
+    `retried`, a 404 for one in `missing`, `status_for`'s code for its ref and no
+    answer for one in `down`."""
 
     PACKAGE = 'owner/app-runner'
 
@@ -332,6 +333,7 @@ class Promoted(unittest.TestCase):
         status_for=(),
         down=(),
         retried=(),
+        retry_after=None,
         **env,
     ):
         tried = set()
@@ -348,8 +350,8 @@ class Promoted(unittest.TestCase):
                 return dict(status_for)[ref], b''
             if ref in retried and ref not in tried:
                 tried.add(ref)
-                return 503, b''
-            return 200, b'', {'Docker-Content-Digest': served(ref)}
+                return 503, b'', {} if retry_after is None else {'Retry-After': retry_after}
+            return 200, b'', {'Docker-Content-Digest': served(ref), 'Content-Length': '1234'}
 
         self.ghcr = fake.install(self, fake.Served(answer, 'ghcr.io'))
         out = io.StringIO()
@@ -410,6 +412,14 @@ class Promoted(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(found['base'], served(f'base-sha-{SOURCE}'))
         self.assertEqual(self.slept, [1])
+
+    def test_a_retry_waits_the_retry_after_ghcr_names_up_to_a_minute(self):
+        for after, slept in (('7', [7]), ('120', [60]), ('soon', [1]), ('\u00b2', [1])):
+            with self.subTest(after=after):
+                self.slept.clear()
+                rc, _, err = self.promoted(retried={f'base-sha-{SOURCE}'}, retry_after=after)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(self.slept, slept)
 
     def test_a_dev_build_ghcr_cannot_answer_for_fails_instead_of_building(self):
         ref = f'build-sha-{SOURCE}'

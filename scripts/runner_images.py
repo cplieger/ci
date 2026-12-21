@@ -204,19 +204,23 @@ def plan(root: Path, args: argparse.Namespace) -> list[dict]:
 
 # The answers curl's --retry reads as transient: https://curl.se/docs/manpage.html#--retry
 TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
+RETRY_AFTER_MAX = 60
 
 
 def ghcr(method: str, url: str, headers=()) -> ghrest.Response | None:
-    """GHCR's answer to one request, sent again up to three times, 1, 2 and 4 s
-    apart, while none comes back or it is a transient status; None when the
-    last attempt got no answer."""
-    for wait in (1, 2, 4, None):
+    """GHCR's answer to one request, sent again up to three times while none
+    comes back or it is a transient status: after the seconds its Retry-After
+    names, at most RETRY_AFTER_MAX, else 1, 2 and 4 s apart; None when the last
+    attempt got no answer."""
+    for backoff in (1, 2, 4, None):
         try:
             resp = ghrest.request(method, url, headers=headers, timeout=30)
         except ghrest.ApiError:
             resp = None
-        if wait is None or (resp is not None and resp.status not in TRANSIENT):
+        if backoff is None or (resp is not None and resp.status not in TRANSIENT):
             return resp
+        after = '' if resp is None else resp.headers.get('retry-after', '')
+        wait = min(int(after), RETRY_AFTER_MAX) if re.fullmatch(r'[0-9]{1,6}', after) else backoff
         time.sleep(wait)
     raise AssertionError('unreachable')
 

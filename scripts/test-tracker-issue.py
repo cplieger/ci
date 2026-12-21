@@ -1328,6 +1328,30 @@ class IdEntry(unittest.TestCase):
                 self.assertEqual(self.writes(), [])
                 self.assertTrue(self.file('upsert'))
 
+    def test_an_assignment_github_drops_fails_the_call(self) -> None:
+        for label, write in (
+            ('on create', ('POST', 'repositories/7/issues')),
+            ('on an open issue', ('POST', 'repositories/7/issues/1/assignees')),
+        ):
+            with self.subTest(label):
+                self.github = self.fake.FakeGitHub()
+                self.github.add(7, 'x')
+                if write[1].endswith('/assignees'):
+                    self.github.open_issue(7, 'T', body='findings\n')
+                route = self.github.route
+
+                def dropped(sent, route=route, write=write):
+                    status, body, *rest = route(sent)
+                    if (sent.method, sent.path) == write:
+                        body = {**body, 'assignees': []}
+                    return (status, body, *rest)
+
+                self.github.route = dropped
+                with self.assertRaises(self.tracker.GhError) as caught:
+                    self.file('upsert', '--assignee', 'someone')
+                self.assertIn('someone was not assigned', str(caught.exception))
+                self.assertIn(write, self.writes())
+
     def test_a_pull_request_row_is_dropped_whatever_its_fields(self) -> None:
         pull = {'number': 'x', 'title': None, 'pull_request': {}, 'assignees': [{'login': 1}]}
         self.listed(body='findings\n')

@@ -3136,7 +3136,7 @@ class IssueFiling(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertNotIn('hidden', out + sink)
                 self.assertIn('young: skipped, created less than 24h ago', out)
-                self.assertIn('1 withheld (not public when read again)', out)
+                self.assertIn('1 withheld (no longer the same public repository)', out)
         self.assertEqual(self.tracker_calls('hidden'), [])
         self.assertEqual(self.tracker_calls('young'), [])
         self.assertEqual({p.split('/')[1] for _, p in self.writes()}, {str(repo_id('open'))})
@@ -3149,7 +3149,7 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.tracker_calls('httpx'), [])
         self.assertNotIn('httpx', out)
-        self.assertIn(' · 0 withheld (not public when read again) · 1 unread (', out)
+        self.assertIn(' · 0 withheld (no longer the same public repository) · 1 unread (', out)
 
     def test_a_read_by_id_with_no_usable_answer_is_unread_and_fails_the_step(self):
         good = {
@@ -3189,7 +3189,9 @@ class IssueFiling(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertEqual(self.tracker_calls('httpx'), [])
                 self.assertNotIn('httpx', out)
-                self.assertIn(' · 0 withheld (not public when read again) · 1 unread (', out)
+                self.assertIn(
+                    ' · 0 withheld (no longer the same public repository) · 1 unread (', out
+                )
 
     def test_a_replay_file_with_missing_or_invalid_not_public_totals_is_refused(self):
         path = Path(self.findings(row('open', hard=['x'])))
@@ -3290,7 +3292,7 @@ class IssueFiling(unittest.TestCase):
         code, out, _ = self.file(self.findings(row('httpx', hard=['x'])))
         self.assertEqual(code, 1)
         self.assertEqual(self.writes()[before:], [])
-        self.assertIn(' · 1 unread (a read by id failed) · 0 failed', out)
+        self.assertIn(' · 1 unread (not proven either way) · 0 failed', out)
         self.assertNotIn('httpx', out)
 
     def test_a_clean_repo_closes_its_issue_with_a_comment_naming_the_run(self):
@@ -3486,7 +3488,7 @@ class IssueFiling(unittest.TestCase):
             '(HTTP 404 on POST repositories/{id}/labels), so nothing else is filed\n',
             out,
         )
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
         self.assertIn(' · 0 failed · 1 not reached\n', out)
         self.assertNotIn('- a:', out)
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
@@ -3518,7 +3520,7 @@ class IssueFiling(unittest.TestCase):
             '(HTTP 502 on PATCH repositories/{id}/issues/{number}), so nothing else is filed\n',
             out,
         )
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
         self.assertEqual([s for s in self.github.sent if str(repo_id('b')) in s.path], [])
 
     def test_a_write_answered_in_a_shape_it_cannot_read_is_named_and_stops_nothing(self):
@@ -3579,6 +3581,20 @@ class IssueFiling(unittest.TestCase):
             out,
         )
 
+    def test_an_answer_hook_that_fails_on_no_answer_says_both(self):
+        def after(_client, method, path, _attempt, _status):
+            raise audit.ghrest.HookError(f'after_attempt failed on {method} {path}', None)
+
+        path = self.findings(row('a', hard=['x']))
+        with (
+            unittest.mock.patch.object(audit.ghrest.Client, '_after', after),
+            redirect_stderr(io.StringIO()),
+        ):
+            _, out, _ = self.file(path)
+        self.assertIn(
+            'no answer on POST repositories/{id}/labels, then the filing step itself failed', out
+        )
+
     def test_a_local_failure_after_a_resolved_label_is_no_write_of_its_own(self):
         self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]
         real = Path.read_text
@@ -3611,7 +3627,7 @@ class IssueFiling(unittest.TestCase):
         self.github.before = hide_dep
         code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
         self.assertEqual(code, 0)
-        self.assertIn(' · 1 withheld (not public when read again) · 0 unread', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository) · 0 unread', out)
 
     def test_a_resolved_label_refusal_then_a_refused_proof_does_not_stop_the_filing(self):
         dep = repo_id('dep')
@@ -3629,7 +3645,7 @@ class IssueFiling(unittest.TestCase):
         )
         self.assertNotIn('filing stopped', out)
         self.assertEqual(len(self.open_issues('b')), 1)
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
 
     def test_an_answered_write_before_a_failed_one_means_the_write_path_works(self):
         issue = self.github.open_issue(repo_id('a'), TITLE)
@@ -3674,7 +3690,7 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn('- a:', out)
         self.assertNotIn('filing stopped', out)
-        self.assertIn(' · 1 withheld (not public when read again) · ', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository) · ', out)
         self.assertEqual(len(self.open_issues('b')), 1)
 
     def test_a_dry_run_reads_each_row_s_sources_by_id_and_nothing_else(self):
@@ -3715,7 +3731,7 @@ class IssueFiling(unittest.TestCase):
                 self.github.open_issue(repo_id('quiet'), TITLE)
                 code, out, _ = self.file(path, dry_run=dry_run)
                 self.assertEqual(code, 0)
-                self.assertIn('2 withheld (not public when read again)', out)
+                self.assertIn('2 withheld (no longer the same public repository)', out)
                 self.assertNotIn('warned', out)
                 self.assertNotIn('quiet', out)
                 self.assertEqual(self.tracker_calls('warned') + self.tracker_calls('quiet'), [])
@@ -3728,7 +3744,7 @@ class IssueFiling(unittest.TestCase):
         self.github.hide(CI_ID)
         code, out, _ = self.file(path)
         self.assertEqual(code, 0)
-        self.assertIn('2 withheld (not public when read again)', out)
+        self.assertIn('2 withheld (no longer the same public repository)', out)
         self.assertEqual(self.tracker_calls('a') + self.tracker_calls('b'), [])
 
     def test_a_source_lost_while_the_tracker_reads_is_not_counted(self):
@@ -3743,7 +3759,7 @@ class IssueFiling(unittest.TestCase):
         code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
         self.assertEqual(code, 0)
         self.assertIn('0 upsert · 0 close-when-clean', out)
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
         self.assertEqual(self.writes(), [])
 
     def test_a_source_lost_as_a_write_is_answered_is_not_counted(self):
@@ -3760,7 +3776,7 @@ class IssueFiling(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(self.open_issues('warned')), 1)
         self.assertIn('0 upsert · 0 close-when-clean', out)
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
         [stage] = self.private
         self.assertIn('withheld; writes [', stage)
         self.assertIn("'POST repositories/{id}/issues 201'", stage)
@@ -3785,7 +3801,7 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('- g:', out)
         self.assertNotIn('- e:', out)
         self.assertIn('1 upsert · 0 close-when-clean · 0 in grace · 0 skipped on audit errors', out)
-        self.assertIn(' · 2 withheld (not public when read again)', out)
+        self.assertIn(' · 2 withheld (no longer the same public repository)', out)
 
         self.fresh()
         self.github.add(dep, 'dep')
@@ -3802,7 +3818,7 @@ class IssueFiling(unittest.TestCase):
         self.assertNotIn('- a:', out)
         self.assertIn('- b: would upsert (1 HARD, 0 warnings)\n', out)
         self.assertIn('dry run: 1 upsert', out)
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
 
     def test_a_source_lost_mid_close_publishes_what_a_row_withheld_first_does(self):
         dep = repo_id('dep')
@@ -3834,7 +3850,7 @@ class IssueFiling(unittest.TestCase):
         )
         self.assertEqual(late[:2], run(lost_after_comment=False)[:2])
         self.assertEqual(self.private, [])
-        self.assertIn('1 withheld (not public when read again)', late[1])
+        self.assertIn('1 withheld (no longer the same public repository)', late[1])
 
     def test_a_transport_failure_after_the_comment_is_a_named_failed_filing(self):
         path = self.findings(row('quiet'))
@@ -3890,7 +3906,7 @@ class IssueFiling(unittest.TestCase):
             code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
         self.assertEqual(code, 0)
         self.assertEqual([m for m, _ in self.writes()], ['POST', 'PATCH'])
-        self.assertIn(' · 1 withheld (not public when read again)', out)
+        self.assertIn(' · 1 withheld (no longer the same public repository)', out)
 
     def test_a_redirect_on_an_id_route_is_never_followed(self):
         elsewhere = f'repositories/{repo_id("elsewhere")}'

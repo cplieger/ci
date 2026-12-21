@@ -2392,7 +2392,8 @@ def run_url(ci_id, ci_name):
 def issue_intro(ci_name):
     return (
         f'Findings of the governance audit in {OWNER}/{ci_name}. The audit runs that file '
-        'this repository update this issue when its findings change, and the first that '
+        'this repository update this issue when its text changes, its findings or the run it '
+        'links, and the first that '
         'files it clean closes it.'
     )
 
@@ -2578,13 +2579,12 @@ def write_failure(write, hook=False) -> tuple[bool, str]:
     """(whether `write` failed itself, the detail naming it) for a call it ended;
     `hook` when the filer's own answer hook failed on it."""
     method, at, status = write
+    if hook:
+        heard = 'no answer' if status is None else f'HTTP {status}'
+        failed = status is None or not 200 <= status < 300
+        return failed, f'{heard} on {method} {at}, then the filing step itself failed'
     if status is None:
         return True, f'no usable answer on {method} {at}'
-    if hook:
-        return (
-            not 200 <= status < 300,
-            f'HTTP {status} on {method} {at}, then the filing step itself failed',
-        )
     if 200 <= status < 300:
         return False, f'HTTP {status} on {method} {at}, an answer it could not read'
     return True, f'HTTP {status} on {method} {at}'
@@ -2900,8 +2900,8 @@ def file_issues(path, digest, dry_run):
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
         f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
-        f' · {counts["withheld"]} withheld (not public when read again)'
-        f' · {counts["unread"]} unread (a read by id failed) · {counts["failed"]} failed'
+        f' · {counts["withheld"]} withheld (no longer the same public repository)'
+        f' · {counts["unread"]} unread (not proven either way) · {counts["failed"]} failed'
         f' · {counts["not reached"]} not reached'
     )
     if counts['failed'] or counts['unread'] or stopped:

@@ -1,6 +1,8 @@
-"""GitHub REST over `gh api -i`, with the one retry policy the scripts share.
+"""GitHub REST over `gh api -i` (Client) or over request() (DirectClient), with the
+one retry policy the scripts share.
 
-Every outcome is read from the response `gh api -i` prints, on a non-2xx exit too:
+Every outcome is read from the response, the one `gh api -i` prints on a non-2xx
+exit too, or the one request() returns:
 - 2xx returns; 404 raises NotFoundError; any other status raises ApiError.
 - A 429 or rate-limit 403 waits for `retry-after` or `x-ratelimit-reset` within
   `max_wait`, then raises naming when the limit lifts; `pause` hears every refusal.
@@ -1211,11 +1213,14 @@ def request(
     request a ci script sends itself goes through here. `headers` is a mapping or
     (name, value) pairs; `where` names the request in errors (method and URL by
     default). A 3xx is never followed and its body never read; any other body is
-    read within `timeout` seconds of `clock` and MAX_BODY bytes, ApiError when
-    that fails on a 2xx, an empty body on another status. ValueError for a URL
-    that is not https, before any connection; ApiError when no answer came back,
-    RequestTimeoutError when none came within `timeout`."""
+    read within MAX_BODY bytes and `timeout` seconds of `clock` from the start of
+    the request, ApiError when that fails on a 2xx, an empty body on another
+    status. ValueError for a URL that is not https, before any connection;
+    ApiError when no answer came back, RequestTimeoutError when none came within
+    `timeout`. An error names the request and the failure's type, never a value
+    the request carried (a header, a proxy setting)."""
     where = where or f'{method} {url}'
+    end = clock() + timeout
     req = urllib.request.Request(url, data=body, headers=dict(headers), method=method)  # noqa: S310 - https only, checked next
     if req.type != 'https':
         raise ValueError(f'{where}: not an https URL')
@@ -1225,7 +1230,7 @@ def request(
             if 300 <= status < 400:
                 return Response(status, _fields(resp.headers), b'')
             try:
-                got = _body(resp, status, where, timeout, clock)
+                got = _body(resp, status, where, timeout, clock, end)
             except ApiError:
                 if 200 <= status < 300:
                     raise
@@ -1233,6 +1238,10 @@ def request(
             return Response(status, _fields(resp.headers), got)
     except ApiError:
         raise
+    except ValueError as err:
+        # urllib and http.client put the value they refuse into the message: a
+        # proxy URL with its credential, a header with its token.
+        raise ApiError(None, f'{where}: not sent ({type(err).__name__})') from None
     except urllib.error.URLError as err:
         raise ApiError(
             None,
@@ -1249,11 +1258,10 @@ def request(
         ) from None
 
 
-def _body(fp, status, where, timeout, clock) -> bytes:
+def _body(fp, status, where, timeout, clock, end) -> bytes:
     """The body of an answer with `status`, read in chunks; ApiError, the status
-    kept, past MAX_BODY bytes or `timeout` seconds of `clock`, cut short of its
-    Content-Length, or when the read fails."""
-    end = clock() + timeout
+    kept, past MAX_BODY bytes or the `end` of `clock` that `timeout` set, cut
+    short of its Content-Length, or when the read fails."""
     # read1 returns once it has bytes, so the clock is checked between reads;
     # each socket read inside one (a chunked body reads its framing too) waits
     # at most the socket's timeout.

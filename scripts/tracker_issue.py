@@ -249,6 +249,7 @@ def create(
         payload['assignees'] = [assignee]
     issue = api(target, 'POST', f'{target.base}/issues', payload)
     number = issue_number(target, issue) if target.strict else issue['number']
+    taken(target, issue, assignee)
     workflow_commands.say(t'created #{number} in {target.shown}: {title}')
     return number
 
@@ -273,7 +274,7 @@ def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:
     warns, because the finding itself is already written, except under the id
     entry, where it fails the call."""
     try:
-        target.client.send(
+        answered = target.client.send(
             'POST',
             f'{target.base}/issues/{issue["number"]}/assignees',
             {'assignees': [assignee]},
@@ -287,7 +288,17 @@ def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:
             )
         )
         return
+    taken(target, answered, assignee)
     workflow_commands.say(t'assigned {assignee} to #{issue["number"]}')
+
+
+def taken(target: Target, answered, assignee: str) -> None:
+    """Under the id entry, GhError unless the issue a write answered lists
+    `assignee`, since GitHub drops one it cannot assign and still answers 2xx."""
+    if target.strict and assignee:
+        issue = answered if isinstance(answered, dict) else {}
+        if lacks_assignee(target, issue, assignee):
+            raise malformed(target, f'{assignee} was not assigned')
 
 
 def set_flag(target: Target, number: int, current: set[str], flag_label: str, flag: str) -> None:

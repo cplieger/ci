@@ -284,6 +284,7 @@ class FakeGitHub(Peer):
             return (200, found[0]) if found else missing
         if rest == ['issues'] and method == 'POST':
             issue = self.open_issue(rid, sent.body['title'], sent.body['body'], sent.body['labels'])
+            issue['assignees'] = [{'login': login} for login in sent.body.get('assignees', [])]
             return 201, issue
         if len(rest) >= 2 and rest[0] == 'issues' and rest[1].isdigit():
             number = int(rest[1])

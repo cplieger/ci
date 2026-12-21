@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import contextlib
 import http.client
 import io
@@ -2262,6 +2263,28 @@ print(json.dumps([resp.status, ctx.verify_mode == ssl.CERT_REQUIRED, ctx.check_h
 """
 
 
+# A proxy read from the environment at import: where each connection goes, its
+# tunnel, and what each request carried; or the error a malformed one gives.
+PROXIED = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import ghrest
+import test_https_fake as fake
+
+peer = fake.Served(lambda sent: (200, {}), 'api.github.com', 'direct.example')
+out = {}
+with peer.patch():
+    try:
+        ghrest.request('GET', 'https://api.github.com/x', headers={'Authorization': 'Bearer t'}, timeout=5)
+        ghrest.request('GET', 'https://direct.example/x', timeout=5)
+    except ghrest.ApiError as err:
+        out['error'] = str(err)
+out['connections'] = [[c.host, c.port, c.tunnel] for c in peer.connections]
+out['sent'] = [sorted(s.headers) for s in peer.sent]
+print(json.dumps(out))
+"""
+
+
 class Requests(unittest.TestCase):
     """request(): every HTTP request a ci script sends itself."""
 
@@ -2297,6 +2320,57 @@ class Requests(unittest.TestCase):
             with self.subTest(url), self.assertRaises(ValueError):
                 ghrest.request('GET', url, timeout=5)
         self.assertEqual(peer.connections, [])
+
+    def proxied(self, proxy):
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
+        env.update(https_proxy=proxy, no_proxy='direct.example')
+        done = subprocess.run(
+            [sys.executable, '-c', PROXIED, str(SCRIPTS)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('proxy-canary', done.stdout + done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_proxy_tunnels_with_its_own_credential_and_no_proxy_goes_direct(self):
+        got = self.proxied('http://user:proxy-canary@proxy.example:3128')
+        basic = 'Basic ' + base64.b64encode(b'user:proxy-canary').decode()
+        self.assertEqual(
+            got['connections'],
+            [
+                ['proxy.example', 3128, ['api.github.com', None, {'Proxy-Authorization': basic}]],
+                ['direct.example', 443, None],
+            ],
+        )
+        self.assertIn('authorization', got['sent'][0])
+        self.assertNotIn('proxy-authorization', got['sent'][0])
+
+    def test_a_malformed_proxy_is_refused_without_its_credential(self):
+        got = self.proxied('http:/user:proxy-canary@proxy.example:3128')
+        self.assertEqual(got['connections'], [])
+        self.assertEqual(got['error'], 'GET https://api.github.com/x: not sent (ValueError)')
+
+    def test_a_head_answer_s_length_and_a_chunked_body_are_read_as_sent(self):
+        fake.install(self, fake.Stub((200, b'', {'Content-Length': '1234'})))
+        self.assertEqual(ghrest.request('HEAD', f'{API}x', timeout=5).body, b'')
+        chunked = fake.Stream(b'4\r\nabcd\r\n2\r\nef\r\n0\r\n\r\n')
+        fake.install(self, fake.Stub((200, chunked, {'Transfer-Encoding': 'chunked'})))
+        self.assertEqual(ghrest.request('GET', f'{API}x', timeout=5).body, b'abcdef')
+
+    def test_the_time_limit_counts_from_the_request_not_the_body(self):
+        now = [0.0]
+
+        def answer(_sent):
+            now[0] = 61.0
+            return 200, {}
+
+        fake.install(self, fake.Served(answer, 'api.github.com'))
+        with self.assertRaises(ghrest.ApiError) as caught:
+            ghrest.request('GET', f'{API}x', timeout=60, clock=lambda: now[0])
+        self.assertEqual(caught.exception.status, 200)
 
     def test_an_error_status_keeps_its_fields_when_its_body_is_lost(self):
         peer = fake.install(
@@ -2346,11 +2420,11 @@ def senders(source: str) -> list[str]:
                 found.append(f'{node.lineno}: from {node.module} import ...')
         elif isinstance(node, ast.List | ast.Tuple) and node.elts:
             first = node.elts[0]
-            if (
-                isinstance(first, ast.Constant)
-                and str(first.value).rpartition('/')[2] in RAW_CLIENTS
-            ):
-                found.append(f'{node.lineno}: runs {first.value}')
+            value = first.value if isinstance(first, ast.Constant) else None
+            if isinstance(value, bytes):
+                value = value.decode(errors='replace')
+            if isinstance(value, str) and value.rpartition('/')[2] in RAW_CLIENTS:
+                found.append(f'{node.lineno}: runs {value}')
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
@@ -2363,13 +2437,17 @@ def senders(source: str) -> list[str]:
 
 def census(root: Path) -> dict[str, list[str]]:
     """{file: its senders} for the tracked Python at `root` outside
-    scripts/ghrest.py, the one owner of a request, and the test modules."""
-    out = {}
+    scripts/ghrest.py, the one owner of a request, and the test modules;
+    AssertionError when no file is left to read."""
+    out, read = {}, 0
     for name in tracked_python(root):
         if name == 'scripts/ghrest.py' or Path(name).name.startswith('test'):
             continue
+        read += 1
         if hits := senders((root / name).read_text()):
             out[name] = hits
+    if not read:
+        raise AssertionError(f'{root} tracks no Python outside ghrest.py and the tests')
     return out
 
 
@@ -2391,6 +2469,7 @@ class OneRequestLayer(unittest.TestCase):
             'import http as h\nh.client.HTTPSConnection(x)\n',
             "subprocess.run(['curl', '-s', url])\n",
             "subprocess.run(('/usr/bin/wget', url))\n",
+            "subprocess.run([b'curl', url])\n",
         ):
             with self.subTest(source):
                 self.assertTrue(senders(source))
@@ -2403,6 +2482,14 @@ class OneRequestLayer(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 census(Path(tmp))
             subprocess.run(['git', 'init', '-q', tmp], check=True)
+            with self.assertRaises(AssertionError):
+                census(Path(tmp))
+            for name in ('scripts/ghrest.py', 'scripts/test_x.py'):
+                (Path(tmp) / name).parent.mkdir(exist_ok=True)
+                (Path(tmp) / name).write_text('import urllib.request\n')
+            subprocess.run(
+                ['git', '-C', tmp, 'add', 'scripts/ghrest.py', 'scripts/test_x.py'], check=True
+            )
             with self.assertRaises(AssertionError):
                 census(Path(tmp))
 

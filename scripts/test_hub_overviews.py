@@ -88,8 +88,14 @@ class HubCalls(unittest.TestCase):
     def test_a_login_refused_or_unanswered_exits_naming_only_the_status(self):
         for reply, want in (
             (('401 canary-reason', b'canary-body'), 'rejected the credentials for me (HTTP 401)'),
-            (('500 canary-reason', b'canary-body'), 'Docker Hub login failed: HTTP 500'),
+            (('500 canary-reason', b'canary-body'), 'login failed: POST /users/login/: HTTP 500'),
             (ConnectionRefusedError('canary'), 'Docker Hub unreachable'),
+            (
+                (200, fake.Stream(b'{"tok', ConnectionResetError('canary'))),
+                'HTTP 200, its body was lost (ConnectionResetError)',
+            ),
+            ((200, b'canary-not-json'), 'HTTP 200, not a JSON object'),
+            ((200, {'canary': 'no token'}), 'Docker Hub login answered no token'),
         ):
             with self.subTest(want), self.assertRaises(SystemExit) as caught:
                 self.hub(reply)
@@ -108,7 +114,11 @@ class HubCalls(unittest.TestCase):
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
             self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
             self.assertFalse(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
-        self.assertEqual(err.getvalue(), '    read failed: HTTP 403\n    write failed: HTTP 422\n')
+        self.assertEqual(
+            err.getvalue(),
+            '    read failed: GET /repositories/o/i/: HTTP 403\n'
+            '    write failed: PATCH /repositories/o/i/: HTTP 422\n',
+        )
 
     def test_a_redirect_is_a_refusal_never_followed(self):
         peer = self.hub((302, b'', {'Location': 'https://elsewhere.example/'}))

@@ -80,7 +80,8 @@ class HubError(Exception):
 
 def _hub_call(path: str, jwt: str = '', data: dict | None = None, method: str = '') -> dict:
     """The JSON object one Hub API call at HUB_API answered with a 2xx; HubError
-    naming the call and its status alone, never Hub's own words, otherwise."""
+    otherwise, with the status when an answer came, naming the call and what
+    failed, never Hub's own words."""
     headers = {}
     if jwt:
         headers['Authorization'] = f'JWT {jwt}'
@@ -94,15 +95,21 @@ def _hub_call(path: str, jwt: str = '', data: dict | None = None, method: str = 
             method, f'{HUB_API}{path}', headers=headers, body=body, timeout=TIMEOUT
         )
     except ghrest.ApiError as err:
-        raise HubError(None, str(err)) from None
+        raise HubError(err.status, str(err)) from None
     if not 200 <= resp.status < 300:
         raise HubError(resp.status, f'{method} {path}: HTTP {resp.status}')
-    return json.loads(resp.body) if resp.body else {}
+    try:
+        doc = json.loads(resp.body) if resp.body else {}
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise HubError(resp.status, f'{method} {path}: HTTP {resp.status}, not a JSON object')
+    return doc
 
 
 def hub_login(user: str, secret: str) -> str:
     try:
-        return _hub_call('/users/login/', data={'username': user, 'password': secret})['token']
+        token = _hub_call('/users/login/', data={'username': user, 'password': secret}).get('token')
     except HubError as e:
         if e.status is None:
             raise SystemExit(f'Docker Hub unreachable: {e}') from None
@@ -113,28 +120,34 @@ def hub_login(user: str, secret: str) -> str:
                 'authenticates here fails `docker login` too, so check it against '
                 'the registry before assuming this endpoint is the problem.'
             ) from None
-        raise SystemExit(f'Docker Hub login failed: HTTP {e.status}') from None
+        raise SystemExit(f'Docker Hub login failed: {e}') from None
+    if not isinstance(token, str) or not token:
+        raise SystemExit('Docker Hub login answered no token')
+    return token
 
 
 def hub_get_repo(jwt: str, image: str) -> dict | None:
-    """The Hub repository record, or None when Hub answered with an error."""
+    """The Hub repository record, or None when Hub's answer is an error or
+    cannot be read."""
     try:
         return _hub_call(f'/repositories/{image}/', jwt=jwt)
     except HubError as e:
         if e.status is None:
             raise
-        print(f'    read failed: HTTP {e.status}', file=sys.stderr)
+        print(f'    read failed: {e}', file=sys.stderr)
         return None
 
 
 def hub_patch(jwt: str, image: str, fields: dict[str, str]) -> bool:
+    """Whether Hub took the write: False when it refused it or its answer
+    cannot be read, so the next run reads the page again."""
     try:
         _hub_call(f'/repositories/{image}/', jwt=jwt, data=fields, method='PATCH')
         return True
     except HubError as e:
         if e.status is None:
             raise
-        print(f'    write failed: HTTP {e.status}', file=sys.stderr)
+        print(f'    write failed: {e}', file=sys.stderr)
         return False
 
 
