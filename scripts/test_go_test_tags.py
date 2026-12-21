@@ -73,13 +73,16 @@ class TagsStepTest(unittest.TestCase):
     def tagged_test(self, want: int = 42) -> None:
         self.write('integration_test.go', TAGGED_TEST.replace('WANT', str(want)))
 
-    def run_step(self, timeout: str = '') -> subprocess.CompletedProcess[str]:
+    def run_step(
+        self, timeout: str = '', module_dir: str = '.'
+    ) -> subprocess.CompletedProcess[str]:
         body = step()['run'].replace(MARKER, str(self.marker))
         env = {
             **os.environ,
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
             'CI_TOOLS': str(ROOT / 'scripts'),
             'GO_TEST_TIMEOUT': timeout,
+            'MODULE_DIR': module_dir,
             'GOFLAGS': '-mod=mod',
             'GOPROXY': 'off',
             'GOWORK': 'off',
@@ -188,6 +191,20 @@ class TagsStepTest(unittest.TestCase):
                 self.assert_fails(proc, FORMAT)
                 self.assertNotIn('grep', proc.stdout + proc.stderr)
                 self.assertEqual(self.linted(), [])
+
+    def test_a_refusal_names_the_file_by_its_repository_path(self) -> None:
+        self.tagged_test()
+        self.write('.go-test-tags', 'integratoin\n')
+        self.assert_fails(
+            self.run_step(module_dir='lib'),
+            '::error file=lib/.go-test-tags::the tags in .go-test-tags',
+        )
+        self.marker.unlink()
+        self.write('.go-test-tags', 'a b\n')
+        self.assert_fails(
+            self.run_step(module_dir='lib'),
+            f'::error file=lib/.go-test-tags::.go-test-tags {FORMAT}',
+        )
 
     def test_noui_is_left_to_its_own_step(self) -> None:
         self.write('noui.go', '//go:build noui\n\npackage app\n')

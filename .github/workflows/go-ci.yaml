@@ -122,6 +122,60 @@ jobs:
         continue-on-error: true
         run: ( go vet ./... ) || { echo "vet" >> /tmp/_ci_failures; exit 1; }
 
+      # A module whose .go-os names Windows or macOS is a client app, and a
+      # client requires no module of the repository's owner: it builds from the
+      # standard library, so no library needs a Windows or macOS leg. The main
+      # line of a two-branch repository takes only what its dev line passed,
+      # so a pull request into main or a push to main warns until a promotion
+      # carries the change. GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_REF and
+      # GITHUB_REPOSITORY_OWNER are the runner's: the caller's in a reusable call.
+      # errexit is off left of the `||`. scripts/test_go_client_deps.py runs this body.
+      - name: Client dependencies
+        id: client-deps
+        continue-on-error: true
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MODULE_DIR: ${{ inputs.working-directory }}
+        run: |
+          (
+            . "$CI_TOOLS/gha-log.sh"
+            . "$CI_TOOLS/go-opt-in-files.sh"
+            f=.go-os g=go.mod
+            [ "$MODULE_DIR" = . ] || { f="$MODULE_DIR/.go-os"; g="$MODULE_DIR/go.mod"; }
+            if ! goos=$(go_os_list .); then
+              gha_annotate error -p file="$f" '%s' "$goos"
+              exit 1
+            fi
+            if [ -z "$goos" ]; then
+              echo "client dependencies: no .go-os, so this module runs on Linux only"
+              exit 0
+            fi
+            owner="github.com/$GITHUB_REPOSITORY_OWNER/"
+            if ! json=$(go mod edit -json) || ! reqs=$(jq -r --arg p "$owner" '.Require // [] | .[]
+              | select(.Path | startswith($p))
+              | "\(.Path) \(.Version)\(if .Indirect then " // indirect" else "" end)"' <<<"$json"); then
+              gha_annotate error -p file="$g" 'client dependencies: go mod edit -json could not read go.mod'
+              exit 1
+            fi
+            if [ -z "$reqs" ]; then
+              echo "client dependencies: the client requires no module of $owner"
+              exit 0
+            fi
+            kind=error
+            if [ "$DEFAULT_BRANCH" = dev ] && {
+              { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ]; } \
+                || { [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; }
+            }; then
+              kind=warning
+            fi
+            while IFS= read -r r; do
+              gha_annotate "$kind" -p file="$g" '%s requires %s, a module of %s, but %s makes this module a client, which builds from the standard library alone. Drop the require, or the .go-os file' \
+                "$g" "$r" "$owner" "$f"
+            done <<<"$reqs"
+            [ "$kind" = warning ]
+          ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
+
       - name: Lint (golangci-lint)
         id: lint-golangci-lint
         continue-on-error: true
@@ -185,23 +239,26 @@ jobs:
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
+          MODULE_DIR: ${{ inputs.working-directory }}
         run: |
           (
             . "$CI_TOOLS/gha-log.sh"
             . "$CI_TOOLS/go-opt-in-files.sh"
+            f=.go-test-tags
+            [ "$MODULE_DIR" = . ] || f="$MODULE_DIR/.go-test-tags"
             if [ ! -f .go-test-tags ]; then
               echo "tags: no .go-test-tags beside go.mod; skipping"
               exit 0
             fi
             if ! tags=$(go_test_tags .); then
-              gha_annotate error -p file=.go-test-tags '%s' "$tags"
+              gha_annotate error -p file="$f" '%s' "$tags"
               exit 1
             fi
             files='{{.ImportPath}}:{{range .IgnoredGoFiles}} {{.}}{{end}}{{range .IgnoredOtherFiles}} {{.}}{{end}}'
             plain=$(go list -e -f "$files" ./...) && tagged=$(go list -e -tags "$tags" -f "$files" ./...) \
               || { echo "::error::tags: go list could not list this module's packages"; exit 1; }
             if [ "$plain" = "$tagged" ]; then
-              echo "::error file=.go-test-tags::the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
+              gha_annotate error -p file="$f" "the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
               exit 1
             fi
             echo "tags: $tags changes the files these packages leave out (< without it, > with it):"
@@ -343,6 +400,7 @@ jobs:
           # step outputs can pass the kernel's 128 KiB limit for one variable.
           STEP_OUTCOMES: |
             vet ${{ steps.vet.outcome }}
+            client-deps ${{ steps.client-deps.outcome }}
             lint-golangci-lint ${{ steps.lint-golangci-lint.outcome }}
             test-race ${{ steps.test-race.outcome }}
             test-noui ${{ steps.test-noui.outcome }}
