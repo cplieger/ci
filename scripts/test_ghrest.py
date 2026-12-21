@@ -2307,11 +2307,27 @@ class FakeContract(unittest.TestCase):
 
     def test_an_answer_that_is_not_a_reply_fails_the_test(self):
         [failure] = self.failures(fake.Stub((200, {})), f'{API}x', TypeError)
-        self.assertIn('an answer of type tuple is not a Reply', failure)
+        self.assertIn('an answer that is not a Reply, a Late or an exception', failure)
 
     def test_a_request_to_a_host_the_peer_does_not_serve_fails_the_test(self):
         [failure] = self.failures(fake.Stub(), 'https://elsewhere.example/x', ghrest.ApiError)
         self.assertIn('a request to elsewhere.example, which the peer does not serve', failure)
+
+    def test_a_fault_fails_a_patch_left_by_an_exception(self):
+        def fault_then_fail():
+            with contextlib.suppress(ghrest.ApiError):
+                ghrest.request('GET', 'https://elsewhere.example/x', timeout=5)
+            raise KeyError('the test failed elsewhere')
+
+        peer, left = fake.Stub(), None
+        try:
+            with peer.patch():
+                fault_then_fail()
+        except (fake.PeerFaultError, KeyError) as err:
+            left = err
+        self.assertIsInstance(left, fake.PeerFaultError)
+        self.assertIn('elsewhere.example', str(left))
+        self.assertIsInstance(left.__context__, KeyError)
 
     def test_a_reply_is_answered(self):
         fake.install(self, fake.Stub(fake.Reply(200, {'ok': True})))

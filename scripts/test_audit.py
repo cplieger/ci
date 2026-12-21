@@ -4862,8 +4862,9 @@ class FindingsOut(unittest.TestCase):
         self.assertEqual(asked, [])
 
 
+# The exit status of a boundary driver run whose peer recorded a fault.
+FAULT_EXIT = 97
 BOUNDARY_DRIVER = """
-import atexit
 import os
 import subprocess
 import sys
@@ -4939,10 +4940,6 @@ audit.tracker_issue.main_by_id = file
 github = https_fake.FakeGitHub()
 for m in listing:
     github.add(m['id'], m['name'], visibility=m['visibility'], private=m['private'])
-patched = github.patch()
-patched.__enter__()
-# The patch fails its caller on a fault only when it closes, which a run that exits never does.
-atexit.register(lambda: os._exit(https_fake.FAULT_EXIT) if github.faults else None)
 audit.ID_REST = audit.ghrest.DirectClient(token=https_fake.BEARER, sleep=lambda _s: None)
 if mode == 'crash':
     audit.owner.owned_repos = owned_repos
@@ -4973,7 +4970,11 @@ if mode == 'flushfail':
 
     audit.run = run_then_fill
 sys.argv = ['audit.py', *sys.argv[4:]]
-audit.main()
+try:
+    with github.patch():
+        audit.main()
+except https_fake.PeerFaultError:
+    sys.exit(t.FAULT_EXIT)
 """
 SECRET = 'canary-secret-value'
 HIDDEN = ('canary-private-one', 'canary-private-two', 'canary-private-fork')
@@ -5006,11 +5007,16 @@ class PublicationBoundary(unittest.TestCase):
             GITHUB_REPOSITORY_ID=str(CI_ID),
         )
         tee = self.tmp / 'tee.txt'
+        # The run's status is Python's; a tee failure is reported on stderr.
+        script = (
+            f'python3 "$@" {stderr} | tee "$TEE"; s=("${{PIPESTATUS[@]}}"); '
+            '[ "${s[1]}" = 0 ] || echo "tee exited ${s[1]}" >&2; exit "${s[0]}"'
+        )
         done = subprocess.run(
             [
                 'bash',
                 '-c',
-                f'set -o pipefail; python3 "$@" {stderr} | tee "$TEE"',
+                script,
                 'bash',
                 str(self.driver),
                 str(Path(__file__).resolve().parent),
@@ -5024,11 +5030,9 @@ class PublicationBoundary(unittest.TestCase):
             check=False,
             timeout=120,
         )
+        self.assertNotEqual(done.returncode, FAULT_EXIT, 'the driver peer recorded a fault')
         self.assertEqual(done.stderr, '')
         self.assertEqual(tee.read_text(), done.stdout)
-        self.assertNotEqual(
-            done.returncode, https_fake.FAULT_EXIT, 'the driver peer recorded a fault'
-        )
         return done.returncode, done.stdout
 
     def assert_private(self, published):
@@ -5066,10 +5070,12 @@ class PublicationBoundary(unittest.TestCase):
         self.assertIn('1 upsert · ', filed)
 
     def test_the_public_report_does_not_depend_on_private_names_or_their_order(self):
-        runs = {
-            self.run_audit('grade', names=names)
-            for names in (HIDDEN[:2], HIDDEN[1::-1], ('zz-one', 'aa-two'))
-        }
+        runs = set()
+        for names in (HIDDEN[:2], HIDDEN[1::-1], ('zz-one', 'aa-two')):
+            code, published = self.run_audit('grade', names=names)
+            self.assertEqual(code, 1, published)
+            self.assertIn('2 repositories not proven public: 1 HARD, 0 warnings', published)
+            runs.add(published)
         self.assertEqual(len(runs), 1, runs)
 
     def test_a_crash_publishes_its_class_and_code_positions_only(self):

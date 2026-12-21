@@ -6,7 +6,7 @@ context and debug level) and only the connection is fake. Each connection
 records what urllib handed it, and `peer.answer(sent)` answers each request
 with a Reply, an exception raised while the request is sent, or a Late (an
 exception raised once it left). Another answer, or a request to a host the
-peer does not serve, is a fault: the patch fails its caller when it ends.
+peer does not serve, is a fault: the patch raises PeerFaultError when it closes.
 Stub answers a script of replies, FakeGitHub one owner's repositories by id.
 """
 
@@ -24,8 +24,11 @@ import ghrest
 
 BEARER = 'test-key'
 API_HOST = 'api.github.com'
-# The exit status of a driver process whose peer recorded a fault (Peer.patch).
-FAULT_EXIT = 97
+
+
+class PeerFaultError(AssertionError):
+    """A test peer recorded a fault: an answer of another shape, or a request
+    to a host it does not serve."""
 
 
 class Sent(NamedTuple):
@@ -128,7 +131,7 @@ class Connection:
         if isinstance(self.reply, BaseException):
             raise self.reply
         if not isinstance(self.reply, Reply | Late):
-            self.peer.faults.append(f'an answer of type {type(self.reply).__name__} is not a Reply')
+            self.peer.faults.append('an answer that is not a Reply, a Late or an exception')
             raise TypeError('a test peer answers a Reply, a Late or an exception')
 
     def getresponse(self):
@@ -169,14 +172,17 @@ class Peer:
 
     @contextlib.contextmanager
     def patch(self):
-        """Every HTTPS connection goes to this peer while the context is open; a fault
-        recorded by then fails the caller when it closes."""
-        with unittest.mock.patch.object(
-            http.client, 'HTTPSConnection', lambda *a, **kw: Connection(self, *a, **kw)
-        ):
-            yield self
-        if self.faults:
-            raise AssertionError(f'test peer faults: {self.faults}')
+        """Replaces http.client.HTTPSConnection with a connection to this peer while
+        the context is open. However the context closes, an exception included, a
+        fault recorded by then raises PeerFaultError."""
+        try:
+            with unittest.mock.patch.object(
+                http.client, 'HTTPSConnection', lambda *a, **kw: Connection(self, *a, **kw)
+            ):
+                yield self
+        finally:
+            if self.faults:
+                raise PeerFaultError(f'test peer faults: {self.faults}')
 
 
 class Served(Peer):
@@ -188,7 +194,8 @@ class Served(Peer):
 
 
 def install(test: unittest.TestCase, peer: Peer) -> Peer:
-    """`peer` serves every HTTPS connection while `test` runs; a fault fails the test."""
+    """`peer` takes the place of http.client.HTTPSConnection until `test` ends or a
+    later install takes it; a fault fails the test."""
     test.enterContext(peer.patch())
     return peer
 
