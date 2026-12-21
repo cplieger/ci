@@ -371,6 +371,22 @@ class ModuleGraphDetect(Harness):
         self.assertEqual(run.rc, 0, run.out)
         return run.outputs
 
+    def test_a_docs_only_push_validates_the_modules_a_replaced_run_never_saw(self):
+        # Push A changes alpha, and push B, docs only, replaces A's pending run.
+        files = {'README.md': 'x\n', **PAIR, **module('delta', 'example.com/r/delta')}
+        repo = self.tmp / 'replaced'
+        pull_request(repo, files, {'alpha/m.go': EDIT})
+        a = git(repo, 'rev-parse', 'HEAD')
+        (repo / 'README.md').write_text('y\n')
+        git(repo, 'commit', '-qam', 'docs only')
+        run = self.run_detect_event(repo, 'push', a)
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(run.outputs['code_changed'], 'true')
+        self.assertEqual(json.loads(run.outputs['go_nested_dirs']), ['alpha', 'beta', 'delta'])
+        self.assertEqual(
+            json.loads(run.outputs['deadset_targets']), ['.', 'alpha', 'beta', 'delta']
+        )
+
     def test_a_go744_shaped_change_runs_both_legs_on_its_pull_request_and_the_report_on_its_push(
         self,
     ):

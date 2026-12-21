@@ -69,8 +69,8 @@ jobs:
           # No step in this job pushes with checkout-persisted credentials;
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
-          # Full history so we can diff against the PR base / previous push
-          # tip to decide whether any code (non-docs) files changed.
+          # Full history: a pull request diffs against its base, which can be any
+          # older commit.
           fetch-depth: 0
 
       # Read before the ci checkout, whose own go.mod files hashFiles would count.
@@ -137,49 +137,37 @@ jobs:
           # --- Did any non-docs (code) file change? ---
           # A path filter on the caller would leave the required ci / validate pending
           # forever, so the workflow always runs and the heavy jobs gate on this.
-          # Anything that cannot be diffed (a dispatch, a first push, a shallow base)
-          # counts as a code change. --no-renames lists both sides of a move, so the
-          # folder a file left counts as changed too.
+          # Only a pull request is diffed: GitHub keeps one pending run per concurrency
+          # group, so a push run may stand for several pushes and validates the whole
+          # tree. --no-renames lists both sides of a move, so the folder a file left
+          # counts as changed too.
           code_changed=true
           changed=""
           diffed=false
-          scope_modules=false
           sibling_replaced=false
           pr_base=""
-          case "${{ github.event_name }}" in
-            pull_request)
-              # The event's base SHA is the base branch's tip when the pull
-              # request opened, and GitHub does not move it when the base
-              # branch moves, so a diff from it lists every change the base
-              # gained since. Diff from the merge ref's first parent instead,
-              # the base commit GitHub built it on. pr_base hands the same
-              # commit to the main intake.
-              base="${{ github.event.pull_request.base.sha }}"
-              if git rev-parse -q --verify 'HEAD^2^{commit}' > /dev/null; then
-                base=$(git rev-parse 'HEAD^1')
-              fi
-              pr_base=$base
-              if git cat-file -e "${base}^{commit}" 2> /dev/null; then
-                changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
-                diffed=true
-                scope_modules=true
-              fi
-              ;;
-            push)
-              before="${{ github.event.before }}"
-              if [ -n "$before" ] \
-                && [ "$before" != "0000000000000000000000000000000000000000" ] \
-                && git cat-file -e "${before}^{commit}" 2> /dev/null; then
-                changed=$(git -c core.quotePath=false diff --name-only --no-renames "$before" "${{ github.sha }}")
-                diffed=true
-              fi
-              ;;
-          esac
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            # The event's base SHA is the base branch's tip when the pull
+            # request opened, and GitHub does not move it when the base
+            # branch moves, so a diff from it lists every change the base
+            # gained since. Diff from the merge ref's first parent instead,
+            # the base commit GitHub built it on. pr_base hands the same
+            # commit to the main intake.
+            base="${{ github.event.pull_request.base.sha }}"
+            if git rev-parse -q --verify 'HEAD^2^{commit}' > /dev/null; then
+              base=$(git rev-parse 'HEAD^1')
+            fi
+            pr_base=$base
+            if git cat-file -e "${base}^{commit}" 2> /dev/null; then
+              changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
+              diffed=true
+            fi
+          fi
 
           # With a diff in hand, code changed only when some path is NOT a doc
           # file (or blank line). grep -qvE exits 0 iff such a line exists — no
-          # subshell-scope or heredoc pitfalls. Without a diff (manual dispatch,
-          # first push, shallow base) we keep the fail-safe default of true.
+          # subshell-scope or heredoc pitfalls. Without one (a push, a dispatch, a
+          # base that cannot be read) the fail-safe default of true stands.
           if [ "$diffed" = "true" ]; then
             if grep -qvE '(\.md$|^LICENSE$|^\.gitignore$|^[[:space:]]*$)' <<< "$changed"; then
               code_changed=true
@@ -355,9 +343,9 @@ jobs:
             # .go-test-reads edges (go_sibling_heads.py's walk; a failed walk fails
             # detect). A non-doc path outside every module, a replace of a sibling or
             # of a folder a change counts for elsewhere, a symlink leaving its module,
-            # a changed set of modules or a push keeps them all.
+            # a changed set of modules or a run with no diff keeps them all.
             # scripts/test-lane-semantics.sh runs this block.
-            if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
+            if [ "$diffed" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then
               nested=$(jq -r '.[]' <<< "$go_nested_dirs")
               module_of() { # <path> -> its deepest module dir, or .

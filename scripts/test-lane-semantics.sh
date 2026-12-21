@@ -846,7 +846,7 @@ chk "G-E2 a replaced sibling is recorded as an edge too and runs no go-work" \
 # folder a change counts for another module or for none, or a symlink leaving its
 # module keeps them all, as does a push.
 cat >"$WORK/scope-run.sh" <<'SH'
-scope_modules=$1
+diffed=$1
 changed=$2
 sibling_replaced=false
 go_nested_dirs=${NESTED:-'["filesafe","httpclient","keyenc","measure","ssrf"]'}
@@ -910,7 +910,7 @@ goshape() { # <repo> <chartdata/internal/gen's replace of wiregen/v3>
   gomod "$1" sse/internal/ssefixture sse/v3/internal/ssefixture \
     'require example.com/go/sse/v3 v3.0.0-00010101000000-000000000000' 'replace example.com/go/sse/v3 => ../..'
 }
-scope() { # <scope_modules> <changed paths, one per line> [root|symlink|inside|absolute|loop|quoted|replaced|required|unrequired|crlf|reads|reads-chain|go|go-outside|go-folder|go-external|go-nested-folder]
+scope() { # <diffed> <changed paths, one per line> [root|symlink|inside|absolute|loop|quoted|replaced|required|unrequired|crlf|reads|reads-chain|go|go-outside|go-folder|go-external|go-nested-folder]
   local d
   d=$(mktemp -d "$WORK/scope.XXXXXX")
   git -C "$d" init -q
