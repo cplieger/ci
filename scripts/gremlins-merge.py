@@ -151,7 +151,7 @@ TIMES_NAME = 'gremlins-out.json.times'
 INVENTORY_NAME = 'gremlins-inventory.json'
 
 # A mutant gremlins applied and ran a test process against. The other statuses
-# are reported without one (internal/engine/executor.go:405-418 at v0.9.2).
+# are reported without one (internal/engine/executor.go:459-472 at v0.10.0).
 # ERRORED stays out: that mutant reached no verdict, so counting it as executed
 # would let a pass claim more verdicts than the ledger counted test processes
 # for, and let gremlins-shard.COMPLETED price a mutant that produced no measure.
@@ -647,9 +647,9 @@ def fold_passes(mod: Module) -> tuple[dict, list[str]]:
     suite. Every pass reports every mutant of the module, so each one is held to
     the whole inventory the run registered before its first test, and the
     verdicts are bounded by the test processes the ledger counted:
-    gremlins v0.9.2 reports a mutant whose Apply failed as ERRORED
-    (internal/engine/executor.go:436-442) and one whose test command reached no
-    verdict as ERRORED too (:654-692 and getTestFailedStatus :890-901), so
+    gremlins v0.10.0 reports a mutant whose Apply failed as ERRORED
+    (internal/engine/executor.go:490-496) and one whose test command reached no
+    verdict as ERRORED too (:708-746 and getTestFailedStatus :969-980), so
     neither is silent and neither is a verdict. The inventory digest and the
     test-process count stay the host's own record of what ran.
     Each pass is self-checked, and named by the id the manifest gave it.

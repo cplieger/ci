@@ -107,7 +107,7 @@ def check(name: str, *, ok: bool, detail: str = '') -> None:
 
 
 def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
-    """Build a gremlins v0.9.2 --output document with self-consistent totals.
+    """Build a gremlins v0.10.0 --output document with self-consistent totals.
 
     files: [(file_name, [(status, mutator_type), ...]), ...]
 
@@ -318,15 +318,15 @@ def mutant_line(
 ) -> str:
     """One per-mutant line in the bytes gremlins prints it in, for a fixture to carry.
 
-    internal/report/report.go:412-416 at v0.8.0 pads the status to 12 columns
-    (:499-501), then the type, the position and the mutant's id. The pinned binary
-    over a four-mutant module printed
-    `      KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]`,
-    `     ERRORED ARITHMETIC_BASE at calc.go:4:11 [calc.go:Calc:ARITHMETIC_BASE#1]`.
+    internal/report/report.go:666 at v0.10.0 right-aligns the status to 14 columns,
+    one past the longest status name (statusWidth, :773-787), then prints the type,
+    the position and the mutant's id:
+    `        KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]`,
+    `       ERRORED ARITHMETIC_BASE at calc.go:4:11 [calc.go:Calc:ARITHMETIC_BASE#1]`.
     with_id=False is the same line at v0.7.0, which had no id to append.
     """
     tail = f' [{file}:{decl}:{type_}#1]' if with_id else ''
-    return f'{" " * max(12 - len(status), 0)}{status} {type_} at {file}:{pos}{tail}'
+    return f'{" " * max(14 - len(status), 0)}{status} {type_} at {file}:{pos}{tail}'
 
 
 def history_args(
@@ -834,7 +834,7 @@ def attempt_dir(art: Path, repo: str, attempt: int) -> Path:
 def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     """The recompute must reproduce a REAL gremlins document, not just ours.
 
-    The document is gremlins v0.9.2's own internal/report/testdata/normal_output.json:
+    The document is gremlins v0.10.0's own internal/report/testdata/normal_output.json:
     4 killed, 3 lived, 2 not viable, 3 not covered -> 57.142857% efficacy, 70%
     coverage, and 12 mutants in total, since #490 counts every mutant listed. If
     gremlins ever changes how it counts, this fails here rather than publishing a
@@ -859,7 +859,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
             ok=merged['mutants_total'] == 12,
             detail=str(merged['mutants_total']),
         )
-    # A total that leaves the unjudged mutants out is a document v0.9.2 never
+    # A total that leaves the unjudged mutants out is a document v0.10.0 never
     # writes, so the self-check refuses it rather than folding a wrong count.
     stale = {**upstream, 'mutants_total': 9}
     proc, merged = run_merge(tmp / 'stale', [('.', stale)], out_name='upstream.json')
@@ -872,7 +872,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     )
 
 
-# gremlins v0.9.2's internal/report/testdata/normal_output.json, verbatim.
+# gremlins v0.10.0's internal/report/testdata/normal_output.json, verbatim.
 UPSTREAM_V090_REPORT = r"""
 {
     "schema_version": 1,
@@ -1178,10 +1178,11 @@ def test_inconsistent_input_is_fatal(tmp: Path) -> None:
 
 
 def test_missing_module_output_is_unmeasured_not_zero(tmp: Path) -> None:
-    """gremlins v0.8.0 writes no file for a module with no mutant, and none for a lost one.
+    """A module whose pass left no report is unmeasured, never a zero.
 
-    internal/report/report.go:84-87 newReport returns no report for an empty mutant
-    list, and Do (369-380) logs instead of writing.
+    gremlins v0.10.0's Do writes --output for every run that reaches a verdict, an
+    empty mutant list included (internal/report/report.go:601-605), so a missing
+    document is a pass that never reached one.
     """
     root = result(
         'github.com/cplieger/thing/v2',
@@ -2027,16 +2028,13 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
-# The keys gremlins v0.9.2 lets a config file set: internal/configuration/
-# unknownkeys.go knownKeys, which is configuration.go's key constants less
-# UnleashMutantKey, plus MutantTypeEnabledKey per mutator.Types. unleash.mutant is
-# a flag only, so a config file setting it is refused and it stays out of this
-# table. gremlins refuses a config file with an unknown key itself (Init ->
-# checkConfigFile), so this table is not the only gate, only the one that fails
-# in CI rather than in a weekly run.
+# The keys gremlins v0.10.0 lets a config file set: unknownkeys.go knownKeys, the key
+# constants less the flag-only UnleashMutantKey, plus MutantTypeEnabledKey per type.
+# deprecated.go's old names stay out: they work but warn on every run. gremlins
+# refuses an unknown key itself (Init -> checkConfigFile), so this table only moves
+# that failure from a weekly run into CI.
 GREMLINS_LAYOUT = {
     'silent': None,
-    'cache-dir': None,
     'unleash': {
         'dry-run': None,
         'output-statuses': None,
@@ -2057,12 +2055,15 @@ GREMLINS_LAYOUT = {
         'coverage-profile-out': None,
         'cross-package': None,
         'fail-on': None,
-        'map-workers': None,
+        'test-map-dir': None,
+        'test-map-workers': None,
         'test-memory-limit': None,
         'test-selection': None,
         'timeout-max': None,
         'compile-allowance': None,
         'retry-timed-out': None,
+        'schemata': None,
+        'schemata-build-timeout': None,
         'confirm-kills': None,
         'cache-dir': None,
         'cache-salt': None,
@@ -2095,7 +2096,7 @@ def unread_keys(config: object, layout: dict, prefix: str = '') -> list[str]:
 def test_central_config_keys_are_read(tmp: Path) -> None:
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=PINNED_VERSION == 'v0.9.2',
+        ok=PINNED_VERSION == 'v0.10.0',
         detail=f'install-tool.sh pins {PINNED_VERSION}: re-check GREMLINS_LAYOUT and '
         'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
     )
@@ -4671,9 +4672,9 @@ def test_runner_stamps_each_output_line(tmp: Path) -> None:
 def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
     """gremlins writes on both handles, and both carry the measured repository's text.
 
-    v0.8.0 runs the target's `go mod download` on its own stdout and stderr on every
-    pass, profile reuse included (internal/coverage/coverage.go:189 Run and :254
-    runFromProfile both call downloadModules at :316), and
+    v0.10.0 runs the target's `go mod download` on its own stderr on every pass,
+    profile reuse included (internal/coverage/coverage.go:236 Run and :365
+    runFromProfile both call downloadModules at :432), and
     log.Init(color.Output, color.Error) (cmd/gremlins/main.go) gives the error logger
     stderr, where a mutant position and the repository's own //nomutant text land.
     """
@@ -9423,11 +9424,12 @@ def test_shard_prices_a_probe_under_its_tick_as_unknown(tmp: Path) -> None:
 
 
 def test_shard_leaves_a_module_with_no_dry_report_unsized(tmp: Path) -> None:
-    """gremlins v0.8.0 writes no dry report for an empty mutant list, nor for a lost one.
+    """A module whose dry run left no report, or an empty one, is unsized.
 
-    internal/report/report.go:84-87 newReport gates fileReport, a dry run included.
-    So an absent or zero-byte dry-run.json prices nothing: the module is unsized
-    and assign runs it whole and unmeasured in a shard of its own.
+    gremlins v0.10.0's Do writes --output for every run that reaches a verdict, a dry
+    run included (internal/report/report.go:601-605), so an absent or zero-byte
+    dry-run.json is a dry run that never reached one: it prices nothing, the module
+    is unsized and assign runs it whole and unmeasured in a shard of its own.
     """
     import contextlib
     import io
@@ -10373,7 +10375,8 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
         and calls
         == [
             (
-                f'argv=unleash --dry-run --coverpkg ./... --tags  --coverage-profile-out {profile} '
+                'argv=unleash --dry-run --coverpkg ./... --tags  --test-selection=false '
+                f'--coverage-profile-out {profile} '
                 f'--output {inventory} .'
             ),
             'GOFLAGS=-mod=mod -p=1',
@@ -10414,6 +10417,7 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
                     'dry-run ',
                     'coverpkg ./... ',
                     'tags  ',
+                    'test-selection=false ',
                     'integration ',
                     f'coverage-profile-out {run / "cov" / "all.profile"} ',
                     f'output {run / "gremlins-inventory.json"} .',
@@ -10882,7 +10886,7 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
 
     A --coverage-elapsed would replace the per-package test times the profile's
     fingerprint carries, and every mutant would then take the whole run's timeout
-    (https://github.com/go-gremlins/gremlins/blob/v0.9.2/internal/coverage/coverage.go#L314-L328).
+    (https://github.com/go-gremlins/gremlins/blob/v0.10.0/internal/coverage/coverage.go#L344-L358).
     """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check(
@@ -10900,7 +10904,8 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
         == [
             (
                 'unleash --workers 3 --timeout-coefficient 9 --timeout-min 60s --coverpkg ./... '
-                f'--tags  --coverage-profile /cov/all.profile --output {out.with_name("out-pass-1.json")} .'
+                '--tags  --test-selection=false --coverage-profile /cov/all.profile '
+                f'--output {out.with_name("out-pass-1.json")} .'
             )
         ],
         detail=f'{ran} {calls}',
@@ -10934,7 +10939,7 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
         == [
             (
                 'unleash --workers 3 --timeout-coefficient 9 --coverpkg ./... --tags  '
-                '--coverage-profile /cov/all.profile --integration '
+                '--test-selection=false --coverage-profile /cov/all.profile --integration '
                 f'--output {out.with_name("out-pass-1.json")} .'
             )
         ]
@@ -11323,11 +11328,12 @@ def plan_block() -> str:
 def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
     """A pass is measured by the document it wrote, not by its stream or its status.
 
-    gremlins v0.8.0's only sign of a pass with no mutant is a log line on the
-    stream the measured suite shares (internal/report/report.go:377 "No mutants in
-    scope: nothing was tested." and :384-386 "No mutant was tested."), so a child
-    printing that line must not certify a zero for a report that went missing; and
-    a pass that wrote its report and then exited 19 reported all the same.
+    gremlins v0.10.0 writes --output for every run that reaches a verdict, an empty
+    one included (internal/report/report.go:601-605), and logs "No mutants in scope:
+    nothing was tested." (:278) or "No mutant was tested." (:284) on the stream the
+    measured suite shares, so a child printing that line must not certify a zero
+    for a report that went missing; and a pass that wrote its report and then
+    exited 19 reported all the same.
     """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check('zero evidence: unleash_mutants and its manifest writers extracted', ok=all(srcs))
@@ -11387,10 +11393,11 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
         and [e['outcome'] for e in recorded['passes']] == ['unknown'],
         detail=f'rc={proc.returncode} {recorded} {proc.stdout[-300:]}',
     )
-    # v0.8.0's assess returns NoVerdict, exit 19, when nothing was killed or lived
-    # and a mutant timed out, errored or was not viable (report.go:308-310), after
-    # reportFindings wrote --output: a module whose one package holds only such a
-    # mutant reported, so reading 19 as a failure costs it its weekly score.
+    # v0.10.0's assess returns NoVerdict, exit 19, when nothing was killed or lived
+    # and a mutant timed out, errored, was not viable or flaky (report.go:492-494),
+    # and Do writes --output before it returns (:601-605): a module whose one package
+    # holds only such a mutant reported, so reading 19 as a failure costs it its
+    # weekly score.
     nvrc = re.search(r'^NO_VERDICT_RC=(\d+)$', RUNNER.read_text(), re.MULTILINE)
     check(
         "no verdict: the runner carries gremlins' own NoVerdict status, 19 "
@@ -14015,10 +14022,11 @@ def test_shard_blobmap_prices_no_symlink_and_refuses_a_failed_listing(tmp: Path)
     """A .go symlink is a blob whose id is its LINK TEXT, so the map names it unpriced.
 
     gremlins analyses the file the link names
-    (https://github.com/go-gremlins/gremlins/blob/v0.8.0/internal/engine/engine.go#L157-L176),
+    (https://github.com/go-gremlins/gremlins/blob/v0.10.0/internal/engine/engine.go#L196-L223),
     while the link's own id stays the same when that file changes, so a cost keyed to it
-    would be charged to bytes nobody measured. v0.8.0's walk also skips testdata and
-    vendor directories (isSkippedDir), neither of which covers this root-level symlink.
+    would be charged to bytes nobody measured. The walk also skips testdata, vendor, dot
+    and underscore directories and nested modules (isSkippedDir, engine.go:230-244), none
+    of which covers this root-level symlink.
     """
     shard = load_script('gremlins_shard', SHARD)
     src = tmp / 'src'
@@ -14835,10 +14843,10 @@ def test_runner_probe_gives_every_phase_a_pristine_copy(tmp: Path) -> None:
 
 
 def test_runner_probe_runs_both_pair_halves_in_one_copy(tmp: Path) -> None:
-    """The pair runs where v0.8.0 runs its workers: both halves inside ONE module copy.
+    """The pair runs where v0.10.0 runs its workers: both halves inside ONE module copy.
 
     Every worker's `go test` gets a cmd.Dir inside the module root
-    (internal/engine/executor.go:264-293), and gremlins' own guardWorkers cannot fire on a
+    (internal/engine/executor.go:484-485 and :666), and gremlins' own guardWorkers cannot fire on a
     reused coverage profile, so a suite writing a file of its own beside its source collides
     between workers. Halves in two copies sharing only /tmp read that suite as healthy. The
     module the pair fails for is serialised, never refused: a refused module is unmeasured.
@@ -15262,10 +15270,10 @@ def replace_sibling_tree(root: Path) -> Path:
 def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
     """The unmutated suite is judged where the mutation run runs it, and nowhere else.
 
-    v0.9.2 copies no module: a worker is handed an empty directory, the mutant's
+    v0.10.0 copies no module: a worker is handed an empty directory, the mutant's
     files are written there and `go test -overlay` lays them over the module, whose
     root is the cmd.Dir of every worker (internal/engine/workdir/workdir.go
-    CachedDealer, internal/engine/executor.go:430-431). A layout of our own would
+    CachedDealer, internal/engine/executor.go:484-485). A layout of our own would
     refuse modules the release measures correctly, so the controls that decide are
     choose_workers' solo and paired suite probes and the coverage run gremlins makes.
     """
@@ -15353,8 +15361,8 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
     """CI pins the verdict the release gives a mutant only another package's test covers.
 
     Whole-module coverage admits it and the executor runs its own package alone:
-    v0.9.2 adds a mutant's dependents only under cross-package testing
-    (internal/engine/executor.go:722-730 packages), cmd/unleash.go:629 defaults
+    v0.10.0 adds a mutant's dependents only under cross-package testing
+    (internal/engine/executor.go:790-798 packages), cmd/unleash.go:710 defaults
     unleash.cross-package to false and scripts/gremlins-run.sh passes no such flag,
     so the pinned release reports LIVED where the module's suite kills it; the
     reproducer is upstream/h3-package-selection-false-lived. Every weekly score of a
@@ -15371,7 +15379,7 @@ def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path)
         and 'lib/add.go' in smoke
         and 'app/sum_test.go' in smoke
         and 'func TestSum' in smoke
-        and 'executor.go#L722-L730' in smoke,
+        and 'executor.go#L790-L798' in smoke,
         detail=str([line for line in smoke.splitlines() if 'executor.go' in line]),
     )
     runs = re.findall(r'^consumer_pass "\$\{(\w+)\}"', smoke, re.MULTILINE)
@@ -16851,9 +16859,9 @@ def test_every_publisher_refuses_an_unmeasured_week(tmp: Path) -> None:
 def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path) -> None:
     """A pass answers to the inventory the run registered and to the processes it launched.
 
-    gremlins v0.8.0 reports a mutant whose Apply failed as ERRORED
-    (internal/engine/executor.go:272-278) and a test command that reached no
-    verdict as ERRORED too (:321, :353 and getTestFailedStatus :527-538), so
+    gremlins v0.10.0 reports a mutant whose Apply failed as ERRORED
+    (internal/engine/executor.go:490-496) and a test command that reached no
+    verdict as ERRORED too (:708-746 and getTestFailedStatus :969-980), so
     neither event is silent any more and neither is a verdict. The inventory's
     digest and the test-process count are the host's, so the merge refuses
     rather than folding a document whose mutants answer to nothing.
@@ -16907,14 +16915,14 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
 
 
 def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
-    """gremlins v0.8.0's ERRORED is a mutant it tried to judge and could not.
+    """gremlins v0.10.0's ERRORED is a mutant it tried to judge and could not.
 
-    It gives that status to an Apply failure (internal/engine/executor.go:272-278)
-    and to a test command that reached no verdict (:321, :353 and
-    getTestFailedStatus :527-538), and counts it in no counter of its own output
-    schema (report.go:110 and :257). So the merge publishes the number beside the
-    score, keeps it out of every verdict it reconciles, and still names one that
-    came back from inside a nested module.
+    It gives that status to an Apply failure (internal/engine/executor.go:490-496)
+    and to a test command that reached no verdict (:708-746 and getTestFailedStatus
+    :969-980), and counts it in mutants_total and mutants_errored but in neither side
+    of the efficacy fraction (internal/report/internal/structure.go:31-38). So the
+    merge publishes the number beside the score, keeps it out of every verdict it
+    reconciles, and still names one that came back from inside a nested module.
     """
     mixed = result(
         'example.com/m',
@@ -17231,10 +17239,10 @@ def test_container_keeps_the_last_reap_of_every_launch(tmp: Path) -> None:
 def test_runner_leaves_the_worker_layout_to_the_release(tmp: Path) -> None:
     """The release builds its own worker layout, and the readers take its document as it comes.
 
-    v0.8.0 hands a worker an empty directory, writes the mutant's files into it and
-    lays them over the module with `go test -overlay`
-    (internal/engine/executor.go:264-293, getTestArgs :436-465), so exit 1 is a kill
-    only where a test binary ran and failed (getTestFailedStatus :520-538). H2, a
+    Since v0.8.0 gremlins hands a worker an empty directory, writes the mutant's files
+    into it and lays them over the module with `go test -overlay` (v0.10.0's
+    internal/engine/executor.go:475-497, getTestArgs :878-907), so exit 1 is a kill
+    only where a test binary ran and failed (getTestFailedStatus :962-980). H2, a
     worker's own copy of the module failing and being read as a mutant killed, is
     fixed there by that rewrite; the reproducer under
     upstream/h2-worker-copy-false-killed records what was fixed. The overlay brought

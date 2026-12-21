@@ -76,8 +76,8 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/-]+')
 # The run job's steps outside gremlins-run.sh (checkout, Python, clone, image
 # pull, merge, upload) took 90 s to 2 min per shard in run 42584241747.
 JOB_OVERHEAD_SECS = 120
-# The tail v0.9.2 ends every per-mutant line with: the mutant's own id in
-# brackets, ' [path:decl:TYPE#n]' (internal/report/report.go:661-665, over the id
+# The tail v0.10.0 ends every per-mutant line with: the mutant's own id in
+# brackets, ' [path:decl:TYPE#n]' (internal/report/report.go:662-666, over the id
 # internal/engine/mutantid.go:71-76 gives every mutant), so a real line reads
 #         KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]
 # Optional, because v0.7.0 printed the same line without one and a record a
@@ -94,8 +94,8 @@ COMPLETION = re.compile(
     rf' at (?P<file>.+):(?P<line>\d+):(?P<col>\d+){MUTANT_ID}\s*$'
 )
 # Every line gremlins prints per mutant, whatever became of it, ERRORED included,
-# in the shape internal/report/report.go:661-665 gives it: the status
-# right-aligned to the longest name (report.go:772-786), the mutant type, its
+# in the shape internal/report/report.go:662-666 gives it: the status
+# right-aligned to the longest name (report.go:773-787), the mutant type, its
 # position and its id. The first of them is where a pass stopped analysing and
 # started dispatching, and an ERRORED line left out would charge that mutant's
 # wall time to setup. FLAKY needs --confirm-kills, which no run passes.
