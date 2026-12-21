@@ -92,7 +92,12 @@ def _hub_call(path: str, jwt: str = '', data: dict | None = None, method: str = 
     method = method or ('GET' if body is None else 'POST')
     try:
         resp = ghrest.request(
-            method, f'{HUB_API}{path}', headers=headers, body=body, timeout=TIMEOUT
+            method,
+            f'{HUB_API}{path}',
+            headers=headers,
+            body=body,
+            timeout=TIMEOUT,
+            where=f'{method} {path}',
         )
     except ghrest.ApiError as err:
         raise HubError(err.status, str(err)) from None
