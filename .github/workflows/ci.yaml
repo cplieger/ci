@@ -1235,7 +1235,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.41.4
+          VERSION=45.42.0
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
