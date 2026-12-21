@@ -266,7 +266,8 @@ def lacks_assignee(target: Target, issue: dict, assignee: str) -> bool:
         for entry in assignees
     ):
         raise malformed(target, 'an issue with malformed assignees')
-    return assignee not in {entry.get('login') for entry in assignees}
+    # GitHub logins match without case.
+    return assignee.casefold() not in {(entry.get('login') or '').casefold() for entry in assignees}
 
 
 def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:

@@ -1352,6 +1352,22 @@ class IdEntry(unittest.TestCase):
                 self.assertIn('someone was not assigned', str(caught.exception))
                 self.assertIn(write, self.writes())
 
+    def test_an_assignment_github_answers_in_its_own_case_is_taken(self) -> None:
+        route = self.github.route
+
+        def canonical(sent):
+            status, body, *rest = route(sent)
+            if sent.method == 'POST' and isinstance(body, dict) and 'assignees' in body:
+                body = {**body, 'assignees': [{'login': 'someone'}]}
+            return (status, body, *rest)
+
+        self.github.route = canonical
+        self.assertTrue(self.file('upsert', '--assignee', 'SomeOne'))
+        self.github.issues[7][0]['assignees'] = []
+        self.text.write_text('changed\n')
+        self.assertTrue(self.file('upsert', '--assignee', 'SOMEONE'))
+        self.assertIn(('POST', 'repositories/7/issues/1/assignees'), self.writes())
+
     def test_a_pull_request_row_is_dropped_whatever_its_fields(self) -> None:
         pull = {'number': 'x', 'title': None, 'pull_request': {}, 'assignees': [{'login': 1}]}
         self.listed(body='findings\n')

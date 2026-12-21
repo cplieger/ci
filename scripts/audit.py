@@ -2391,10 +2391,8 @@ def run_url(ci_id, ci_name):
 
 def issue_intro(ci_name):
     return (
-        f'Findings of the governance audit in {OWNER}/{ci_name}. The audit runs that file '
-        'this repository update this issue when its text changes, its findings or the run it '
-        'links, and the first that '
-        'files it clean closes it.'
+        f'Findings of the governance audit in {OWNER}/{ci_name}. The audit updates this issue '
+        'when the findings or the run link change, and closes it after a clean audit.'
     )
 
 

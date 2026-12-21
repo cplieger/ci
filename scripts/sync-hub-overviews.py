@@ -103,8 +103,10 @@ def _hub_call(path: str, jwt: str = '', data: dict | None = None, method: str = 
         raise HubError(err.status, str(err)) from None
     if not 200 <= resp.status < 300:
         raise HubError(resp.status, f'{method} {path}: HTTP {resp.status}')
+    if method == 'PATCH' and not resp.body:
+        return {}
     try:
-        doc = json.loads(resp.body) if resp.body else {}
+        doc = json.loads(resp.body)
     except ValueError:
         doc = None
     if not isinstance(doc, dict):

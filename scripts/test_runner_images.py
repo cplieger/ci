@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import email.utils
 import hashlib
 import io
 import json
 import os
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -414,12 +416,17 @@ class Promoted(unittest.TestCase):
         self.assertEqual(self.slept, [1])
 
     def test_a_retry_waits_the_retry_after_ghcr_names_up_to_a_minute(self):
-        for after, slept in (('7', [7]), ('120', [60]), ('soon', [1]), ('\u00b2', [1])):
+        soon = email.utils.formatdate(time.time() + 30, usegmt=True)
+        for after, slept in (('7', [7]), ('soon', [1]), ('\u00b2', [1]), (soon, [30])):
             with self.subTest(after=after):
                 self.slept.clear()
                 rc, _, err = self.promoted(retried={f'base-sha-{SOURCE}'}, retry_after=after)
                 self.assertEqual(rc, 0, err)
-                self.assertEqual(self.slept, slept)
+                self.assertEqual([round(s, -1) for s in self.slept], [round(s, -1) for s in slept])
+        self.slept.clear()
+        rc, _, err = self.promoted(retried={f'base-sha-{SOURCE}'}, retry_after='120')
+        self.assertEqual((rc, self.slept), (1, []))
+        self.assertIn('ghcr.io answered HTTP 503', err)
 
     def test_a_dev_build_ghcr_cannot_answer_for_fails_instead_of_building(self):
         ref = f'build-sha-{SOURCE}'

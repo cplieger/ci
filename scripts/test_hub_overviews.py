@@ -134,6 +134,15 @@ class HubCalls(unittest.TestCase):
             ' (ConnectionResetError)\n',
         )
 
+    def test_an_empty_read_is_unreadable_and_an_empty_write_answer_is_taken(self):
+        self.hub((200, b''), (204, b''))
+        with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
+            self.assertTrue(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
+        self.assertEqual(
+            err.getvalue(), '    read failed: GET /repositories/o/i/: HTTP 200, not a JSON object\n'
+        )
+
     def test_a_redirect_is_a_refusal_never_followed(self):
         peer = self.hub((302, b'', {'Location': 'https://elsewhere.example/'}))
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO):

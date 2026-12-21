@@ -3581,11 +3581,20 @@ class IssueFiling(unittest.TestCase):
             out,
         )
 
-    def test_an_answer_hook_that_fails_on_no_answer_says_both(self):
-        def after(_client, method, path, _attempt, _status):
-            raise audit.ghrest.HookError(f'after_attempt failed on {method} {path}', None)
+    def test_an_answer_hook_that_fails_on_no_answer_says_both_and_stops(self):
+        answer, lost = self.github.answer, []
 
-        path = self.findings(row('a', hard=['x']))
+        def lose(sent):
+            if sent.method == 'POST' and not lost:
+                lost.append(sent)
+                return https_fake.Late(ConnectionResetError())
+            return answer(sent)
+
+        def after(_client, method, path, _attempt, status):
+            raise audit.ghrest.HookError(f'after_attempt failed on {method} {path}', status)
+
+        self.github.answer = lose
+        path = self.findings(row('a', hard=['x']), row('b', hard=['y']))
         with (
             unittest.mock.patch.object(audit.ghrest.Client, '_after', after),
             redirect_stderr(io.StringIO()),
@@ -3594,6 +3603,8 @@ class IssueFiling(unittest.TestCase):
         self.assertIn(
             'no answer on POST repositories/{id}/labels, then the filing step itself failed', out
         )
+        self.assertIn('filing stopped', out)
+        self.assertEqual(self.open_issues('b'), [])
 
     def test_a_local_failure_after_a_resolved_label_is_no_write_of_its_own(self):
         self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]

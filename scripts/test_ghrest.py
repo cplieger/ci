@@ -2365,7 +2365,7 @@ class Requests(unittest.TestCase):
 
         def answer(_sent):
             now[0] = 61.0
-            return 200, {}
+            return 200, fake.Stream(AssertionError('a body read past the time limit'))
 
         fake.install(self, fake.Served(answer, 'api.github.com'))
         with self.assertRaises(ghrest.ApiError) as caught:

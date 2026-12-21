@@ -12,6 +12,7 @@ plan --package ghcr.io/OWNER/APP-runner --channel dev|stable --tag TAG --sha SHA
 from __future__ import annotations
 
 import argparse
+import email.utils
 import json
 import re
 import subprocess
@@ -207,11 +208,21 @@ TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
 RETRY_AFTER_MAX = 60
 
 
+def wait_asked(resp: ghrest.Response | None) -> float | None:
+    """The seconds an answer's Retry-After asks for, as a delay or an HTTP date
+    (RFC 9110 section 10.2.3); None when it names none."""
+    value = '' if resp is None else resp.headers.get('retry-after', '').strip()
+    if re.fullmatch(r'[0-9]{1,9}', value):
+        return float(value)
+    when = email.utils.parsedate_tz(value)
+    return None if when is None else max(0.0, email.utils.mktime_tz(when) - time.time())
+
+
 def ghcr(method: str, url: str, headers=()) -> ghrest.Response | None:
     """GHCR's answer to one request, sent again up to three times while none
-    comes back or it is a transient status: after the seconds its Retry-After
-    names, at most RETRY_AFTER_MAX, else 1, 2 and 4 s apart; None when the last
-    attempt got no answer."""
+    comes back or it is a transient status: after the wait its Retry-After
+    asks, else 1, 2 and 4 s apart. An answer asking a wait past RETRY_AFTER_MAX
+    is the answer; None when the last attempt got no answer."""
     for backoff in (1, 2, 4, None):
         try:
             resp = ghrest.request(method, url, headers=headers, timeout=30)
@@ -219,9 +230,10 @@ def ghcr(method: str, url: str, headers=()) -> ghrest.Response | None:
             resp = None
         if backoff is None or (resp is not None and resp.status not in TRANSIENT):
             return resp
-        after = '' if resp is None else resp.headers.get('retry-after', '')
-        wait = min(int(after), RETRY_AFTER_MAX) if re.fullmatch(r'[0-9]{1,6}', after) else backoff
-        time.sleep(wait)
+        asked = wait_asked(resp)
+        if asked is not None and asked > RETRY_AFTER_MAX:
+            return resp
+        time.sleep(backoff if asked is None else asked)
     raise AssertionError('unreachable')
 
 

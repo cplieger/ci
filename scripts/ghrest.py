@@ -1262,20 +1262,26 @@ def _body(fp, status, where, timeout, clock, end) -> bytes:
     """The body of an answer with `status`, read in chunks; ApiError, the status
     kept, past MAX_BODY bytes or the `end` of `clock` that `timeout` set, cut
     short of its Content-Length, or when the read fails."""
-    # read1 returns once it has bytes, so the clock is checked between reads;
-    # each socket read inside one (a chunked body reads its framing too) waits
-    # at most the socket's timeout.
+
+    # read1 returns once it has bytes, so the clock is checked before and between
+    # reads; each socket read inside one (a chunked body reads its framing too)
+    # waits at most the socket's timeout.
+    def spent() -> ApiError:
+        return ApiError(
+            status,
+            f'{where}: HTTP {status}, a body past {MAX_BODY} bytes or {timeout}s',
+            transmitted=True,
+        )
+
     chunks, size = [], 0
     try:
+        if clock() > end:
+            raise spent()
         while True:
             chunk = fp.read1(min(1 << 16, MAX_BODY - size + 1))
             size += len(chunk)
             if size > MAX_BODY or clock() > end:
-                raise ApiError(
-                    status,
-                    f'{where}: HTTP {status}, a body past {MAX_BODY} bytes or {timeout}s',
-                    transmitted=True,
-                )
+                raise spent()
             if not chunk:
                 break
             chunks.append(chunk)
