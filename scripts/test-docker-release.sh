@@ -1791,16 +1791,18 @@ mkdir -p "$ABIN"
 ln -s "$NBIN/cosign" "$NBIN/sleep" "$ABIN/"
 # The go stub writes each output with what built it: the target, cgo, the
 # ldflags, the package and the first line of main.go in its working directory,
-# and logs the call; GO_FAIL_TARGET fails one target's build.
+# and logs the call; GO_FAIL_TARGET fails one target's build. It refuses a build
+# without -trimpath, -buildmode=exe or GOWORK=off.
 export GO_LOG="$WORK/go.log"
 cat >"$ABIN/go" <<'SH'
 #!/bin/sh
 [ "$1" = build ] || { echo "stub: unexpected go $*" >&2 && exit 22; }
 shift
-out="" ldflags="" pkg="" trim=""
+out="" ldflags="" pkg="" trim="" exe=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -trimpath) trim=1 ;;
+    -buildmode=exe) exe=1 ;;
     -ldflags) ldflags=$2 && shift ;;
     -o) out=$2 && shift ;;
     -*) echo "stub: unexpected go build flag $1" >&2 && exit 22 ;;
@@ -1808,7 +1810,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "$out" ] && [ -n "$pkg" ] && [ -n "$trim" ] || { echo "stub: go build needs -trimpath, -o and a package" >&2 && exit 22; }
+[ -n "$out" ] && [ -n "$pkg" ] && [ -n "$trim" ] && [ -n "$exe" ] && [ "${GOWORK:-}" = off ] \
+  || { echo "stub: go build needs -trimpath, -buildmode=exe, GOWORK=off, -o and a package" >&2 && exit 22; }
 printf '%s/%s\n' "$GOOS" "$GOARCH" >>"$GO_LOG"
 if [ "${GO_FAIL_TARGET:-}" = "$GOOS/$GOARCH" ]; then echo "stub: build failed" >&2 && exit 1; fi
 printf '%s/%s cgo=%s ldflags=%s pkg=%s main=%s\n' "$GOOS" "$GOARCH" "$CGO_ENABLED" "$ldflags" "$pkg" "$(head -1 main.go)" >"$out"
@@ -2049,57 +2052,65 @@ chk "D-B3 BINARIES builds Linux and each .go-os system on both arches, each with
 chk "D-B3 each from the release commit's tree, without cgo, stamped with the tag" \
   "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
   "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=$(git -C "$NOTESREPO" show "$DSH:main.go")"
-chk "D-B3 and its checksum matches it" "$(cd "$SSRT/release-assets" && sha256sum -c app-linux-arm64.sha256)" "app-linux-arm64: OK"
+chk "D-B3 each binary is built for its own target" \
+  "$(while IFS= read -r f; do head -c 20 "$SSRT/release-assets/$f" | cut -d' ' -f1; done <"$SSRT/release-assets/binary-assets.txt" | tr '\n' ' ')" \
+  "linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 "
+chk "D-B3 and each checksum matches its binary" "$(cd "$SSRT/release-assets" && sha256sum -c --quiet app-*.sha256 && echo all-ok)" "all-ok"
 chk "D-B3 the list names the six binaries in target order" "$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt")" \
   "app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 app-windows-amd64.exe app-windows-arm64.exe "
 chk "D-B3 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
-for bad in 'app' '=.' 'App=.' '.app=.' 'a/b=.' 'app=cmd/app' 'app=/abs' 'app=./' 'app=./cmd/app/' 'app=./../x'; do
+for case in 'app|app' '=.|' 'App=.|App' '.app=.|.app' 'a/b=.|a/b' 'app=cmd/app|cmd/app' 'app=/abs|/abs' 'app=./|./' \
+  'app=./cmd/app/|./cmd/app/' 'app=.//cmd/app|.//cmd/app' 'app=./../x|./../x' 'app=./.hidden|./.hidden'; do
+  bad=${case%%|*}
   : >"$GO_LOG"
   r=$(BINARIES="$bad" stage_signed "$DSH" | cut -d'|' -f1)
-  chk "D-B4 BINARIES '$bad' fails the step before any build" "$r|$(wc -l <"$GO_LOG" | tr -d ' ')" "1|0"
+  chk "D-B4 BINARIES '$bad' fails the step before any build, naming '${case#*|}'" \
+    "$r|$(wc -l <"$GO_LOG" | tr -d ' ')|$(grep -cF "got '${case#*|}'" "$WORK/ss.log")" "1|0|1"
 done
-chk_has "D-B4 naming what it wants" "$(cat "$WORK/ss.log")" "the package in BINARIES must stay inside the repository, got './../x'"
+chk_has "D-B4 naming what it wants" "$(cat "$WORK/ss.log")" \
+  "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got './.hidden'"
 : >"$GO_LOG"
 r=$(GO_FAIL_TARGET=darwin/amd64 BINARIES='app=./cmd/app' stage_signed "$DSH" | cut -d'|' -f1)
 chk "D-B5 a failed build fails the step, signing nothing" "$r|$(signed)" "1|0"
 chk_has "D-B5 naming the binary and the target" "$(cat "$WORK/ss.log")" \
   "::error::app-darwin-amd64 is missing, because go build of ./cmd/app for darwin/amd64 failed. v2.0.1 is not published without it."
 chk "D-B5 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
-# The targets are Linux and the systems the package's module declares.
 git -C "$NOTESREPO" checkout -q -b binaries "$DSH"
 git -C "$NOTESREPO" rm -q .go-os
 git -C "$NOTESREPO" commit -q -m "chore: Linux only"
 B_LINUX=$(git -C "$NOTESREPO" rev-parse HEAD)
 B_DARWIN=$(commit_in "$NOTESREPO" "feat: a macOS client" .go-os=darwin)
 B_NESTED=$(commit_in "$NOTESREPO" "feat: a client module" cmd/app/go.mod="module example.com/app/cmd/app" \
-  cmd/app/.go-os=windows)
-B_BADOS=$(commit_in "$NOTESREPO" "chore: a bad .go-os" cmd/app/.go-os=linux)
+  cmd/app/.go-os=windows cmd/app/main.go=nested-client)
 git -C "$NOTESREPO" rm -q go.mod .go-os
-git -C "$NOTESREPO" commit -q -m "chore: no root module"
-B_NOMOD=$(git -C "$NOTESREPO" rev-parse HEAD)
+B_NOMOD=$(commit_in "$NOTESREPO" "chore: no root module" tools/gen/main.go=gen)
+B_BADOS=$(commit_in "$NOTESREPO" "chore: a bad .go-os" cmd/app/.go-os=linux)
 git -C "$NOTESREPO" checkout -q api-document
 built() { # <commit> <package> -> rc|the binary list|the targets go built, with a log in $WORK/ss.log
-  local r
+  local r list=$SSRT/release-assets/binary-assets.txt
   : >"$GO_LOG"
   r=$(BINARIES="app=$2" stage_signed "$1" | cut -d'|' -f1)
-  echo "$r|$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt" 2>/dev/null)|$(tr '\n' ' ' <"$GO_LOG")"
+  echo "$r|$(if [ -e "$list" ]; then tr '\n' ' ' <"$list"; else echo "no list"; fi)|$(tr '\n' ' ' <"$GO_LOG")"
 }
-chk "D-B6 a module with no .go-os gets Linux binaries alone" "$(built "$B_LINUX" .)" \
-  "0|app-linux-amd64 app-linux-arm64 |linux/amd64 linux/arm64 "
+LINUX_BINS="app-linux-amd64 app-linux-arm64" LINUX_GO="linux/amd64 linux/arm64"
+WIN_BINS="$LINUX_BINS app-windows-amd64.exe app-windows-arm64.exe " WIN_GO="$LINUX_GO windows/amd64 windows/arm64 "
+chk "D-B6 a module with no .go-os gets Linux binaries alone, whatever the checkout declares" "$(built "$B_LINUX" .)" \
+  "0|$LINUX_BINS |$LINUX_GO "
 chk "D-B6 one declared system adds its two" "$(built "$B_DARWIN" .)" \
-  "0|app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 |linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 "
-chk "D-B6 the package's own module decides, not the root's" "$(built "$B_NESTED" ./cmd/app)" \
-  "0|app-linux-amd64 app-linux-arm64 app-windows-amd64.exe app-windows-arm64.exe |linux/amd64 linux/arm64 windows/amd64 windows/arm64 "
-chk "D-B6 a directory below it takes the nearest module's" "$(built "$B_NESTED" ./cmd/app/internal/x | cut -d'|' -f1,3)" \
-  "0|linux/amd64 linux/arm64 windows/amd64 windows/arm64 "
-chk "D-B6 and builds the package as named" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
-  "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=./cmd/app/internal/x main=v1"
-chk "D-B7 a malformed .go-os fails before any build" "$(built "$B_BADOS" ./cmd/app)" "1||"
-chk_has "D-B7 naming the file by its repository path" "$(cat "$WORK/ss.log")" \
-  "::error::app cannot be built from ${B_BADOS}: cmd/app/.go-os must hold one line of comma-separated GOOS names"
-chk "D-B7 a package in no module fails before any build" "$(built "$B_NOMOD" ./tools/gen)" "1||"
+  "0|$LINUX_BINS app-darwin-amd64 app-darwin-arm64 |$LINUX_GO darwin/amd64 darwin/arm64 "
+chk "D-B6 the package's own module decides, not the root's" "$(built "$B_NESTED" ./cmd/app)" "0|$WIN_BINS|$WIN_GO"
+chk "D-B6 and go builds it inside that module" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
+  "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=nested-client"
+chk "D-B6 a directory below it takes the nearest module's" "$(built "$B_NESTED" ./cmd/app/internal/x)" "0|$WIN_BINS|$WIN_GO"
+chk "D-B6 and is built as named, from that module" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
+  "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=./internal/x main=nested-client"
+chk "D-B6 a nested module needs no root module" "$(built "$B_NOMOD" ./cmd/app)" "0|$WIN_BINS|$WIN_GO"
+chk "D-B7 a package in no module fails before any build" "$(built "$B_NOMOD" ./tools/gen)" "1|no list|"
 chk_has "D-B7 naming the package" "$(cat "$WORK/ss.log")" \
   "::error::app cannot be built from ${B_NOMOD}: no go.mod is at or above ./tools/gen. v2.0.1 is not published without it."
+chk "D-B7 a malformed .go-os fails before any build" "$(built "$B_BADOS" ./cmd/app)" "1|no list|"
+chk_has "D-B7 naming the file by its repository path" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_BADOS}: cmd/app/.go-os must hold one line of comma-separated GOOS names"
 chk "D-B7 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
 git -C "$NOTESREPO" branch -q -D binaries
 git -C "$NOTESREPO" checkout -q main

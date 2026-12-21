@@ -2,7 +2,7 @@
 # An image's Release assets in one directory: the SBOM, each tree file (the tree's dashboards, then
 # TREE_FILES) and any opted-in client binaries, each with a cosign bundle and, but the SBOM, a .sha256.
 #   stage <tree-ish> <dir>  writes each tree file the tree holds into an existing <dir>, with its checksum; reads git in the working directory
-#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree for each binary_targets entry as <name>-<goos>-<goarch>[.exe] with its checksum, stamped -X main.version=<tag>, and lists them in <dir>/binary-assets.txt; nothing without BINARIES
+#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree, inside its module, for linux and each system the module's .go-os declares, on amd64 and arm64, as <name>-<goos>-<goarch>[.exe] with its checksum, stamped -X main.version=<tag>, and lists them in <dir>/binary-assets.txt; nothing without BINARIES
 #   sign <tag> <dir>        writes <file>.sigstore.json beside the SBOM and each staged file
 #   names <tag> <dir>       prints the Release's asset names, one per line; fails naming the first file <dir> lacks or holds empty
 #   check <tag> <name...>   fails naming the first name GITHUB_REPOSITORY's published Release of <tag> does not list
@@ -70,12 +70,11 @@ cmd_stage() { # <tree-ish> <dir>
   done <<<"$paths"
 }
 
-# binary_targets <package>, run in the tree's worktree with a package cmd_build
-# accepted: linux/amd64 and linux/arm64, then amd64 and arm64 of each system the
-# package's module (the nearest go.mod at or above it) declares in .go-os, one
-# per line. On status 1 stdout is the reason.
-binary_targets() {
-  local mod=$1 oses goos
+# client_module <package>, in the tree's worktree: the repository path of the
+# package's module, the nearest go.mod at or above it. On status 1 stdout is the
+# reason.
+client_module() {
+  local mod=$1
   until [ -f "$mod/go.mod" ]; do
     if [ "$mod" = . ]; then
       printf 'no go.mod is at or above %s' "$1"
@@ -83,17 +82,11 @@ binary_targets() {
     fi
     mod=${mod%/*}
   done
-  oses=$(go_os_list "${mod#./}") || {
-    printf '%s' "$oses"
-    return 1
-  }
-  for goos in linux $oses; do
-    printf '%s/amd64\n%s/arm64\n' "$goos" "$goos"
-  done
+  printf '%s' "${mod#./}"
 }
 
 cmd_build() { # <tree-ish> <tag> <dir>
-  local tree=$1 tag=$2 dir=$3 name pkg src list target goos goarch out targets
+  local tree=$1 tag=$2 dir=$3 name pkg mod oses rel goos goarch out
   [ -n "${BINARIES:-}" ] || return 0
   case "$BINARIES" in
     *=*) name=${BINARIES%%=*} pkg=${BINARIES#*=} ;;
@@ -102,36 +95,33 @@ cmd_build() { # <tree-ish> <tag> <dir>
   case "$name" in
     '' | .* | *[!a-z0-9._-]*) die "the binary name in BINARIES must be lowercase letters, digits, '.', '_' or '-', got '${name}'" ;;
   esac
-  case "$pkg" in
-    . | ./*[!/]) ;;
-    *) die "the package in BINARIES must be . or ./<dir>, got '${pkg}'" ;;
-  esac
-  case "/$pkg/" in
-    */../*) die "the package in BINARIES must stay inside the repository, got '${pkg}'" ;;
-  esac
+  [[ "$pkg" =~ ^\.(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] \
+    || die "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got '${pkg}'"
   # A worktree of the tree, so the binary is the release commit's whatever the
   # job checked out.
-  src=$(mktemp -d)
-  git worktree add --quiet --detach "$src" "$tree" || die "git cannot check out ${tree} to build ${name}"
-  if ! list=$(cd "$src" && binary_targets "$pkg"); then
-    git worktree remove --force "$src"
-    die "${name} cannot be built from ${tree}: ${list}. ${tag} is not published without it."
-  fi
-  mapfile -t targets <<<"$list"
+  BUILD_TREE=$(mktemp -d)
+  git worktree add --quiet --detach "$BUILD_TREE" "$tree" || die "git cannot check out ${tree} to build ${name}"
+  trap 'git worktree remove --force "$BUILD_TREE"' EXIT
+  mod=$(cd "$BUILD_TREE" 2>&1 && client_module "$pkg") \
+    || die "${name} cannot be built from ${tree}: ${mod}. ${tag} is not published without it."
+  oses=$(cd "$BUILD_TREE" 2>&1 && go_os_list "$mod") \
+    || die "${name} cannot be built from ${tree}: ${oses}. ${tag} is not published without it."
+  # go refuses a nested module's package from the root, and a go.work would
+  # build it against the workspace's modules, not the module's requirements.
+  rel=$pkg
+  [ "$mod" = . ] || rel=.${pkg#"./$mod"}
   : >"$dir/$BINARY_LIST"
-  for target in "${targets[@]}"; do
-    goos=${target%/*} goarch=${target#*/}
-    out="${name}-${goos}-${goarch}"
-    [ "$goos" != windows ] || out="${out}.exe"
-    if ! (cd "$src" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-      go build -trimpath -ldflags "-s -w -X main.version=${tag}" -o "$dir/$out" "$pkg"); then
-      git worktree remove --force "$src"
-      die "${out} is missing, because go build of ${pkg} for ${target} failed. ${tag} is not published without it."
-    fi
-    (cd "$dir" && sha256sum "$out" >"$out.sha256")
-    printf '%s\n' "$out" >>"$dir/$BINARY_LIST"
+  for goos in linux $oses; do
+    for goarch in amd64 arm64; do
+      out="${name}-${goos}-${goarch}"
+      [ "$goos" != windows ] || out="${out}.exe"
+      (cd "$BUILD_TREE/$mod" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOWORK=off \
+        go build -trimpath -buildmode=exe -ldflags "-s -w -X main.version=${tag}" -o "$dir/$out" "$rel") \
+        || die "${out} is missing, because go build of ${pkg} for ${goos}/${goarch} failed. ${tag} is not published without it."
+      (cd "$dir" && sha256sum "$out" >"$out.sha256")
+      printf '%s\n' "$out" >>"$dir/$BINARY_LIST"
+    done
   done
-  git worktree remove --force "$src"
 }
 
 binaries_in() { # <dir> -> the binary names the build step listed, one per line
