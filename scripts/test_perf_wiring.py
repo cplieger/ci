@@ -59,17 +59,6 @@ class MetaWorkflow(unittest.TestCase):
         self.assertTrue(gate < sets[0] < after)
         self.assertIn('if [ -f tests/perf/plan.json ] && ', script)
 
-
-class PerfSelection(Harness):
-    """detect selects perf only for an event perf-ci.yaml measures."""
-
-    def test_only_a_pull_request_or_a_merge_queue_selects_perf(self):
-        files = {'README.md': 'x\n', 'tests/perf/plan.json': '{}\n'}
-        cases = (('pull_request', 'true'), ('merge_group', 'true'), ('push', 'false'))
-        for event, want in (*cases, ('workflow_dispatch', 'false')):
-            with self.subTest(event=event):
-                self.assertEqual(run_detect(self, files, event)['run_perf'], want)
-
     def test_validate_fails_on_a_failed_perf_job(self):
         validate = self.jobs['validate']
         self.assertIn('perf', validate['needs'])
@@ -94,6 +83,17 @@ class PerfSelection(Harness):
                 )
                 self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
                 self.assertIn(f'perf: {result}' if rc == 0 else f'perf job: {result}', proc.stdout)
+
+
+class PerfSelection(Harness):
+    """detect selects perf only for an event perf-ci.yaml measures."""
+
+    def test_only_a_pull_request_or_a_merge_queue_selects_perf(self):
+        files = {'README.md': 'x\n', 'tests/perf/plan.json': '{}\n'}
+        cases = (('pull_request', 'true'), ('merge_group', 'true'), ('push', 'false'))
+        for event, want in (*cases, ('workflow_dispatch', 'false')):
+            with self.subTest(event=event):
+                self.assertEqual(run_detect(self, files, event)['run_perf'], want)
 
 
 class PerfCi(unittest.TestCase):
