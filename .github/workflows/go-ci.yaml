@@ -204,12 +204,12 @@ jobs:
               kind=warning
             fi
             grouped=$(awk -F'\t' -v all="$builds" '
-              NF == 3 && !dup[$0]++ { k = $1 FS $2; b[k] = ++n[k] > 1 ? b[k] ", " $3 : $3 }
-              END { for (k in b) print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) }' <<<"$edges") || exit 1
+              NF == 3 && !dup[$0]++ { k = $1 FS $2; if (!n[k]++) keys[++m] = k; b[k] = n[k] > 1 ? b[k] ", " $3 : $3 }
+              END { for (i = 1; i <= m; i++) { k = keys[i]; print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) } }' <<<"$edges") || exit 1
             while IFS=$'\t' read -r from to seen; do
               gha_annotate "$kind" -p file="$f" '%s imports %s, a package of another module of %s, in %s; %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only or drop it; a module that ships nothing for Windows or macOS drops %s instead' \
                 "$from" "$to" "$owner" "$seen" "$f" "$f"
-            done < <(sort <<<"$grouped")
+            done <<<"$grouped"
             [ "$kind" = warning ]
           ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
 
