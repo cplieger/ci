@@ -74,7 +74,17 @@ cmd_stage() { # <tree-ish> <dir>
 # package's module, the nearest go.mod at or above it. On status 1 stdout is the
 # reason.
 client_module() {
-  local mod=$1
+  local mod=$1 top dir
+  # A symlinked directory could lead the build out of the tree.
+  top=$(pwd -P)
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || dir=
+  case "$dir/" in
+    "$top/"*) ;;
+    *)
+      printf '%s is no directory inside the tree' "$1"
+      return 1
+      ;;
+  esac
   until [ -f "$mod/go.mod" ]; do
     if [ "$mod" = . ]; then
       printf 'no go.mod is at or above %s' "$1"
@@ -95,7 +105,7 @@ cmd_build() { # <tree-ish> <tag> <dir>
   case "$name" in
     '' | .* | *[!a-z0-9._-]*) die "the binary name in BINARIES must be lowercase letters, digits, '.', '_' or '-', got '${name}'" ;;
   esac
-  [[ "$pkg" =~ ^\.(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] \
+  [[ "$pkg" =~ ^\.(/[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*)*$ ]] \
     || die "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got '${pkg}'"
   # A worktree of the tree, so the binary is the release commit's whatever the
   # job checked out.
