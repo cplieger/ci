@@ -365,6 +365,10 @@ class ClientDepsStepTest(unittest.TestCase):
                 proc = self.run_step()
                 self.assert_fails(proc, want)
                 self.assertNotIn('client dependencies: no windows build', proc.stdout)
+                if name == 'lib.go':
+                    # The annotation carries go list's own reason, not only stderr.
+                    (line,) = [x for x in proc.stdout.splitlines() if x.startswith(want)]
+                    self.assertIn('github.com/cplieger/missing', line)
 
     def test_a_malformed_declaration_fails_without_echoing_it(self) -> None:
         for text in ('linux\n', 'darwin darwin\n', '::warning::injected\n', 'darwin\nwindows\n'):

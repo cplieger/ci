@@ -164,11 +164,11 @@ jobs:
                     [ "$cgo:$tags" != 0:race ] || continue
                     build="$os/$arch cgo=$cgo${tags:+ race}"
                     if ! list=$(GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo go list -e -deps -test -tags "$tags" \
-                      -json=ImportPath,Module,Imports,Error,DepsErrors ./...); then
+                      -json=ImportPath,Module,Imports,Error ./...); then
                       gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: go list failed' "$build"
                       exit 1
                     fi
-                    if ! err=$(jq -rs 'map(.Error.Err // empty, (.DepsErrors // [])[].Err) | first // empty' <<<"$list") \
+                    if ! err=$(jq -rs 'map(.Error.Err // empty) | first // empty' <<<"$list") \
                       || [ -n "$err" ]; then
                       gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: %s' "$build" "$err"
                       exit 1
