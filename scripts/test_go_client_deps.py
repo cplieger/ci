@@ -1,8 +1,11 @@
-"""go-ci.yaml's "Client dependencies" step: a client requires no module of the repository's owner.
+"""go-ci.yaml's "Client dependencies" step: a client builds off Linux with no first-party package.
 
-A module whose .go-os names Windows or macOS is a client app. The step body is
-read from the workflow and run with a real `go` and git over scratch modules,
-so what is tested is what ships.
+A module whose .go-os names Windows or macOS is a client app: each build go
+list reads for those systems imports no package of another module of the
+repository's owner, while files built for Linux only may import anything. The
+step body is read from the workflow and run with a real `go` and git over
+scratch modules that local replaces resolve offline, so what is tested is what
+ships.
 """
 
 from __future__ import annotations
@@ -21,21 +24,26 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / '.github' / 'workflows' / 'go-ci.yaml'
 MARKER = '/tmp/_ci_failures'
 LINUX = 'client dependencies: no .go-os, so this module runs on Linux only'
-CLEAN = 'client dependencies: the client requires no module of github.com/cplieger/'
-FIRST_PARTY = 'a module of github.com/cplieger/, but .go-os makes this module a client'
 FORMAT = 'must hold one line of comma-separated GOOS names'
-REQUIRES = """\
-    module example.com/client
+LIB = 'github.com/cplieger/go/errcode'
+CLIENT = 'github.com/cplieger/client'
+GO_MOD = f"""\
+module {CLIENT}
 
-    go 1.24
+go 1.24
 
-    require (
-    \tgithub.com/cplieger/go/errcode v1.2.0
-    \tgithub.com/stretchr/testify v1.9.0
-    \tgithub.com/cplieger-labs/x v0.1.0
-    \tgithub.com/cplieger/toolbelt/v3 v3.16.0 // indirect
-    )
-    """
+require (
+\t{LIB} v1.2.0
+\texample.com/third v0.1.0
+\tgithub.com/escarcelle/y v1.0.0
+)
+
+replace (
+\t{LIB} => ../errcode
+\texample.com/third => ../third
+\tgithub.com/escarcelle/y => ../y
+)
+"""
 
 
 def steps() -> list[dict]:
@@ -47,6 +55,28 @@ def step() -> dict:
     return found
 
 
+def imports(owner: str, importer: str, imported: str, seen: str, decl: str = '.go-os') -> str:
+    """The step's whole sentence for one import."""
+    return (
+        f'{importer} imports {imported}, a package of another module of github.com/{owner}/, '
+        f'in {seen}; {decl} makes this module a client, which builds off Linux from the standard '
+        'library, its own packages and third-party modules. Build that import for Linux only, '
+        f'drop it, or drop {decl}'
+    )
+
+
+def builds(goos: str, arch: str = '', cgo: str = '', race: str = '') -> str:
+    """The builds of one OS in the step's order, kept where the constraint holds."""
+    names = [
+        f'{goos}/{a} cgo={c}{t}'
+        for a in ('amd64', 'arm64')
+        for c in ('0', '1')
+        for t in ('', ' race')
+        if arch in ('', a) and cgo in ('', c) and race in ('', t.strip() or 'off')
+    ]
+    return 'the builds ' + ', '.join(names)
+
+
 @unittest.skipUnless(shutil.which('go') or os.environ.get('CI'), 'needs a go toolchain on PATH')
 class ClientDepsStepTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -54,14 +84,38 @@ class ClientDepsStepTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         self.mod = self.tmp / 'mod'
         self.mod.mkdir()
-        self.write('go.mod', 'module example.com/client\n\ngo 1.24\n')
+        self.write('errcode/go.mod', f'module {LIB}\n\ngo 1.24\n', root=self.tmp)
+        self.write(
+            'errcode/errcode.go',
+            f'package errcode\n\nimport _ "{LIB}/internal/sub"\n\nfunc X() {{}}\n',
+            root=self.tmp,
+        )
+        self.write('errcode/internal/sub/sub.go', 'package sub\n', root=self.tmp)
+        self.write(
+            'third/go.mod',
+            f'module example.com/third\n\ngo 1.24\n\nrequire {LIB} v1.2.0\n',
+            root=self.tmp,
+        )
+        self.write(
+            'third/third.go',
+            f'package third\n\nimport "{LIB}"\n\nfunc X() {{ errcode.X() }}\n',
+            root=self.tmp,
+        )
+        self.write('y/go.mod', 'module github.com/escarcelle/y\n\ngo 1.24\n', root=self.tmp)
+        self.write('y/y.go', 'package y\n\nfunc X() {}\n', root=self.tmp)
+        self.write('go.mod', GO_MOD)
         self.write('main.go', 'package main\n\nfunc main() {}\n')
         self.marker = self.tmp / 'failures'
 
-    def write(self, rel: str, text: str) -> None:
-        path = self.mod / rel
+    def write(self, rel: str, text: str, root: pathlib.Path | None = None) -> None:
+        path = (root or self.mod) / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
+
+    def use(self, name: str, path: str, constraint: str = '') -> None:
+        """A file of package main that imports PATH, under CONSTRAINT when one is given."""
+        head = f'//go:build {constraint}\n\n' if constraint else ''
+        self.write(name, f'{head}package main\n\nimport _ "{path}"\n')
 
     def run_step(
         self,
@@ -99,6 +153,7 @@ class ClientDepsStepTest(unittest.TestCase):
     def assert_passes(self, proc: subprocess.CompletedProcess[str], message: str) -> None:
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(message, proc.stdout)
+        self.assertNotIn('::error', proc.stdout)
         self.assertFalse(self.marker.exists())
 
     def assert_fails(self, proc: subprocess.CompletedProcess[str], *messages: str) -> None:
@@ -107,43 +162,89 @@ class ClientDepsStepTest(unittest.TestCase):
             self.assertIn(message, proc.stdout + proc.stderr)
         self.assertEqual(self.marker.read_text(), 'client-deps\n')
 
-    def test_a_module_with_no_declaration_runs_on_linux_and_may_require_anything(self) -> None:
-        self.write('go.mod', REQUIRES)
+    def test_a_module_with_no_declaration_runs_on_linux_and_may_import_anything(self) -> None:
+        self.use('lib.go', LIB)
         self.assert_passes(self.run_step(), LINUX)
 
-    def test_a_client_with_no_first_party_require_passes(self) -> None:
+    def test_a_client_whose_linux_files_import_first_party_packages_passes(self) -> None:
         self.write('.go-os', 'darwin,windows\n')
+        self.write('internal/own/own.go', 'package own\n')
         self.write(
-            'go.mod',
-            'module example.com/client\n\ngo 1.24\n\nrequire github.com/stretchr/testify v1.9.0\n',
+            'main.go', f'package main\n\nimport _ "{CLIENT}/internal/own"\n\nfunc main() {{}}\n'
         )
-        self.assert_passes(self.run_step(), CLEAN)
+        self.use('server.go', LIB, 'linux')
+        self.use('server_test.go', 'example.com/third', 'linux')
+        self.assert_passes(
+            self.run_step(),
+            'client dependencies: no darwin,windows build imports a package of another module '
+            'of github.com/cplieger/',
+        )
 
-    def test_each_first_party_require_of_a_client_is_named(self) -> None:
+    def test_an_import_in_every_build_is_named_once_and_alone(self) -> None:
+        # errcode's own import of its internal/sub is errcode's, so it is not named.
         self.write('.go-os', 'windows\n')
-        self.write('go.mod', REQUIRES)
+        self.use('lib.go', LIB)
+        self.write('main_test.go', 'package main\n')
         proc = self.run_step()
+        message = imports('cplieger', CLIENT, LIB, 'every build (8)')
+        self.assert_fails(proc, f'::error file=.go-os::{message}')
+        self.assertEqual(proc.stdout.count('::error'), 1, proc.stdout)
+
+    def test_each_build_go_list_reads_is_read(self) -> None:
+        for constraint, seen in (
+            ('amd64', builds('windows', arch='amd64')),
+            ('arm64', builds('windows', arch='arm64')),
+            ('!cgo', builds('windows', cgo='0')),
+            ('cgo', builds('windows', cgo='1')),
+            ('!race', builds('windows', race='off')),
+            ('race', builds('windows', race='race')),
+        ):
+            with self.subTest(constraint=constraint):
+                self.setUp()
+                self.write('.go-os', 'windows\n')
+                self.use('lib.go', LIB, constraint)
+                self.assert_fails(self.run_step(), imports('cplieger', CLIENT, LIB, seen))
+
+    def test_each_declared_system_is_read(self) -> None:
+        for goos in ('darwin', 'windows'):
+            with self.subTest(goos=goos):
+                self.setUp()
+                self.write('.go-os', 'darwin,windows\n')
+                self.use('lib.go', LIB, goos)
+                self.assert_fails(self.run_step(), imports('cplieger', CLIENT, LIB, builds(goos)))
+
+    def test_an_import_in_a_test_file_counts(self) -> None:
+        self.write('.go-os', 'windows\n')
+        self.write('main_test.go', f'package main\n\nimport _ "{LIB}"\n')
         self.assert_fails(
-            proc,
-            f'::error file=go.mod::go.mod requires github.com/cplieger/go/errcode v1.2.0, {FIRST_PARTY}',
-            f'::error file=go.mod::go.mod requires github.com/cplieger/toolbelt/v3 v3.16.0 // indirect, {FIRST_PARTY}',
+            self.run_step(),
+            f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (8)")}',
         )
-        self.assertNotIn('testify', proc.stdout)
-        self.assertNotIn('cplieger-labs', proc.stdout)
+
+    def test_an_import_through_a_third_party_module_names_its_importer(self) -> None:
+        self.write('.go-os', 'windows\n')
+        self.use('lib.go', LIB)
+        self.use('third.go', 'example.com/third')
+        proc = self.run_step()
+        self.assert_fails(proc)
+        lines = [line for line in proc.stdout.splitlines() if line.startswith('::error')]
+        self.assertEqual(
+            lines,
+            [
+                f'::error file=.go-os::{imports("cplieger", "example.com/third", LIB, "every build (8)")}',
+                f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (8)")}',
+            ],
+        )
 
     def test_the_owner_is_the_repository_owner(self) -> None:
-        self.write('.go-os', 'darwin\n')
-        self.write(
-            'go.mod',
-            'module example.com/client\n\ngo 1.24\n\nrequire (\n\tgithub.com/cplieger/x v1.0.0\n'
-            '\tgithub.com/escarcelle/y v1.0.0\n)\n',
-        )
+        self.write('.go-os', 'windows\n')
+        self.use('lib.go', LIB)
+        self.use('y.go', 'github.com/escarcelle/y')
         proc = self.run_step(owner='escarcelle')
         self.assert_fails(
-            proc,
-            'go.mod requires github.com/escarcelle/y v1.0.0, a module of github.com/escarcelle/',
+            proc, imports('escarcelle', CLIENT, 'github.com/escarcelle/y', 'every build (8)')
         )
-        self.assertNotIn('cplieger/x', proc.stdout)
+        self.assertNotIn(LIB, proc.stdout)
 
     def test_a_main_line_run_of_a_two_branch_repository_only_warns(self) -> None:
         for event, base, ref in (
@@ -153,11 +254,11 @@ class ClientDepsStepTest(unittest.TestCase):
             with self.subTest(event=event):
                 self.setUp()
                 self.write('.go-os', 'windows\n')
-                self.write('go.mod', REQUIRES)
+                self.use('lib.go', LIB)
                 proc = self.run_step(event=event, base=base, ref=ref)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn(
-                    '::warning file=go.mod::go.mod requires github.com/cplieger/go/errcode',
+                    f'::warning file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (8)")}',
                     proc.stdout,
                 )
                 self.assertFalse(self.marker.exists())
@@ -176,30 +277,55 @@ class ClientDepsStepTest(unittest.TestCase):
             with self.subTest(default=default, event=event, ref=ref):
                 self.setUp()
                 self.write('.go-os', 'windows\n')
-                self.write('go.mod', REQUIRES)
+                self.use('lib.go', LIB)
                 self.assert_fails(
                     self.run_step(default=default, event=event, base=base, ref=ref),
-                    '::error file=go.mod::go.mod requires github.com/cplieger/go/errcode',
+                    f'::error file=.go-os::{CLIENT} imports {LIB}',
                 )
 
     def test_a_nested_module_is_named_by_its_repository_path(self) -> None:
         self.write('.go-os', 'windows\n')
-        self.write('go.mod', REQUIRES)
+        self.use('lib.go', LIB)
         self.assert_fails(
             self.run_step(module_dir='cmd/client'),
-            '::error file=cmd/client/go.mod::cmd/client/go.mod requires github.com/cplieger/go/errcode v1.2.0, '
-            'a module of github.com/cplieger/, but cmd/client/.go-os makes this module a client',
+            '::error file=cmd/client/.go-os::'
+            + imports('cplieger', CLIENT, LIB, 'every build (8)', decl='cmd/client/.go-os'),
         )
 
-    def test_an_unreadable_go_mod_fails_closed(self) -> None:
-        self.write('.go-os', 'windows\n')
-        self.write('go.mod', 'module example.com/client\n\nrequire (\n')
-        proc = self.run_step()
-        self.assert_fails(
-            proc,
-            '::error file=go.mod::client dependencies: go mod edit -json could not read go.mod',
-        )
-        self.assertNotIn(CLEAN, proc.stdout)
+    def test_a_build_go_list_cannot_read_fails_closed(self) -> None:
+        for name, text, want in (
+            (
+                'go.mod',
+                f'module {CLIENT}\n\nrequire (\n',
+                (
+                    '::error file=.go-os::client dependencies: go list could not list the '
+                    'windows/amd64 cgo=0 build\n'
+                ),
+            ),
+            (
+                'lib.go',
+                'package main\n\nimport _ "github.com/cplieger/missing"\n',
+                (
+                    '::error file=.go-os::client dependencies: go list could not list the '
+                    'windows/amd64 cgo=0 build: '
+                ),
+            ),
+            (
+                'lib.go',
+                '//go:build race\n\npackage main\n\nimport _ "github.com/cplieger/missing"\n',
+                (
+                    '::error file=.go-os::client dependencies: go list could not list the '
+                    'windows/amd64 cgo=0 race build: '
+                ),
+            ),
+        ):
+            with self.subTest(name=name, text=text):
+                self.setUp()
+                self.write('.go-os', 'windows\n')
+                self.write(name, text)
+                proc = self.run_step()
+                self.assert_fails(proc, want)
+                self.assertNotIn('client dependencies: no windows build', proc.stdout)
 
     def test_a_malformed_declaration_fails_without_echoing_it(self) -> None:
         for text in ('linux\n', 'darwin darwin\n', '::warning::injected\n', 'darwin\nwindows\n'):

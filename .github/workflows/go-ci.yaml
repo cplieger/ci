@@ -122,14 +122,14 @@ jobs:
         continue-on-error: true
         run: ( go vet ./... ) || { echo "vet" >> /tmp/_ci_failures; exit 1; }
 
-      # A module whose .go-os names Windows or macOS is a client app, and a
-      # client requires no module of the repository's owner: it builds from the
-      # standard library, so no library needs a Windows or macOS leg. The main
-      # line of a two-branch repository takes only what its dev line passed,
-      # so a pull request into main or a push to main warns until a promotion
-      # carries the change. GITHUB_EVENT_NAME, GITHUB_BASE_REF, GITHUB_REF and
-      # GITHUB_REPOSITORY_OWNER are the runner's: the caller's in a reusable call.
-      # errexit is off left of the `||`. scripts/test_go_client_deps.py runs this body.
+      # A .go-os module builds off Linux from the standard library, its own
+      # packages and third-party modules only, so no library of the owner needs a
+      # Windows or macOS leg. go list reads each such build (amd64 and arm64, cgo
+      # and the race tag off and on, tests included) without compiling it; files
+      # built for Linux only may import anything. The main line of a dev-default
+      # repo takes only what dev passed, so it warns. The GITHUB_* variables are
+      # the caller's in a reusable call; errexit is off left of the `||`.
+      # scripts/test_go_client_deps.py runs this body.
       - name: Client dependencies
         id: client-deps
         continue-on-error: true
@@ -141,8 +141,8 @@ jobs:
           (
             . "$CI_TOOLS/gha-log.sh"
             . "$CI_TOOLS/go-opt-in-files.sh"
-            f=.go-os g=go.mod
-            [ "$MODULE_DIR" = . ] || { f="$MODULE_DIR/.go-os"; g="$MODULE_DIR/go.mod"; }
+            f=.go-os
+            [ "$MODULE_DIR" = . ] || f="$MODULE_DIR/.go-os"
             if ! goos=$(go_os_list .); then
               gha_annotate error -p file="$f" '%s' "$goos"
               exit 1
@@ -152,14 +152,38 @@ jobs:
               exit 0
             fi
             owner="github.com/$GITHUB_REPOSITORY_OWNER/"
-            if ! json=$(go mod edit -json) || ! reqs=$(jq -r --arg p "$owner" '.Require // [] | .[]
-              | select(.Path | startswith($p))
-              | "\(.Path) \(.Version)\(if .Indirect then " // indirect" else "" end)"' <<<"$json"); then
-              gha_annotate error -p file="$g" 'client dependencies: go mod edit -json could not read go.mod'
-              exit 1
-            fi
-            if [ -z "$reqs" ]; then
-              echo "client dependencies: the client requires no module of $owner"
+            # Each line: importing package, imported package, build. Only the first
+            # step into another owner module is named: what that module imports is its own.
+            edges='' builds=0
+            for os in $goos; do
+              for arch in amd64 arm64; do
+                for cgo in 0 1; do
+                  for tags in '' race; do
+                    build="$os/$arch cgo=$cgo${tags:+ race}"
+                    builds=$((builds + 1))
+                    if ! list=$(GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo go list -e -deps -test -tags "$tags" \
+                      -json=ImportPath,Module,Imports,Error,DepsErrors ./...); then
+                      gha_annotate error -p file="$f" 'client dependencies: go list could not list the %s build' "$build"
+                      exit 1
+                    fi
+                    if ! err=$(jq -rs 'map(.Error.Err // empty, (.DepsErrors // [])[].Err) | first // empty' <<<"$list") \
+                      || [ -n "$err" ]; then
+                      gha_annotate error -p file="$f" 'client dependencies: go list could not list the %s build: %s' "$build" "$err"
+                      exit 1
+                    fi
+                    found=$(jq -rs --arg p "$owner" --arg b "$build" '
+                      def foreign: (. // {}) | (.Path // "" | startswith($p)) and (.Main | not);
+                      (map({key: .ImportPath, value: .Module}) | from_entries) as $mod
+                      | .[] | select($mod[.ImportPath] | foreign | not) | .ImportPath as $from | (.Imports // [])[]
+                      | select($mod[.] | foreign)
+                      | [($from, .) | sub(" \\[.*\\]$"; "")] + [$b] | join("\t")' <<<"$list") || exit 1
+                    edges+=${found:+$found$'\n'}
+                  done
+                done
+              done
+            done
+            if [ -z "$edges" ]; then
+              echo "client dependencies: no $(paste -sd, - <<<"$goos") build imports a package of another module of $owner"
               exit 0
             fi
             kind=error
@@ -169,10 +193,12 @@ jobs:
             }; then
               kind=warning
             fi
-            while IFS= read -r r; do
-              gha_annotate "$kind" -p file="$g" '%s requires %s, a module of %s, but %s makes this module a client, which builds from the standard library alone. Drop the require, or the .go-os file' \
-                "$g" "$r" "$owner" "$f"
-            done <<<"$reqs"
+            while IFS=$'\t' read -r from to seen; do
+              gha_annotate "$kind" -p file="$f" '%s imports %s, a package of another module of %s, in %s; %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only, drop it, or drop %s' \
+                "$from" "$to" "$owner" "$seen" "$f" "$f"
+            done < <(awk -F'\t' -v all="$builds" '
+              NF == 3 && !dup[$0]++ { k = $1 FS $2; b[k] = ++n[k] > 1 ? b[k] ", " $3 : $3 }
+              END { for (k in b) print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) }' <<<"$edges" | sort)
             [ "$kind" = warning ]
           ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
 
