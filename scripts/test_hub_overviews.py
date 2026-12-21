@@ -120,6 +120,20 @@ class HubCalls(unittest.TestCase):
             '    write failed: PATCH /repositories/o/i/: HTTP 422\n',
         )
 
+    def test_an_answer_whose_body_is_lost_is_a_failed_read_or_write_not_no_answer(self):
+        lost = (200, fake.Stream(b'{"desc', ConnectionResetError()))
+        self.hub(lost, lost)
+        with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
+            self.assertFalse(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
+        self.assertEqual(
+            err.getvalue(),
+            '    read failed: GET /repositories/o/i/: HTTP 200, its body was lost'
+            ' (ConnectionResetError)\n'
+            '    write failed: PATCH /repositories/o/i/: HTTP 200, its body was lost'
+            ' (ConnectionResetError)\n',
+        )
+
     def test_a_redirect_is_a_refusal_never_followed(self):
         peer = self.hub((302, b'', {'Location': 'https://elsewhere.example/'}))
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO):
