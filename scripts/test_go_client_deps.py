@@ -27,6 +27,8 @@ LINUX = 'client dependencies: no .go-os, so this module runs on Linux only'
 FORMAT = 'must hold one line of comma-separated GOOS names'
 LIB = 'github.com/cplieger/go/errcode'
 CLIENT = 'github.com/cplieger/client'
+# Sorts after CLIENT, yet go list lists it first: the order test tells its order from a sort.
+THIRD = 'zz.example/third'
 GO_MOD = f"""\
 module {CLIENT}
 
@@ -34,7 +36,7 @@ go 1.24
 
 require (
 \t{LIB} v1.2.0
-\texample.com/third v0.1.0
+\t{THIRD} v0.1.0
 \texample.com/plain v0.1.0
 \tgithub.com/cplieger-labs/x v0.1.0
 \tgithub.com/escarcelle/y v1.0.0
@@ -42,7 +44,7 @@ require (
 
 replace (
 \t{LIB} => ../errcode
-\texample.com/third => ../third
+\t{THIRD} => ../third
 \texample.com/plain => ../plain
 \tgithub.com/cplieger-labs/x => ../labs
 \tgithub.com/escarcelle/y => ../y
@@ -96,7 +98,7 @@ class ClientDepsStepTest(unittest.TestCase):
         self.write('errcode/internal/sub/sub.go', 'package sub\n', root=self.tmp)
         self.write(
             'third/go.mod',
-            f'module example.com/third\n\ngo 1.24\n\nrequire {LIB} v1.2.0\n',
+            f'module {THIRD}\n\ngo 1.24\n\nrequire {LIB} v1.2.0\n',
             root=self.tmp,
         )
         self.write(
@@ -179,7 +181,7 @@ class ClientDepsStepTest(unittest.TestCase):
             'main.go', f'package main\n\nimport _ "{CLIENT}/internal/own"\n\nfunc main() {{}}\n'
         )
         self.use('server.go', LIB, 'linux')
-        self.use('server_test.go', 'example.com/third', 'linux')
+        self.use('server_test.go', THIRD, 'linux')
         self.assert_passes(
             self.run_step(),
             'client dependencies: no darwin,windows build imports a package of another module '
@@ -259,17 +261,17 @@ class ClientDepsStepTest(unittest.TestCase):
             f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (6)")}',
         )
 
-    def test_an_import_through_a_third_party_module_names_its_importer(self) -> None:
+    def test_imports_are_named_in_go_list_order_with_their_importer(self) -> None:
         self.write('.go-os', 'windows\n')
         self.use('lib.go', LIB)
-        self.use('third.go', 'example.com/third')
+        self.use('third.go', THIRD)
         proc = self.run_step()
         self.assert_fails(proc)
         lines = [line for line in proc.stdout.splitlines() if line.startswith('::error')]
         self.assertEqual(
             lines,
             [
-                f'::error file=.go-os::{imports("cplieger", "example.com/third", LIB, "every build (6)")}',
+                f'::error file=.go-os::{imports("cplieger", THIRD, LIB, "every build (6)")}',
                 f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (6)")}',
             ],
         )
@@ -368,7 +370,9 @@ class ClientDepsStepTest(unittest.TestCase):
                 if name == 'lib.go':
                     # The annotation carries go list's own reason, not only stderr.
                     (line,) = [x for x in proc.stdout.splitlines() if x.startswith(want)]
-                    self.assertIn('github.com/cplieger/missing', line)
+                    self.assertIn(
+                        'cannot find module providing package github.com/cplieger/missing', line
+                    )
 
     def test_a_malformed_declaration_fails_without_echoing_it(self) -> None:
         for text in ('linux\n', 'darwin darwin\n', '::warning::injected\n', 'darwin\nwindows\n'):

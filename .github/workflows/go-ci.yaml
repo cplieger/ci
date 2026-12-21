@@ -152,8 +152,8 @@ jobs:
               exit 0
             fi
             owner="github.com/$GITHUB_REPOSITORY_OWNER/"
-            # Each line: importing package, imported package, build. Only the first
-            # step into another owner module is named: what that module imports is its own.
+            # Each line: importing package, imported package, build. An importer inside
+            # another owner module is skipped: what that module imports is its own.
             edges='' builds=0
             for os in $goos; do
               built=
@@ -193,7 +193,7 @@ jobs:
               fi
             done
             if [ -z "$edges" ]; then
-              echo "client dependencies: no $(paste -sd, - <<<"$goos") build imports a package of another module of $owner"
+              echo "client dependencies: no ${goos//$'\n'/,} build imports a package of another module of $owner"
               exit 0
             fi
             kind=error
