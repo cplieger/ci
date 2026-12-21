@@ -2,7 +2,7 @@
 # An image's Release assets in one directory: the SBOM, each tree file (the tree's dashboards, then
 # TREE_FILES) and any opted-in client binaries, each with a cosign bundle and, but the SBOM, a .sha256.
 #   stage <tree-ish> <dir>  writes each tree file the tree holds into an existing <dir>, with its checksum; reads git in the working directory
-#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree for each BINARY_TARGETS entry as <name>-<goos>-<goarch>[.exe] with its checksum, stamped -X main.version=<tag>, and lists them in <dir>/binary-assets.txt; nothing without BINARIES
+#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree for each binary_targets entry as <name>-<goos>-<goarch>[.exe] with its checksum, stamped -X main.version=<tag>, and lists them in <dir>/binary-assets.txt; nothing without BINARIES
 #   sign <tag> <dir>        writes <file>.sigstore.json beside the SBOM and each staged file
 #   names <tag> <dir>       prints the Release's asset names, one per line; fails naming the first file <dir> lacks or holds empty
 #   check <tag> <name...>   fails naming the first name GITHUB_REPOSITORY's published Release of <tag> does not list
@@ -16,12 +16,13 @@ TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TOOLS/retry.sh"
 # shellcheck source=SCRIPTDIR/gh-api.sh
 . "$TOOLS/gh-api.sh"
+# shellcheck source=SCRIPTDIR/go-opt-in-files.sh
+. "$TOOLS/go-opt-in-files.sh"
 
 SBOM=sbom.spdx.json
 # A file's asset name is its basename, so no two paths here may share one, nor
 # a dashboard's (dashboards.sh).
 TREE_FILES=(docs/openapi.json)
-BINARY_TARGETS=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64)
 # Not an asset: sign and names read it to know which binaries the build step made.
 BINARY_LIST=binary-assets.txt
 
@@ -69,8 +70,30 @@ cmd_stage() { # <tree-ish> <dir>
   done <<<"$paths"
 }
 
+# binary_targets <package>, run in the tree's worktree with a package cmd_build
+# accepted: linux/amd64 and linux/arm64, then amd64 and arm64 of each system the
+# package's module (the nearest go.mod at or above it) declares in .go-os, one
+# per line. On status 1 stdout is the reason.
+binary_targets() {
+  local mod=$1 oses goos
+  until [ -f "$mod/go.mod" ]; do
+    if [ "$mod" = . ]; then
+      printf 'no go.mod is at or above %s' "$1"
+      return 1
+    fi
+    mod=${mod%/*}
+  done
+  oses=$(go_os_list "${mod#./}") || {
+    printf '%s' "$oses"
+    return 1
+  }
+  for goos in linux $oses; do
+    printf '%s/amd64\n%s/arm64\n' "$goos" "$goos"
+  done
+}
+
 cmd_build() { # <tree-ish> <tag> <dir>
-  local tree=$1 tag=$2 dir=$3 name pkg src target goos goarch out
+  local tree=$1 tag=$2 dir=$3 name pkg src list target goos goarch out targets
   [ -n "${BINARIES:-}" ] || return 0
   case "$BINARIES" in
     *=*) name=${BINARIES%%=*} pkg=${BINARIES#*=} ;;
@@ -80,7 +103,7 @@ cmd_build() { # <tree-ish> <tag> <dir>
     '' | .* | *[!a-z0-9._-]*) die "the binary name in BINARIES must be lowercase letters, digits, '.', '_' or '-', got '${name}'" ;;
   esac
   case "$pkg" in
-    . | ./*) ;;
+    . | ./*[!/]) ;;
     *) die "the package in BINARIES must be . or ./<dir>, got '${pkg}'" ;;
   esac
   case "/$pkg/" in
@@ -90,8 +113,13 @@ cmd_build() { # <tree-ish> <tag> <dir>
   # job checked out.
   src=$(mktemp -d)
   git worktree add --quiet --detach "$src" "$tree" || die "git cannot check out ${tree} to build ${name}"
+  if ! list=$(cd "$src" && binary_targets "$pkg"); then
+    git worktree remove --force "$src"
+    die "${name} cannot be built from ${tree}: ${list}. ${tag} is not published without it."
+  fi
+  mapfile -t targets <<<"$list"
   : >"$dir/$BINARY_LIST"
-  for target in "${BINARY_TARGETS[@]}"; do
+  for target in "${targets[@]}"; do
     goos=${target%/*} goarch=${target#*/}
     out="${name}-${goos}-${goarch}"
     [ "$goos" != windows ] || out="${out}.exe"

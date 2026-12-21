@@ -226,8 +226,8 @@ run_step "$t"
 expect_rc 'no-generator: passes' 0
 expect_runs 'no-generator: only the root generator runs' 'wiregen: go -C . run ./cmd/gen'
 
-# grelot's shape: the root is `package main` (the server) and imports wiregen only
-# from a test file, to check its import graph; the real generator is cmd/gen.
+# A root `package main` that imports wiregen only from a test file, to check its
+# import graph; the real generator is cmd/gen.
 echo 'a package main root whose only wiregen import is a test file'
 t="$WORK/testimport"
 gomod "$t" example.com/app "$(uses_wiregen github.com/cplieger/wiregen)"

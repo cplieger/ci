@@ -597,7 +597,7 @@ jobs:
           # binaries, <name>=<package> (scripts/release-assets.sh build).
           BINARIES=""
           case "$REPO_NAME" in
-            grelot) BINARIES="grelot=." ;;
+            grelot) BINARIES="grelot=./cmd/grelot" ;;
           esac
 
           # Each images/<name>/Dockerfile's licences, a JSON object of name to

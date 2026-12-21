@@ -500,7 +500,7 @@ policy_value() { # <repo name> <key> -> that key's value from the policy step
   sed -n "s/^$2=//p" "$WORK/policy-out"
 }
 chk "D-P12 grelot's Release carries its client as binaries, and no other repository's does" \
-  "$(policy_value grelot binaries)|$(policy_value marotte binaries)|$(policy_value knell binaries)" "grelot=.||"
+  "$(policy_value grelot binaries)|$(policy_value marotte binaries)|$(policy_value knell binaries)" "grelot=./cmd/grelot||"
 chk "D-P13 manade's four runner images carry GitHub's runner and Docker's binaries, and no other repository names one" \
   "$(policy_value manade runner_image_licenses)|$(policy_value marotte runner_image_licenses)" \
   '{"base":"GPL-3.0-or-later AND MIT AND Apache-2.0","build":"GPL-3.0-or-later AND MIT AND Apache-2.0","browser":"GPL-3.0-or-later AND MIT AND Apache-2.0","docker":"GPL-3.0-or-later AND MIT AND Apache-2.0"}|{}'
@@ -1585,7 +1585,7 @@ SH
 chmod 755 "$NBIN/sleep" "$NBIN/cosign"
 NOTESREPO="$WORK/notesrepo"
 git init -q -b main "$NOTESREPO"
-commit_in "$NOTESREPO" "feat: first" main.go=v1 >/dev/null
+commit_in "$NOTESREPO" "feat: first" main.go=v1 go.mod="module example.com/app" .go-os=darwin,windows >/dev/null
 prev_sbom() { # env-prefixed: runs the step in NOTESREPO; prints EXIT=n on failure
   : >"$COSIGN_LOG"
   rm -f "$WORK/sbom-prev.spdx.json"
@@ -2044,7 +2044,7 @@ chk "D-B2 without BINARIES nothing is built" "$(stage_signed "$DSH" | cut -d'|' 
 printf 'v9-working-tree\n' >"$NOTESREPO/main.go"
 r=$(BINARIES='app=.' stage_signed "$DSH")
 git -C "$NOTESREPO" checkout -q -- main.go
-chk "D-B3 BINARIES builds six targets, each with its checksum and signature, beside the other assets" \
+chk "D-B3 BINARIES builds Linux and each .go-os system on both arches, each with its checksum and signature, beside the other assets" \
   "$r|$(signed)" "0|$(sorted_words "$BIN_NAMES binary-assets.txt $DASH_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|8"
 chk "D-B3 each from the release commit's tree, without cgo, stamped with the tag" \
   "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
@@ -2053,7 +2053,7 @@ chk "D-B3 and its checksum matches it" "$(cd "$SSRT/release-assets" && sha256sum
 chk "D-B3 the list names the six binaries in target order" "$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt")" \
   "app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 app-windows-amd64.exe app-windows-arm64.exe "
 chk "D-B3 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
-for bad in 'app' '=.' 'App=.' '.app=.' 'a/b=.' 'app=cmd/app' 'app=/abs' 'app=./../x'; do
+for bad in 'app' '=.' 'App=.' '.app=.' 'a/b=.' 'app=cmd/app' 'app=/abs' 'app=./' 'app=./cmd/app/' 'app=./../x'; do
   : >"$GO_LOG"
   r=$(BINARIES="$bad" stage_signed "$DSH" | cut -d'|' -f1)
   chk "D-B4 BINARIES '$bad' fails the step before any build" "$r|$(wc -l <"$GO_LOG" | tr -d ' ')" "1|0"
@@ -2065,6 +2065,43 @@ chk "D-B5 a failed build fails the step, signing nothing" "$r|$(signed)" "1|0"
 chk_has "D-B5 naming the binary and the target" "$(cat "$WORK/ss.log")" \
   "::error::app-darwin-amd64 is missing, because go build of ./cmd/app for darwin/amd64 failed. v2.0.1 is not published without it."
 chk "D-B5 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
+# The targets are Linux and the systems the package's module declares.
+git -C "$NOTESREPO" checkout -q -b binaries "$DSH"
+git -C "$NOTESREPO" rm -q .go-os
+git -C "$NOTESREPO" commit -q -m "chore: Linux only"
+B_LINUX=$(git -C "$NOTESREPO" rev-parse HEAD)
+B_DARWIN=$(commit_in "$NOTESREPO" "feat: a macOS client" .go-os=darwin)
+B_NESTED=$(commit_in "$NOTESREPO" "feat: a client module" cmd/app/go.mod="module example.com/app/cmd/app" \
+  cmd/app/.go-os=windows)
+B_BADOS=$(commit_in "$NOTESREPO" "chore: a bad .go-os" cmd/app/.go-os=linux)
+git -C "$NOTESREPO" rm -q go.mod .go-os
+git -C "$NOTESREPO" commit -q -m "chore: no root module"
+B_NOMOD=$(git -C "$NOTESREPO" rev-parse HEAD)
+git -C "$NOTESREPO" checkout -q api-document
+built() { # <commit> <package> -> rc|the binary list|the targets go built, with a log in $WORK/ss.log
+  local r
+  : >"$GO_LOG"
+  r=$(BINARIES="app=$2" stage_signed "$1" | cut -d'|' -f1)
+  echo "$r|$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt" 2>/dev/null)|$(tr '\n' ' ' <"$GO_LOG")"
+}
+chk "D-B6 a module with no .go-os gets Linux binaries alone" "$(built "$B_LINUX" .)" \
+  "0|app-linux-amd64 app-linux-arm64 |linux/amd64 linux/arm64 "
+chk "D-B6 one declared system adds its two" "$(built "$B_DARWIN" .)" \
+  "0|app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 |linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 "
+chk "D-B6 the package's own module decides, not the root's" "$(built "$B_NESTED" ./cmd/app)" \
+  "0|app-linux-amd64 app-linux-arm64 app-windows-amd64.exe app-windows-arm64.exe |linux/amd64 linux/arm64 windows/amd64 windows/arm64 "
+chk "D-B6 a directory below it takes the nearest module's" "$(built "$B_NESTED" ./cmd/app/internal/x | cut -d'|' -f1,3)" \
+  "0|linux/amd64 linux/arm64 windows/amd64 windows/arm64 "
+chk "D-B6 and builds the package as named" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
+  "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=./cmd/app/internal/x main=v1"
+chk "D-B7 a malformed .go-os fails before any build" "$(built "$B_BADOS" ./cmd/app)" "1||"
+chk_has "D-B7 naming the file by its repository path" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_BADOS}: cmd/app/.go-os must hold one line of comma-separated GOOS names"
+chk "D-B7 a package in no module fails before any build" "$(built "$B_NOMOD" ./tools/gen)" "1||"
+chk_has "D-B7 naming the package" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_NOMOD}: no go.mod is at or above ./tools/gen. v2.0.1 is not published without it."
+chk "D-B7 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
+git -C "$NOTESREPO" branch -q -D binaries
 git -C "$NOTESREPO" checkout -q main
 git -C "$NOTESREPO" tag -d v2.0.1 v2.0.2 >/dev/null
 git -C "$NOTESREPO" branch -q -D api-document
