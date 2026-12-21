@@ -19,8 +19,7 @@ permissions:
 # Cancel superseded runs on the same ref for PR events only: rapid pushes to a
 # PR branch otherwise stack full CI batteries that compete for the account's
 # 20 concurrent-job budget. A push never cancels the running one, but GitHub
-# keeps one pending run per group, so a newer push replaces a pending one; each
-# push run therefore validates the whole tree.
+# keeps one pending run per group, so a newer push replaces a pending one.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

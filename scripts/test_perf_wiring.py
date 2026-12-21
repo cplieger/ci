@@ -13,6 +13,7 @@ from pathlib import Path
 
 import gh_stub
 import yaml
+from test_deadset_steps import Harness, run_detect
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / '.github' / 'workflows'
@@ -56,7 +57,18 @@ class MetaWorkflow(unittest.TestCase):
         sets = [m.start() for m in re.finditer(r'run_perf=true', script)]
         self.assertEqual(len(sets), 1)
         self.assertTrue(gate < sets[0] < after)
-        self.assertIn('[ -f tests/perf/plan.json ] && run_perf=true', script)
+        self.assertIn('if [ -f tests/perf/plan.json ] && ', script)
+
+
+class PerfSelection(Harness):
+    """detect selects perf only for an event perf-ci.yaml measures."""
+
+    def test_only_a_pull_request_or_a_merge_queue_selects_perf(self):
+        files = {'README.md': 'x\n', 'tests/perf/plan.json': '{}\n'}
+        cases = (('pull_request', 'true'), ('merge_group', 'true'), ('push', 'false'))
+        for event, want in (*cases, ('workflow_dispatch', 'false')):
+            with self.subTest(event=event):
+                self.assertEqual(run_detect(self, files, event)['run_perf'], want)
 
     def test_validate_fails_on_a_failed_perf_job(self):
         validate = self.jobs['validate']

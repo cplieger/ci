@@ -1005,8 +1005,6 @@ chk "M-S6 a path in a folder that is no longer a module keeps every module" \
   "$(scope true 'oldmod/old.go')" "$ALL"
 chk "M-S7 a push keeps every module" "$(scope false 'measure/exposition.go')" "$ALL"
 chk "M-S8 a repo with a root go.mod keeps every module" "$(scope true 'measure/exposition.go' root)" "$ALL"
-chk "M-S9 detect lists both sides of a rename, so a moved file's old module is validated" \
-  "$(grep -c 'git -c core.quotePath=false diff --name-only --no-renames' "$CI_YAML")" "2"
 chk "M-S10 a module replacing a sibling by a local path is kept when the sibling changes" \
   "$(scope true 'ssrf/ssrf.go' replaced)" 'nested=["measure","ssrf"] os=["measure"] ts=[] run=true,true,false'
 chk "M-S10 and a change to the replacing module alone keeps the scope" \

@@ -137,10 +137,8 @@ jobs:
           # --- Did any non-docs (code) file change? ---
           # A path filter on the caller would leave the required ci / validate pending
           # forever, so the workflow always runs and the heavy jobs gate on this.
-          # Only a pull request is diffed: GitHub keeps one pending run per concurrency
-          # group, so a push run may stand for several pushes and validates the whole
-          # tree. --no-renames lists both sides of a move, so the folder a file left
-          # counts as changed too.
+          # Only a pull request is diffed: a push run may stand for several pushes (the
+          # caller's concurrency group), so it selects from the whole tree.
           code_changed=true
           changed=""
           diffed=false
@@ -159,15 +157,15 @@ jobs:
             fi
             pr_base=$base
             if git cat-file -e "${base}^{commit}" 2> /dev/null; then
+              # --no-renames lists both sides of a move, so the folder a file left
+              # counts as changed too.
               changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
               diffed=true
             fi
           fi
 
-          # With a diff in hand, code changed only when some path is NOT a doc
-          # file (or blank line). grep -qvE exits 0 iff such a line exists — no
-          # subshell-scope or heredoc pitfalls. Without one (a push, a dispatch, a
-          # base that cannot be read) the fail-safe default of true stands.
+          # With a diff, code changed only when some path is not a doc file. Without
+          # one (a push, a dispatch, a base that cannot be read) it stays true.
           if [ "$diffed" = "true" ]; then
             if grep -qvE '(\.md$|^LICENSE$|^\.gitignore$|^[[:space:]]*$)' <<< "$changed"; then
               code_changed=true
@@ -180,8 +178,11 @@ jobs:
             [ -f go.mod ] && run_go=true
             [ -f jsr.json ] && run_ts=true
             [ -f Dockerfile ] && run_docker=true
-            # perf-ci.yaml's tier 2 gate enrols a repository by this file.
-            [ -f tests/perf/plan.json ] && run_perf=true
+            # perf-ci.yaml's tier 2 gate enrols a repository by this file, and its Plan
+            # step measures only a pull request or a merge queue's candidate.
+            if [ -f tests/perf/plan.json ] && [[ "${{ github.event_name }}" =~ ^(pull_request|merge_group)$ ]]; then
+              run_perf=true
+            fi
 
             # The root `./...` never crosses a nested module, so each module
             # scripts/go-modules.sh validates gets the battery at its own dir,

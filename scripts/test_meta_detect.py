@@ -371,6 +371,12 @@ class ModuleGraphDetect(Harness):
         self.assertEqual(run.rc, 0, run.out)
         return run.outputs
 
+    def test_a_moved_file_counts_for_the_module_it_left_and_the_one_it_entered(self):
+        files = {**module('alpha', 'example.com/r/alpha'), 'alpha/x.go': 'package m\n\nvar X = 1\n'}
+        files |= {**module('beta', 'example.com/r/beta'), **module('delta', 'example.com/r/delta')}
+        out = self.detect(files, {'beta/x.go': files['alpha/x.go']}, removed=('alpha/x.go',))
+        self.assertEqual(json.loads(out['go_nested_dirs']), ['alpha', 'beta'])
+
     def test_a_docs_only_push_validates_the_modules_a_replaced_run_never_saw(self):
         # Push A changes alpha, and push B, docs only, replaces A's pending run.
         files = {'README.md': 'x\n', **PAIR, **module('delta', 'example.com/r/delta')}
