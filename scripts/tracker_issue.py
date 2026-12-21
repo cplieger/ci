@@ -89,12 +89,12 @@ READ_MODES = frozenset({'fetch', 'list'})
 
 
 class GhError(Exception):
-    """An API call this script cannot proceed past; `status` is its HTTP status,
-    None when it got no answer."""
+    """An API call this script cannot proceed past: `error` is the ApiError it
+    stands for, `status` that error's HTTP status, None when it got no answer."""
 
     def __init__(self, err: ghrest.ApiError):
         super().__init__(str(err))
-        self.status = err.status
+        self.error, self.status = err, err.status
 
 
 class Target(NamedTuple):
@@ -153,13 +153,15 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
         rows = target.client.pages(path)
     except ghrest.ApiError as err:
         raise GhError(err) from None
+    if target.strict and not all(isinstance(row, dict) for row in rows):
+        raise malformed(target, 'a listing row that is not an object')
+    issues = [row for row in rows if 'pull_request' not in row]
     if target.strict:
-        for row in rows:
+        for row in issues:
             issue_number(target, row)
             if not isinstance(row.get('title'), str):
                 raise malformed(target, 'an issue without a title')
             labels = [] if row.get('labels') is None else row['labels']
-            assignees = [] if row.get('assignees') is None else row['assignees']
             if (
                 not isinstance(row.get('body'), str | None)
                 or not isinstance(labels, list)
@@ -167,14 +169,9 @@ def open_issues(target: Target, label: str = '') -> list[dict]:
                     isinstance(entry, dict) and isinstance(entry.get('name'), str)
                     for entry in labels
                 )
-                or not isinstance(assignees, list)
-                or not all(
-                    isinstance(entry, dict) and isinstance(entry.get('login'), str | None)
-                    for entry in assignees
-                )
             ):
-                raise malformed(target, 'an issue with a malformed body, labels or assignees')
-    return [row for row in rows if 'pull_request' not in row]
+                raise malformed(target, 'an issue with a malformed body or labels')
+    return issues
 
 
 def find_open(target: Target, title: str, label: str = '') -> dict | None:
@@ -256,12 +253,25 @@ def create(
     return number
 
 
+def lacks_assignee(target: Target, issue: dict, assignee: str) -> bool:
+    """Whether the open `issue` lacks `assignee`, read before any write to it,
+    so assignees that are not objects with a text or null login fail the call
+    before it changes anything; a null or missing list is none."""
+    if not assignee:
+        return False
+    assignees = [] if issue.get('assignees') is None else issue['assignees']
+    if not isinstance(assignees, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get('login'), str | None)
+        for entry in assignees
+    ):
+        raise malformed(target, 'an issue with malformed assignees')
+    return assignee not in {entry.get('login') for entry in assignees}
+
+
 def ensure_assignee(target: Target, issue: dict, assignee: str) -> None:
-    """Assign `assignee` to an open issue that lacks it; a failure only warns,
-    because the finding itself is already written, except under the id entry,
-    where it fails the call."""
-    if not assignee or assignee in {a.get('login') for a in issue.get('assignees') or []}:
-        return
+    """Assign `assignee` to an open issue that lacks_assignee; a failure only
+    warns, because the finding itself is already written, except under the id
+    entry, where it fails the call."""
     try:
         target.client.send(
             'POST',
@@ -317,6 +327,7 @@ def mode_upsert(args: argparse.Namespace) -> int:
     issue, duplicates = find_issue(args)
     if issue:
         number, current = issue['number'], label_names(issue)
+        assign = lacks_assignee(args.target, issue, args.assignee)
         edit = {}
         if (issue.get('body') or '') != (body := args.body_file.read_text()):
             edit['body'] = body
@@ -327,7 +338,8 @@ def mode_upsert(args: argparse.Namespace) -> int:
             workflow_commands.say(t'updated #{number} in {args.target.shown}')
         else:
             workflow_commands.say(t'unchanged #{number} in {args.target.shown}')
-        ensure_assignee(args.target, issue, args.assignee)
+        if assign:
+            ensure_assignee(args.target, issue, args.assignee)
     else:
         labels = create_labels(args)
         number = create(args.target, args.title, labels, args.body_file, args.assignee)
@@ -346,6 +358,7 @@ def mode_recur(args: argparse.Namespace) -> int:
     issue = find_open(args.target, args.title)
     if issue:
         number, current = issue['number'], label_names(issue)
+        assign = lacks_assignee(args.target, issue, args.assignee)
         api(
             args.target,
             'POST',
@@ -353,7 +366,8 @@ def mode_recur(args: argparse.Namespace) -> int:
             {'body': args.comment_file.read_text()},
         )
         workflow_commands.say(t'commented on #{number} in {args.target.shown}')
-        ensure_assignee(args.target, issue, args.assignee)
+        if assign:
+            ensure_assignee(args.target, issue, args.assignee)
     else:
         labels = create_labels(args)
         number = create(args.target, args.title, labels, args.body_file, args.assignee)
@@ -490,7 +504,9 @@ def main_by_id(repo_id: int, argv: list[str], client: ghrest.Client) -> bool:
     a shape the id entry refuses, raised and not printed, so the caller decides
     what of it to publish. Any other error, a text file that cannot be read
     among them, passes through as it is, as does whatever the client's
-    before_write raises unless it is an ApiError, which a tracker call wraps."""
+    before_write raises unless it is an ApiError, which a tracker call wraps;
+    a 422 from it on a label create counts as an existing label when the label
+    then reads back, as any 422 there does."""
     args = parse_args(argv, allow_reserved=True, by_id=True)
     if type(repo_id) is not int or repo_id < 1:
         raise GhError(ghrest.ApiError(None, 'not a repository id'))

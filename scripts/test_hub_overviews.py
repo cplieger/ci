@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ import gh_stub
 import ghrest
 import owner
 import owner_fixture
+import test_https_fake as fake
 import workflow_replay
 
 HERE = Path(__file__).resolve().parent
@@ -56,6 +58,63 @@ class GithubAbout(unittest.TestCase):
                 ):
                     self.assertEqual(sync.github_about('cplieger', 'demo'), want)
                 get.assert_called_once_with('repos/cplieger/demo')
+
+
+class HubCalls(unittest.TestCase):
+    """The Hub login, read and write go through ghrest.request, and a refusal is
+    named by its status alone."""
+
+    def hub(self, *replies):
+        def answer(sent):
+            return replies[len(peer.sent) - 1]
+
+        peer = fake.install(self, fake.Served(answer, 'hub.docker.com'))
+        return peer
+
+    def test_the_login_posts_the_secret_once_and_returns_the_jwt(self):
+        peer = self.hub((200, {'token': 'jwt'}))
+        self.assertEqual(sync.hub_login('me', 'canary-secret'), 'jwt')
+        [sent] = peer.sent
+        self.assertEqual(
+            (sent.method, sent.url, sent.body),
+            (
+                'POST',
+                'https://hub.docker.com/v2/users/login/',
+                {'username': 'me', 'password': 'canary-secret'},
+            ),
+        )
+        self.assertEqual(sent.headers['content-type'], 'application/json')
+
+    def test_a_login_refused_or_unanswered_exits_naming_only_the_status(self):
+        for reply, want in (
+            (('401 canary-reason', b'canary-body'), 'rejected the credentials for me (HTTP 401)'),
+            (('500 canary-reason', b'canary-body'), 'Docker Hub login failed: HTTP 500'),
+            (ConnectionRefusedError('canary'), 'Docker Hub unreachable'),
+        ):
+            with self.subTest(want), self.assertRaises(SystemExit) as caught:
+                self.hub(reply)
+                sync.hub_login('me', 'canary-secret')
+            self.assertIn(want, str(caught.exception.code))
+            self.assertNotIn('canary', str(caught.exception.code))
+
+    def test_a_read_and_a_write_carry_the_jwt_and_a_refusal_prints_its_status_alone(self):
+        peer = self.hub((200, {'description': 'd'}), (200, {}))
+        self.assertEqual(sync.hub_get_repo('jwt', 'o/i'), {'description': 'd'})
+        self.assertTrue(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
+        self.assertEqual([s.method for s in peer.sent], ['GET', 'PATCH'])
+        self.assertEqual({s.headers['authorization'] for s in peer.sent}, {'JWT jwt'})
+        self.assertEqual(peer.sent[1].body, {'description': 'n'})
+        self.hub(('403 canary-reason', b'canary-body'), ('422 canary-reason', b'canary-body'))
+        with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
+            self.assertFalse(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
+        self.assertEqual(err.getvalue(), '    read failed: HTTP 403\n    write failed: HTTP 422\n')
+
+    def test_a_redirect_is_a_refusal_never_followed(self):
+        peer = self.hub((302, b'', {'Location': 'https://elsewhere.example/'}))
+        with unittest.mock.patch('sys.stderr', new_callable=io.StringIO):
+            self.assertFalse(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
+        self.assertEqual(len(peer.connections), 1)
 
 
 class DocLinks(unittest.TestCase):

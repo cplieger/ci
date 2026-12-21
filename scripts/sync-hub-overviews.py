@@ -24,8 +24,6 @@ import json
 import os
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import ghrest
@@ -71,9 +69,18 @@ def hub_credentials() -> tuple[str, str]:
     return user, token
 
 
+class HubError(Exception):
+    """A Hub request that failed: `status` is its HTTP status, None when no
+    answer came back."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
 def _hub_call(path: str, jwt: str = '', data: dict | None = None, method: str = '') -> dict:
-    """One authenticated Hub API call. Every URL here is built from the HUB_API
-    constant, so the scheme is always https and never caller-controlled."""
+    """The JSON object one Hub API call at HUB_API answered with a 2xx; HubError
+    naming the call and its status alone, never Hub's own words, otherwise."""
     headers = {}
     if jwt:
         headers['Authorization'] = f'JWT {jwt}'
@@ -81,36 +88,42 @@ def _hub_call(path: str, jwt: str = '', data: dict | None = None, method: str = 
     if data is not None:
         body = json.dumps(data).encode()
         headers['Content-Type'] = 'application/json'
-    req = urllib.request.Request(  # noqa: S310 - fixed https base, see docstring
-        f'{HUB_API}{path}', data=body, headers=headers, method=method or None
-    )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310
-        raw = resp.read()
-        return json.loads(raw) if raw else {}
+    method = method or ('GET' if body is None else 'POST')
+    try:
+        resp = ghrest.request(
+            method, f'{HUB_API}{path}', headers=headers, body=body, timeout=TIMEOUT
+        )
+    except ghrest.ApiError as err:
+        raise HubError(None, str(err)) from None
+    if not 200 <= resp.status < 300:
+        raise HubError(resp.status, f'{method} {path}: HTTP {resp.status}')
+    return json.loads(resp.body) if resp.body else {}
 
 
 def hub_login(user: str, secret: str) -> str:
     try:
         return _hub_call('/users/login/', data={'username': user, 'password': secret})['token']
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
+    except HubError as e:
+        if e.status is None:
+            raise SystemExit(f'Docker Hub unreachable: {e}') from None
+        if e.status in (401, 403):
             raise SystemExit(
-                f'Docker Hub rejected the credentials for {user} (HTTP {e.code}). '
+                f'Docker Hub rejected the credentials for {user} (HTTP {e.status}). '
                 'The token is wrong, expired or revoked. A PAT that no longer '
                 'authenticates here fails `docker login` too, so check it against '
                 'the registry before assuming this endpoint is the problem.'
-            ) from e
-        raise SystemExit(f'Docker Hub login failed: HTTP {e.code}') from e
-    except urllib.error.URLError as e:
-        raise SystemExit(f'Docker Hub unreachable: {e.reason}') from e
+            ) from None
+        raise SystemExit(f'Docker Hub login failed: HTTP {e.status}') from None
 
 
 def hub_get_repo(jwt: str, image: str) -> dict | None:
-    """The Hub repository record, or None when it is unreadable."""
+    """The Hub repository record, or None when Hub answered with an error."""
     try:
         return _hub_call(f'/repositories/{image}/', jwt=jwt)
-    except urllib.error.HTTPError as e:
-        print(f'    read failed: HTTP {e.code}', file=sys.stderr)
+    except HubError as e:
+        if e.status is None:
+            raise
+        print(f'    read failed: HTTP {e.status}', file=sys.stderr)
         return None
 
 
@@ -118,10 +131,10 @@ def hub_patch(jwt: str, image: str, fields: dict[str, str]) -> bool:
     try:
         _hub_call(f'/repositories/{image}/', jwt=jwt, data=fields, method='PATCH')
         return True
-    except urllib.error.HTTPError as e:
-        workflow_commands.say(
-            t'    write failed: HTTP {e.code} {e.read()[:200]!r}', file=sys.stderr
-        )
+    except HubError as e:
+        if e.status is None:
+            raise
+        print(f'    write failed: HTTP {e.status}', file=sys.stderr)
         return False
 
 

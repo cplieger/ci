@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import ClassVar
 
 import ghrest
-import github_fake
 import owner_fixture
+import test_https_fake as https_fake
 import yaml
 
 owner_fixture.set_context()
@@ -3047,11 +3047,13 @@ class IssueFiling(unittest.TestCase):
         self.addCleanup(env.stop)
         self.github = self.fresh()
 
-    def fresh(self) -> github_fake.FakeGitHub:
+    def fresh(self) -> https_fake.FakeGitHub:
         """A new fake GitHub holding ci, behind the filer's transport."""
-        self.github = github_fake.FakeGitHub()
+        self.github = https_fake.FakeGitHub()
         self.github.add(CI_ID, 'ci')
-        transport = unittest.mock.patch.object(audit, 'ID_REST', github_fake.client(self.github))
+        transport = unittest.mock.patch.object(
+            audit, 'ID_REST', https_fake.client(self, self.github)
+        )
         transport.start()
         self.addCleanup(transport.stop)
         return self.github
@@ -3504,7 +3506,7 @@ class IssueFiling(unittest.TestCase):
         hide = unittest.mock.patch.object(
             audit,
             'ID_REST',
-            github_fake.client(self.github, sleep=lambda _s: self.github.hide(dep)),
+            https_fake.client(self, self.github, sleep=lambda _s: self.github.hide(dep)),
         )
         with hide:
             code, out, _ = self.file(
@@ -3550,6 +3552,32 @@ class IssueFiling(unittest.TestCase):
         self.assertIn('a: filing failed (a failure outside its writes)', out)
         self.assertNotIn('filing stopped', out)
         self.assertIn(' · 0 not reached\n', out)
+
+    def test_a_local_tracker_error_under_an_earlier_refusal_names_no_write(self):
+        self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]
+        target = audit.tracker_issue.Target('b', 'b', None)
+        local = audit.tracker_issue.malformed(target, 'a local refusal')
+        path = self.findings(row('a', hard=['x']), row('b', hard=['y']))
+        with unittest.mock.patch.object(audit.tracker_issue, 'label_exists', side_effect=local):
+            _, out, _ = self.file(path)
+        self.assertIn('a: filing failed (a failure outside its writes)', out)
+        self.assertNotIn('HTTP 422', out)
+
+    def test_an_answer_hook_that_fails_keeps_the_status_it_heard(self):
+        def after(_client, method, path, _attempt, status):
+            raise audit.ghrest.HookError(f'after_attempt failed on {method} {path}', status)
+
+        path = self.findings(row('a', hard=['x']))
+        with (
+            unittest.mock.patch.object(audit.ghrest.Client, '_after', after),
+            redirect_stderr(io.StringIO()),
+        ):
+            _, out, _ = self.file(path)
+        self.assertIn(
+            'a: filing failed (HTTP 201 on POST repositories/{id}/labels, '
+            'then the filing step itself failed)',
+            out,
+        )
 
     def test_a_local_failure_after_a_resolved_label_is_no_write_of_its_own(self):
         self.github.labels[repo_id('a')] = [{'name': audit.ISSUE_LABEL}]
@@ -3856,7 +3884,7 @@ class IssueFiling(unittest.TestCase):
         hide = unittest.mock.patch.object(
             audit,
             'ID_REST',
-            github_fake.client(self.github, sleep=lambda _s: self.github.hide(dep)),
+            https_fake.client(self, self.github, sleep=lambda _s: self.github.hide(dep)),
         )
         with hide:
             code, out, _ = self.file(self.findings(row('quiet', targets=[dep])))
@@ -4813,7 +4841,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, sys.argv[1])
-import github_fake
+import test_https_fake as https_fake
 import test_audit as t
 
 import audit
@@ -4880,10 +4908,11 @@ audit.collect = collect
 audit.collect_requirements = lambda *_a: None
 audit.collect_codeowners = codeowners
 audit.tracker_issue.main_by_id = file
-github = github_fake.FakeGitHub()
+github = https_fake.FakeGitHub()
 for m in listing:
     github.add(m['id'], m['name'], visibility=m['visibility'], private=m['private'])
-audit.ID_REST = github_fake.client(github)
+github.patch().start()
+audit.ID_REST = audit.ghrest.DirectClient(token=https_fake.BEARER, sleep=lambda _s: None)
 if mode == 'crash':
     audit.owner.owned_repos = owned_repos
 if mode == 'flushfail':
@@ -5236,12 +5265,12 @@ class Codeowners(unittest.TestCase):
             row('httpx', warnings=[CODEOWNERS_LINE]),
             run='local',
         )
-        github = github_fake.FakeGitHub()
+        github = https_fake.FakeGitHub()
         github.add(CI_ID, 'ci')
         github.add(repo_id('httpx'), 'httpx')
         with (
             unittest.mock.patch.dict(os.environ, RUN_ENV),
-            unittest.mock.patch.object(audit, 'ID_REST', github_fake.client(github)),
+            unittest.mock.patch.object(audit, 'ID_REST', https_fake.client(self, github)),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):

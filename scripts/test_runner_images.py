@@ -7,14 +7,13 @@ import hashlib
 import io
 import json
 import os
-import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import runner_images as ri
+import test_https_fake as fake
 
 PKG = 'ghcr.io/owner/app-runner'
 SHA = 'c' * 40
@@ -294,36 +293,12 @@ class Plan(unittest.TestCase):
         )
 
 
-# The token endpoint answers STUB_TOKEN_STATUS (curl exits STUB_TOKEN_EXIT). A
-# manifest HEAD serves the sha256 of the tag, after a 503 attempt for STUB_RETRIED;
-# STUB_MISSING answers 404, STUB_STATUS_FOR=<ref>=<code> that code, STUB_DOWN no answer.
-CURL_STUB = r"""#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "$*" >>"$STUB_LOG"
-url=${*: -1}
-case "$url" in
-  https://ghcr.io/token*)
-    [ -z "${STUB_TOKEN_EXIT:-}" ] || exit "$STUB_TOKEN_EXIT"
-    while [ "$1" != -o ]; do shift; done
-    printf '{"token":"tkn"}' >"$2"
-    printf '%s' "${STUB_TOKEN_STATUS:-200}"
-    ;;
-  https://ghcr.io/v2/*/manifests/*)
-    ref=${url##*/}
-    [ "$ref" != "${STUB_DOWN:-}" ] || exit 7
-    case ",${STUB_MISSING:-}," in *",$ref,"*) printf 'HTTP/2 404\r\n\r\n'; exit 0 ;; esac
-    case "${STUB_STATUS_FOR:-}" in "$ref="*) printf 'HTTP/2 %s\r\n\r\n' "${STUB_STATUS_FOR#*=}"; exit 0 ;; esac
-    [ "$ref" != "${STUB_RETRIED:-}" ] || printf 'HTTP/2 503\r\ndocker-content-digest: sha256:%s\r\n\r\n' "$(printf 0 | sha256sum | cut -d' ' -f1)"
-    printf 'HTTP/2 200\r\ndocker-content-digest: sha256:%s\r\n\r\n' "$(printf %s "$ref" | sha256sum | cut -d' ' -f1)"
-    ;;
-  *) exit 64 ;;
-esac
-"""
 # release-state.sh complete exits STUB_RC for the image STUB_RC_FOR names.
 STATE_STUB = r"""printf '%s\n' "$*" >>"$STUB_LOG"
 [ "$2" != "${STUB_RC_FOR:-}" ] || exit "$STUB_RC"
 """
 SOURCE = 'a' * 40
+DOCKER_LIST = 'application/vnd.docker.distribution.manifest.list.v2+json'
 
 
 def served(tag: str) -> str:
@@ -331,46 +306,73 @@ def served(tag: str) -> str:
 
 
 class Promoted(unittest.TestCase):
+    """promoted over a fake ghcr.io: the token endpoint answers `token`; a
+    manifest HEAD serves the sha256 of the tag, after a 503 for a ref in
+    `retried`, a 404 for one in `missing`, `status_for`'s code for its ref and
+    no answer for one in `down`."""
+
     PACKAGE = 'owner/app-runner'
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        (self.tmp / 'bin').mkdir()
-        (self.tmp / 'bin' / 'curl').write_text(CURL_STUB)
-        (self.tmp / 'bin' / 'curl').chmod(0o755)
-        # runner_images.py runs release-state.sh from its own directory.
-        shutil.copy(Path(ri.__file__), self.tmp / 'runner_images.py')
-        shutil.copy(Path(ri.__file__).with_name('workflow_commands.py'), self.tmp)
-        shutil.copy(Path(ri.__file__).with_name('release_channels.py'), self.tmp)
+        # promoted runs release-state.sh from TOOLS.
         (self.tmp / 'release-state.sh').write_text(STATE_STUB)
+        self.enterContext(unittest.mock.patch.object(ri, 'TOOLS', self.tmp))
+        self.slept = []
+        self.enterContext(unittest.mock.patch.object(ri.time, 'sleep', self.slept.append))
         self.log = self.tmp / 'calls.log'
 
-    def promoted(self, names=('base', 'build'), **env):
-        r = subprocess.run(
-            [
-                sys.executable,
-                str(self.tmp / 'runner_images.py'),
-                'promoted',
-                '--package',
-                self.PACKAGE,
-                '--source',
-                SOURCE,
-                '--names',
-                json.dumps(names),
-            ],
-            capture_output=True,
-            text=True,
-            env={
-                **os.environ,
-                'PATH': f'{self.tmp / "bin"}:{os.environ["PATH"]}',
-                'STUB_LOG': str(self.log),
-                **env,
-            },
-            check=False,
-        )
-        return r.returncode, (json.loads(r.stdout) if r.returncode == 0 else None), r.stderr
+    def promoted(
+        self,
+        names=('base', 'build'),
+        token=200,
+        missing=(),
+        status_for=(),
+        down=(),
+        retried=(),
+        **env,
+    ):
+        tried = set()
+
+        def answer(sent):
+            if sent.url.startswith('https://ghcr.io/token'):
+                return ConnectionRefusedError() if token is None else (token, {'token': 'tkn'})
+            ref = sent.url.rpartition('/')[2]
+            if ref in down:
+                return ConnectionRefusedError()
+            if ref in missing:
+                return 404, b''
+            if ref in dict(status_for):
+                return dict(status_for)[ref], b''
+            if ref in retried and ref not in tried:
+                tried.add(ref)
+                return 503, b''
+            return 200, b'', {'Docker-Content-Digest': served(ref)}
+
+        self.ghcr = fake.install(self, fake.Served(answer, 'ghcr.io'))
+        out = io.StringIO()
+        with (
+            tempfile.TemporaryFile('w+') as err,
+            unittest.mock.patch.dict(os.environ, {'STUB_LOG': str(self.log), **env}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = ri.main(
+                [
+                    'promoted',
+                    '--package',
+                    self.PACKAGE,
+                    '--source',
+                    SOURCE,
+                    '--names',
+                    json.dumps(names),
+                ]
+            )
+            err.seek(0)
+            text = err.read()
+        return rc, (json.loads(out.getvalue()) if rc == 0 else None), text
 
     def calls(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -379,49 +381,62 @@ class Promoted(unittest.TestCase):
         rc, found, err = self.promoted()
         self.assertEqual(rc, 0, err)
         self.assertEqual(found, {n: served(f'{n}-sha-{SOURCE}') for n in ('base', 'build')})
-        token, head, state, *_ = self.calls()
-        self.assertTrue(
-            token.endswith(f'https://ghcr.io/token?scope=repository:{self.PACKAGE}:pull')
+        token, head, *_ = self.ghcr.sent
+        self.assertEqual(
+            (token.method, token.url),
+            ('GET', f'https://ghcr.io/token?scope=repository:{self.PACKAGE}:pull'),
         )
-        self.assertIn(
-            '-sSI --retry 3 --retry-all-errors -H Authorization: Bearer tkn '
-            '-H Accept: application/vnd.oci.image.index.v1+json',
-            head,
-        )
-        self.assertTrue(
-            head.endswith(f'https://ghcr.io/v2/{self.PACKAGE}/manifests/base-sha-{SOURCE}'), head
+        self.assertNotIn('authorization', token.headers)
+        self.assertEqual(
+            (head.method, head.url),
+            ('HEAD', f'https://ghcr.io/v2/{self.PACKAGE}/manifests/base-sha-{SOURCE}'),
         )
         self.assertEqual(
-            state, f'complete ghcr.io/{self.PACKAGE}@{served(f"base-sha-{SOURCE}")} {SOURCE}'
+            (head.headers['authorization'], head.headers['accept']),
+            ('Bearer tkn', 'application/vnd.oci.image.index.v1+json, ' + DOCKER_LIST),
+        )
+        self.assertEqual(
+            self.calls()[0],
+            f'complete ghcr.io/{self.PACKAGE}@{served(f"base-sha-{SOURCE}")} {SOURCE}',
         )
 
     def test_one_image_without_a_dev_build_sends_them_all_to_a_source_build(self):
-        rc, found, err = self.promoted(STUB_MISSING=f'build-sha-{SOURCE}')
+        rc, found, err = self.promoted(missing={f'build-sha-{SOURCE}'})
         self.assertEqual((rc, found), (0, {}))
         self.assertIn(f'::notice::ghcr.io/{self.PACKAGE} has no build-sha-{SOURCE}', err)
 
     def test_a_retried_read_takes_its_last_answer(self):
-        rc, found, err = self.promoted(STUB_RETRIED=f'base-sha-{SOURCE}')
+        rc, found, err = self.promoted(retried={f'base-sha-{SOURCE}'})
         self.assertEqual(rc, 0, err)
         self.assertEqual(found['base'], served(f'base-sha-{SOURCE}'))
+        self.assertEqual(self.slept, [1])
 
     def test_a_dev_build_ghcr_cannot_answer_for_fails_instead_of_building(self):
         ref = f'build-sha-{SOURCE}'
-        for env, want in (
+        for kw, want, slept in (
             (
-                {'STUB_STATUS_FOR': f'{ref}=503'},
+                {'status_for': {ref: 503}},
                 f'ghcr.io answered HTTP 503 for {self.PACKAGE}:{ref}',
+                [1, 2, 4],
             ),
             (
-                {'STUB_STATUS_FOR': f'{ref}=401'},
+                {'status_for': {ref: 401}},
                 f'ghcr.io answered HTTP 401 for {self.PACKAGE}:{ref}',
+                [],
             ),
-            ({'STUB_DOWN': ref}, f'no answer from ghcr.io for {self.PACKAGE}:{ref}'),
+            (
+                {'status_for': {ref: 302}},
+                f'ghcr.io answered HTTP 302 for {self.PACKAGE}:{ref}',
+                [],
+            ),
+            ({'down': {ref}}, f'no answer from ghcr.io for {self.PACKAGE}:{ref}', [1, 2, 4]),
         ):
-            with self.subTest(env=env):
-                rc, _, err = self.promoted(**env)
+            with self.subTest(kw=kw):
+                self.slept.clear()
+                rc, _, err = self.promoted(**kw)
                 self.assertEqual(rc, 1)
                 self.assertIn(f'::error::{want}', err)
+                self.assertEqual(self.slept, slept)
 
     def test_one_incomplete_dev_build_sends_them_all_to_a_source_build(self):
         ref = f'ghcr.io/{self.PACKAGE}@{served(f"build-sha-{SOURCE}")}'
@@ -434,19 +449,19 @@ class Promoted(unittest.TestCase):
         self.assertIn(f'::error::cannot tell whether {ref} was signed and attested', err)
 
     def test_a_package_missing_or_private_builds_from_source_naming_both_causes(self):
-        rc, found, err = self.promoted(STUB_TOKEN_STATUS='403')
+        rc, found, err = self.promoted(token=403)
         self.assertEqual((rc, found), (0, {}))
         self.assertIn('does not exist yet or is private', err)
         self.assertIn('makes a private package public in the package settings', err)
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.ghcr.sent), 1)
 
     def test_a_token_endpoint_that_fails_fails_the_run(self):
-        for env, want in (
-            ({'STUB_TOKEN_STATUS': '500'}, 'answered HTTP 500'),
-            ({'STUB_TOKEN_EXIT': '7'}, 'no answer from the ghcr.io token endpoint'),
+        for token, want in (
+            (500, 'answered HTTP 500'),
+            (None, 'no answer from the ghcr.io token endpoint'),
         ):
-            with self.subTest(env=env):
-                rc, _, err = self.promoted(**env)
+            with self.subTest(token=token):
+                rc, _, err = self.promoted(token=token)
                 self.assertEqual(rc, 1)
                 self.assertIn(want, err)
 

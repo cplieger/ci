@@ -38,8 +38,6 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -561,14 +559,16 @@ def used_by_package_scrape(name):
     so skip the check and never infer drift.
     """
     url = f'https://github.com/{OWNER}/{name}/network/dependents'
-    req = urllib.request.Request(
-        url, headers={'User-Agent': AUDIT_UA}
-    )  # fixed https:// URL, host is github.com
     delay = 5
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — same fixed https URL
-                body = resp.read(512 * 1024).decode(errors='replace')
+            resp = ghrest.request('GET', url, headers={'User-Agent': AUDIT_UA}, timeout=30)
+        except ghrest.ApiError:
+            resp = None
+        if resp is not None and resp.status == 404:
+            return None, [], True
+        if resp is not None and 200 <= resp.status < 300:
+            body = resp.body.decode(errors='replace')
             m = re.search(
                 r'property="og:title" content="Network Dependents '
                 r'· [^"]+? · (.+?) repositories"',
@@ -586,20 +586,10 @@ def used_by_package_scrape(name):
                 if text and not re.fullmatch(r'[\d,]+ Repositor(?:y|ies)', text):
                     names.add(text)
             return (m.group(1) if m else None), sorted(names), True
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None, [], True
-            if attempt < 2 and e.code in (429, 502, 503):
-                time.sleep(delay)
-                delay *= 3
-                continue
-            return None, [], False
-        except urllib.error.URLError, TimeoutError, OSError:
-            if attempt < 2:
-                time.sleep(delay)
-                delay *= 3
-                continue
-            return None, [], False
+        if attempt == 2 or (resp is not None and resp.status not in (429, 502, 503)):
+            break
+        time.sleep(delay)
+        delay *= 3
     return None, [], False
 
 
@@ -2584,28 +2574,30 @@ class Written(NamedTuple):
         return sum(status is not None and 200 <= status < 300 for _, _, status in self.writes)
 
 
-def write_failure(write) -> tuple[bool, str]:
-    """(whether `write` failed itself, the detail naming it) for a call it ended."""
+def write_failure(write, hook=False) -> tuple[bool, str]:
+    """(whether `write` failed itself, the detail naming it) for a call it ended;
+    `hook` when the filer's own answer hook failed on it."""
     method, at, status = write
     if status is None:
         return True, f'no usable answer on {method} {at}'
+    if hook:
+        return (
+            not 200 <= status < 300,
+            f'HTTP {status} on {method} {at}, then the filing step itself failed',
+        )
     if 200 <= status < 300:
         return False, f'HTTP {status} on {method} {at}, an answer it could not read'
     return True, f'HTTP {status} on {method} {at}'
 
 
 def raised_by(err, owners):
-    """The write whose request raised `err`, or the error the tracker wrapped
-    in the GhError `err`, None when no write's request did."""
-    seen = set()
-    while err is not None and id(err) not in seen:
-        seen.add(id(err))
+    """The write whose request raised `err`, or the error the tracker GhError
+    `err` stands for, None when no write's request did."""
+    while err is not None:
         for raised, write in owners:
             if raised is err:
                 return write
-        if not isinstance(err, tracker_issue.GhError):
-            return None
-        err = err.__cause__ or err.__context__
+        err = err.error if isinstance(err, tracker_issue.GhError) else None
     return None
 
 
@@ -2641,6 +2633,8 @@ def write_issue(row, ci_id, ci_name, mode, text):
             resp = transport(method, path, body, headers)
         except Exception as err:
             if flight[0] is not None:
+                if isinstance(err, ghrest.HookError):
+                    flight[0][2] = err.status
                 owners.append((err, flight[0]))
             raise
         last[0] = flight[0]
@@ -2674,7 +2668,8 @@ def write_issue(row, ci_id, ci_name, mode, text):
             if not writes:
                 return Written('unread', writes)
             if write := raised_by(err, owners):
-                return Written('failed', writes, *write_failure(write))
+                hook = isinstance(err, ghrest.HookError)
+                return Written('failed', writes, *write_failure(write, hook))
             if last[0] is not None and isinstance(err, tracker_issue.GhError):
                 # The tracker refused the answer the last request, a write, just gave.
                 return Written('failed', writes, detail=write_failure(last[0])[1])
@@ -2820,7 +2815,7 @@ def file_issues(path, digest, dry_run):
     attempt of each write, the count of a write that succeeded, and the line of a
     named row, proved again just before the lines are published. A row it fails
     counts only as withheld or unread, named nowhere. When a write fails before
-    any write of the run was answered, nothing else is filed. Exit code:
+    any write of the run got a 2xx answer, nothing else is filed. Exit code:
     0 done, 1 some repo failed to file or was unread, 2 an unusable file."""
     report = Report()
     say = report.public.append

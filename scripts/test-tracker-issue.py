@@ -1215,11 +1215,11 @@ class IdEntry(unittest.TestCase):
     def setUp(self) -> None:
         sys.path.insert(0, str(HERE))
         self.addCleanup(sys.path.remove, str(HERE))
-        import github_fake
+        import test_https_fake
         import tracker_issue
 
-        self.fake, self.tracker = github_fake, tracker_issue
-        self.github = github_fake.FakeGitHub()
+        self.fake, self.tracker = test_https_fake, tracker_issue
+        self.github = test_https_fake.FakeGitHub()
         self.github.add(7, 'x')
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1240,7 +1240,7 @@ class IdEntry(unittest.TestCase):
             *extra,
         ]
         with contextlib.redirect_stdout(io.StringIO()):
-            return self.tracker.main_by_id(7, argv, self.fake.client(self.github))
+            return self.tracker.main_by_id(7, argv, self.fake.client(self, self.github))
 
     def writes(self) -> list[tuple[str, str]]:
         return [(s.method, s.path) for s in self.github.sent if s.method != 'GET']
@@ -1303,11 +1303,7 @@ class IdEntry(unittest.TestCase):
             ('an issue whose body is not text', lambda: self.listed(body=7)),
             ('a label without a name', lambda: self.listed(labels=[{'name': 'repo-audit'}, {}])),
             ('labels that are not a list', lambda: self.spoiled_listing(labels=False)),
-            ('assignees that are not objects', lambda: self.spoiled_listing(assignees=['x'])),
-            (
-                'an assignee whose login is not text',
-                lambda: self.spoiled_listing(assignees=[{'login': ['x']}]),
-            ),
+            ('a row that is not an object', lambda: self.spoiled_rows(lambda rows: [*rows, 7])),
         ):
             with self.subTest(label):
                 self.github = self.fake.FakeGitHub()
@@ -1317,9 +1313,33 @@ class IdEntry(unittest.TestCase):
                     self.file('upsert')
                 self.assertEqual(self.writes(), [])
 
+    def test_malformed_assignees_fail_an_assignment_before_any_write(self) -> None:
+        for label, assignees in (
+            ('assignees that are not a list', 'x'),
+            ('assignees that are not objects', ['x']),
+            ('an assignee whose login is not text', [{'login': ['x']}]),
+        ):
+            with self.subTest(label):
+                self.github = self.fake.FakeGitHub()
+                self.github.add(7, 'x')
+                self.spoiled_listing(assignees=assignees)
+                with self.assertRaises(self.tracker.GhError):
+                    self.file('upsert', '--assignee', 'someone')
+                self.assertEqual(self.writes(), [])
+                self.assertTrue(self.file('upsert'))
+
+    def test_a_pull_request_row_is_dropped_whatever_its_fields(self) -> None:
+        pull = {'number': 'x', 'title': None, 'pull_request': {}, 'assignees': [{'login': 1}]}
+        self.listed(body='findings\n')
+        self.spoiled_rows(lambda rows: [pull, *rows])
+        self.assertTrue(self.file('upsert', '--assignee', 'someone'))
+        self.assertEqual(self.writes(), [('POST', 'repositories/7/issues/1/assignees')])
+
     def test_null_labels_and_assignees_list_as_none(self) -> None:
         self.spoiled_listing(labels=None, assignees=None)
         self.assertTrue(self.file('upsert'))
+        self.assertEqual(self.writes(), [('PATCH', 'repositories/7/issues/1')])
+        self.assertEqual(len(self.github.issues[7]), 1)
 
     def listed(self, **over) -> None:
         issue = self.github.open_issue(7, 'T')
@@ -1329,15 +1349,19 @@ class IdEntry(unittest.TestCase):
         """An open issue the listing answers with `over` in place, a shape the
         fake itself does not hold."""
         self.github.open_issue(7, 'T')
+        self.spoiled_rows(lambda rows: [{**issue, **over} for issue in rows])
+
+    def spoiled_rows(self, spoil) -> None:
+        """The issue listing answers `spoil(rows)` for the rows the fake holds."""
         route = self.github.route
 
-        def spoil(sent):
+        def spoiled(sent):
             status, body, *rest = route(sent)
             if sent.method == 'GET' and sent.path.partition('?')[0].endswith('/issues'):
-                body = [{**issue, **over} for issue in body]
+                body = spoil(body)
             return (status, body, *rest)
 
-        self.github.route = spoil
+        self.github.route = spoiled
 
     def test_a_created_issue_without_a_number_fails_the_call(self) -> None:
         route = self.github.route
@@ -1368,7 +1392,7 @@ class IdEntry(unittest.TestCase):
                         '--body-file',
                         str(self.text),
                     ],
-                    self.fake.client(self.github),
+                    self.fake.client(self, self.github),
                 )
         self.assertEqual(self.github.sent, [])
 

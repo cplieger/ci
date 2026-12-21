@@ -56,11 +56,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import ghrest
 import release_channels
 import workflow_commands as wc
 
@@ -349,12 +349,17 @@ def jsr_stable_versions(name: str) -> list[str]:
     """The non-yanked stable versions JSR holds for `name`, from its meta.json."""
     url = JSR_META_URL.format(name=name)
     # jsr.io answers 403 to urllib's default User-Agent.
-    req = urllib.request.Request(url, headers={'User-Agent': 'cplieger-ci-publish-surface'})  # noqa: S310 - fixed https JSR URL
+    headers = {'User-Agent': 'cplieger-ci-publish-surface'}
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 - fixed https JSR URL
-            meta = json.load(resp)
-    except (OSError, ValueError) as exc:
-        raise SurfaceError(f'{url}: could not read the JSR versions ({exc})') from exc
+        resp = ghrest.request('GET', url, headers=headers, timeout=60)
+    except ghrest.ApiError as exc:
+        raise SurfaceError(f'{url}: could not read the JSR versions ({exc})') from None
+    if not 200 <= resp.status < 300:
+        raise SurfaceError(f'{url}: could not read the JSR versions (HTTP {resp.status})')
+    try:
+        meta = json.loads(resp.body)
+    except ValueError:
+        raise SurfaceError(f'{url}: the JSR versions are not JSON') from None
     versions = meta.get('versions') if isinstance(meta, dict) else None
     if not isinstance(versions, dict):
         raise SurfaceError(f'{url}: no `versions` object')

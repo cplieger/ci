@@ -16,9 +16,10 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
+import time
 from pathlib import Path
 
+import ghrest
 import release_channels
 import workflow_commands
 
@@ -201,73 +202,57 @@ def plan(root: Path, args: argparse.Namespace) -> list[dict]:
     return images
 
 
-def curl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ['curl', '--connect-timeout', '10', '--max-time', '30', *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+# The answers curl's --retry reads as transient: https://curl.se/docs/manpage.html#--retry
+TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def ghcr(method: str, url: str, headers=()) -> ghrest.Response | None:
+    """GHCR's answer to one request, sent again up to three times, 1, 2 and 4 s
+    apart, while none comes back or it is a transient status; None when the
+    last attempt got no answer."""
+    for wait in (1, 2, 4, None):
+        try:
+            resp = ghrest.request(method, url, headers=headers, timeout=30)
+        except ghrest.ApiError:
+            resp = None
+        if wait is None or (resp is not None and resp.status not in TRANSIENT):
+            return resp
+        time.sleep(wait)
+    raise AssertionError('unreachable')
 
 
 def dev_build(package: str, ref: str, token: str) -> str:
     """The index digest GHCR serves at ref, '' on a 404; PlanError when GHCR cannot tell."""
-    head = curl(
-        '-sSI',
-        '--retry',
-        '3',
-        '--retry-all-errors',
-        '-H',
-        f'Authorization: Bearer {token}',
-        '-H',
-        f'Accept: {INDEX_TYPES}',
+    resp = ghcr(
+        'HEAD',
         f'https://ghcr.io/v2/{package}/manifests/{ref}',
+        {'Authorization': f'Bearer {token}', 'Accept': INDEX_TYPES},
     )
-    if head.returncode != 0:
+    if resp is None:
         raise PlanError(f'no answer from ghcr.io for {package}:{ref}')
-    # A retried request prints each attempt's headers, so the last status line answers.
-    lines = head.stdout.replace('\r', '').splitlines()
-    starts = [i for i, line in enumerate(lines) if line.startswith('HTTP/')]
-    status = [*lines[starts[-1]].split(), ''][1] if starts else ''
-    if status == '404':
+    if resp.status == 404:
         return ''
-    if status != '200':
-        raise PlanError(f'ghcr.io answered HTTP {status or "nothing"} for {package}:{ref}')
-    for line in lines[starts[-1] + 1 :]:
-        key, _, value = line.partition(':')
-        if key.strip().lower() == 'docker-content-digest':
-            return value.strip()
+    if resp.status != 200:
+        raise PlanError(f'ghcr.io answered HTTP {resp.status} for {package}:{ref}')
+    if digest := resp.headers.get('docker-content-digest', '').strip():
+        return digest
     raise PlanError(f'ghcr.io served {package}:{ref} without its digest')
 
 
 def promoted(package: str, source: str, names: list[str]) -> dict[str, str]:
-    with tempfile.TemporaryDirectory() as tmp:
-        body = Path(tmp) / 'token.json'
-        status = curl(
-            '-sSL',
-            '--retry',
-            '3',
-            '--retry-all-errors',
-            '-o',
-            str(body),
-            '-w',
-            '%{http_code}',
-            f'https://ghcr.io/token?scope=repository:{package}:pull',
+    resp = ghcr('GET', f'https://ghcr.io/token?scope=repository:{package}:pull')
+    if resp is None:
+        raise PlanError(f'no answer from the ghcr.io token endpoint for {package}')
+    if resp.status == 403:
+        note(
+            f'ghcr.io refuses an anonymous read of {package}, which does not exist yet or is '
+            'private, so the runner images build from source. Its owner makes a private '
+            'package public in the package settings'
         )
-        if status.returncode != 0:
-            raise PlanError(f'no answer from the ghcr.io token endpoint for {package}')
-        if status.stdout == '403':
-            note(
-                f'ghcr.io refuses an anonymous read of {package}, which does not exist yet or is '
-                'private, so the runner images build from source. Its owner makes a private '
-                'package public in the package settings'
-            )
-            return {}
-        if status.stdout != '200':
-            raise PlanError(
-                f'the ghcr.io token endpoint answered HTTP {status.stdout} for {package}'
-            )
-        token = json.loads(body.read_text()).get('token') or ''
+        return {}
+    if resp.status != 200:
+        raise PlanError(f'the ghcr.io token endpoint answered HTTP {resp.status} for {package}')
+    token = json.loads(resp.body).get('token') or ''
     found = {}
     for n in names:
         digest = dev_build(package, f'{n}-sha-{source}', token)

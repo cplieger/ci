@@ -28,6 +28,7 @@ import yaml
 owner_fixture.set_context()
 
 import promote  # noqa: E402
+import test_https_fake as fake  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -1576,20 +1577,21 @@ class StableImageOfARenamedRepo(unittest.TestCase):
             fx.g('tag', self.TAG)
             seen = {'heads': [], 'platforms': [], 'scanned': [], 'statuses': []}
 
-            def urlopen(req, timeout=None):
-                url = req.full_url
+            def answer(sent):
+                url = sent.url
                 if '/token?' in url:
                     name = url.split(f'repository:{promote.OWNER}/', 1)[1].split(':', 1)[0]
                     if name != 'demo' and name not in packages:
-                        raise promote.urllib.error.HTTPError(url, 403, 'Forbidden', {}, None)
-                    return FakeRegistry.response({}, json.dumps({'token': f'tok-{name}'}).encode())
+                        return 403, b''
+                    return 200, {'token': f'tok-{name}'}
                 name, ref = url.split(f'/v2/{promote.OWNER}/', 1)[1].split('/manifests/')
                 seen['heads'].append(f'{name}:{ref}')
                 digest = packages.get(name, {}).get(ref)
                 if digest is None:
-                    code = demo_head if name == 'demo' else 404
-                    raise promote.urllib.error.HTTPError(url, code, 'Failed', {}, None)
-                return FakeRegistry.response({'Docker-Content-Digest': digest}, b'')
+                    return (demo_head if name == 'demo' else 404), b''
+                return 200, b'', {'Docker-Content-Digest': digest}
+
+            fake.install(self, fake.Served(answer, 'ghcr.io'))
 
             def pages(path, *args, **kwargs):
                 seen['statuses'].append(path)
@@ -1604,7 +1606,6 @@ class StableImageOfARenamedRepo(unittest.TestCase):
                 return set()
 
             with (
-                unittest.mock.patch.object(promote.urllib.request, 'urlopen', side_effect=urlopen),
                 unittest.mock.patch.object(promote.ghrest, 'pages', side_effect=pages),
                 unittest.mock.patch.object(promote, 'platforms', side_effect=platforms),
                 unittest.mock.patch.object(promote, 'trivy_findings', side_effect=scan),
@@ -1658,7 +1659,7 @@ class StableImageOfARenamedRepo(unittest.TestCase):
                 got, seen = self.run_vulns({}, [self.receipt('old-demo')], demo_head=code)
                 self.assertIsInstance(got, promote.GhError)
                 self.assertNotIsInstance(got, promote.RegistryNotFoundError)
-                self.assertIn(f'demo/manifests/{self.TAG}: HTTP Error {code}', str(got))
+                self.assertIn(f'demo/manifests/{self.TAG}: HTTP {code}', str(got))
                 self.assertEqual(seen['heads'], [f'demo:{self.TAG}'])
                 self.assertEqual(seen['statuses'], [])
 
@@ -1932,10 +1933,11 @@ class Create(unittest.TestCase):
                 self.assertEqual((rc, out), (1, ''))
 
 
-class FakeRegistry:
-    """urlopen for ghcr.io: a token endpoint, one index manifest, and the tags pushed."""
+class FakeRegistry(fake.Peer):
+    """ghcr.io: a token endpoint, one index manifest, and the tags pushed."""
 
     def __init__(self, body=b'{"manifests": []}', put_error=None, answer_digest=None):
+        super().__init__('ghcr.io')
         self.body = body
         self.digest = 'sha256:' + __import__('hashlib').sha256(body).hexdigest()
         self.tags: dict[str, bytes] = {}
@@ -1943,48 +1945,36 @@ class FakeRegistry:
         self.put_error = put_error
         self.answer_digest = answer_digest
 
-    def __call__(self, req, timeout=None):
-        url, method = req.full_url, req.get_method()
+    def answer(self, sent):
+        url, method = sent.url, sent.method
         self.calls.append((method, url.rsplit('/', 1)[-1]))
         if '/token?' in url:
-            assert req.get_header('Authorization').startswith('Basic ')
-            return self.response({}, b'{"token": "push"}')
+            assert sent.headers['authorization'].startswith('Basic ')
+            return 200, b'{"token": "push"}'
         name = url.rsplit('/', 1)[-1]
         if method == 'PUT':
             if self.put_error:
-                raise self.put_error
-            self.tags[name] = req.data
-            self.put_type = req.get_header('Content-type')
-            return self.response({}, b'')
+                return self.put_error
+            self.tags[name] = sent.data
+            self.put_type = sent.headers.get('content-type')
+            return 201, b''
         if name == self.digest:
-            return self.response(
-                {'Content-Type': 'application/vnd.oci.image.index.v1+json'}, self.body
-            )
+            return 200, self.body, {'Content-Type': 'application/vnd.oci.image.index.v1+json'}
         if name in self.tags:
             digest = (
                 self.answer_digest
                 or 'sha256:' + __import__('hashlib').sha256(self.tags[name]).hexdigest()
             )
-            return self.response({'Docker-Content-Digest': digest}, b'')
-        raise promote.urllib.error.URLError(f'404 {name}')
-
-    @staticmethod
-    def response(headers, body):
-        resp = unittest.mock.MagicMock()
-        resp.__enter__.return_value = resp
-        resp.headers.items.return_value = list(headers.items())
-        resp.read.return_value = body
-        return resp
+            return 200, b'', {'Docker-Content-Digest': digest}
+        return 404, b''
 
 
 class Tag(unittest.TestCase):
     def run_tag(self, registry, digest=None, env=None):
         args = ['tag', '--repo', 'demo', '--digest', digest or registry.digest, '--r', R_SHA]
-        with (
-            unittest.mock.patch.object(promote.urllib.request, 'urlopen', side_effect=registry),
-            unittest.mock.patch.dict(
-                os.environ, {'GHCR_TOKEN': 'pat', 'GITHUB_STEP_SUMMARY': os.devnull, **(env or {})}
-            ),
+        fake.install(self, registry)
+        with unittest.mock.patch.dict(
+            os.environ, {'GHCR_TOKEN': 'pat', 'GITHUB_STEP_SUMMARY': os.devnull, **(env or {})}
         ):
             return promote.cmd_tag(promote.parse_args(args))
 
@@ -2000,7 +1990,7 @@ class Tag(unittest.TestCase):
         self.assertEqual(registry.calls[-1], ('HEAD', tag))
 
     def test_a_failed_write_or_a_different_read_back_fails(self):
-        refused = promote.urllib.error.URLError('403 denied')
+        refused = ('403 canary-reason', b'canary-body')
         for name, registry in (
             ('write refused', FakeRegistry(put_error=refused)),
             ('read back names another digest', FakeRegistry(answer_digest='sha256:' + 'b' * 64)),
@@ -2021,17 +2011,12 @@ class Tag(unittest.TestCase):
     def test_each_owner_tags_only_its_own_package(self):
         for as_owner in promote.owner.KNOWN_OWNERS:
             registry = FakeRegistry()
-            seen = []
-
-            def urlopen(req, timeout=None, registry=registry, seen=seen):
-                seen.append((req.full_url, req.get_header('Authorization') or ''))
-                return registry(req, timeout)
-
             with (
                 self.subTest(owner=as_owner),
                 unittest.mock.patch.object(promote, 'OWNER', as_owner),
             ):
-                self.assertEqual(self.run_tag(urlopen, digest=registry.digest), 0)
+                self.assertEqual(self.run_tag(registry), 0)
+                seen = [(s.url, s.headers.get('authorization', '')) for s in registry.sent]
                 token_url, basic = seen[0]
                 self.assertEqual(
                     token_url,
@@ -2042,6 +2027,44 @@ class Tag(unittest.TestCase):
                 self.assertEqual(user, f'{as_owner}:pat')
                 for url, _ in seen[1:]:
                     self.assertTrue(url.startswith(f'https://ghcr.io/v2/{as_owner}/demo/'), url)
+
+
+class RegistryErrors(unittest.TestCase):
+    """registry_request: a failed answer is named by its request and status alone."""
+
+    URL = 'https://ghcr.io/v2/cplieger/demo/manifests/v1'
+
+    def test_a_refusal_names_the_request_and_its_status_never_the_registry_s_words(self):
+        for status, cls in (
+            (404, promote.RegistryNotFoundError),
+            (401, promote.RegistryDeniedError),
+            (403, promote.RegistryDeniedError),
+            (500, promote.GhError),
+            (302, promote.GhError),
+        ):
+            with self.subTest(status=status):
+                peer = fake.install(
+                    self,
+                    fake.Served(
+                        lambda _s, code=status: (
+                            f'{code} canary-reason',
+                            b'canary-body',
+                            {'Location': 'https://elsewhere.example/', 'X-Note': 'canary-field'},
+                        ),
+                        'ghcr.io',
+                    ),
+                )
+                with self.assertRaises(promote.GhError) as caught:
+                    promote.registry_request(self.URL, 'Bearer canary-token')
+                self.assertIs(type(caught.exception), cls)
+                self.assertEqual(str(caught.exception), f'GET {self.URL}: HTTP {status}')
+                self.assertEqual(len(peer.connections), 1)
+
+    def test_a_registry_that_does_not_answer_is_a_gherror(self):
+        fake.install(self, fake.Served(lambda _s: ConnectionRefusedError(), 'ghcr.io'))
+        with self.assertRaises(promote.GhError) as caught:
+            promote.registry_request(self.URL, '')
+        self.assertIn('no HTTP response', str(caught.exception))
 
 
 class Move(unittest.TestCase):
