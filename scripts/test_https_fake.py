@@ -4,14 +4,15 @@ install(test, peer) replaces http.client.HTTPSConnection for one test, so
 ghrest's own director runs whole (its proxy policy, its HTTPS handler, its TLS
 context and debug level) and only the connection is fake. Each connection
 records what urllib handed it, and `peer.answer(sent)` answers each request
-with a Reply, or an exception raised while the request is sent, or after it
-left when wrapped in Late. Anything else, or a connection to a host the
-peer does not serve, fails the test. Stub answers a script of replies,
-FakeGitHub one owner's repositories by id.
+with a Reply, an exception raised while the request is sent, or a Late (an
+exception raised once it left). Another answer, or a request to a host the
+peer does not serve, is a fault: the patch fails its caller when it ends.
+Stub answers a script of replies, FakeGitHub one owner's repositories by id.
 """
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import io
 import json
@@ -23,6 +24,8 @@ import ghrest
 
 BEARER = 'test-key'
 API_HOST = 'api.github.com'
+# The exit status of a driver process whose peer recorded a fault (Peer.patch).
+FAULT_EXIT = 97
 
 
 class Sent(NamedTuple):
@@ -52,10 +55,11 @@ class Reply(NamedTuple):
     headers: dict[str, str] | None = None
 
 
-class Late(NamedTuple):
+class Late:
     """A failure once the request has left: raised by the read of its answer."""
 
-    error: BaseException
+    def __init__(self, error: BaseException):
+        self.error = error
 
 
 class Stream:
@@ -114,7 +118,7 @@ class Connection:
     def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
         host = self.tunnel[0] if self.tunnel else self.host
         if host not in self.peer.hosts:
-            self.peer.faults.append(f'a request left for {host}, no test peer')
+            self.peer.faults.append(f'a request to {host}, which the peer does not serve')
             raise ConnectionRefusedError(f'{host} is no test peer')
         sent = Sent(
             method, f'https://{host}{url}', {k.lower(): v for k, v in (headers or {}).items()}, body
@@ -124,7 +128,7 @@ class Connection:
         if isinstance(self.reply, BaseException):
             raise self.reply
         if not isinstance(self.reply, Reply | Late):
-            self.peer.faults.append(f'the answer {self.reply!r} is not a Reply')
+            self.peer.faults.append(f'an answer of type {type(self.reply).__name__} is not a Reply')
             raise TypeError('a test peer answers a Reply, a Late or an exception')
 
     def getresponse(self):
@@ -163,11 +167,16 @@ class Peer:
     def answer(self, sent: Sent):
         raise NotImplementedError
 
+    @contextlib.contextmanager
     def patch(self):
-        """The patch that sends every HTTPS connection to this peer."""
-        return unittest.mock.patch.object(
+        """Every HTTPS connection goes to this peer while the context is open; a fault
+        recorded by then fails the caller when it closes."""
+        with unittest.mock.patch.object(
             http.client, 'HTTPSConnection', lambda *a, **kw: Connection(self, *a, **kw)
-        )
+        ):
+            yield self
+        if self.faults:
+            raise AssertionError(f'test peer faults: {self.faults}')
 
 
 class Served(Peer):
@@ -179,10 +188,8 @@ class Served(Peer):
 
 
 def install(test: unittest.TestCase, peer: Peer) -> Peer:
-    """`peer` serves every HTTPS connection while `test` runs; a connection to a
-    host it does not serve, or an answer that is not a Reply, fails the test."""
+    """`peer` serves every HTTPS connection while `test` runs; a fault fails the test."""
     test.enterContext(peer.patch())
-    test.addCleanup(lambda: test.assertEqual(peer.faults, []))
     return peer
 
 

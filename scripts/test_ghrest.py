@@ -2291,27 +2291,32 @@ class FakeContract(unittest.TestCase):
     """The HTTPS fake fails a test whose peer answers with another shape or is asked
     for a host it does not serve, whatever the code under test does with the error."""
 
-    def outcome(self, peer, url):
+    def failures(self, peer, url, expected):
+        """The failures of a test that sends `url` to `peer` and swallows `expected`."""
+
         class Inner(unittest.TestCase):
             def test_it(self):
                 fake.install(self, peer)
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(expected):
                     ghrest.request('GET', url, timeout=5)
 
         result = unittest.TestResult()
         Inner('test_it').run(result)
+        self.assertEqual(result.errors, [])
         return [text for _test, text in result.failures]
 
     def test_an_answer_that_is_not_a_reply_fails_the_test(self):
-        [failure] = self.outcome(fake.Stub((200, {})), f'{API}x')
-        self.assertIn('the answer (200, {}) is not a Reply', failure)
+        [failure] = self.failures(fake.Stub((200, {})), f'{API}x', TypeError)
+        self.assertIn('an answer of type tuple is not a Reply', failure)
 
     def test_a_request_to_a_host_the_peer_does_not_serve_fails_the_test(self):
-        [failure] = self.outcome(fake.Stub(), 'https://elsewhere.example/x')
-        self.assertIn('a request left for elsewhere.example, no test peer', failure)
+        [failure] = self.failures(fake.Stub(), 'https://elsewhere.example/x', ghrest.ApiError)
+        self.assertIn('a request to elsewhere.example, which the peer does not serve', failure)
 
-    def test_a_reply_passes(self):
-        self.assertEqual(self.outcome(fake.Stub(fake.Reply(200, {})), f'{API}x'), [])
+    def test_a_reply_is_answered(self):
+        fake.install(self, fake.Stub(fake.Reply(200, {'ok': True})))
+        resp = ghrest.request('GET', f'{API}x', timeout=5)
+        self.assertEqual((resp.status, json.loads(resp.body)), (200, {'ok': True}))
 
 
 class Requests(unittest.TestCase):
