@@ -3528,10 +3528,10 @@ class IssueFiling(unittest.TestCase):
         created = ('POST', f'repositories/{repo_id("a")}/issues')
 
         def spoil(sent):
-            status, body, *rest = route(sent)
+            reply = route(sent)
             if (sent.method, sent.path) == created:
-                body = {**body, 'number': None}
-            return (status, body, *rest)
+                reply = reply._replace(body={**reply.body, 'number': None})
+            return reply
 
         self.github.route = spoil
         _, out, _ = self.file(self.findings(row('a', hard=['x']), row('b', hard=['y'])))

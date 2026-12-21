@@ -342,18 +342,26 @@ class Promoted(unittest.TestCase):
 
         def answer(sent):
             if sent.url.startswith('https://ghcr.io/token'):
-                return ConnectionRefusedError() if token is None else (token, {'token': 'tkn'})
+                return (
+                    ConnectionRefusedError()
+                    if token is None
+                    else fake.Reply(token, {'token': 'tkn'})
+                )
             ref = sent.url.rpartition('/')[2]
             if ref in down:
                 return ConnectionRefusedError()
             if ref in missing:
-                return 404, b''
+                return fake.Reply(404, b'')
             if ref in dict(status_for):
-                return dict(status_for)[ref], b''
+                return fake.Reply(dict(status_for)[ref], b'')
             if ref in retried and ref not in tried:
                 tried.add(ref)
-                return 503, b'', {} if retry_after is None else {'Retry-After': retry_after}
-            return 200, b'', {'Docker-Content-Digest': served(ref), 'Content-Length': '1234'}
+                return fake.Reply(
+                    503, b'', {} if retry_after is None else {'Retry-After': retry_after}
+                )
+            return fake.Reply(
+                200, b'', {'Docker-Content-Digest': served(ref), 'Content-Length': '1234'}
+            )
 
         self.ghcr = fake.install(self, fake.Served(answer, 'ghcr.io'))
         out = io.StringIO()

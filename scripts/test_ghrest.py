@@ -1900,8 +1900,10 @@ class Direct(unittest.TestCase):
         ):
             with self.subTest(method=method, status=status):
                 stub = fake.Stub(
-                    (status, {'message': 'Moved'}, {'Location': f'{API}repositories/2/issues/1'}),
-                    (200, {'id': 2}),
+                    fake.Reply(
+                        status, {'message': 'Moved'}, {'Location': f'{API}repositories/2/issues/1'}
+                    ),
+                    fake.Reply(200, {'id': 2}),
                 )
                 c = fake.client(self, stub)
                 body = None if method == 'GET' else {'state': 'closed'}
@@ -1913,33 +1915,33 @@ class Direct(unittest.TestCase):
                 self.assertEqual(len(stub.connections), 1)
 
     def test_a_redirect_s_body_is_never_read(self):
-        stub = fake.Stub((301, fake.Stream(AssertionError('read')), {'Location': API}))
+        stub = fake.Stub(fake.Reply(301, fake.Stream(AssertionError('read')), {'Location': API}))
         with self.assertRaises(ghrest.ApiError) as caught:
             fake.client(self, stub).get('repositories/1')
         self.assertEqual(caught.exception.status, 301)
 
     def test_a_body_too_long_or_too_slow_or_lost_keeps_its_status(self):
         with unittest.mock.patch.object(ghrest, 'MAX_BODY', 8):
-            stub = fake.Stub((200, {'id': 1, 'name': 'long enough'}))
+            stub = fake.Stub(fake.Reply(200, {'id': 1, 'name': 'long enough'}))
             with self.assertRaises(ghrest.ApiError) as caught:
                 fake.client(self, stub).get('repositories/1')
             self.assertEqual((caught.exception.status, caught.exception.transmitted), (200, True))
             self.assertEqual(len(stub.sent), 1)
         clock = itertools.count(0, 100)
-        stub = fake.Stub((201, {'number': 1}))
+        stub = fake.Stub(fake.Reply(201, {'number': 1}))
         with self.assertRaises(ghrest.ApiError) as caught:
             fake.client(self, stub, clock=lambda: next(clock)).send(
                 'POST', 'repositories/1/issues', {}
             )
         self.assertEqual((caught.exception.status, caught.exception.transmitted), (201, True))
-        stub = fake.Stub((201, fake.Stream(b'{"num', ConnectionResetError())))
+        stub = fake.Stub(fake.Reply(201, fake.Stream(b'{"num', ConnectionResetError())))
         with self.assertRaises(ghrest.ApiError) as caught:
             fake.client(self, stub).send('POST', 'repositories/1/issues', {})
         self.assertEqual((caught.exception.status, caught.exception.transmitted), (201, True))
         self.assertIn('its body was lost (ConnectionResetError)', str(caught.exception))
 
     def test_a_late_end_of_body_is_past_the_budget_too(self):
-        stub = fake.Stub((200, b''))
+        stub = fake.Stub(fake.Reply(200, b''))
         clock = itertools.count(0, 100)
         with self.assertRaises(ghrest.ApiError) as caught:
             fake.client(self, stub, clock=lambda: next(clock)).get('repositories/1')
@@ -1953,7 +1955,7 @@ class Direct(unittest.TestCase):
             asked.append(n)
             return read1(resp, n)
 
-        stub = fake.Stub((200, b'x' * 20))
+        stub = fake.Stub(fake.Reply(200, b'x' * 20))
         with (
             unittest.mock.patch.object(ghrest, 'MAX_BODY', 8),
             unittest.mock.patch.object(http.client.HTTPResponse, 'read1', counted),
@@ -1963,14 +1965,14 @@ class Direct(unittest.TestCase):
         self.assertEqual(asked, [9])
 
     def test_a_body_cut_short_of_its_length_is_lost_not_empty(self):
-        stub = fake.Stub((201, fake.Stream(b'{}'), {'Content-Length': '5'}))
+        stub = fake.Stub(fake.Reply(201, fake.Stream(b'{}'), {'Content-Length': '5'}))
         with self.assertRaises(ghrest.ApiError) as caught:
             fake.client(self, stub).send('POST', 'repositories/1/issues', {})
         self.assertEqual((caught.exception.status, caught.exception.transmitted), (201, True))
         self.assertIn('its body was lost (IncompleteRead)', str(caught.exception))
 
     def test_a_rate_limit_whose_body_is_lost_is_still_a_rate_limit(self):
-        stub = fake.Stub((429, fake.Stream(ConnectionResetError()), {'Retry-After': '1'}))
+        stub = fake.Stub(fake.Reply(429, fake.Stream(ConnectionResetError()), {'Retry-After': '1'}))
         with self.assertRaises(ghrest.ApiError) as caught:
             fake.client(self, stub, tries=1).get('repositories/1')
         self.assertTrue(caught.exception.rate_limited)
@@ -1985,7 +1987,7 @@ class Direct(unittest.TestCase):
         self.assertEqual([k for k, v in held.items() if isinstance(v, transports)], [])
 
     def test_each_connection_verifies_and_prints_nothing(self):
-        stub = fake.Stub((200, {}))
+        stub = fake.Stub(fake.Reply(200, {}))
         fake.client(self, stub).get('repositories/1')
         (conn,) = stub.connections
         self.assertEqual((conn.host, conn.port, conn.timeout), ('api.github.com', 443, 60))
@@ -1999,7 +2001,7 @@ class Direct(unittest.TestCase):
         def hook(*_a):
             raise ghrest.ApiError(None, 'hook')
 
-        stub = fake.Stub((201, {}), (201, {}))
+        stub = fake.Stub(fake.Reply(201, {}), fake.Reply(201, {}))
         c = fake.client(self, stub, after_attempt=hook)
         with self.assertRaises(ghrest.HookError) as caught:
             c.send('PATCH', 'repositories/1', {})
@@ -2012,7 +2014,7 @@ class Direct(unittest.TestCase):
         def hook(*_a):
             raise ValueError('hook')
 
-        stub = fake.Stub((429, {}, {'Retry-After': '7'}))
+        stub = fake.Stub(fake.Reply(429, {}, {'Retry-After': '7'}))
         c = fake.client(self, stub, after_attempt=hook, pause=pauses.append)
         with self.assertRaises(ghrest.HookError) as caught:
             c.send('PATCH', 'repositories/1', {})
@@ -2020,7 +2022,7 @@ class Direct(unittest.TestCase):
 
     def test_the_answer_hook_hears_the_status_when_reading_the_answer_fails(self):
         seen = []
-        stub = fake.Stub((422, {}))
+        stub = fake.Stub(fake.Reply(422, {}))
         c = fake.client(self, stub, after_attempt=lambda *a: seen.append(a[3]))
         with (
             unittest.mock.patch.object(ghrest, 'error_detail', side_effect=ValueError('x')),
@@ -2031,7 +2033,7 @@ class Direct(unittest.TestCase):
 
     def test_each_write_attempt_hands_its_status_to_the_answer_hook(self):
         seen = []
-        stub = fake.Stub((502, {}), (201, {'id': 1}), (200, {}))
+        stub = fake.Stub(fake.Reply(502, {}), fake.Reply(201, {'id': 1}), fake.Reply(200, {}))
         c = fake.client(self, stub, after_attempt=lambda *a: seen.append(a))
         self.assertEqual(c.send('PATCH', 'repositories/1/issues/2', {}), {'id': 1})
         c.get('repositories/1')
@@ -2045,7 +2047,7 @@ class Direct(unittest.TestCase):
 
     def test_a_write_attempt_with_no_answer_hands_none_to_the_answer_hook(self):
         seen = []
-        stub = fake.Stub(ConnectionResetError(), (201, {}))
+        stub = fake.Stub(ConnectionResetError(), fake.Reply(201, {}))
         c = fake.client(self, stub, after_attempt=lambda *a: seen.append(a))
         c.send('PATCH', 'repositories/1', {})
         self.assertEqual([a[2:] for a in seen], [(1, None), (2, 201)])
@@ -2054,7 +2056,7 @@ class Direct(unittest.TestCase):
         calls = []
         clock = itertools.count(0, 10)
         deadline = ghrest.Deadline(5, now=lambda: next(clock))
-        stub = fake.Stub((200, {}))
+        stub = fake.Stub(fake.Reply(200, {}))
         c = fake.client(self, stub, deadline=deadline, before_write=lambda *a: calls.append(a))
         with self.assertRaises(ghrest.DeadlineError):
             c.send('PATCH', 'repositories/1', {})
@@ -2108,7 +2110,7 @@ class Direct(unittest.TestCase):
         self.assertEqual((stub.sent, asked, c.token), ([], [], None))
 
     def test_each_request_carries_the_token_and_the_api_headers(self):
-        stub = fake.Stub((201, {'number': 3}))
+        stub = fake.Stub(fake.Reply(201, {'number': 3}))
         c = fake.client(self, stub)
         self.assertEqual(c.send('POST', 'repositories/1/issues', {'title': 't'}), {'number': 3})
         [sent] = stub.sent
@@ -2142,7 +2144,7 @@ class Direct(unittest.TestCase):
             ({}, 'Bearer from-gh'),
         ):
             with self.subTest(env=env), unittest.mock.patch.dict(os.environ, env):
-                stub = fake.Stub((200, {}))
+                stub = fake.Stub(fake.Reply(200, {}))
                 c = fake.client(self, stub, token=None, run=gh)
                 c.get('repositories/1')
                 self.assertEqual(stub.sent[0].headers['authorization'], want)
@@ -2162,7 +2164,7 @@ class Direct(unittest.TestCase):
 
     def test_a_write_is_checked_before_each_attempt_and_a_refusal_sends_nothing(self):
         order = []
-        stub = fake.Stub((502, {}), (200, {'state': 'closed'}))
+        stub = fake.Stub(fake.Reply(502, {}), fake.Reply(200, {'state': 'closed'}))
         answer = stub.answer
         stub.answer = lambda sent: order.append('sent') or answer(sent)
         c = fake.client(self, stub, before_write=lambda *a: order.append(a))
@@ -2183,7 +2185,7 @@ class Direct(unittest.TestCase):
         def refuse(*_a):
             raise RefusedError
 
-        stub = fake.Stub((200, {}))
+        stub = fake.Stub(fake.Reply(200, {}))
         c = fake.client(self, stub, before_write=refuse)
         c.get('repositories/1')
         with self.assertRaises(RefusedError):
@@ -2196,7 +2198,7 @@ class Direct(unittest.TestCase):
             calls.append(a)
             raise ghrest.ApiError(None, 'refused by the hook')
 
-        stub = fake.Stub((200, {}))
+        stub = fake.Stub(fake.Reply(200, {}))
         with self.assertRaises(ghrest.ApiError):
             fake.client(self, stub, before_write=refuse_once).send('PATCH', 'repositories/1', {})
         self.assertEqual((len(calls), stub.sent), (1, []), 'a hook refusal is never retried')
@@ -2223,8 +2225,8 @@ class Direct(unittest.TestCase):
     def test_a_listing_follows_its_link_on_the_api_base(self):
         first = f'{API}repositories/1/issues?state=open&per_page=100&page=2'
         stub = fake.Stub(
-            (200, [{'number': 1}], {'Link': f'<{first}>; rel="next"'}),
-            (200, [{'number': 2}]),
+            fake.Reply(200, [{'number': 1}], {'Link': f'<{first}>; rel="next"'}),
+            fake.Reply(200, [{'number': 2}]),
         )
         rows = fake.client(self, stub).pages('repositories/1/issues?state=open')
         self.assertEqual(rows, [{'number': 1}, {'number': 2}])
@@ -2253,7 +2255,7 @@ sys.path.insert(0, sys.argv[1])
 import ghrest
 import test_https_fake as fake
 
-peer = fake.Stub((200, {'ok': True}))
+peer = fake.Stub(fake.Reply(200, {'ok': True}))
 with peer.patch():
     resp = ghrest.request('GET', 'https://api.github.com/x', timeout=5)
 (conn,) = peer.connections
@@ -2271,7 +2273,7 @@ sys.path.insert(0, sys.argv[1])
 import ghrest
 import test_https_fake as fake
 
-peer = fake.Served(lambda sent: (200, {}), 'api.github.com', 'direct.example')
+peer = fake.Served(lambda sent: fake.Reply(200, {}), 'api.github.com', 'direct.example')
 out = {}
 with peer.patch():
     try:
@@ -2283,6 +2285,33 @@ out['connections'] = [[c.host, c.port, c.tunnel] for c in peer.connections]
 out['sent'] = [sorted(s.headers) for s in peer.sent]
 print(json.dumps(out))
 """
+
+
+class FakeContract(unittest.TestCase):
+    """The HTTPS fake fails a test whose peer answers with another shape or is asked
+    for a host it does not serve, whatever the code under test does with the error."""
+
+    def outcome(self, peer, url):
+        class Inner(unittest.TestCase):
+            def test_it(self):
+                fake.install(self, peer)
+                with contextlib.suppress(Exception):
+                    ghrest.request('GET', url, timeout=5)
+
+        result = unittest.TestResult()
+        Inner('test_it').run(result)
+        return [text for _test, text in result.failures]
+
+    def test_an_answer_that_is_not_a_reply_fails_the_test(self):
+        [failure] = self.outcome(fake.Stub((200, {})), f'{API}x')
+        self.assertIn('the answer (200, {}) is not a Reply', failure)
+
+    def test_a_request_to_a_host_the_peer_does_not_serve_fails_the_test(self):
+        [failure] = self.outcome(fake.Stub(), 'https://elsewhere.example/x')
+        self.assertIn('a request left for elsewhere.example, no test peer', failure)
+
+    def test_a_reply_passes(self):
+        self.assertEqual(self.outcome(fake.Stub(fake.Reply(200, {})), f'{API}x'), [])
 
 
 class Requests(unittest.TestCase):
@@ -2305,7 +2334,7 @@ class Requests(unittest.TestCase):
         elsewhere = {'Location': 'https://elsewhere.example/collect'}
         for method in ('GET', 'HEAD', 'POST', 'PUT', 'PATCH'):
             with self.subTest(method):
-                peer = fake.install(self, fake.Stub((302, b'', elsewhere)))
+                peer = fake.install(self, fake.Stub(fake.Reply(302, b'', elsewhere)))
                 resp = ghrest.request(
                     method, f'{API}x', headers={'Authorization': token}, timeout=5
                 )
@@ -2354,10 +2383,10 @@ class Requests(unittest.TestCase):
         self.assertEqual(got['error'], 'GET https://api.github.com/x: not sent (ValueError)')
 
     def test_a_head_answer_s_length_and_a_chunked_body_are_read_as_sent(self):
-        fake.install(self, fake.Stub((200, b'', {'Content-Length': '1234'})))
+        fake.install(self, fake.Stub(fake.Reply(200, b'', {'Content-Length': '1234'})))
         self.assertEqual(ghrest.request('HEAD', f'{API}x', timeout=5).body, b'')
         chunked = fake.Stream(b'4\r\nabcd\r\n2\r\nef\r\n0\r\n\r\n')
-        fake.install(self, fake.Stub((200, chunked, {'Transfer-Encoding': 'chunked'})))
+        fake.install(self, fake.Stub(fake.Reply(200, chunked, {'Transfer-Encoding': 'chunked'})))
         self.assertEqual(ghrest.request('GET', f'{API}x', timeout=5).body, b'abcdef')
 
     def test_the_time_limit_counts_from_the_request_not_the_body(self):
@@ -2365,7 +2394,7 @@ class Requests(unittest.TestCase):
 
         def answer(_sent):
             now[0] = 61.0
-            return 200, fake.Stream(AssertionError('a body read past the time limit'))
+            return fake.Reply(200, fake.Stream(AssertionError('a body read past the time limit')))
 
         fake.install(self, fake.Served(answer, 'api.github.com'))
         with self.assertRaises(ghrest.ApiError) as caught:
@@ -2374,7 +2403,8 @@ class Requests(unittest.TestCase):
 
     def test_an_error_status_keeps_its_fields_when_its_body_is_lost(self):
         peer = fake.install(
-            self, fake.Stub((503, fake.Stream(ConnectionResetError()), {'Retry-After': '3'}))
+            self,
+            fake.Stub(fake.Reply(503, fake.Stream(ConnectionResetError()), {'Retry-After': '3'})),
         )
         resp = ghrest.request('GET', f'{API}x', timeout=5)
         self.assertEqual((resp.status, resp.headers['retry-after'], resp.body), (503, '3', b''))

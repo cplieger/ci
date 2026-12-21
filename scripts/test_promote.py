@@ -1582,14 +1582,14 @@ class StableImageOfARenamedRepo(unittest.TestCase):
                 if '/token?' in url:
                     name = url.split(f'repository:{promote.OWNER}/', 1)[1].split(':', 1)[0]
                     if name != 'demo' and name not in packages:
-                        return 403, b''
-                    return 200, {'token': f'tok-{name}'}
+                        return fake.Reply(403, b'')
+                    return fake.Reply(200, {'token': f'tok-{name}'})
                 name, ref = url.split(f'/v2/{promote.OWNER}/', 1)[1].split('/manifests/')
                 seen['heads'].append(f'{name}:{ref}')
                 digest = packages.get(name, {}).get(ref)
                 if digest is None:
-                    return (demo_head if name == 'demo' else 404), b''
-                return 200, b'', {'Docker-Content-Digest': digest}
+                    return fake.Reply((demo_head if name == 'demo' else 404), b'')
+                return fake.Reply(200, b'', {'Docker-Content-Digest': digest})
 
             fake.install(self, fake.Served(answer, 'ghcr.io'))
 
@@ -1950,23 +1950,25 @@ class FakeRegistry(fake.Peer):
         self.calls.append((method, url.rsplit('/', 1)[-1]))
         if '/token?' in url:
             assert sent.headers['authorization'].startswith('Basic ')
-            return 200, b'{"token": "push"}'
+            return fake.Reply(200, b'{"token": "push"}')
         name = url.rsplit('/', 1)[-1]
         if method == 'PUT':
             if self.put_error:
                 return self.put_error
             self.tags[name] = sent.data
             self.put_type = sent.headers.get('content-type')
-            return 201, b''
+            return fake.Reply(201, b'')
         if name == self.digest:
-            return 200, self.body, {'Content-Type': 'application/vnd.oci.image.index.v1+json'}
+            return fake.Reply(
+                200, self.body, {'Content-Type': 'application/vnd.oci.image.index.v1+json'}
+            )
         if name in self.tags:
             digest = (
                 self.answer_digest
                 or 'sha256:' + __import__('hashlib').sha256(self.tags[name]).hexdigest()
             )
-            return 200, b'', {'Docker-Content-Digest': digest}
-        return 404, b''
+            return fake.Reply(200, b'', {'Docker-Content-Digest': digest})
+        return fake.Reply(404, b'')
 
 
 class Tag(unittest.TestCase):
@@ -1990,7 +1992,7 @@ class Tag(unittest.TestCase):
         self.assertEqual(registry.calls[-1], ('HEAD', tag))
 
     def test_a_failed_write_or_a_different_read_back_fails(self):
-        refused = ('403 canary-reason', b'canary-body')
+        refused = fake.Reply('403 canary-reason', b'canary-body')
         for name, registry in (
             ('write refused', FakeRegistry(put_error=refused)),
             ('read back names another digest', FakeRegistry(answer_digest='sha256:' + 'b' * 64)),
@@ -2046,7 +2048,7 @@ class RegistryErrors(unittest.TestCase):
                 peer = fake.install(
                     self,
                     fake.Served(
-                        lambda _s, code=status: (
+                        lambda _s, code=status: fake.Reply(
                             f'{code} canary-reason',
                             b'canary-body',
                             {'Location': 'https://elsewhere.example/', 'X-Note': 'canary-field'},
