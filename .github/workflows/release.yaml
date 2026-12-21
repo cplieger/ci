@@ -2410,8 +2410,9 @@ jobs:
 
       # The lane's copy of detect's "Select version": detect emits the lane
       # only when a shipped path under it changed since its own channel tag,
-      # so the anchor test alone decides the release here. A lane tag missing
-      # its Release is completed by the repair jobs.
+      # or on dev when the lane has no tag yet, so the anchor test alone
+      # decides the release here. A lane tag missing its Release is completed
+      # by the repair jobs.
       - name: Select lane version
         id: lane
         env:
@@ -2726,23 +2727,25 @@ jobs:
 
   # ─── Verify every registry this run published to ──────────────────────────
   # A green publish job is not proof the artifact is fetchable. Each lane that
-  # ran is read back at the released version: the Go proxy for the root module
-  # and each nested lane, npm (and JSR on stable) for the root package, each
-  # subpackage and each lane's TS half. The docker lane is verified inside
+  # published is read back at the released version: the Go proxy for the root
+  # module and each nested lane, npm (and JSR on stable) for the root package,
+  # each subpackage and each lane's TS half. The docker lane is verified inside
   # docker-release.yaml, which holds the manifest digest.
   verify-publish:
     needs: [detect, docker, go, ts, subpackage, go-nested, lane-halves]
-    # A skipped dependency skips this job under the default success(), and a
-    # repo is one type so most lanes skip: run when none failed and at least
-    # one registry lane published.
+    # always(): a repo is one type, so most needs skip, and a skipped need
+    # skips the job under the default success(). A failed job does not stop
+    # the read-back: each registry below is read on its own job's result, and
+    # a nested lane or its TS half only at a lane tag at this commit, so the
+    # lanes that published are read while the failed one keeps the run red.
     if: |
       always()
-      && !contains(needs.*.result, 'failure')
       && !contains(needs.*.result, 'cancelled')
       && (needs.go.result == 'success'
           || needs.ts.result == 'success'
           || needs.subpackage.result == 'success'
-          || needs.go-nested.result == 'success')
+          || needs.go-nested.result == 'success'
+          || needs.go-nested.result == 'failure')
     runs-on: ubuntu-slim
     timeout-minutes: 25
     permissions:
@@ -2789,8 +2792,10 @@ jobs:
           . "$CI_TOOLS/retry.sh"
           ver="${VERSION#v}"
           rc=0
+          probes=0
 
           probe() { # <label> <url>
+            probes=$((probes + 1))
             if await_registry "$1" curl -fsSL --connect-timeout 10 --max-time 30 -o /dev/null "$2"; then
               echo "ok: $1"
               return 0
@@ -2815,6 +2820,7 @@ jobs:
           }
           probe_go() { # <go.mod> <vX.Y.Z>
             local modpath url body
+            probes=$((probes + 1))
             modpath=$(awk '$1=="module"{print $2; exit}' "$1" | tr -d '"' | sed 's/[A-Z]/!\L&/g')
             url="https://proxy.golang.org/${modpath}/@v/$2.info"
             if await_registry "proxy.golang.org ${modpath}@$2" proxy_get "$url"; then
@@ -2866,12 +2872,22 @@ jobs:
             fi
           fi
 
+          # A list read inside the loop's process substitution would fail
+          # unseen and read as no item.
+          items() { # <name> <json array>: one item per line
+            if ! jq -nr 'input | if type == "array" then .[] else error("not an array") end' <<<"$2"; then
+              gha_annotate error '%s is not a JSON array: %s' "$1" "$2" >&2
+              return 1
+            fi
+          }
+
           # npm's bound is the longest on the shared clock (retry.sh), so npm
           # waits first; the proxy probed after it gets what its own bound left.
           if [ "$root" = true ] && [ "$TS_RESULT" = "success" ]; then
             probe_ts package.json
           fi
           if [ -n "$VERSION" ] && [ "$SUBPACKAGE_RESULT" = "success" ]; then
+            subpackages=$(items SUBPACKAGES_JSON "$SUBPACKAGES_JSON")
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               if package_handed_off "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$VERSION" "$GITHUB_SHA" "$CHANNEL" "$d/package.json"; then
@@ -2879,9 +2895,13 @@ jobs:
                 continue
               fi
               probe_ts "$d/package.json"
-            done < <(jq -r '.[]' <<<"$SUBPACKAGES_JSON")
+            done <<<"$subpackages"
           fi
-          if [ "$HALVES_RESULT" = "success" ]; then
+          # The lane tags at this commit are the evidence, after a failed leg
+          # too: a lane that did not tag published no half, and the half of a
+          # lane that tagged is read whatever its own leg's result.
+          if [ "$HALVES_RESULT" = "success" ] || [ "$HALVES_RESULT" = "failure" ]; then
+            halves=$(items HALVES_JSON "$HALVES_JSON")
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               tags=$(lane_tags_at_head "$d")
@@ -2893,15 +2913,17 @@ jobs:
                 fi
                 probe_ts "$d/web/package.json" "${tag#"$d"/v}"
               done <<<"$tags"
-            done < <(jq -r '.[]' <<<"$HALVES_JSON")
+            done <<<"$halves"
           fi
           if [ "$root" = true ] && [ "$GO_RESULT" = "success" ]; then
             probe_go go.mod "$VERSION" || rc=1
           fi
-          if [ "$GO_NESTED_RESULT" = "success" ]; then
+          if [ "$GO_NESTED_RESULT" = "success" ] || [ "$GO_NESTED_RESULT" = "failure" ]; then
             # A lane tags only when its own version moved, and the matrix
             # cannot report per-lane versions; the lane tags at this commit
-            # say which lanes published and at what version.
+            # say which lanes published and at what version, after a failed
+            # leg too, since a Go module is published by its tag.
+            lanes=$(items GO_LANES_JSON "$GO_LANES_JSON")
             while IFS= read -r d; do
               [ -z "$d" ] && continue
               tags=$(lane_tags_at_head "$d")
@@ -2909,7 +2931,10 @@ jobs:
                 [ -z "$tag" ] && continue
                 probe_go "$d/go.mod" "${tag#"$d"/}" || rc=1
               done <<<"$tags"
-            done < <(jq -r '.[]' <<<"$GO_LANES_JSON")
+            done <<<"$lanes"
+          fi
+          if [ "$probes" -eq 0 ]; then
+            gha_annotate notice 'Nothing was read back: this run published nothing to a registry.'
           fi
           exit "$rc"
 
@@ -2918,11 +2943,15 @@ jobs:
   # verify-publish read it back; the next run's repair reads the receipt. The image
   # lane's receipt is docker-release.yaml's, unless subpackages share its
   # version: then it lands here, after they are read back too.
+  # verify-publish also reads back after a failed job, so this gate refuses
+  # a failed or cancelled job of its needs itself; a later stable run's repair
+  # completes what a red run left out.
   receipts:
     cache-mode: none
-    needs: [detect, docker, go, ts, subpackage, go-nested, verify-publish]
+    needs: [detect, docker, go, ts, subpackage, go-nested, lane-halves, verify-publish]
     if: |
       always() && needs.verify-publish.result == 'success' && needs.detect.outputs.channel == 'stable'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:

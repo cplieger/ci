@@ -1,5 +1,5 @@
 # validate is the one required check: a job that detect skips counts as passed,
-# and every other job's failure fails it. The detect step owns the surface rules
+# and the failure of any job it needs fails it. The detect step owns the surface rules
 # and the web-frontend probe order.
 name: CI
 
@@ -69,8 +69,8 @@ jobs:
           # No step in this job pushes with checkout-persisted credentials;
           # do not leave the token in .git/config (zizmor: artipacked).
           persist-credentials: false
-          # Full history so we can diff against the PR base / previous push
-          # tip to decide whether any code (non-docs) files changed.
+          # Full history: a pull request diffs against its base, which can be any
+          # older commit.
           fetch-depth: 0
 
       # Read before the ci checkout, whose own go.mod files hashFiles would count.
@@ -137,49 +137,35 @@ jobs:
           # --- Did any non-docs (code) file change? ---
           # A path filter on the caller would leave the required ci / validate pending
           # forever, so the workflow always runs and the heavy jobs gate on this.
-          # Anything that cannot be diffed (a dispatch, a first push, a shallow base)
-          # counts as a code change. --no-renames lists both sides of a move, so the
-          # folder a file left counts as changed too.
+          # Only a pull request is diffed: a push run may stand for several pushes (the
+          # caller's concurrency group), so it selects from the whole tree.
           code_changed=true
           changed=""
           diffed=false
-          scope_modules=false
           sibling_replaced=false
           pr_base=""
-          case "${{ github.event_name }}" in
-            pull_request)
-              # The event's base SHA is the base branch's tip when the pull
-              # request opened, and GitHub does not move it when the base
-              # branch moves, so a diff from it lists every change the base
-              # gained since. Diff from the merge ref's first parent instead,
-              # the base commit GitHub built it on. pr_base hands the same
-              # commit to the main intake.
-              base="${{ github.event.pull_request.base.sha }}"
-              if git rev-parse -q --verify 'HEAD^2^{commit}' > /dev/null; then
-                base=$(git rev-parse 'HEAD^1')
-              fi
-              pr_base=$base
-              if git cat-file -e "${base}^{commit}" 2> /dev/null; then
-                changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
-                diffed=true
-                scope_modules=true
-              fi
-              ;;
-            push)
-              before="${{ github.event.before }}"
-              if [ -n "$before" ] \
-                && [ "$before" != "0000000000000000000000000000000000000000" ] \
-                && git cat-file -e "${before}^{commit}" 2> /dev/null; then
-                changed=$(git -c core.quotePath=false diff --name-only --no-renames "$before" "${{ github.sha }}")
-                diffed=true
-              fi
-              ;;
-          esac
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            # The event's base SHA is the base branch's tip when the pull
+            # request opened, and GitHub does not move it when the base
+            # branch moves, so a diff from it lists every change the base
+            # gained since. Diff from the merge ref's first parent instead,
+            # the base commit GitHub built it on. pr_base hands the same
+            # commit to the main intake.
+            base="${{ github.event.pull_request.base.sha }}"
+            if git rev-parse -q --verify 'HEAD^2^{commit}' > /dev/null; then
+              base=$(git rev-parse 'HEAD^1')
+            fi
+            pr_base=$base
+            if git cat-file -e "${base}^{commit}" 2> /dev/null; then
+              # --no-renames lists both sides of a move, so the folder a file left
+              # counts as changed too.
+              changed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
+              diffed=true
+            fi
+          fi
 
-          # With a diff in hand, code changed only when some path is NOT a doc
-          # file (or blank line). grep -qvE exits 0 iff such a line exists — no
-          # subshell-scope or heredoc pitfalls. Without a diff (manual dispatch,
-          # first push, shallow base) we keep the fail-safe default of true.
+          # With a diff, code changed only when some path is not a doc file. Without
+          # one (a push, a dispatch, a base that cannot be read) it stays true.
           if [ "$diffed" = "true" ]; then
             if grep -qvE '(\.md$|^LICENSE$|^\.gitignore$|^[[:space:]]*$)' <<< "$changed"; then
               code_changed=true
@@ -192,8 +178,11 @@ jobs:
             [ -f go.mod ] && run_go=true
             [ -f jsr.json ] && run_ts=true
             [ -f Dockerfile ] && run_docker=true
-            # perf-ci.yaml's tier 2 gate enrols a repository by this file.
-            [ -f tests/perf/plan.json ] && run_perf=true
+            # perf-ci.yaml's tier 2 gate enrols a repository by this file, and its Plan
+            # step measures only a pull request or a merge queue's candidate.
+            if [ -f tests/perf/plan.json ] && [[ "${{ github.event_name }}" =~ ^(pull_request|merge_group)$ ]]; then
+              run_perf=true
+            fi
 
             # The root `./...` never crosses a nested module, so each module
             # scripts/go-modules.sh validates gets the battery at its own dir,
@@ -299,6 +288,11 @@ jobs:
                 if [ -n "$r" ]; then read_edges=$(printf '%s\n%s\t%s' "$read_edges" "$d" "$r"); fi
               done <<< "$reads"
             done <<< "$mod_dirs"
+            # go-work gates nothing, so only a push selects it: on a pull request or a
+            # manual run it would hold a runner for a warning no merge waits on.
+            if [ "${{ github.event_name }}" != push ]; then
+              run_go_work=false
+            fi
             if [ "$run_go_work" = true ]; then
               go_work_dirs=$(jq -cR '[., inputs | select(. != "")]' <<< "$mod_dirs")
               # The siblings whose heads go-work builds each module with, for its report.
@@ -350,9 +344,9 @@ jobs:
             # .go-test-reads edges (go_sibling_heads.py's walk; a failed walk fails
             # detect). A non-doc path outside every module, a replace of a sibling or
             # of a folder a change counts for elsewhere, a symlink leaving its module,
-            # a changed set of modules or a push keeps them all.
+            # a changed set of modules or a run with no diff keeps them all.
             # scripts/test-lane-semantics.sh runs this block.
-            if [ "$scope_modules" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
+            if [ "$diffed" = true ] && [ ! -f go.mod ] && [ "$go_nested_dirs" != "[]" ] \
               && [ "$sibling_replaced" != true ]; then
               nested=$(jq -r '.[]' <<< "$go_nested_dirs")
               module_of() { # <path> -> its deepest module dir, or .
@@ -448,14 +442,12 @@ jobs:
             fi
 
             # deadset-ci.yaml asks deadset whether the root holds a program, so
-            # the root is always a dead-code target. Under a root go.mod,
-            # deadset-go's `./...` stops at a nested module, so each one is its
-            # own target; with no root go.mod, deadset-go analyzes every module
-            # below the root in one report (deadset-go README).
-            deadset_targets='["."]'
-            if [ -f go.mod ]; then
-              deadset_targets=$(jq -cn --argjson b "$go_nested_dirs" '["."] + $b')
-            fi
+            # the root is always a dead-code target, and each nested Go module is
+            # its own: under a root go.mod, deadset-go's `./...` stops at one, and
+            # a root with no go.mod leaves Go to its modules, which one run over
+            # all of them would load as one program. A pull request's modules are
+            # the ones go-nested keeps above.
+            deadset_targets=$(jq -cn --argjson b "$go_nested_dirs" '["."] + $b')
           fi
 
           # Outside the code_changed gate, so a change to docs/monitoring.md
@@ -529,7 +521,7 @@ jobs:
           {
             echo "## CI dispatch"
             echo ""
-            echo "| Surface | Detected | Path |"
+            echo "| Surface | Selected | Path |"
             echo "|---|---|---|"
             echo "| go       | $run_go | . |"
             echo "| go-nested | $run_go_nested | $go_nested_dirs |"
@@ -602,7 +594,8 @@ jobs:
   # Builds every module's head against the others' heads and reports each module
   # that fails, for its owner's next pin bump; the go.work exists only in this
   # checkout. It reports without blocking, so validate does not need it: make it
-  # blocking again if a failure only it reported ever turns a push's pins build red.
+  # blocking again, and select it on pull requests, if a failure only it reported
+  # ever turns a push's pins build red.
   go-work:
     needs: detect
     if: ${{ needs.detect.outputs.run_go_work == 'true' }}
@@ -778,13 +771,18 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.detect.outputs.deadset_targets) }}
     uses: ./.github/workflows/deadset-ci.yaml
     with:
-      target: ${{ matrix.target }}
+      targets: ${{ needs.detect.outputs.deadset_targets }}
+      # In these cplieger/go modules, the runs module by module report what
+      # the one run over every module never did: scheduler's test-only store
+      # controls, which the go repository removes, and methods of test types
+      # that fmt or slog call, which deadset-go is to stop reporting. A run that
+      # analyzes such a module and gets exit 0 with no finding there, such as a
+      # push to dev that changes code, prints a notice; the ci maintainer then
+      # drops the module here, and cplieger/go takes that with its next pin of
+      # cplieger/ci.
+      report-only: ${{ github.repository == 'cplieger/go' && '["envx","measure","scheduler"]' || '[]' }}
       runner: ${{ inputs.runner }}
 
   # The tier 2 performance gate. perf-ci.yaml's plan job measures the `pr` set
@@ -800,12 +798,13 @@ jobs:
 
   # The pinned deadset tools over one Go-only, one TypeScript-only, one mixed
   # repository, one nested module, one with JavaScript but no npm project, one
-  # of Go modules with no root go.mod and one with no program, so a pin set
-  # that makes deadset refuse or give no answer fails here before a release
-  # carries it. `off` still fails exit 2 and 3, except print-languages finding
-  # no language, which skips the cplieger/docs row; findings at the frozen
-  # commits do not. Refresh a ref only when its repository stops representing
-  # its shape.
+  # of Go modules with no root go.mod (its root and one of its modules) and one
+  # with no program, so a pin set that makes deadset refuse or give no answer
+  # fails here before a release carries it. `off` still fails exit 2 and 3,
+  # except print-languages finding no language at a target, which skips that
+  # target, as it does the cplieger/docs row's; findings at the frozen commits
+  # do not. Refresh a ref only when its repository stops representing its
+  # shape.
   deadset-canary:
     needs: detect
     if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.code_changed == 'true' }}
@@ -818,30 +817,30 @@ jobs:
         include:
           - repository: cplieger/toolbelt
             ref: be5ca9d079dcbf283cf78b029f17266b424fcd13
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/actions
             ref: b68763ca439c55fc9c425b249c0c1c356abcb268
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/keyenc
             ref: 10c129978fbaa619debc2a27ecf62c76d438cd76
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/envx
             ref: 742555f1312abdb307361e4c1873fea4b02ad5be
-            target: yamlenv
+            targets: '["yamlenv"]'
           - repository: cplieger/docker-renovate-scheduler
             ref: 67f927923c241d5e50ca2a1377db368b1a89e02b
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/docs
             ref: 0df62b0d75ac1d8b0289e476c2b81730783e2bde
-            target: '.'
+            targets: '["."]'
           - repository: cplieger/go
             ref: 85a60345f20fdd2ebc75d4b9022cbcad9a041297
-            target: '.'
+            targets: '[".", "textsafe"]'
     uses: ./.github/workflows/deadset-ci.yaml
     with:
       repository: ${{ matrix.repository }}
       ref: ${{ matrix.ref }}
-      target: ${{ matrix.target }}
+      targets: ${{ matrix.targets }}
       exit-code: 'off'
       runner: ${{ inputs.runner }}
 
@@ -1236,7 +1235,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.34.3
+          VERSION=45.41.1
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -1384,7 +1383,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@03768e31f65fd719f988512c15b840cb89607352 # v3
+        uses: cplieger/ci/actions/comment-audit@3fa18821a245fd5aff66e51ca822c41c300239d2 # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1399,7 +1398,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@03768e31f65fd719f988512c15b840cb89607352 # v3
+        uses: cplieger/ci/actions/notice-audit@3fa18821a245fd5aff66e51ca822c41c300239d2 # v3
 
       # The migrating-tags and dashboard checks come from this workflow's own
       # commit, so they need no pin of their own.
@@ -1623,7 +1622,7 @@ jobs:
       - name: Install ruff
         run: |
           # renovate: datasource=pypi depName=ruff
-          VERSION=0.17.7
+          VERSION=0.17.8
           pip install -q --break-system-packages "ruff==${VERSION}"
 
       - name: Lint Python (ruff check)

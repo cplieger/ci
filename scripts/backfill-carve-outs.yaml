@@ -18,6 +18,10 @@ carve_outs:
   - repo: cplieger/cert-converter
     tag: v2.0.0
     reason: 'body repaired by hand on 2026-08-21 (migration text, rendering)'
+  - repo: cplieger/ci
+    tag: v3.70.12
+    reason: 'Changed block added by hand on 2026-12-20: the targets input and check
+      renames of #1585'
   - repo: cplieger/docker-age
     tag: v4.0.0
     reason: 'body repaired by hand on 2026-08-21 (migration text, rendering)'

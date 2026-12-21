@@ -38,8 +38,14 @@ on:
           when `sharded-legs` is not empty.
         type: number
         default: 0
+      max-parallel:
+        description: >-
+          The most jobs of each matrix, `suite`, `record` or `replay`, that run
+          at once, an integer from 0 to 256; 0 sets no limit.
+        type: number
+        default: 0
       timeout-minutes:
-        description: Each job's time limit in minutes.
+        description: Each job's time limit in minutes, an integer of at least 1.
         type: number
         default: 60
 
@@ -59,6 +65,8 @@ jobs:
       legs: ${{ steps.plan.outputs.legs }}
       record: ${{ steps.plan.outputs.record }}
       replay: ${{ steps.plan.outputs.replay }}
+      max-parallel: ${{ steps.plan.outputs.max-parallel }}
+      retention-days: ${{ steps.plan.outputs.retention-days }}
     steps:
       - name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,12 +85,18 @@ jobs:
           LEGS: ${{ inputs.legs }}
           SHARDED_LEGS: ${{ inputs.sharded-legs }}
           SHARDS: ${{ inputs.shards }}
+          MAX_PARALLEL: ${{ inputs.max-parallel }}
+          TIMEOUT: ${{ inputs.timeout-minutes }}
           CALL_ID: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/.cplieger-ci/scripts/gha-log.sh"
           plan=$(jq -nc --arg legs "$LEGS" --arg sharded "$SHARDED_LEGS" \
-            --arg shards "$SHARDS" --arg call "$CALL_ID" '
+            --arg shards "$SHARDS" --arg cap "$MAX_PARALLEL" --arg timeout "$TIMEOUT" \
+            --arg call "$CALL_ID" '
+            # The most jobs one matrix runs (docs.github.com/en/actions/reference/limits).
+            # GitHub documents no max-parallel value for no limit, so 0 plans this one.
+            def most: 256;
             def a: if test("^[aeiou]") then "an \(.)" else "a \(.)" end;
             def legs($name; $text):
               ($text | try fromjson catch error("\($name) is not JSON"))
@@ -95,8 +109,8 @@ jobs:
                   elif explode | any(. == 10 or . == 0) then error("\($arg) holds a newline or NUL")
                   else empty end), .;
             def within_limit($what; $jobs):
-              if $jobs > 256 then
-                error("\($what) make \($jobs) jobs, over the 256 jobs one matrix runs")
+              if $jobs > most then
+                error("\($what) make \($jobs) jobs, over the \(most) jobs one matrix runs")
               else . end;
             try (
               legs("legs"; $legs) as $suite
@@ -108,16 +122,33 @@ jobs:
               | if $sharded != [] and ($n == null or $n != ($n | floor) or $n < 2) then
                   error("shards is \($shards), not an integer of at least 2")
                 else . end
+              | ($cap | try tonumber catch null) as $m
+              | if $m == null or $m != ($m | floor) or $m < 0 or $m > most then
+                  error("max-parallel is \($cap), not an integer from 0 to \(most)")
+                else . end
+              | ($timeout | try tonumber catch null) as $t
+              | if $t == null or $t != ($t | floor) or $t < 1 then
+                  error("timeout-minutes is \($timeout), not an integer of at least 1")
+                else . end
               | if $sharded != [] and $call == "" then
                   error("the job context carries no check_run_id to name the record artifact")
                 else . end
               | within_limit("legs"; $suite | length)
               | within_limit("sharded-legs and shards";
                   if $sharded == [] then 0 else ($sharded | length) * $n end)
+              | (if $m == 0 then most else $m end) as $at_once
+              | ($sharded | length) as $count
+              # A record is kept the day an uncapped call keeps it, plus a day
+              # for each day or part of one that capped waves add before its
+              # last replay can start: the other record waves, then the replay
+              # waves before that replay, each up to one job time limit.
+              | (if $sharded == [] then 0 else
+                  (($count / $at_once | ceil) - 1 + ($count * $n / $at_once | ceil) - 1) * $t
+                end) as $wait
               | [$sharded | to_entries[] | {
                   leg: .value,
                   index: .key,
-                  count: ($sharded | length),
+                  count: $count,
                   words: (.value | map(" " + .) | add // ""),
                   artifact: "crash-record-\($call)-\(.key).tar.zst"
                 }] as $legs
@@ -125,7 +156,9 @@ jobs:
                   legs: $suite,
                   record: [$legs[] | {name: "record\(.words)"} + del(.words)],
                   replay: [$legs[] | range(1; $n + 1) as $i
-                    | {name: "replay\(.words) \($i)/\($n)", shard: $i, shards: $n} + del(.words)]
+                    | {name: "replay\(.words) \($i)/\($n)", shard: $i, shards: $n} + del(.words)],
+                  "max-parallel": $at_once,
+                  "retention-days": (1 + ($wait / 1440 | ceil))
                 }
             ) catch {error: .}')
           problem=$(jq -r '.error // empty' <<<"$plan")
@@ -144,6 +177,7 @@ jobs:
     if: needs.plan.outputs.legs != '[]'
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max-parallel) }}
       matrix:
         leg: ${{ fromJSON(needs.plan.outputs.legs) }}
     # No `runner` input: a self-hosted pool's kernel need not carry the
@@ -208,6 +242,7 @@ jobs:
     if: needs.plan.outputs.record != '[]'
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max-parallel) }}
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.record) }}
     runs-on: ubuntu-26.04
@@ -265,7 +300,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/${{ matrix.artifact }}
           archive: false
-          retention-days: 1
+          retention-days: ${{ needs.plan.outputs.retention-days }}
           overwrite: true
           if-no-files-found: error
 
@@ -283,6 +318,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.replay != '[]' }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max-parallel) }}
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.replay) }}
     runs-on: ubuntu-26.04

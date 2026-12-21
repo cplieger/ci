@@ -10,14 +10,18 @@ name: Sync shared files
 # the account: secrets SYNC_APP_ID (the App ID) and SYNC_APP_PRIVATE_KEY. Its
 # pushes and merges start the consumers' workflows, which GITHUB_TOKEN's do not.
 
-# A run writes a pull request into every repository, and each one starts that
-# repository's CI, so a run per push to main would queue one fleet-wide wave per
-# merge on the account's shared runners. Every 3 hours collects a day's merges
-# into a few waves; a fix that cannot wait is dispatched by hand, and a
-# dispatch naming repositories syncs only those, so a wave can go in batches.
+# A run writes a pull request into every repository whose synced files changed,
+# and each one starts that repository's CI on the account's shared runners, so one
+# run a day collects the day's merges into one wave. It runs at 03:17 UTC, 04:17
+# Paris time in winter, after the first hours of the night that cplieger/go's
+# Renovate keeps for its module batch. An open sync pull request whose merge
+# already gives the files keeps its head unless its ci / validate is red and
+# the base commit GitHub lists for it is not the branch's tip (sync-files.py
+# sync_repo). A fix that cannot wait is dispatched by hand, and a dispatch
+# naming repositories syncs only those, so a wave can go in batches.
 on:
   schedule:
-    - cron: "17 */3 * * *"
+    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       only:
@@ -59,13 +63,16 @@ jobs:
       # always() sweep fails on the missing manifest, so the run goes red.
       - name: Mint the App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           # client-id also takes the numeric App ID (the action's lib/main.js
           # hands it to @octokit/auth-app as appId); app-id is deprecated.
           client-id: ${{ secrets.SYNC_APP_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          # actions: read lets the sweep tell a CI run that has not reached
+          # `ci / validate` yet from a check that will never come.
+          permission-actions: read
           permission-checks: read
           permission-contents: write
           permission-metadata: read
@@ -108,13 +115,13 @@ jobs:
         # Sync PRs auto-merge once the consumer's required checks pass (at
         # once with none). always() plus a fresh REST sweep, rather than the
         # sync step's output, so a partial sync failure does not strand the
-        # PRs it did open without auto-merge. Fails when a swept PR past the
-        # engine's stale window is one the engine can act on, naming each in
+        # PRs it did open without auto-merge. Fails when a swept PR whose head is
+        # past the engine's stale window is one the engine can act on, naming each in
         # the `stuck` output notify files, or when the repo list the fork skip
         # needs is unreadable; one waiting on its own repo's red or running
         # required check, a PR this run could not arm, and a failed PR lookup
-        # only warn, so a failure refusing every arm at once takes until the
-        # oldest PR crosses the window to go red.
+        # only warn, so a failure refusing every arm at once goes red only once
+        # a head stays unchanged past the window.
         if: always()
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}

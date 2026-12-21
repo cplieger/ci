@@ -386,6 +386,17 @@ class RegeneratedTree(IntakeCase):
             'licenses/crates/libc/COPYING: mode 100755',
         )
 
+    def test_a_file_turned_directory_in_the_tree_is_allowed(self):
+        self.assert_allowed(
+            self.renovate(
+                {
+                    'Dockerfile': FCLONES_BUMPED,
+                    'licenses/crates/MANIFEST': None,
+                    'licenses/crates/MANIFEST/aho-corasick': 'aho-corasick 1.1.4\n',
+                }
+            )
+        )
+
     def test_a_licenses_path_outside_the_tree_is_refused(self):
         self.assert_refused(
             self.renovate({'Dockerfile': FCLONES_BUMPED, 'licenses/other/LICENSE': 'x\n'}),
@@ -806,6 +817,22 @@ class Hotfix(IntakeCase):
             'docs/empty.md: added, where dev has no such file',
         )
 
+    def test_a_deleted_file_dev_still_has_is_refused(self):
+        self.assert_refused(
+            self.hotfix({'go.sum': None}), 'go.sum: deleted, where dev still has it'
+        )
+
+    def test_a_deleted_file_dev_edited_is_refused(self):
+        self.assert_refused(
+            self.hotfix({'main.go': None}), 'main.go: deleted, where dev still has it'
+        )
+
+    def test_a_deleted_file_dev_deleted_too_is_allowed(self):
+        git(self.fx.dir, 'checkout', '-q', 'dev')
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', self.fx.change({'go.sum': None}))
+        git(self.fx.dir, 'checkout', '-q', 'head')
+        self.assert_allowed(self.hotfix({'go.sum': None}))
+
     def test_a_go_mod_with_one_line_moved_to_devs_version_is_allowed(self):
         self.assert_allowed(self.hotfix({'go.mod': GO_MOD.replace('v1.4.0', 'v1.4.2')}))
         self.assert_refused(
@@ -845,8 +872,26 @@ class Hotfix(IntakeCase):
         self.gitlink(on_dev)
         self.assert_allowed(self.hotfix({}))
         self.gitlink(other)
+        head = self.fx.change({})
+        refused = f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy"
+        self.assert_refused(self.fx.run('hotfix/login', head), refused)
+        git(self.fx.dir, 'config', 'diff.ignoreSubmodules', 'all')
+        self.assert_refused(self.fx.run('hotfix/login', head), refused)
+
+    def test_a_gitlink_is_read_whatever_a_checked_out_gitmodules_ignores(self):
+        on_dev, other = '1' * 40, '2' * 40
+        modules = {
+            '.gitmodules': '[submodule "lib"]\n\tpath = vendor/lib\n\turl = ./lib\n\tignore = all\n'
+        }
+        # The base and dev hold the submodule and its .gitmodules; the head moves only the gitlink.
+        git(self.fx.dir, 'checkout', '-q', '-b', 'lib-base', self.fx.base)
+        self.gitlink(on_dev)
+        base = self.fx.change(modules)
+        git(self.fx.dir, 'update-ref', 'refs/remotes/origin/dev', base)
+        git(self.fx.dir, 'checkout', '-q', '-b', 'lib-head', base)
+        self.gitlink(other)
         self.assert_refused(
-            self.hotfix({}),
+            self.fx.run('hotfix/login', self.fx.change({}), base=base),
             f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
         )
 
@@ -912,6 +957,21 @@ class Title(unittest.TestCase):
         ):
             with self.subTest(title=title):
                 self.assertEqual(intake.check_title(title), [])
+
+    def test_a_title_holding_a_line_break_is_one_shown_annotation(self):
+        out = []
+        with (
+            unittest.mock.patch.dict(os.environ, {'PR_TITLE': 'a\\b\r\n::add-mask::x'}),
+            unittest.mock.patch(
+                'builtins.print', lambda *a, **_: out.append(' '.join(map(str, a)))
+            ),
+        ):
+            code = intake.main(['title'])
+        self.assertEqual((code, len(out)), (1, 1), out)
+        self.assertTrue(
+            out[0].startswith("::error::pull request title 'a\\\\b\\r\\n::add-mask::x' is not `"),
+            out[0],
+        )
 
     def test_refused(self):
         for title in (

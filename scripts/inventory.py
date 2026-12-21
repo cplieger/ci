@@ -28,6 +28,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import workflow_commands
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
@@ -290,22 +292,24 @@ def release_lines(versioning: str, value: str) -> frozenset | None:
     return lines() if lines else None
 
 
-# Renovate's :ignoreModulesAndTests (config:recommended), which the two-branch
-# preset also applies on main, so the engine reads exactly the package files
-# Renovate updates on main:
-# https://docs.renovatebot.com/presets-default/#ignoremodulesandtests
+# The folders Renovate leaves alone on a two-branch repo's main, by the .github
+# presets: default.json's global ignorePaths, each `**/<folders>/**` entry as its
+# run of folder names, matched as written, and the two-branch rule that turns
+# example and test folders off on main, matched in any case as matchFileNames is:
+# https://github.com/cplieger/.github/blob/main/default.json
+# https://github.com/cplieger/.github/blob/main/two-branch.json
 IGNORED_DIRS = frozenset(
     {
-        'node_modules',
-        'bower_components',
-        'vendor',
-        'examples',
-        '__tests__',
-        'test',
-        'tests',
-        '__fixtures__',
+        ('node_modules',),
+        ('bower_components',),
+        ('vendor',),
+        ('fixtures',),
+        ('testdata',),
+        ('.mise', 'locks'),
+        ('.config', 'mise', 'locks'),
     }
 )
+IGNORED_DIRS_ANY_CASE = frozenset({'examples', '__tests__', 'test', 'tests', '__fixtures__'})
 # Renovate's dockerfile manager file patterns:
 # https://docs.renovatebot.com/modules/manager/dockerfile/
 _DOCKERFILE = re.compile(
@@ -342,7 +346,14 @@ def surface_kind(path: str) -> str | None:
 
     Workflow and composite-action pins are not surfaces: they ship nothing."""
     parts = path.split('/')
-    if parts[0] == '.github' or IGNORED_DIRS.intersection(parts[:-1]):
+    dirs = parts[:-1]
+    if (
+        parts[0] == '.github'
+        or any(
+            tuple(dirs[i : i + len(run)]) == run for run in IGNORED_DIRS for i in range(len(dirs))
+        )
+        or IGNORED_DIRS_ANY_CASE.intersection(d.lower() for d in dirs)
+    ):
         return None
     kind = _SURFACE_NAMES.get(parts[-1])
     if kind:
@@ -587,7 +598,7 @@ def parse_npm_lock(path: str, text: str) -> tuple[list[Record], str]:
     for key, entry in packages.items():
         if key == '':
             continue
-        entry = _section(path, entry, f'packages[{key!r}]')
+        entry = _section(path, entry, f"packages['{key}']")
         install = key.rpartition('node_modules/')[2]
         name = _string(path, entry['name'], f'{key} name') if 'name' in entry else install
         # A key outside node_modules is a workspace directory, never an alias.
@@ -872,7 +883,7 @@ class Repo:
         self.git_dir = git_dir
         self._parsed: dict[tuple[str, str], tuple[list[Record], str] | None] = {}
         self._trees: dict[str, list[str]] = {}
-        self._present: dict[str, set[str]] = {}
+        self._entries: dict[str, dict[str, tuple[str, str]]] = {}
         self._go_modules_out: dict[tuple[str, str, tuple[str, ...]], str] = {}
 
     def git(self, *args: str) -> str:
@@ -906,19 +917,39 @@ class Repo:
         return proc.stdout.decode(errors='surrogateescape')
 
     def names(self, *args: str) -> list[str]:
-        """The NUL-separated names a `-z` git command prints."""
+        """The NUL-separated records a `-z` git command prints."""
         return [p for p in self.output(*args).split('\0') if p]
+
+    def changed(self, a: str, b: str) -> list[str]:
+        """The paths whose tree entry differs between commits `a` and `b`, a gitlink
+        included whatever a config or `.gitmodules` says to ignore."""
+        return self.names(
+            'diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', a, b
+        )
 
     def paths(self, sha: str) -> list[str]:
         if sha not in self._trees:
-            self._trees[sha] = self.names('ls-tree', '-r', '-z', '--name-only', sha)
-            self._present[sha] = set(self._trees[sha])
+            entries = {}
+            for item in self.names('ls-tree', '-r', '-z', sha):
+                meta, path = item.split('\t', 1)
+                mode, _, oid = meta.split(' ')
+                entries[path] = (mode, oid)
+            self._entries[sha], self._trees[sha] = entries, list(entries)
         return self._trees[sha]
 
-    def blob(self, sha: str, path: str) -> str | None:
-        """The file's text at `sha`; None only when the tree has no such path."""
+    def entry(self, sha: str, path: str) -> tuple[str, str] | None:
+        """(mode, object id) of the file, symlink or gitlink `sha`'s tree lists at
+        `path`, None when it lists none."""
         self.paths(sha)
-        if path not in self._present[sha]:
+        return self._entries[sha].get(path)
+
+    def has(self, sha: str, path: str) -> bool:
+        return self.entry(sha, path) is not None
+
+    def blob(self, sha: str, path: str) -> str | None:
+        """The file's text at `sha`, None when has() is false; a gitlink raises
+        GitReadError."""
+        if not self.has(sha, path):
             return None
         proc = subprocess.run(
             ['git', '-C', self.git_dir, 'cat-file', 'blob', f'{sha}:{path}'],
@@ -1016,7 +1047,7 @@ class Repo:
                 continue
             bad = [r for r in records if _unordered(r)]
             if bad:
-                refused += [f'{path}: {r.identity} {r.value!r} is not {r.versioning}' for r in bad]
+                refused += [f"{path}: {r.identity} '{r.value}' is not {r.versioning}" for r in bad]
             else:
                 readable.append(path)
         return readable, refused
@@ -1130,7 +1161,7 @@ def diff(repo: Repo, a: str, b: str, lane: str | None, security: set[str]) -> di
 
 def _changed_by(repo: Repo, a: str, b: str, path: str, identity: str, security: set[str]) -> bool:
     """Whether a commit of `a..b` from the security set moved this identity."""
-    for sha in repo.git('log', '--format=%H', f'{a}..{b}', '--', path).split():
+    for sha in repo.git('log', '--format=%H', f'{a}..{b}', '--', f':(literal){path}').split():
         if not any(sha.startswith(s) for s in security):
             continue
         parent = repo.first_parent(sha)
@@ -1225,7 +1256,7 @@ def load_sync_owned(path: str) -> list[re.Pattern]:
     try:
         text = Path(path).read_text()
     except OSError as exc:
-        raise InventoryError(f'sync-owned set {path}: {exc}') from None
+        raise InventoryError(f'sync-owned set {path}: {exc.strerror}') from None
     patterns = [
         line.strip()
         for line in text.splitlines()
@@ -1286,7 +1317,7 @@ def _beats(t: Record, m: Record, history: set) -> tuple[bool | None, str]:
         # Equal text is no proof of a valid version, so the comparator parses both.
         order = cmp(t.value, m.value)
         if order is None:
-            return None, f'{m.versioning} cannot order {t.value!r} against {m.value!r}'
+            return None, f"{m.versioning} cannot order '{t.value}' against '{m.value}'"
     else:
         order = 0 if t.value == m.value else (cmp(t.value, m.value) if cmp else None)
     # Role before value: a newer copy in another role must not carry what an equal one cannot.
@@ -1345,7 +1376,7 @@ def judge(
     for where, records in (('on main', main), ('at base', base_records)):
         for r in records:
             if _unordered(r):
-                return 'uncomparable', f'{r.value!r} {where} is not {r.versioning}'
+                return 'uncomparable', f"'{r.value}' {where} is not {r.versioning}"
     base = Counter(r.state for r in base_records)
     held = Counter(r.state for r in main)
     left, common = held - base, held & base
@@ -1428,11 +1459,11 @@ def moved_pins(repo: Repo, a: str, b: str, paths: list[str]) -> set[str]:
     """Identities of the marker pins whose version or digest differs from `a` to `b`."""
     moved = set()
     for path in paths:
-        if surface_kind(path) not in _MARKER_PIN_KINDS:
+        if surface_kind(path) not in _MARKER_PIN_KINDS or not (
+            repo.has(a, path) and repo.has(b, path)
+        ):
             continue
         at_a, at_b = repo.parsed(a, path), repo.parsed(b, path)
-        if at_a is None or at_b is None:
-            continue
         before = {r.identity: r.state for r in at_a[0] if r.kind == 'pin'}
         moved |= {
             r.identity
@@ -1445,11 +1476,7 @@ def moved_pins(repo: Repo, a: str, b: str, paths: list[str]) -> set[str]:
 def dominance(
     repo: Repo, base: str, main: str, target: str, owned: list[re.Pattern], canonical: Path
 ) -> dict:
-    changed = [
-        p
-        for p in repo.git('diff', '--no-renames', '--name-only', '-z', base, main).split('\0')
-        if p
-    ]
+    changed = repo.changed(base, main)
     pins = moved_pins(repo, base, main, changed)
     results = []
     for path in changed:
@@ -1497,7 +1524,7 @@ def canonical_copy(canonical: Path, path: str) -> str | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise InventoryError(f'canonical copy {canonical / path}: {exc}') from None
+        raise InventoryError(f'canonical copy {canonical / path}: {exc.strerror}') from None
     return data.decode(errors='surrogateescape')
 
 
@@ -1506,11 +1533,13 @@ _HUNK = re.compile(r'@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 
 def added_lines(repo: Repo, base: str, head: str, path: str) -> list[tuple[int, str]]:
     """(line number at `head`, text without its newline) of each line base..head adds to `path`."""
-    # --text gives a binary file lines too, split at LF as git splits any file, and
-    # --submodule=short prints a gitlink as the line _copy reads, whatever the config says.
+    # --text gives a binary file lines too, split at LF as git splits any file;
+    # --ignore-submodules=none lists a gitlink whatever a config or `.gitmodules`
+    # says to ignore, and --submodule=short prints it as the line _copy reads.
     diff = repo.output(
         'diff',
         '--no-renames',
+        '--ignore-submodules=none',
         '--no-ext-diff',
         '--no-textconv',
         '--no-color',
@@ -1537,31 +1566,32 @@ def added_lines(repo: Repo, base: str, head: str, path: str) -> list[tuple[int, 
 
 def _copy(repo: Repo, rev: str, path: str) -> str | None:
     """blob(), with a gitlink read as the one line `git diff` prints for it."""
-    try:
-        return repo.blob(rev, path)
-    except GitReadError:
-        entry = repo.output('ls-tree', '-z', rev, '--', path).split('\t', 1)[0].split(' ')
-        if entry[:2] == ['160000', 'commit']:
-            return f'Subproject commit {entry[2]}\n'
-        raise
+    mode, oid = repo.entry(rev, path) or ('', '')
+    return f'Subproject commit {oid}\n' if mode == '160000' else repo.blob(rev, path)
 
 
 def uncarried(
     repo: Repo, base: str, head: str, path: str, rev: str, name: str, earlier: Collection[str] = ()
 ) -> str | None:
-    """Why `rev`'s copy of `path` does not carry what base..head added to it, None when
+    """Why `rev`'s copy of `path` does not carry what base..head did to it, None when
     it does: every added line is a line of that copy or of one at an `earlier` revision,
-    and a file the range added exists in one of them. Removed lines are not judged.
-    `name` names `rev` in the reason."""
+    a file the range added exists in one of them, and a file the range deleted is
+    missing from one of them. Removed lines are not judged. `name` names `rev` in the
+    reason."""
+    if not repo.has(head, path):
+        if repo.has(base, path) and all(repo.has(r, path) for r in (rev, *earlier)):
+            return f'deleted, where {name} still has it'
+        return None
     copy = _copy(repo, rev, path)
-    older = [c for c in (_copy(repo, r, path) for r in earlier) if c not in (None, copy)]
+    copies = [_copy(repo, r, path) for r in earlier]
+    older = [c for c in copies if c not in (None, copy)]
     lines = {line for c in (copy, *older) if c for line in c.removesuffix('\n').split('\n')}
     missing = next(((n, t) for n, t in added_lines(repo, base, head, path) if t not in lines), None)
     if missing:
         where = f"{name}'s copy" if copy is not None else f'{name}, which has no such file'
         nor = ', nor of an earlier dev copy' if older else ''
-        return f'line {missing[0]} {missing[1]!r} is not a line of {where}{nor}'
-    if copy is None and not older and _copy(repo, base, path) is None:
+        return f"line {missing[0]} '{missing[1]}' is not a line of {where}{nor}"
+    if copy is None and not older and not repo.has(base, path):
         return f'added, where {name} has no such file'
     return None
 
@@ -1569,10 +1599,14 @@ def uncarried(
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
-        at_t, at_m = repo.blob(target, path), repo.blob(main, path)
-        if at_t == at_m:
+        at_t = repo.entry(target, path)
+        if at_t == repo.entry(main, path):
             entry['reason'] = 'sync-owned, target equals main'
-        elif at_t is not None and at_t == canonical_copy(canonical, path):
+        elif (
+            at_t is not None
+            and at_t[0] in ('100644', '100755')
+            and repo.blob(target, path) == canonical_copy(canonical, path)
+        ):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
         else:
             entry.update(
@@ -1583,7 +1617,7 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     deps = regenerated_by(path)
     if deps:
         moved = [d for d in deps if d in pins]
-        if repo.blob(target, path) == repo.blob(main, path):
+        if repo.entry(target, path) == repo.entry(main, path):
             entry['reason'] = f'regenerated by {" or ".join(deps)}, target equals main'
         elif moved:
             entry['reason'] = f'regenerated by {" and ".join(moved)}, follows that pin'
@@ -1595,26 +1629,31 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         return entry
     kind = surface_kind(path)
     if kind is None:
-        # As a surface value dev held and moved on from carries main's, so does a line.
+        # As a surface value dev held and moved on from carries main's, so does a line
+        # or a deletion.
         earlier = _dev_shas(repo, base, target, path)
         if problem := uncarried(repo, base, main, path, target, 'the target', earlier):
             entry.update(status='fail', reason=problem)
-        else:
+        elif repo.has(main, path):
             entry['reason'] = (
                 "every line main added is a line of the target's or an earlier dev copy"
             )
+        elif repo.has(target, path):
+            entry['reason'] = 'deleted on main and earlier on dev, which added it back'
+        else:
+            entry['reason'] = 'deleted on main and on dev'
         return entry
     if kind == 'gosum':
         entry['reason'] = 'checksum file following its go.mod'
         return entry
+    if not repo.has(main, path):
+        if repo.has(target, path):
+            entry.update(status='fail', reason='deleted, where the target still has it')
+        else:
+            entry['reason'] = 'deleted on main and on dev'
+        return entry
     try:
         at_b, at_m, at_t = (repo.parsed(rev, path) for rev in (base, main, target))
-        if at_m is None:
-            if at_t is None:
-                entry['reason'] = 'deleted on main and on dev'
-            else:
-                entry.update(status='fail', reason='deleted on main, target still has it')
-            return entry
         if at_b is None:
             # Main's whole skeleton is new: dev carries it when it holds it, or held it and moved on.
             skeleton = at_m[1]
@@ -1678,24 +1717,27 @@ def _judge_slots(repo, base, main, target, path, at_b, at_m, at_t) -> list[dict]
     return out
 
 
-def render_dominance(result: dict) -> str:
+def render_dominance(result: dict) -> list[str]:
+    """The report's rows, data as read: a sink shows each row on its own line
+    (workflow_commands.shown)."""
     out = []
     for p in result['paths']:
+        path = p['path']
         if p['status'] == 'ok' and not any(r['status'] != 'ok' for r in p['records']):
-            out.append(f'ok   {p["path"]}: {p["reason"]}')
+            out.append(f'ok   {path}: {p["reason"]}')
             continue
         if not p['records']:
-            out.append(f'{p["status"].upper():<4} {p["path"]}: {p["reason"]}')
+            out.append(f'{p["status"].upper():<4} {path}: {p["reason"]}')
         for r in p['records']:
             if r['status'] != 'ok':
                 shown = r['main'] or '(removed)'
                 out.append(
-                    f'{r["status"].upper():<4} {p["path"]}: {r["identity"]} {shown} on main; {r["reason"]}'
+                    f'{r["status"].upper():<4} {path}: {r["identity"]} {shown} on main; {r["reason"]}'
                 )
     out.append(
         f'dominance: {result["verdict"].upper()} ({len(result["paths"])} path(s) main changed since {result["base"][:12]})'
     )
-    return '\n'.join(out)
+    return out
 
 
 def _security_shas(path: str | None) -> set[str]:
@@ -1704,7 +1746,7 @@ def _security_shas(path: str | None) -> set[str]:
     try:
         return {line.strip() for line in Path(path).read_text().splitlines() if line.strip()}
     except OSError as exc:
-        raise InventoryError(f'security SHAs {path}: {exc}') from None
+        raise InventoryError(f'security SHAs {path}: {exc.strerror}') from None
 
 
 def parse_args(argv: list[str] | None = None):
@@ -1748,7 +1790,7 @@ def run(args) -> int:
         readable, refused = repo.readable_surfaces(repo.commit(args.rev))
         print(json.dumps(readable, indent=2))
         for reason in refused:
-            print(f'inventory: {reason}', file=sys.stderr)
+            print(f'inventory: {workflow_commands.shown(reason)}', file=sys.stderr)
         return 2 if refused else 0
     if args.cmd == 'diff':
         a, b = repo.commit(args.from_rev), repo.commit(args.to_rev)
@@ -1766,7 +1808,10 @@ def run(args) -> int:
         raise InventoryError(f'canonical dir {canonical} does not exist')
     base, main, target = (repo.commit(r) for r in (args.base, args.main, args.target))
     result = dominance(repo, base, main, target, owned, canonical)
-    print(json.dumps(result, indent=2) if args.format == 'json' else render_dominance(result))
+    if args.format == 'json':
+        print(json.dumps(result, indent=2))
+    else:
+        print('\n'.join(map(workflow_commands.shown, render_dominance(result))))
     return {'pass': 0, 'fail': 1, 'uncomparable': 2}[result['verdict']]
 
 
@@ -1775,7 +1820,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run(args)
     except InventoryError as exc:
-        print(f'inventory: {exc}', file=sys.stderr)
+        print(f'inventory: {workflow_commands.shown(str(exc))}', file=sys.stderr)
         return 2
 
 

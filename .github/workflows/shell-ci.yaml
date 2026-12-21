@@ -205,7 +205,7 @@ jobs:
         run: |
           (
             # renovate: datasource=docker depName=hadolint/hadolint
-            HADOLINT_VERSION=v2.16.1
+            HADOLINT_VERSION=v2.17.0
             IGNORE_FLAGS=""
             IFS=',' read -ra RULES <<< "$HADOLINT_IGNORES"
             for rule in "${RULES[@]}"; do

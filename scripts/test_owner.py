@@ -602,7 +602,8 @@ WORKFLOWS = SCRIPTS.parent / '.github' / 'workflows'
 CHECK_STEP = 'Check the repository input'
 CHECKING_JOBS = (
     ('deadset-ci.yaml', 'analyze'),
-    ('go-os-ci.yaml', 'validate'),
+    ('go-os-ci.yaml', 'first-run'),
+    ('go-os-ci.yaml', 'fresh-runner'),
     ('perf-ci.yaml', 'build'),
     ('perf-ci.yaml', 'compare'),
     ('perf-ci.yaml', 'plan'),
@@ -651,6 +652,8 @@ class RepositoryInput(unittest.TestCase):
                 'PATH': os.environ['PATH'],
                 'CI_TOOLS': str(SCRIPTS),
                 'REPOSITORY': repository,
+                # go-os-ci.yaml's check also requires ref to be a full commit SHA.
+                'REF': '0123456789abcdef0123456789abcdef01234567',
                 'GITHUB_REPOSITORY_OWNER': owner_,
                 'GITHUB_REPOSITORY': f'{owner_}/ci',
             },

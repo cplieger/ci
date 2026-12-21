@@ -18,6 +18,7 @@ from pathlib import Path
 import gh_stub
 import inventory
 import owner_fixture
+import workflow_commands
 
 SCRIPTS = Path(__file__).resolve().parent
 FIXTURES = SCRIPTS / 'testdata' / 'inventory'
@@ -43,30 +44,51 @@ def tearDownModule():
             os.environ[name] = value
 
 
-def load_history(name: str) -> list[tuple[str, str | None, dict[str, str | None]]]:
-    """`@@ commit NAME [parent P]`, then `@@ file PATH` + content or `@@ delete PATH`."""
-    commits, path, body = [], None, []
+def load_history(name: str) -> list[tuple[str, str | None, dict[str, tuple[str, str] | None]]]:
+    """`@@ commit NAME [parent P]`, then `@@ file PATH` + content, `@@ symlink PATH` +
+    its target, `@@ gitlink PATH SHA` or `@@ delete PATH`; a PATH in double quotes is a
+    JSON string. Each change is (mode, content) or None for a deletion."""
+    decode = json.JSONDecoder().raw_decode
+    commits, path, mode, body = [], None, '', []
 
     def flush():
         if path is not None:
-            commits[-1][2][path] = ''.join(line + '\n' for line in body)
+            text = ''.join(line + '\n' for line in body)
+            commits[-1][2][path] = (mode, text.removesuffix('\n') if mode == '120000' else text)
 
-    for line in (FIXTURES / name / 'history.txt').read_text().splitlines():
+    for line in (FIXTURES / name / 'history.txt').read_text().removesuffix('\n').split('\n'):
         if not line.startswith('@@ '):
             body.append(line)
             continue
         flush()
         path, body = None, []
-        words = line.split()
-        if words[1] == 'commit':
-            parent = words[4] if len(words) > 3 and words[3] == 'parent' else None
-            commits.append((words[2], parent, {}))
-        elif words[1] == 'file':
-            path = words[2]
-        elif words[1] == 'delete':
-            commits[-1][2][words[2]] = None
+        _, verb, rest = line.split(' ', 2)
+        if verb == 'commit':
+            words = rest.split()
+            commits.append((words[0], words[2] if words[1:2] == ['parent'] else None, {}))
+            continue
+        if rest.startswith('"'):
+            name, end = decode(rest)
+            after = rest[end:].split()
+        else:
+            name, *after = rest.split()
+        if verb in ('file', 'symlink'):
+            path, mode = name, '100644' if verb == 'file' else '120000'
+        elif verb == 'gitlink':
+            commits[-1][2][name] = ('160000', after[0])
+        elif verb == 'delete':
+            commits[-1][2][name] = None
     flush()
     return commits
+
+
+def fast_import_path(path: str) -> str:
+    """`path` as fast-import reads it: C-quoted when it starts with a quote or holds a
+    line feed, which a bare path cannot carry."""
+    if not (path.startswith('"') or '\n' in path):
+        return path
+    escaped = path.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+    return f'"{escaped}"'
 
 
 class Fixture:
@@ -91,8 +113,14 @@ class Fixture:
                 stream += f'from :{marks[parent]}\n'.encode()
             stream += b'deleteall\n'
             for p in sorted(tree):
-                data = tree[p].encode()
-                stream += f'M 100644 inline {p}\ndata {len(data)}\n'.encode() + data + b'\n'
+                mode, content = tree[p]
+                name = fast_import_path(p)
+                if mode == '160000':
+                    stream += f'M {mode} {content} {name}\n'.encode(errors='surrogateescape')
+                    continue
+                data = content.encode()
+                head = f'M {mode} inline {name}\ndata {len(data)}\n'
+                stream += head.encode(errors='surrogateescape') + data + b'\n'
         subprocess.run(
             ['git', '-C', str(self.dir), 'fast-import', '--quiet'], input=bytes(stream), check=True
         )
@@ -546,10 +574,30 @@ class Surfaces(unittest.TestCase):
             'entrypoint.sh': 'pins',
             'registries.env': 'pins',
             'bundled-tools.json': 'bundled-tools',
-            'testdata/mod/go.mod': 'gomod',
+            'testdata/mod/go.mod': None,
+            'pkg/testdata/Dockerfile': None,
+            'fixtures/package.json': None,
+            'web/fixtures/app/package-lock.json': None,
+            'TestData/go.mod': 'gomod',
+            'Fixtures/package.json': 'package-json',
+            'testdata-tools/go.mod': 'gomod',
+            'fixtures-tools/package.json': 'package-json',
             'tests/Dockerfile': None,
+            'Tests/Dockerfile': None,
+            'web/Examples/go.mod': None,
+            'src/__Tests__/package.json': None,
+            'Test/go.mod': None,
+            'web/__FIXTURES__/Dockerfile': None,
+            'mytests/Dockerfile': 'dockerfile',
             'web/node_modules/x/package.json': None,
             'examples/go.mod': None,
+            '.mise/locks/go.mod': None,
+            'tools/.config/mise/locks/x/package.json': None,
+            '.mise/go.mod': 'gomod',
+            'locks/go.mod': 'gomod',
+            '.config/mise/go.mod': 'gomod',
+            'mise/locks/go.mod': 'gomod',
+            '.Mise/locks/go.mod': 'gomod',
             '.github/workflows/ci.yaml': None,
             '.github/Dockerfile': None,
             'jsr.json': None,
@@ -1963,7 +2011,7 @@ class SyncOnlyChange(FixtureCase):
         self.assertEqual((proc.returncode, proc.stdout), (2, ''))
         self.assertRegex(
             proc.stderr,
-            r'\Ainventory: canonical copy \S+/canonical/\.editorconfig: \[Errno \d+\] [^\n]+\n\Z',
+            r'\Ainventory: canonical copy \S+/canonical/\.editorconfig: Is a directory\n\Z',
         )
 
 
@@ -2184,7 +2232,7 @@ class WholeSurfaceAddedOrDeleted(FixtureCase):
             with self.subTest(target=target):
                 self.assertEqual(
                     self.failing(self.fx.dominance('B_del', 'M_del', target)),
-                    [('Dockerfile.tools', 'deleted on main, target still has it')],
+                    [('Dockerfile.tools', 'deleted, where the target still has it')],
                 )
 
 
@@ -2223,6 +2271,210 @@ class NonMachinePath(FixtureCase):
                     "line 2 '// a hotfix written straight to main' is not a line of the target's copy, nor of an earlier dev copy",
                 )
             ],
+        )
+
+    def test_a_file_deleted_on_main_that_the_target_keeps_is_refused(self):
+        for target in ('T', 'T_carried', 'T_rewritten'):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    self.failing(self.fx.dominance('B', 'M_del', target)),
+                    [('main.go', 'deleted, where the target still has it')],
+                )
+
+    def test_a_file_deleted_on_main_and_on_dev_passes(self):
+        for target, reason in (
+            ('T_del', 'deleted on main and on dev'),
+            ('T_del_readded', 'deleted on main and earlier on dev, which added it back'),
+        ):
+            with self.subTest(target=target):
+                result = self.fx.dominance('B', 'M_del', target)
+                self.assertEqual(
+                    (result['verdict'], result['paths'][0]['reason']), ('pass', reason)
+                )
+
+    def test_a_file_turned_directory_is_a_deletion_and_an_addition(self):
+        result = self.fx.dominance('B', 'M_dir', 'T_dir')
+        self.assertEqual(
+            [(p['path'], p['status'], p['reason']) for p in result['paths']],
+            [
+                ('main.go', 'ok', 'deleted on main and on dev'),
+                (
+                    'main.go/cmd.go',
+                    'ok',
+                    "every line main added is a line of the target's or an earlier dev copy",
+                ),
+            ],
+        )
+        self.assertEqual(
+            self.failing(self.fx.dominance('B', 'M_dir', 'T')),
+            [
+                ('main.go', 'deleted, where the target still has it'),
+                (
+                    'main.go/cmd.go',
+                    "line 1 'package main' is not a line of the target, which has no such file",
+                ),
+            ],
+        )
+
+    def test_a_file_turned_symlink_is_judged_by_its_target(self):
+        self.assertEqual(self.fx.dominance('B', 'M_link', 'T_link')['verdict'], 'pass')
+        self.assertEqual(
+            self.failing(self.fx.dominance('B', 'M_link', 'T')),
+            [('main.go', "line 1 'cmd/main.go' is not a line of the target's copy")],
+        )
+
+    def test_a_name_holding_a_carriage_return_is_judged_as_written(self):
+        result = self.fx.dominance('B', 'M_cr', 'T_cr')
+        self.assertEqual(
+            [(p['path'], p['status']) for p in result['paths']], [('notes\r.md', 'ok')]
+        )
+        self.assertEqual(
+            self.failing(self.fx.dominance('B', 'M_cr', 'B')),
+            [('notes\r.md', "line 1 'a note' is not a line of the target, which has no such file")],
+        )
+        report = inventory.render_dominance(self.fx.dominance('B', 'M_cr', 'B'))
+        self.assertEqual(len(report), 2)
+        self.assertTrue(report[0].startswith('FAIL notes\r.md: line 1 '), report[0])
+
+    def test_a_report_row_keeps_its_data_for_the_sink_to_show(self):
+        reason = 'git cat-file blob 1:a\r/go.mod: fatal: bad object\nhint'
+        result = {
+            'verdict': 'uncomparable',
+            'base': '0' * 40,
+            'paths': [
+                {'path': 'a\r/go.mod', 'status': 'uncomparable', 'reason': reason, 'records': []}
+            ],
+        }
+        report = inventory.render_dominance(result)
+        self.assertEqual(report[0], f'UNCOMPARABLE a\r/go.mod: {reason}')
+        self.assertEqual(len(report), 2)
+        shown = workflow_commands.shown(report[0])
+        self.assertEqual(
+            shown,
+            'UNCOMPARABLE a\\r/go.mod: git cat-file blob 1:a\\r/go.mod: fatal: bad object\\nhint',
+        )
+        literal = {**result['paths'][0], 'path': 'a\\r/go.mod'}
+        (row, _) = inventory.render_dominance({**result, 'paths': [literal]})
+        self.assertNotEqual(workflow_commands.shown(row).split(':')[0], shown.split(':')[0])
+
+    def test_names_a_bare_path_cannot_carry_are_judged_as_written(self):
+        names = ['with space.md', '"quoted.md', 'tab\tname.md', 'line\nfeed.md', 'byte\udcff.md']
+        result = self.fx.dominance('B', 'M_names', 'T_names')
+        self.assertEqual(
+            sorted((p['path'], p['status']) for p in result['paths']),
+            sorted((n, 'ok') for n in names),
+        )
+        self.assertEqual(
+            sorted(self.failing(self.fx.dominance('B', 'M_names', 'B'))),
+            sorted(
+                (n, "line 1 'a note' is not a line of the target, which has no such file")
+                for n in names
+            ),
+        )
+
+    def test_a_gitlink_is_judged_by_its_subproject_commit_line(self):
+        moved = '2' * 40
+        result = self.fx.dominance('G', 'G_M', 'G_T')
+        self.assertEqual(
+            (result['verdict'], result['paths'][0]['reason']),
+            ('pass', "every line main added is a line of the target's or an earlier dev copy"),
+        )
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_M', 'G_T_other')),
+            [
+                (
+                    'deps/lib',
+                    f"line 1 'Subproject commit {moved}' is not a line of the target's copy",
+                )
+            ],
+        )
+        # `:lib` beside `lib`: a pathspec read of `:lib` would answer with `lib`'s commit.
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_M_colon', 'G')),
+            [(':lib', f"line 1 'Subproject commit {moved}' is not a line of the target's copy")],
+        )
+        owned = {'owned': ('deps/lib',)}
+        self.assertEqual(
+            self.fx.dominance('G', 'G_M', 'G_T', **owned)['paths'][0]['reason'],
+            'sync-owned, target equals main',
+        )
+        neither = [('deps/lib', 'sync-owned, target equals neither main nor the canonical copy')]
+        self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_other', **owned)), neither)
+        self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_file', **owned)), neither)
+        line = {'deps/lib': f'Subproject commit {moved}\n'}
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_T_other', 'G_T', canonical=line, **owned)),
+            neither,
+        )
+
+    def test_a_gitlink_change_is_read_whatever_the_config_says_to_ignore(self):
+        config = ['git', '-C', str(self.fx.dir), 'config']
+        subprocess.run([*config, 'diff.ignoreSubmodules', 'all'], check=True)
+        self.addCleanup(subprocess.run, [*config, '--unset', 'diff.ignoreSubmodules'], check=True)
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_M', 'G_T_other')),
+            [
+                (
+                    'deps/lib',
+                    f"line 1 'Subproject commit {'2' * 40}' is not a line of the target's copy",
+                )
+            ],
+        )
+
+    def test_a_gitlink_in_a_regenerated_tree_is_compared_by_its_tree_entry(self):
+        reason = 'regenerated by pkolaczk/fclones or BurntSushi/ripgrep'
+        result = self.fx.dominance('G', 'G_M_crate', 'G_T_crate')
+        self.assertEqual(
+            (result['verdict'], result['paths'][0]['reason']),
+            ('pass', f'{reason}, target equals main'),
+        )
+        changed = [('licenses/crates/vendored', f'{reason}, changed on main without it')]
+        self.assertEqual(self.failing(self.fx.dominance('G', 'G_M_crate', 'G')), changed)
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_M_crate', 'G_T_crate_file')), changed
+        )
+
+    def test_a_gitlink_deleted_on_main_must_be_gone_from_dev(self):
+        # Decided by tree membership before any parser reads the path: no parser reads a gitlink.
+        result = self.fx.dominance('G', 'G_M_del', 'G_T_del')
+        self.assertEqual(
+            [(p['path'], p['status'], p['reason']) for p in result['paths']],
+            [
+                ('Dockerfile.tools', 'ok', 'deleted on main and on dev'),
+                ('deps/lib', 'ok', 'deleted on main and on dev'),
+                ('services/go.mod', 'ok', 'deleted on main and on dev'),
+            ],
+        )
+        self.assertEqual(
+            self.failing(self.fx.dominance('G', 'G_M_del', 'G_T')),
+            [
+                ('Dockerfile.tools', 'deleted, where the target still has it'),
+                ('deps/lib', 'deleted, where the target still has it'),
+                ('services/go.mod', 'deleted, where the target still has it'),
+            ],
+        )
+
+    def test_a_security_commit_is_found_under_a_folder_whose_name_opens_a_pathspec(self):
+        (item,) = self.fx.diff('S', 'S_M', security=[self.fx.sha['S_M']])['direct']
+        self.assertEqual(
+            (item['file'], item['identity'], item['security']),
+            (':lib/go.mod', 'example.com/a', True),
+        )
+
+    def test_a_path_absent_at_both_ends_has_nothing_to_carry(self):
+        sha = self.fx.sha
+        self.assertIsNone(
+            inventory.uncarried(self.fx.repo, sha['B'], sha['M'], 'absent.go', sha['T'], 'dev')
+        )
+
+    def test_a_deletion_is_judged_without_reading_the_deleted_file(self):
+        fx = Fixture(self.fixture)
+        self.addCleanup(fx.close)
+        fx.lose_blob('B', 'main.go')
+        result = fx.dominance('B', 'M_del', 'T_del')
+        self.assertEqual(
+            (result['verdict'], result['paths'][0]['reason']),
+            ('pass', 'deleted on main and on dev'),
         )
 
     def test_dockerfile_change_beyond_its_pins_fails_closed(self):

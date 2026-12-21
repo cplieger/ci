@@ -914,7 +914,7 @@ class Checks(unittest.TestCase):
                 self.assertEqual(plan['parents'], [m, t])
                 self.assertIn(
                     f'\n[module-path.major-outside] Held back: lane `{lane}` publishes nothing '
-                    f'at R. {refusal}',
+                    f'at R. ` {refusal}',
                     summary,
                 )
 
@@ -928,7 +928,7 @@ class Checks(unittest.TestCase):
             with redirect_stderr(io.StringIO()) as err:
                 rc, plan, summary = self.run_check(fx, m, t)
         self.assertEqual((rc, plan), (1, None))
-        self.assertIn(f'\n- [module-path.major-outside] lane .: {refusal}', summary)
+        self.assertIn(f'\n- ` [module-path.major-outside] lane .: {refusal}', summary)
         self.assertIn(f'::error::[module-path.major-outside] lane .: {refusal}', err.getvalue())
 
     @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
@@ -942,7 +942,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(plan['parents'], [m, t])
         self.assertIn(
             '\n[manifest.path-parenthesised] Held back: lane `sub` publishes nothing at R. '
-            f'sub/go.mod {UNNUMBERABLE}',
+            f'` sub/go.mod {UNNUMBERABLE}',
             summary,
         )
 
@@ -955,7 +955,7 @@ class Checks(unittest.TestCase):
             with redirect_stderr(io.StringIO()) as err:
                 rc, plan, summary = self.run_check(fx, m, t)
         self.assertEqual((rc, plan), (1, None))
-        self.assertIn(f'\n- [manifest.path-parenthesised] lane .: go.mod {UNNUMBERABLE}', summary)
+        self.assertIn(f'\n- ` [manifest.path-parenthesised] lane .: go.mod {UNNUMBERABLE}', summary)
         self.assertIn(
             f'::error::[manifest.path-parenthesised] lane .: go.mod {UNNUMBERABLE}', err.getvalue()
         )
@@ -975,11 +975,11 @@ class Checks(unittest.TestCase):
             [
                 (
                     '[manifest.path-parenthesised] Held back: lane `a` publishes nothing at R. '
-                    'a/go.mod why'
+                    '` a/go.mod why `'
                 ),
                 (
                     '[module-path.major-outside] Held back: lane `b` publishes nothing at R. '
-                    'b/go.mod why'
+                    '` b/go.mod why `'
                 ),
             ],
         )
@@ -1103,6 +1103,64 @@ class Checks(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('sync-owned, target equals neither main nor the canonical copy', summary)
 
+    def test_a_dominance_refusal_is_one_literal_summary_item_and_annotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            _, t = go_repo(fx)
+            fx.g('checkout', '-q', 'main')
+            fixed = {'main.go': 'package main\n\n// hi\n\tfixed()\n', 'NOTES.md': '**Note** a\\b\n'}
+            m = fx.commit('fix: hotfix', fixed)
+            fx.publish()
+            with redirect_stderr(io.StringIO()) as err:
+                rc, plan, summary = self.run_check(fx, m, t)
+        self.assertEqual((rc, plan), (1, None))
+        tab = "main.go: line 4 '\\tfixed()' is not a line of the target's copy"
+        note = (
+            "NOTES.md: line 1 '**Note** a\\\\b' is not a line of the target, which has no such file"
+        )
+        for reason in (tab, note):
+            self.assertIn(f'\n- ` dominance: FAIL {reason} `\n', summary)
+            self.assertIn(f'::error::dominance: FAIL {reason}\n', err.getvalue())
+
+    def test_a_passing_dominance_report_shows_each_name_once_in_the_log(self):
+        names = {'a\\b.md': 'kept\n', 'tab\tname.md': 'kept\n'}
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            go_repo(fx)
+            t = fx.commit('docs: notes', names)
+            fx.g('checkout', '-q', 'main')
+            m = fx.commit('docs: notes', names)
+            fx.publish()
+            with redirect_stdout(io.StringIO()) as out:
+                rc, _, summary = self.run_check(fx, m, t)
+        self.assertEqual(rc, 0, summary)
+        for shown in ('a\\\\b.md', 'tab\\tname.md'):
+            self.assertIn(
+                f'- ok   {shown}: every line main added is a line of the target', out.getvalue()
+            )
+
+    def test_the_summary_write_keeps_a_name_that_is_not_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / 'summary.md'
+            with (
+                unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}),
+                redirect_stdout(io.StringIO()),
+            ):
+                promote.write_summary('a\udcffb\n')
+            self.assertEqual(summary.read_text(), 'a\\udcffb\n')
+
+    def test_a_summary_value_is_a_code_span_of_its_shown_text(self):
+        self.assertEqual(promote.md_literal('bad\nname'), '` bad\\nname `')
+        self.assertEqual((promote.md_literal(''), promote.md_literal('  ')), ('', '`  `'))
+        self.assertEqual(promote.md_literal('a `b` ``c'), '``` a `b` ``c ```')
+        (held,) = promote.held_lines({'sub': ['go.mod: x v1\nhint']})
+        self.assertIn('(` go.mod: x v1\\nhint `)', held)
+        plan = {'sub': {'refused_code': 'c', 'refused': 'bad\nname'}}
+        self.assertEqual(
+            promote.refused_lines(plan),
+            ['[c] Held back: lane `sub` publishes nothing at R. ` bad\\nname `'],
+        )
+
     def test_dominance_fails_closed_until_classify_repos_publishes_the_sync_set(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
@@ -1122,8 +1180,8 @@ class Checks(unittest.TestCase):
                 rc, plan, summary = self.run_check(fx, m, t, classify=classify)
         self.assertEqual((rc, plan), (1, None))
         self.assertIn(
-            '- dominance: classify-repos.py: tags read failed for demo; aborting rather than '
-            'guessing the cliff tier',
+            '- ` dominance: classify-repos.py: tags read failed for demo; aborting rather than '
+            'guessing the cliff tier `',
             summary,
         )
 
@@ -1137,7 +1195,7 @@ class Checks(unittest.TestCase):
                 rc, plan, summary = self.run_check(fx, m, t, classify=classify)
         self.assertEqual((rc, plan), (1, None))
         self.assertIn(
-            '- dominance: classify-repos.py: tags read failed for demo; aborting', summary
+            '- ` dominance: classify-repos.py: tags read failed for demo; aborting', summary
         )
 
     def test_purity_refuses_a_first_party_dev_pin(self):
@@ -2372,10 +2430,10 @@ class Preview(unittest.TestCase):
                 fx.publish()
                 rc, text, stdout, _ = self.run_preview(fx, m, t)
                 self.assertEqual(rc, 0, text)
-                self.assertIn(
-                    f'### {"root" if lane == "." else lane}: refused\n\n'
-                    f'[module-path.major-outside] {refusal}',
+                self.assertRegex(
                     text,
+                    f'### {"root" if lane == "." else lane}: refused\n\n'
+                    rf'\[module-path\.major-outside\] ` {re.escape(refusal)}[^`\n]* `\n',
                 )
                 self.assertEqual(self.plan_line(stdout), f'- release-plan: {plan}')
 
@@ -2387,8 +2445,10 @@ class Preview(unittest.TestCase):
             fx.publish()
             rc, text, stdout, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
-        self.assertIn(
-            f'### sub: refused\n\n[manifest.path-parenthesised] sub/go.mod {UNNUMBERABLE}', text
+        self.assertRegex(
+            text,
+            rf'### sub: refused\n\n\[manifest\.path-parenthesised\] ` sub/go\.mod '
+            rf'{re.escape(UNNUMBERABLE)}[^`\n]* `\n',
         )
         self.assertIn('### ok ok/v1.1.0', text)
         self.assertEqual(
@@ -2403,11 +2463,28 @@ class Preview(unittest.TestCase):
             fx.publish()
             rc, text, stdout, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
-        self.assertIn(
-            f'### root: refused\n\n[manifest.path-parenthesised] go.mod {UNNUMBERABLE}', text
+        self.assertRegex(
+            text,
+            rf'### root: refused\n\n\[manifest\.path-parenthesised\] ` go\.mod '
+            rf'{re.escape(UNNUMBERABLE)}[^`\n]* `\n',
         )
         self.assertIn('No lane is priced until that module directive is readable.', text)
         self.assertEqual(self.plan_line(stdout), '- release-plan: {".":"refused"}')
+
+    @unittest.skipUnless(cliff_bin(), 'needs git-cliff (CLIFF_BIN or PATH)')
+    def test_a_held_lane_previews_its_dev_pin_as_a_code_span(self):
+        lane = {'version': '', 'refused': '', 'refused_code': '', 'kind_note': '', 'h_tag': ''}
+        plan = {'sub': {**lane, 'held': 'sub/go.mod: github.com/cplieger/x v1.0.0-dev.1\tx'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = Fixture(tmp)
+            m, t = go_repo(fx)
+            fx.publish()
+            with unittest.mock.patch.object(promote, 'plan_at_r', return_value=('0' * 40, plan)):
+                rc, text, _, _ = self.run_preview(fx, m, t)
+        self.assertEqual(rc, 0, text)
+        self.assertIn(
+            'dev version (` sub/go.mod: github.com/cplieger/x v1.0.0-dev.1\\tx `), so', text
+        )
 
     def test_a_root_nobody_can_number_plans_its_unnumberable_code(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2665,14 +2742,11 @@ class Preview(unittest.TestCase):
             ({'declared_refusal': 'x'}, 'printed no declared_refusal_code'),
             (
                 {'declared_refusal': 'x', 'declared_refusal_code': ''},
-                "printed declared_refusal 'x' beside declared_refusal_code ''",
+                'printed declared_refusal without declared_refusal_code',
             ),
             (
                 {'declared_refusal': '', 'declared_refusal_code': 'module-path.major-outside'},
-                (
-                    "printed declared_refusal '' beside declared_refusal_code "
-                    "'module-path.major-outside'"
-                ),
+                'printed declared_refusal_code without declared_refusal',
             ),
         ):
 

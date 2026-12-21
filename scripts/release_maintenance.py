@@ -1104,6 +1104,7 @@ def plan_repo(api: Api, repo: str, now: dt.datetime) -> dict:
         'notes': [],
     }
     dev_only = repo.partition('/')[2] in rc.DEV_ONLY_REPOS
+    hotfix_only = repo.partition('/')[2] in rc.HOTFIX_ONLY_REPOS
     try:
         open_prs = api.pages(f'repos/{repo}/pulls?state=open')
         if dev_only:
@@ -1116,6 +1117,10 @@ def plan_repo(api: Api, repo: str, now: dt.datetime) -> dict:
         return row
     if dev_only:
         row['notes'].append('dev-only: `main` takes no merge, rebuild or blocker')
+        return row
+    if hotfix_only:
+        # Renovate opens no routine update there, so no weekly group can carry a fix.
+        row['notes'].append('hotfix-only: security merges only; no route, rebuild or blocker')
         return row
     try:
         pulls = PullState(api, repo, open_prs)
@@ -1422,6 +1427,10 @@ def sync_issue(repo: str, row: dict, run_url: str, tracker, work: Path) -> str:
         comment = work / f'{name}.comment.md'
         if name in rc.DEV_ONLY_REPOS:
             comment.write_text(f'`main` is dev-only and no longer tracked as of {run_url}\n')
+        elif name in rc.HOTFIX_ONLY_REPOS:
+            comment.write_text(
+                f'The repository is hotfix-only and no longer tracked as of {run_url}\n'
+            )
         else:
             comment.write_text(f'Every blocker is clear as of {run_url}\n')
         rc_ = tracker([*common, '--mode', 'close-when-clean', '--comment-file', str(comment)])

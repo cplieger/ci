@@ -653,7 +653,7 @@ chk_has "M38 its preview names the held lane and why" \
   "### wire: held back"
 chk_has "M38 its checks say the rest publishes" \
   "$(cat "$(jq -r .runner_temp "$WORK/promote-held1.apply.json")/summary.md")" \
-  'Held back: lane `wire` pins a first-party dependency at a dev version (wire/go.mod: github.com/cplieger/go/filesafe v1.0.0-dev.6)'
+  'Held back: lane `wire` pins a first-party dependency at a dev version (` wire/go.mod: github.com/cplieger/go/filesafe v1.0.0-dev.6 `)'
 run_release main held1
 chk "M39 the stable run publishes the other lane only" "$(result)" "yamlenv/v1.3.0"
 chk "M39 and drops the held lane from the lanes it releases" "$(detect go_modules_to_release)" '["yamlenv"]'

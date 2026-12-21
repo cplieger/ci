@@ -32,7 +32,7 @@ from test_deadset_steps import (
     workflow_step,
     write_exec,
 )
-from test_meta_detect import pr_detect, pull_request
+from test_meta_detect import git, pr_detect, pull_request
 
 TOOLS = os.environ.get('RENOVATE_TOOLS', '')
 SCHEMA = 'https://docs.renovatebot.com/renovate-schema.json'
@@ -123,44 +123,62 @@ def push_detect(harness: Harness, repo: Path, before: str) -> dict[str, str]:
 
 
 class OnlyWhenChanged(Harness):
-    """A pull request or a push runs the job only when it changes a config, and the
-    job then checks every config, the unchanged ones too."""
+    """A pull request runs the job only when it changes a config, and the job then
+    checks every config, the unchanged ones too."""
 
-    def detect(self, event: str, changes: dict[str, str]) -> dict[str, str]:
-        repo = self.tmp / f'{event}-{len(list(self.tmp.glob(f"{event}-*")))}'
-        base = pull_request(repo, TREE, changes)
-        if event == 'push':
-            return push_detect(self, repo, base)
-        return pr_detect(self, repo, base)
+    def detect(self, changes: dict[str, str]) -> dict[str, str]:
+        repo = self.tmp / f'pr-{len(list(self.tmp.glob("pr-*")))}'
+        return pr_detect(self, repo, pull_request(repo, TREE, changes))
 
     def test_a_change_to_one_config_checks_every_config(self):
-        for event in ('pull_request', 'push'):
-            for changed in ('renovate.json', 'presets/default.json'):
-                with self.subTest(event=event, changed=changed):
-                    out = self.detect(event, {changed: TREE[changed].replace('\n', ' \n')})
-                    self.assertEqual(out['run_renovate'], 'true')
-                    self.assertEqual(configs(out), ['presets/default.json', 'renovate.json'])
+        for changed in ('renovate.json', 'presets/default.json'):
+            with self.subTest(changed=changed):
+                out = self.detect({changed: TREE[changed].replace('\n', ' \n')})
+                self.assertEqual(out['run_renovate'], 'true')
+                self.assertEqual(configs(out), ['presets/default.json', 'renovate.json'])
 
     def test_a_change_that_touches_no_config_installs_nothing(self):
-        for event in ('pull_request', 'push'):
-            with self.subTest(event=event):
-                out = self.detect(event, {'main.go': 'package main\n\nvar X = 1\n'})
-                self.assertEqual(out['code_changed'], 'true')
-                self.assertEqual(out['run_renovate'], 'false')
+        out = self.detect({'main.go': 'package main\n\nvar X = 1\n'})
+        self.assertEqual(out['code_changed'], 'true')
+        self.assertEqual(out['run_renovate'], 'false')
 
     def test_a_config_the_change_adds_counts_as_changed(self):
-        for event in ('pull_request', 'push'):
-            with self.subTest(event=event):
-                out = self.detect(event, {'.renovaterc.json': CONFIG})
-                self.assertEqual(out['run_renovate'], 'true')
-                self.assertIn('.renovaterc.json', configs(out))
+        out = self.detect({'.renovaterc.json': CONFIG})
+        self.assertEqual(out['run_renovate'], 'true')
+        self.assertIn('.renovaterc.json', configs(out))
 
     def test_a_config_whose_name_is_not_ascii_counts_as_changed(self):
-        for event in ('pull_request', 'push'):
-            with self.subTest(event=event):
-                out = self.detect(event, {'presets/renovate-é.json': CONFIG})
-                self.assertEqual(out['run_renovate'], 'true')
-                self.assertIn('presets/renovate-é.json', configs(out))
+        out = self.detect({'presets/renovate-é.json': CONFIG})
+        self.assertEqual(out['run_renovate'], 'true')
+        self.assertIn('presets/renovate-é.json', configs(out))
+
+
+class EveryPush(Harness):
+    """A push run checks every config, whatever the push changed: a newer push replaces
+    a pending run, so the run left may stand for a push that changed a config."""
+
+    def test_a_push_that_touches_no_config_checks_every_config(self):
+        repo = self.tmp / 'push'
+        changes = {'main.go': 'package main\n\nvar X = 1\n'}
+        out = push_detect(self, repo, pull_request(repo, TREE, changes))
+        self.assertEqual(out['run_renovate'], 'true')
+        self.assertEqual(configs(out), ['presets/default.json', 'renovate.json'])
+
+    def test_a_docs_only_push_checks_the_config_a_replaced_run_never_saw(self):
+        # Push A changes code and a config, and push B, docs only, replaces A's pending run.
+        repo = self.tmp / 'replaced'
+        a_changes = {
+            'main.go': 'package main\n\nvar X = 1\n',
+            'renovate.json': CONFIG.replace('\n', ' \n'),
+        }
+        pull_request(repo, TREE, a_changes)
+        a = git(repo, 'rev-parse', 'HEAD')
+        (repo / 'README.md').write_text('y\n')
+        git(repo, 'commit', '-qam', 'docs only')
+        out = push_detect(self, repo, a)
+        self.assertEqual(out['code_changed'], 'true')
+        self.assertEqual(out['run_renovate'], 'true')
+        self.assertEqual(configs(out), ['presets/default.json', 'renovate.json'])
 
 
 class Wiring(unittest.TestCase):

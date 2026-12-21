@@ -63,6 +63,10 @@ SINGLE_MAIN_REPOS = frozenset(
 # `main` publishes a stable release, so no ci job or promotion targets it.
 DEV_ONLY_REPOS = frozenset({'subflux'})
 
+# Repos another repo replaced, kept writable for hotfixes until they are archived: the
+# sync gives them nothing, and cplieger/.github's Renovate preset lists the same names.
+HOTFIX_ONLY_REPOS = frozenset({'deadset-go', 'deadset-spec', 'deadset-ts'})
+
 # The branches sync-files.py opens its pull requests from.
 SYNC_HEAD_PREFIX = 'repo-sync/'
 

@@ -37,6 +37,14 @@ package main
 @@ file main.go
 package main
 // the hotfix, rewritten on dev
+@@ commit M_del parent B
+@@ delete main.go
+@@ commit T_del parent B
+@@ delete main.go
+@@ commit T_del_readded parent T_del
+@@ file main.go
+package main
+// dev work after the deletion
 @@ commit T_elsewhere parent B
 @@ file main.go
 package main
@@ -45,3 +53,92 @@ package main
 @@ file main.go
 package main
 // other dev work, rewritten
+@@ commit M_dir parent B
+@@ delete main.go
+@@ file main.go/cmd.go
+package main
+@@ commit T_dir parent B
+@@ delete main.go
+@@ file main.go/cmd.go
+package main
+@@ commit M_link parent B
+@@ symlink main.go
+cmd/main.go
+@@ commit T_link parent B
+@@ symlink main.go
+cmd/main.go
+@@ commit M_cr parent B
+@@ file "notes\r.md"
+a note
+@@ commit T_cr parent B
+@@ file "notes\r.md"
+a note
+@@ commit M_names parent B
+@@ file "with space.md"
+a note
+@@ file "\"quoted.md"
+a note
+@@ file "tab\tname.md"
+a note
+@@ file "line\nfeed.md"
+a note
+@@ file "byte\udcff.md"
+a note
+@@ commit T_names parent B
+@@ file "with space.md"
+a note
+@@ file "\"quoted.md"
+a note
+@@ file "tab\tname.md"
+a note
+@@ file "line\nfeed.md"
+a note
+@@ file "byte\udcff.md"
+a note
+@@ commit G parent B
+@@ gitlink deps/lib 1111111111111111111111111111111111111111
+@@ gitlink :lib 1111111111111111111111111111111111111111
+@@ gitlink lib 2222222222222222222222222222222222222222
+@@ gitlink services/go.mod 1111111111111111111111111111111111111111
+@@ gitlink Dockerfile.tools 1111111111111111111111111111111111111111
+@@ gitlink licenses/crates/vendored 1111111111111111111111111111111111111111
+@@ commit G_M parent G
+@@ gitlink deps/lib 2222222222222222222222222222222222222222
+@@ commit G_T parent G
+@@ gitlink deps/lib 2222222222222222222222222222222222222222
+@@ commit G_T_other parent G
+@@ gitlink deps/lib 3333333333333333333333333333333333333333
+@@ commit G_T_file parent G
+@@ file deps/lib
+Subproject commit 2222222222222222222222222222222222222222
+@@ commit G_T_crate_file parent G
+@@ file licenses/crates/vendored
+Subproject commit 2222222222222222222222222222222222222222
+@@ commit S parent B
+@@ file :lib/go.mod
+module example.com/lib
+
+go 1.25
+
+require example.com/a v1.0.0
+@@ commit S_M parent S
+@@ file :lib/go.mod
+module example.com/lib
+
+go 1.25
+
+require example.com/a v1.1.0
+@@ commit G_M_colon parent G
+@@ gitlink :lib 2222222222222222222222222222222222222222
+@@ commit G_M_crate parent G
+@@ gitlink licenses/crates/vendored 2222222222222222222222222222222222222222
+@@ commit G_T_crate parent G
+@@ gitlink licenses/crates/vendored 2222222222222222222222222222222222222222
+@@ commit G_M_del parent G
+@@ delete deps/lib
+@@ delete services/go.mod
+@@ delete Dockerfile.tools
+@@ commit G_T_del parent G
+@@ delete deps/lib
+@@ delete services/go.mod
+@@ delete Dockerfile.tools

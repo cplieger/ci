@@ -40,6 +40,21 @@ REPOS = {
             'webauthn/testdata/aaguid.json',
         ),
     },
+    'arrapi': {
+        'branch': 'dev',
+        'paths': (
+            'releasename/upstream/patterns_gen.go',
+            'releasename/upstream/testdata/upstream.json',
+            'releasename/upstream/testdata/golden/fixtures.json',
+            'releasename/upstream/testdata/golden/labels.json',
+        ),
+        'upstreams': {
+            'trash-guides': 'https://github.com/TRaSH-Guides/Guides',
+            'sonarr': 'https://github.com/Sonarr/Sonarr',
+            'radarr': 'https://github.com/Radarr/Radarr',
+        },
+        'labels': ('candidate', 'out-of-model'),
+    },
     'go': {
         'branch': 'dev',
         'paths': (
@@ -51,27 +66,14 @@ REPOS = {
     'langtag': {
         'branch': 'dev',
         'paths': (
-            'internal/gen/cldr/cldr.go',
+            'internal/cldr/cldr.go',
             'scripttable.go',
             'regiontable.go',
+            'registrytable.go',
+            'testdata/variant-prefixes.txt',
             'names/table.go',
             'names/testdata/names.golden',
         ),
-    },
-    'subflux': {
-        'branch': 'dev',
-        'paths': (
-            'internal/release/patterns_gen.go',
-            'internal/release/testdata/upstream.json',
-            'internal/release/testdata/golden/fixtures.json',
-            'internal/release/testdata/golden/labels.json',
-        ),
-        'upstreams': {
-            'trash-guides': 'https://github.com/TRaSH-Guides/Guides',
-            'sonarr': 'https://github.com/Sonarr/Sonarr',
-            'radarr': 'https://github.com/Radarr/Radarr',
-        },
-        'labels': ('candidate', 'out-of-model'),
     },
 }
 # The events of a scheduled or hand-started run on the base branch; a pull

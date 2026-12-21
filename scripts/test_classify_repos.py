@@ -1118,6 +1118,39 @@ class LocalTree(unittest.TestCase):
         self.assertIn(('tool-catalog', None), seen)
 
 
+class HotfixOnly(unittest.TestCase):
+    """A hotfix-only repository is never classified: no group lists it and none of its
+    trees is read, on either base, while the repositories beside it sync as before."""
+
+    def test_it_is_neither_read_nor_synced(self):
+        classify = load_classify()
+        fx = two_branch_fixture()
+        fx['repos'].append(repo('oldlib', 'dev'))
+        tree = ['go.mod', 'main.go']
+        fx['trees']['oldlib@dev'] = tree
+        fx['trees']['oldlib@main'] = tree
+        fx['tags']['oldlib'] = ['v1.0.0']
+        gh = StubGh(fx)
+        out = io.StringIO()
+        try:
+            with (
+                gh.patched(),
+                unittest.mock.patch.object(
+                    release_channels, 'HOTFIX_ONLY_REPOS', frozenset({'oldlib'})
+                ),
+                unittest.mock.patch('sys.stdout', out),
+                unittest.mock.patch('sys.stderr', io.StringIO()),
+            ):
+                classify.main()
+            calls = gh.calls()
+        finally:
+            gh.close()
+        self.assertEqual([c for c in calls if '/oldlib/' in c[-1]], [])
+        listed = [name for names in groups_by_base(out.getvalue()).values() for name in names]
+        self.assertNotIn('oldlib', listed)
+        self.assertIn('edgeapp', listed)
+
+
 class DevOnly(unittest.TestCase):
     """A dev-only repository (outside has_main_channel) syncs every two-branch group
     on dev but the Renovate delta, so it inherits default.json, and nothing on main."""
