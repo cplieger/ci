@@ -23,6 +23,7 @@ bound by its digest.
 import argparse
 import base64
 import contextlib
+import copy
 import errno
 import fcntl
 import functools
@@ -37,13 +38,12 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import gate_contract
 import ghrest
@@ -317,8 +317,10 @@ def gh(*args):
     return subprocess.run(['gh', *args], capture_output=True, text=True)
 
 
-# Every read runs through `gh`, so a test that fakes it drives the real policy.
+# The grading run's REST reads go through `gh`, so a test that fakes it drives the real policy.
 REST = ghrest.Client(run=lambda args, *_: gh(*args))
+# The filing step's transport: each read and write by repository id, no redirect followed.
+ID_REST = ghrest.DirectClient()
 
 
 # A read still failing transiently after retries; distinct from None (a
@@ -557,14 +559,16 @@ def used_by_package_scrape(name):
     so skip the check and never infer drift.
     """
     url = f'https://github.com/{OWNER}/{name}/network/dependents'
-    req = urllib.request.Request(
-        url, headers={'User-Agent': AUDIT_UA}
-    )  # fixed https:// URL, host is github.com
     delay = 5
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 — same fixed https URL
-                body = resp.read(512 * 1024).decode(errors='replace')
+            resp = ghrest.request('GET', url, headers={'User-Agent': AUDIT_UA}, timeout=30)
+        except ghrest.ApiError:
+            resp = None
+        if resp is not None and resp.status == 404:
+            return None, [], True
+        if resp is not None and 200 <= resp.status < 300:
+            body = resp.body.decode(errors='replace')
             m = re.search(
                 r'property="og:title" content="Network Dependents '
                 r'· [^"]+? · (.+?) repositories"',
@@ -582,20 +586,10 @@ def used_by_package_scrape(name):
                 if text and not re.fullmatch(r'[\d,]+ Repositor(?:y|ies)', text):
                     names.add(text)
             return (m.group(1) if m else None), sorted(names), True
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None, [], True
-            if attempt < 2 and e.code in (429, 502, 503):
-                time.sleep(delay)
-                delay *= 3
-                continue
-            return None, [], False
-        except urllib.error.URLError, TimeoutError, OSError:
-            if attempt < 2:
-                time.sleep(delay)
-                delay *= 3
-                continue
-            return None, [], False
+        if attempt == 2 or (resp is not None and resp.status not in (429, 502, 503)):
+            break
+        time.sleep(delay)
+        delay *= 3
     return None, [], False
 
 
@@ -2376,23 +2370,34 @@ def fenced(lines):
     return [fence + 'text', *lines, fence]
 
 
-def run_url():
-    """The link to this run, written into public issues: only a run of this
-    public repository has one."""
-    server, run = os.environ.get('GITHUB_SERVER_URL'), os.environ.get('GITHUB_RUN_ID')
-    if server and run and os.environ.get('GITHUB_REPOSITORY') == CI:
-        return f'{server}/{CI}/actions/runs/{run}'
+def run_url(ci_id, ci_name):
+    """The link to this run, written into public issues, under the name
+    `ci_name` its proof just gave: only when the environment names a run on
+    github.com with a numeric id, of the repository with ci's id `ci_id`. Those
+    are the variables GitHub Actions sets; outside it they are what the caller
+    set."""
+    server, run = (
+        os.environ.get('GITHUB_SERVER_URL'),
+        os.environ.get('GITHUB_RUN_ID') or '',
+    )
+    if (
+        server == 'https://github.com'
+        and re.fullmatch(r'[0-9]+', run, re.ASCII)
+        and os.environ.get('GITHUB_REPOSITORY_ID') == str(ci_id)
+    ):
+        return f'{server}/{OWNER}/{ci_name}/actions/runs/{run}'
     return 'a local run'
 
 
-ISSUE_INTRO = (
-    f'Findings of the governance audit in {CI}. This issue is updated on '
-    'each scheduled run and closed when the repository audits clean.'
-)
+def issue_intro(ci_name):
+    return (
+        f'Findings of the governance audit in {OWNER}/{ci_name}. The audit updates this issue '
+        'when the findings or the run link change, and closes it after a clean audit.'
+    )
 
 
-def issue_body(hard, warn, run):
-    lines = [ISSUE_INTRO, '']
+def issue_body(hard, warn, run, ci_name):
+    lines = [issue_intro(ci_name), '']
     if hard:
         lines += ['## HARD findings', '', *fenced([f'[HARD] {h}' for h in hard]), '']
     if warn:
@@ -2485,23 +2490,209 @@ def hand_on(digest):
     return None
 
 
-def write_issue(name, mode, text):
-    """(tracker_issue's exit code, the class of the error that stopped it or
-    None) for one repo's `mode` (upsert or close-when-clean) with `text` as
-    the body or the closing comment."""
+class UnprovenError(Exception):
+    """A row a proof by id no longer shows public: `withheld` when a source
+    answered another visibility, owner, id or name, else a read of one failed."""
+
+    def __init__(self, *, withheld):
+        super().__init__('withheld' if withheld else 'unread')
+        self.withheld = withheld
+
+
+def proved_name(repo_id, name=None):
+    """(name, has_issues) the repository with id `repo_id`, read by id now,
+    answers when it is public under OWNER with that id and, given `name`, a name
+    that folds to `name`'s; UnprovenError otherwise."""
+    try:
+        repo = ID_REST.get(f'repositories/{repo_id}')
+    except Exception:  # a proof that fails proves nothing
+        raise UnprovenError(withheld=False) from None
+    if not isinstance(repo, dict) or not positive_id(repo.get('id')):
+        raise UnprovenError(withheld=False)
+    held_by = repo.get('owner')
+    login = held_by.get('login') if isinstance(held_by, dict) else None
+    fresh = repo.get('name')
+    visibility = answer_visibility(repo)
+    if visibility == 'unresolved' or not isinstance(login, str) or not isinstance(fresh, str):
+        raise UnprovenError(withheld=False)
+    if not repo_name_ok(fresh) or not isinstance(repo.get('has_issues'), bool):
+        raise UnprovenError(withheld=False)
+    if (
+        visibility != 'public'
+        or repo['id'] != repo_id
+        or login.casefold() != OWNER.casefold()
+        or (name is not None and fresh.casefold() != name.casefold())
+    ):
+        raise UnprovenError(withheld=True)
+    return fresh, repo['has_issues']
+
+
+def prove_row(row, ci_id):
+    """(the row's name, ci's name, the row's has_issues) as reads by id give them
+    now: the row's repository under its name, ci and every requirement target the
+    row's lines carry, each public under OWNER with its id. UnprovenError at the
+    first that is not."""
+    name, has_issues = proved_name(row['repo_id'], row['name'])
+    ci_name = name if ci_id == row['repo_id'] else proved_name(ci_id)[0]
+    for target in row['targets']:
+        if target not in (ci_id, row['repo_id']):
+            proved_name(target)
+    return name, ci_name, has_issues
+
+
+def unproven(stop):
+    return 'withheld' if stop.withheld else 'unread'
+
+
+def route(path):
+    """`path` with its repository id and issue number left out, so a public
+    line can name the route a write took."""
+    parts = path.partition('?')[0].split('/')
+    if parts[0] == 'repositories' and len(parts) > 1:
+        parts[1] = '{id}'
+    if len(parts) > 3 and parts[2] == 'issues':
+        parts[3] = '{number}'
+    return '/'.join(parts)
+
+
+class Written(NamedTuple):
+    """What filing one row did: `outcome` is 'filed', 'disabled', 'withheld',
+    'unread' or 'failed'; `writes` each write that left with every source
+    proven, as [method, route, status], the status its last attempt answered
+    (None when no answer came back); `failed` whether a write's own failure
+    ended the call; `detail` what ended a failed call, the write it names
+    being the one whose request raised the failure."""
+
+    outcome: str
+    writes: list
+    failed: bool = False
+    detail: str | None = None
+
+    @property
+    def answered(self) -> int:
+        return sum(status is not None and 200 <= status < 300 for _, _, status in self.writes)
+
+
+def write_failure(write, hook=False) -> tuple[bool, str]:
+    """(whether `write` failed itself, the detail naming it) for a call it ended;
+    `hook` when the filer's own answer hook failed on it."""
+    method, at, status = write
+    if hook:
+        heard = 'no answer' if status is None else f'HTTP {status}'
+        failed = status is None or not 200 <= status < 300
+        return failed, f'{heard} on {method} {at}, then the filing step itself failed'
+    if status is None:
+        return True, f'no usable answer on {method} {at}'
+    if 200 <= status < 300:
+        return False, f'HTTP {status} on {method} {at}, an answer it could not read'
+    return True, f'HTTP {status} on {method} {at}'
+
+
+def raised_by(err, owners):
+    """The write whose request raised `err`, or the error the tracker GhError
+    `err` stands for, None when no write's request did."""
+    while err is not None:
+        for raised, write in owners:
+            if raised is err:
+                return write
+        err = err.error if isinstance(err, tracker_issue.GhError) else None
+    return None
+
+
+def write_issue(row, ci_id, ci_name, mode, text):
+    """The Written of filing one row's `mode` (upsert or close-when-clean) with
+    `text` as the body or the closing comment, through the tracker's id entry.
+    Each attempt of each write is preceded by prove_row, and is refused unless
+    ci still has the name `ci_name` that `text` links its run under, so a source
+    that stopped being public or a renamed ci stops the write unsent. A call that
+    fails before any write left is unread. Each write's record is its own
+    request's: the transport sets the status of each attempt on it, and a
+    failure is tied to the write whose request raised it, never to the write
+    that happened to come last."""
+    writes, flight, last, owners = [], [None], [None], []
+
+    def prove(method, path, attempt):
+        if prove_row(row, ci_id)[1] != ci_name:
+            raise UnprovenError(withheld=False)
+        if attempt == 1:
+            flight[0] = [method, route(path), None]
+            writes.append(flight[0])
+
+    def answered(_method, _path, _attempt, status):
+        flight[0][2] = status
+
+    client = copy.copy(ID_REST)
+    client.before_write, client.after_attempt = prove, answered
+    transport = client.request
+
+    def request(method, path, body=None, headers=()):
+        flight[0] = last[0] = None
+        try:
+            resp = transport(method, path, body, headers)
+        except Exception as err:
+            if flight[0] is not None:
+                if isinstance(err, ghrest.HookError):
+                    flight[0][2] = err.status
+                owners.append((err, flight[0]))
+            raise
+        last[0] = flight[0]
+        return resp
+
+    client.request = request
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'text.md'
         path.write_text(text)
         flag = '--body-file' if mode == 'upsert' else '--comment-file'
         argv = [
-            *('--repo', f'{OWNER}/{name}', '--label', ISSUE_LABEL, '--title', ISSUE_TITLE),
-            *('--mode', mode, flag, str(path)),
+            '--label',
+            ISSUE_LABEL,
+            '--title',
+            ISSUE_TITLE,
+            '--mode',
+            mode,
+            flag,
+            str(path),
         ]
         try:
-            return tracker_issue.main(argv, allow_reserved=True), None
+            enabled = tracker_issue.main_by_id(row['repo_id'], argv, client)
+        except UnprovenError as stop:
+            # Raised by a write's request only before a retry of an attempt that failed.
+            if write := raised_by(stop, owners):
+                return Written(unproven(stop), writes, failed=True, detail=write_failure(write)[1])
+            return Written(unproven(stop), writes)
         except Exception as err:  # one repo's failure must not stop the others
-            traceback.print_exc()
-            return 1, type(err).__name__
+            if not isinstance(err, tracker_issue.GhError):
+                traceback.print_exc()
+            if not writes:
+                return Written('unread', writes)
+            if write := raised_by(err, owners):
+                hook = isinstance(err, ghrest.HookError)
+                return Written('failed', writes, *write_failure(write, hook))
+            if last[0] is not None and isinstance(err, tracker_issue.GhError):
+                # The tracker refused the answer the last request, a write, just gave.
+                return Written('failed', writes, detail=write_failure(last[0])[1])
+            return Written('failed', writes, detail='a failure outside its writes')
+    return Written('filed' if enabled else 'disabled', writes)
+
+
+def stage_line(row, outcome, done):
+    """The private line of a row whose filing did not end filed or disabled."""
+    writes = [f'{m} {r} {s}' for m, r, s in done.writes]
+    detail = done.detail or 'no failure'
+    return f'{row["name"]} (id {row["repo_id"]}): {outcome}; writes {writes}; {detail}'
+
+
+def named_line(kind, name, extra, has_issues):
+    """The public line of a row the proof before publication named `name`."""
+    if kind == 'grace':
+        return t'{name}: skipped, created less than {GRACE // timedelta(hours=1)}h ago'
+    if kind == 'errors':
+        return t"{name}: skipped, this run's audit of it hit errors (its issue is left as it is)"
+    if kind == 'failed':
+        return t'{name}: filing failed ({extra})'
+    hard, warn = extra
+    note = '' if has_issues else ' (issues disabled, so the tracker skips it)'
+    return t'{name}: would {kind} ({hard} HARD, {warn} warnings){note}'
 
 
 FINDINGS_ROW_KEYS = {
@@ -2512,6 +2703,7 @@ FINDINGS_ROW_KEYS = {
     'errors': bool,
     'hard': list,
     'warnings': list,
+    'targets': list,
 }
 NOT_PUBLIC_TOTALS = ('repos', 'hard', 'warnings', 'errors')
 
@@ -2532,6 +2724,8 @@ def findings_row_ok(r):
         and repo_name_ok(r['name'])
         and positive_id(r['repo_id'])
         and all(isinstance(line, str) for line in [*r['hard'], *r['warnings']])
+        and all(positive_id(t) for t in r['targets'])
+        and r['targets'] == sorted(set(r['targets']))
     )
 
 
@@ -2582,6 +2776,9 @@ def load_findings(path, digest, report):
     if not not_public_ok(findings.get('not_public')):
         report.public.append('error: findings file has missing or invalid not_public totals')
         return None
+    if not positive_id(findings.get('ci_id')):
+        report.public.append('error: findings file has no ci repository id')
+        return None
     # The bootstrap gate's --repo run must never file.
     if findings.get('scoped') is not False or findings.get('visibility') != 'all':
         report.public.append(
@@ -2612,72 +2809,100 @@ def still_public(name, repo_id):
 
 def file_issues(path, digest, dry_run):
     """The Report of opening, updating or closing each graded repo's audit issue
-    from a findings file. Exit code: 0 done, 1 some repo failed to file, 2 an
-    unusable file."""
+    from a findings file. Every public outcome of a row waits on prove_row: each
+    attempt of each write, the count of a write that succeeded, and the line of a
+    named row, proved again just before the lines are published. A row it fails
+    counts only as withheld or unread, named nowhere. When a write fails before
+    any write of the run got a 2xx answer, nothing else is filed. Exit code:
+    0 done, 1 some repo failed to file or was unread, 2 an unusable file."""
     report = Report()
     say = report.public.append
     findings = load_findings(path, digest, report)
     if findings is None:
         report.code = 2
         return report
-    run = run_url()
+    ci_id = findings['ci_id']
     counts = dict.fromkeys(
-        ('upsert', 'close-when-clean', 'grace', 'errors', 'disabled', 'withheld', 'unread'), 0
+        (
+            *('upsert', 'close-when-clean', 'grace', 'errors', 'disabled'),
+            *('withheld', 'unread', 'failed', 'not reached'),
+        ),
+        0,
     )
-    failed = []
-    for row in findings['repos']:
-        name = row['name']
-        public = still_public(name, row['repo_id'])
-        if not public:
-            counts['withheld' if public is False else 'unread'] += 1
-            continue
-        if row.get('in_grace') is not False:
-            counts['grace'] += 1
-            say(
-                workflow_commands.line(
-                    t'{name}: skipped, created less than {GRACE // timedelta(hours=1)}h ago'
-                )
-            )
-            continue
-        # A partial read never opens, edits or closes an issue.
-        if row.get('errors') is not False:
-            counts['errors'] += 1
-            say(
-                workflow_commands.line(
-                    t"{name}: skipped, this run's audit of it hit errors (its issue is left as it is)"
-                )
-            )
+    named = []
+    answered = 0
+    stopped = None
+    rows = findings['repos']
+    for at, row in enumerate(rows):
+        try:
+            _, ci_name, _ = prove_row(row, ci_id)
+        except UnprovenError as stop:
+            counts[unproven(stop)] += 1
             continue
         hard, warn = row['hard'], row['warnings']
         mode = 'upsert' if hard or warn else 'close-when-clean'
-        counts[mode] += 1
-        if not row.get('has_issues'):
-            counts['disabled'] += 1
-        if dry_run:
-            note = '' if row.get('has_issues') else ' (issues disabled, so the tracker skips it)'
-            say(
-                workflow_commands.line(
-                    t'{name}: would {mode} ({len(hard)} HARD, {len(warn)} warnings){note}'
-                )
-            )
+        # A partial read never opens, edits or closes an issue.
+        if row['in_grace'] or row['errors'] or dry_run:
+            kind = 'grace' if row['in_grace'] else 'errors' if row['errors'] else mode
+            named.append((row, kind, (len(hard), len(warn)), None))
             continue
+        run = run_url(ci_id, ci_name)
         text = (
-            issue_body(hard, warn, run)
+            issue_body(hard, warn, run, ci_name)
             if mode == 'upsert'
             else f'The governance audit found nothing to report in {run}.\n'
         )
-        code, error = write_issue(name, mode, text)
-        if code != 0:
-            failed.append(name)
-            say(workflow_commands.line(t'{name}: filing failed ({error or f"exit {code}"})'))
+        done = write_issue(row, ci_id, ci_name, mode, text)
+        answered += done.answered
+        outcome = done.outcome
+        if outcome in ('filed', 'disabled', 'unread'):
+            try:
+                prove_row(row, ci_id)
+            except UnprovenError as stop:
+                outcome = unproven(stop)
+        if outcome in ('filed', 'disabled'):
+            counts[mode] += 1
+            counts['disabled'] += outcome == 'disabled'
+        elif outcome == 'failed':
+            # Its private line waits for the proof that decides what it is.
+            named.append((row, 'failed', done.detail, done))
+        else:
+            report.private.append(stage_line(row, outcome, done))
+            counts[outcome] += 1
+        if done.failed and not answered:
+            counts['not reached'] = len(rows) - at - 1
+            stopped = done.detail
+            break
+    for row, kind, extra, done in named:
+        try:
+            name, _, has_issues = prove_row(row, ci_id)
+        except UnprovenError as stop:
+            counts[unproven(stop)] += 1
+            if done is not None:
+                report.private.append(stage_line(row, unproven(stop), done))
+            continue
+        if done is not None:
+            report.private.append(stage_line(row, kind, done))
+        counts[kind] += 1
+        counts['disabled'] += dry_run and kind in ('upsert', 'close-when-clean') and not has_issues
+        say(workflow_commands.line(named_line(kind, name, extra, has_issues)))
+    if stopped:
+        try:
+            run = run_url(ci_id, proved_name(ci_id)[0])
+        except UnprovenError:
+            run = 'this run'
+        say(
+            f'filing stopped: the first write of {run} failed ({stopped}), so nothing else is filed'
+        )
     say(
         f'{"dry run: " if dry_run else ""}{counts["upsert"]} upsert · '
         f'{counts["close-when-clean"]} close-when-clean · {counts["grace"]} in grace · '
         f'{counts["errors"]} skipped on audit errors · {counts["disabled"]} with issues disabled'
-        f' · {counts["withheld"]} withheld (not public when read again)'
-        f' · {counts["unread"]} unread (their settings read failed) · {len(failed)} failed'
+        f' · {counts["withheld"]} withheld (no longer the same public repository)'
+        f' · {counts["unread"]} unread (not proven either way) · {counts["failed"]} failed'
+        f' · {counts["not reached"]} not reached'
     )
-    if failed or counts['unread']:
+    if counts['failed'] or counts['unread'] or stopped:
         report.code = 1
     return report
 
@@ -2867,6 +3092,16 @@ def checkout_is(repo_id):
     return os.environ.get('GITHUB_REPOSITORY_ID') == str(repo_id)
 
 
+def row_targets(s, listed, proofs):
+    """The ids of the requirement targets whose proven results a projected row
+    `s` carries: every target of its requirements the proof pass proved public,
+    none for a fatal row."""
+    if s['fatal']:
+        return []
+    required = {r['repo'] for r in s.get('requirements') or ()}
+    return sorted({listed[n] for n in required if proofs.get(n) is True})
+
+
 def proof_pass(pool, settings, listed):
     """(proofs, majors) once every worker has ended: the latest stable majors of
     each requirement target the listing gives as public, then a settings read of
@@ -3051,6 +3286,7 @@ def grade(args):
                     'errors': bool(errors),
                     'hard': hard,
                     'warnings': warn,
+                    'targets': row_targets(s, listed, proofs),
                 }
             )
 
@@ -3079,6 +3315,7 @@ def grade(args):
         findings = {
             'scoped': bool(args.repo),
             'visibility': args.visibility,
+            'ci_id': RUN['ci_id'],
             'run': run_identity(),
             'repos': rows,
             'not_public': {k: hidden[k] for k in NOT_PUBLIC_TOTALS},

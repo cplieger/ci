@@ -34,8 +34,6 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -457,22 +455,26 @@ def registry_request(
     body: bytes | None = None,
     content_type: str = '',
 ):
-    req = urllib.request.Request(url, data=body, method=method)  # noqa: S310 - fixed https registry URLs
-    if authorization:
-        req.add_header('Authorization', authorization)
-    if accept:
-        req.add_header('Accept', accept)
-    if content_type:
-        req.add_header('Content-Type', content_type)
+    """(header fields, names lowercased, and body bytes) of a 2xx registry answer;
+    GhError naming the request and its status alone, never the registry's own
+    words, on any other answer or none."""
+    headers = {
+        name: value
+        for name, value in (
+            ('Authorization', authorization),
+            ('Accept', accept),
+            ('Content-Type', content_type),
+        )
+        if value
+    }
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
-            return dict(resp.headers.items()), resp.read()
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        failure = {404: RegistryNotFoundError, 401: RegistryDeniedError, 403: RegistryDeniedError}
-        raise failure.get(exc.code, GhError)(f'{method} {url}: {exc}') from None
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise GhError(f'{method} {url}: {exc}') from None
+        resp = ghrest.request(method, url, headers=headers, body=body, timeout=30)
+    except ghrest.ApiError as exc:
+        raise GhError(str(exc)) from None
+    if 200 <= resp.status < 300:
+        return resp.headers, resp.body
+    failure = {404: RegistryNotFoundError, 401: RegistryDeniedError, 403: RegistryDeniedError}
+    raise failure.get(resp.status, GhError)(f'{method} {url}: HTTP {resp.status}')
 
 
 def registry_json(url: str, token: str, accept: str = ''):
@@ -511,7 +513,7 @@ def tag_digest(repo: str, tag: str, token: str) -> str:
     headers, _ = registry_get(
         f'https://{REGISTRY}/v2/{OWNER}/{repo}/manifests/{tag}', token, MANIFEST_ACCEPT, 'HEAD'
     )
-    digest = {k.lower(): v for k, v in headers.items()}.get('docker-content-digest', '')
+    digest = headers.get('docker-content-digest', '')
     if not digest.startswith('sha256:'):
         raise GhError(f'{REGISTRY}/{OWNER}/{repo}:{tag} answered no digest')
     return digest
@@ -1400,7 +1402,7 @@ def push_tag(repo: str, digest: str, tag: str, credential: str) -> None:
     headers, body = registry_get(f'{base}/{digest}', token, MANIFEST_ACCEPT)
     if f'sha256:{hashlib.sha256(body).hexdigest()}' != digest:
         raise GhError(f'{digest} read back as other bytes')
-    media = {k.lower(): v for k, v in headers.items()}.get('content-type', '')
+    media = headers.get('content-type', '')
     registry_request(f'{base}/{tag}', f'Bearer {token}', '', 'PUT', body, media)
     tagged = tag_digest(repo, tag, token)
     if tagged != digest:

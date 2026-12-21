@@ -920,9 +920,10 @@ class PlainWriters(unittest.TestCase):
 
     def tracker_issue(self) -> str:
         ti = load(SCRIPTS / 'tracker_issue.py')
-        refused = ti.ghrest.ApiError(None, INJECT)
-        with unittest.mock.patch.object(ti.ghrest, 'get', side_effect=refused):
-            return self.call(lambda: ti.issues_enabled('cplieger/r'))
+        client = unittest.mock.Mock(spec=ti.ghrest.Client)
+        client.get.side_effect = ti.ghrest.ApiError(None, INJECT)
+        target = ti.Target('repos/cplieger/r', 'cplieger/r', client)
+        return self.call(lambda: ti.issues_enabled(target))
 
     def comment_audit(self) -> None:
         ca = load(ACTIONS / 'comment-audit' / 'comment-audit.py')
