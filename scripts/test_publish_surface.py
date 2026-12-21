@@ -69,9 +69,10 @@ class JsrStableVersions(unittest.TestCase):
         self.assertEqual(sent.headers['user-agent'], 'cplieger-ci-publish-surface')
 
     def test_a_refusal_a_redirect_or_a_body_that_is_not_json_is_refused(self):
+        listed = {'versions': {'1.0.0': {}}}
         for reply in (
-            (403, b''),
-            (302, b'', {'Location': 'https://elsewhere.example/'}),
+            (403, listed),
+            (302, listed, {'Location': 'https://elsewhere.example/'}),
             (200, b'<html>'),
             ConnectionRefusedError(),
         ):
