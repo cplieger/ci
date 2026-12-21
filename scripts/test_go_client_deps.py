@@ -35,12 +35,16 @@ go 1.24
 require (
 \t{LIB} v1.2.0
 \texample.com/third v0.1.0
+\texample.com/plain v0.1.0
+\tgithub.com/cplieger-labs/x v0.1.0
 \tgithub.com/escarcelle/y v1.0.0
 )
 
 replace (
 \t{LIB} => ../errcode
 \texample.com/third => ../third
+\texample.com/plain => ../plain
+\tgithub.com/cplieger-labs/x => ../labs
 \tgithub.com/escarcelle/y => ../y
 )
 """
@@ -60,8 +64,8 @@ def imports(owner: str, importer: str, imported: str, seen: str, decl: str = '.g
     return (
         f'{importer} imports {imported}, a package of another module of github.com/{owner}/, '
         f'in {seen}; {decl} makes this module a client, which builds off Linux from the standard '
-        'library, its own packages and third-party modules. Build that import for Linux only, '
-        f'drop it, or drop {decl}'
+        'library, its own packages and third-party modules. Build that import for Linux only or '
+        f'drop it; a module that ships nothing for Windows or macOS drops {decl} instead'
     )
 
 
@@ -70,8 +74,7 @@ def builds(goos: str, arch: str = '', cgo: str = '', race: str = '') -> str:
     names = [
         f'{goos}/{a} cgo={c}{t}'
         for a in ('amd64', 'arm64')
-        for c in ('0', '1')
-        for t in ('', ' race')
+        for c, t in (('0', ''), ('1', ''), ('1', ' race'))
         if arch in ('', a) and cgo in ('', c) and race in ('', t.strip() or 'off')
     ]
     return 'the builds ' + ', '.join(names)
@@ -101,6 +104,9 @@ class ClientDepsStepTest(unittest.TestCase):
             f'package third\n\nimport "{LIB}"\n\nfunc X() {{ errcode.X() }}\n',
             root=self.tmp,
         )
+        for rel, path in (('plain', 'example.com/plain'), ('labs', 'github.com/cplieger-labs/x')):
+            self.write(f'{rel}/go.mod', f'module {path}\n\ngo 1.24\n', root=self.tmp)
+            self.write(f'{rel}/{rel}.go', f'package {rel}\n', root=self.tmp)
         self.write('y/go.mod', 'module github.com/escarcelle/y\n\ngo 1.24\n', root=self.tmp)
         self.write('y/y.go', 'package y\n\nfunc X() {}\n', root=self.tmp)
         self.write('go.mod', GO_MOD)
@@ -180,13 +186,33 @@ class ClientDepsStepTest(unittest.TestCase):
             'of github.com/cplieger/',
         )
 
+    def test_a_client_may_import_third_party_modules(self) -> None:
+        self.write('.go-os', 'windows\n')
+        self.use('plain.go', 'example.com/plain')
+        self.use('labs.go', 'github.com/cplieger-labs/x')
+        self.assert_passes(
+            self.run_step(),
+            'client dependencies: no windows build imports a package of another module '
+            'of github.com/cplieger/',
+        )
+
+    def test_a_declared_system_with_no_package_fails(self) -> None:
+        self.write('.go-os', 'windows\n')
+        self.write('main.go', '//go:build linux\n\npackage main\n\nfunc main() {}\n')
+        proc = self.run_step(event='push', base='', ref='refs/heads/main')
+        self.assert_fails(
+            proc,
+            '::error file=.go-os::client dependencies: cannot check the windows/amd64 cgo=0 build: '
+            'no package of this module builds there\n',
+        )
+
     def test_an_import_in_every_build_is_named_once_and_alone(self) -> None:
         # errcode's own import of its internal/sub is errcode's, so it is not named.
         self.write('.go-os', 'windows\n')
         self.use('lib.go', LIB)
         self.write('main_test.go', 'package main\n')
         proc = self.run_step()
-        message = imports('cplieger', CLIENT, LIB, 'every build (8)')
+        message = imports('cplieger', CLIENT, LIB, 'every build (6)')
         self.assert_fails(proc, f'::error file=.go-os::{message}')
         self.assertEqual(proc.stdout.count('::error'), 1, proc.stdout)
 
@@ -218,7 +244,7 @@ class ClientDepsStepTest(unittest.TestCase):
         self.write('main_test.go', f'package main\n\nimport _ "{LIB}"\n')
         self.assert_fails(
             self.run_step(),
-            f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (8)")}',
+            f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (6)")}',
         )
 
     def test_an_import_through_a_third_party_module_names_its_importer(self) -> None:
@@ -231,8 +257,8 @@ class ClientDepsStepTest(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                f'::error file=.go-os::{imports("cplieger", "example.com/third", LIB, "every build (8)")}',
-                f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (8)")}',
+                f'::error file=.go-os::{imports("cplieger", "example.com/third", LIB, "every build (6)")}',
+                f'::error file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (6)")}',
             ],
         )
 
@@ -242,7 +268,7 @@ class ClientDepsStepTest(unittest.TestCase):
         self.use('y.go', 'github.com/escarcelle/y')
         proc = self.run_step(owner='escarcelle')
         self.assert_fails(
-            proc, imports('escarcelle', CLIENT, 'github.com/escarcelle/y', 'every build (8)')
+            proc, imports('escarcelle', CLIENT, 'github.com/escarcelle/y', 'every build (6)')
         )
         self.assertNotIn(LIB, proc.stdout)
 
@@ -250,6 +276,7 @@ class ClientDepsStepTest(unittest.TestCase):
         for event, base, ref in (
             ('pull_request', 'main', 'refs/pull/7/merge'),
             ('push', '', 'refs/heads/main'),
+            ('workflow_dispatch', '', 'refs/heads/main'),
         ):
             with self.subTest(event=event):
                 self.setUp()
@@ -258,7 +285,7 @@ class ClientDepsStepTest(unittest.TestCase):
                 proc = self.run_step(event=event, base=base, ref=ref)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn(
-                    f'::warning file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (8)")}',
+                    f'::warning file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (6)")}',
                     proc.stdout,
                 )
                 self.assertFalse(self.marker.exists())
@@ -270,7 +297,7 @@ class ClientDepsStepTest(unittest.TestCase):
             ('main', 'push', '', 'refs/heads/main'),
             ('dev', 'push', '', 'refs/tags/main'),
             ('dev', 'pull_request_target', 'main', 'refs/heads/dev'),
-            ('dev', 'workflow_dispatch', '', 'refs/heads/main'),
+            ('dev', 'workflow_dispatch', '', 'refs/heads/dev'),
             ('dev', 'schedule', '', 'refs/heads/dev'),
             ('', '', '', ''),
         ):
@@ -289,7 +316,7 @@ class ClientDepsStepTest(unittest.TestCase):
         self.assert_fails(
             self.run_step(module_dir='cmd/client'),
             '::error file=cmd/client/.go-os::'
-            + imports('cplieger', CLIENT, LIB, 'every build (8)', decl='cmd/client/.go-os'),
+            + imports('cplieger', CLIENT, LIB, 'every build (6)', decl='cmd/client/.go-os'),
         )
 
     def test_a_build_go_list_cannot_read_fails_closed(self) -> None:
@@ -298,15 +325,15 @@ class ClientDepsStepTest(unittest.TestCase):
                 'go.mod',
                 f'module {CLIENT}\n\nrequire (\n',
                 (
-                    '::error file=.go-os::client dependencies: go list could not list the '
-                    'windows/amd64 cgo=0 build\n'
+                    '::error file=.go-os::client dependencies: cannot check the '
+                    'windows/amd64 cgo=0 build: go list failed\n'
                 ),
             ),
             (
                 'lib.go',
                 'package main\n\nimport _ "github.com/cplieger/missing"\n',
                 (
-                    '::error file=.go-os::client dependencies: go list could not list the '
+                    '::error file=.go-os::client dependencies: cannot check the '
                     'windows/amd64 cgo=0 build: '
                 ),
             ),
@@ -314,8 +341,8 @@ class ClientDepsStepTest(unittest.TestCase):
                 'lib.go',
                 '//go:build race\n\npackage main\n\nimport _ "github.com/cplieger/missing"\n',
                 (
-                    '::error file=.go-os::client dependencies: go list could not list the '
-                    'windows/amd64 cgo=0 race build: '
+                    '::error file=.go-os::client dependencies: cannot check the '
+                    'windows/amd64 cgo=1 race build: '
                 ),
             ),
         ):

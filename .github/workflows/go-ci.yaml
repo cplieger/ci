@@ -125,10 +125,10 @@ jobs:
       # A .go-os module builds off Linux from the standard library, its own
       # packages and third-party modules only, so no library of the owner needs a
       # Windows or macOS leg. go list reads each such build (amd64 and arm64, cgo
-      # and the race tag off and on, tests included) without compiling it; files
-      # built for Linux only may import anything. The main line of a dev-default
-      # repo takes only what dev passed, so it warns. The GITHUB_* variables are
-      # the caller's in a reusable call; errexit is off left of the `||`.
+      # off and on, the race tag with cgo, tests included) without compiling it;
+      # files built for Linux only may import anything. In a dev-default repo a run
+      # on main only warns, since main is fixed through dev. The GITHUB_* variables
+      # are the caller's in a reusable call; errexit is off left of the `||`.
       # scripts/test_go_client_deps.py runs this body.
       - name: Client dependencies
         id: client-deps
@@ -159,16 +159,19 @@ jobs:
               for arch in amd64 arm64; do
                 for cgo in 0 1; do
                   for tags in '' race; do
+                    # Windows refuses a race build without cgo.
+                    [ "$cgo:$tags" != 0:race ] || continue
                     build="$os/$arch cgo=$cgo${tags:+ race}"
                     builds=$((builds + 1))
                     if ! list=$(GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo go list -e -deps -test -tags "$tags" \
                       -json=ImportPath,Module,Imports,Error,DepsErrors ./...); then
-                      gha_annotate error -p file="$f" 'client dependencies: go list could not list the %s build' "$build"
+                      gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: go list failed' "$build"
                       exit 1
                     fi
-                    if ! err=$(jq -rs 'map(.Error.Err // empty, (.DepsErrors // [])[].Err) | first // empty' <<<"$list") \
+                    if ! err=$(jq -rs '(map(.Error.Err // empty, (.DepsErrors // [])[].Err) | first)
+                      // (if any(.[]; .Module.Main == true) then empty else "no package of this module builds there" end)' <<<"$list") \
                       || [ -n "$err" ]; then
-                      gha_annotate error -p file="$f" 'client dependencies: go list could not list the %s build: %s' "$build" "$err"
+                      gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: %s' "$build" "$err"
                       exit 1
                     fi
                     found=$(jq -rs --arg p "$owner" --arg b "$build" '
@@ -189,16 +192,17 @@ jobs:
             kind=error
             if [ "$DEFAULT_BRANCH" = dev ] && {
               { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ]; } \
-                || { [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; }
+                || [ "$GITHUB_REF" = refs/heads/main ]
             }; then
               kind=warning
             fi
-            while IFS=$'\t' read -r from to seen; do
-              gha_annotate "$kind" -p file="$f" '%s imports %s, a package of another module of %s, in %s; %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only, drop it, or drop %s' \
-                "$from" "$to" "$owner" "$seen" "$f" "$f"
-            done < <(awk -F'\t' -v all="$builds" '
+            grouped=$(awk -F'\t' -v all="$builds" '
               NF == 3 && !dup[$0]++ { k = $1 FS $2; b[k] = ++n[k] > 1 ? b[k] ", " $3 : $3 }
-              END { for (k in b) print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) }' <<<"$edges" | sort)
+              END { for (k in b) print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) }' <<<"$edges") || exit 1
+            while IFS=$'\t' read -r from to seen; do
+              gha_annotate "$kind" -p file="$f" '%s imports %s, a package of another module of %s, in %s; %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only or drop it; a module that ships nothing for Windows or macOS drops %s instead' \
+                "$from" "$to" "$owner" "$seen" "$f" "$f"
+            done < <(sort <<<"$grouped")
             [ "$kind" = warning ]
           ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
 
