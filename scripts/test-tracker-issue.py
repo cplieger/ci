@@ -1341,10 +1341,10 @@ class IdEntry(unittest.TestCase):
                 route = self.github.route
 
                 def dropped(sent, route=route, write=write):
-                    status, body, *rest = route(sent)
+                    reply = route(sent)
                     if (sent.method, sent.path) == write:
-                        body = {**body, 'assignees': []}
-                    return (status, body, *rest)
+                        reply = reply._replace(body={**reply.body, 'assignees': []})
+                    return reply
 
                 self.github.route = dropped
                 with self.assertRaises(self.tracker.GhError) as caught:
@@ -1356,10 +1356,10 @@ class IdEntry(unittest.TestCase):
         route = self.github.route
 
         def canonical(sent):
-            status, body, *rest = route(sent)
-            if sent.method == 'POST' and isinstance(body, dict) and 'assignees' in body:
-                body = {**body, 'assignees': [{'login': 'someone'}]}
-            return (status, body, *rest)
+            reply = route(sent)
+            if sent.method == 'POST' and isinstance(reply.body, dict) and 'assignees' in reply.body:
+                reply = reply._replace(body={**reply.body, 'assignees': [{'login': 'someone'}]})
+            return reply
 
         self.github.route = canonical
         self.assertTrue(self.file('upsert', '--assignee', 'SomeOne'))
@@ -1396,10 +1396,10 @@ class IdEntry(unittest.TestCase):
         route = self.github.route
 
         def spoiled(sent):
-            status, body, *rest = route(sent)
+            reply = route(sent)
             if sent.method == 'GET' and sent.path.partition('?')[0].endswith('/issues'):
-                body = spoil(body)
-            return (status, body, *rest)
+                reply = reply._replace(body=spoil(reply.body))
+            return reply
 
         self.github.route = spoiled
 
@@ -1407,10 +1407,10 @@ class IdEntry(unittest.TestCase):
         route = self.github.route
 
         def numberless(sent):
-            status, body = route(sent)
+            reply = route(sent)
             if (sent.method, sent.path) == ('POST', 'repositories/7/issues'):
-                body = {k: v for k, v in body.items() if k != 'number'}
-            return status, body
+                reply = reply._replace(body={k: v for k, v in reply.body.items() if k != 'number'})
+            return reply
 
         self.github.route = numberless
         with self.assertRaises(self.tracker.GhError):

@@ -62,7 +62,7 @@ class JsrStableVersions(unittest.TestCase):
 
     def test_the_non_yanked_stable_versions_are_read_with_a_user_agent(self):
         versions = {'1.0.0': {}, '1.1.0': {'yanked': True}, '1.2.0-dev.1': {}, '2.0.0': {}}
-        peer = self.jsr((200, {'versions': versions}))
+        peer = self.jsr(fake.Reply(200, {'versions': versions}))
         self.assertEqual(publish_surface.jsr_stable_versions('@cplieger/e'), ['1.0.0', '2.0.0'])
         [sent] = peer.sent
         self.assertEqual(sent.url, 'https://jsr.io/@cplieger/e/meta.json')
@@ -71,9 +71,9 @@ class JsrStableVersions(unittest.TestCase):
     def test_a_refusal_a_redirect_or_a_body_that_is_not_json_is_refused(self):
         listed = {'versions': {'1.0.0': {}}}
         for reply in (
-            (403, listed),
-            (302, listed, {'Location': 'https://elsewhere.example/'}),
-            (200, b'<html>'),
+            fake.Reply(403, listed),
+            fake.Reply(302, listed, {'Location': 'https://elsewhere.example/'}),
+            fake.Reply(200, b'<html>'),
             ConnectionRefusedError(),
         ):
             with self.subTest(reply=reply):

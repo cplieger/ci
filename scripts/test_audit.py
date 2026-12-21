@@ -3528,10 +3528,10 @@ class IssueFiling(unittest.TestCase):
         created = ('POST', f'repositories/{repo_id("a")}/issues')
 
         def spoil(sent):
-            status, body, *rest = route(sent)
+            reply = route(sent)
             if (sent.method, sent.path) == created:
-                body = {**body, 'number': None}
-            return (status, body, *rest)
+                reply = reply._replace(body={**reply.body, 'number': None})
+            return reply
 
         self.github.route = spoil
         _, out, _ = self.file(self.findings(row('a', hard=['x']), row('b', hard=['y'])))
@@ -4863,6 +4863,7 @@ class FindingsOut(unittest.TestCase):
 
 
 BOUNDARY_DRIVER = """
+import atexit
 import os
 import subprocess
 import sys
@@ -4938,7 +4939,10 @@ audit.tracker_issue.main_by_id = file
 github = https_fake.FakeGitHub()
 for m in listing:
     github.add(m['id'], m['name'], visibility=m['visibility'], private=m['private'])
-github.patch().start()
+patched = github.patch()
+patched.__enter__()
+# The patch fails its caller on a fault only when it closes, which a run that exits never does.
+atexit.register(lambda: os._exit(https_fake.FAULT_EXIT) if github.faults else None)
 audit.ID_REST = audit.ghrest.DirectClient(token=https_fake.BEARER, sleep=lambda _s: None)
 if mode == 'crash':
     audit.owner.owned_repos = owned_repos
@@ -5022,6 +5026,9 @@ class PublicationBoundary(unittest.TestCase):
         )
         self.assertEqual(done.stderr, '')
         self.assertEqual(tee.read_text(), done.stdout)
+        self.assertNotEqual(
+            done.returncode, https_fake.FAULT_EXIT, 'the driver peer recorded a fault'
+        )
         return done.returncode, done.stdout
 
     def assert_private(self, published):

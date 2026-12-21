@@ -72,7 +72,7 @@ class HubCalls(unittest.TestCase):
         return peer
 
     def test_the_login_posts_the_secret_once_and_returns_the_jwt(self):
-        peer = self.hub((200, {'token': 'jwt'}))
+        peer = self.hub(fake.Reply(200, {'token': 'jwt'}))
         self.assertEqual(sync.hub_login('me', 'canary-secret'), 'jwt')
         [sent] = peer.sent
         self.assertEqual(
@@ -87,15 +87,21 @@ class HubCalls(unittest.TestCase):
 
     def test_a_login_refused_or_unanswered_exits_naming_only_the_status(self):
         for reply, want in (
-            (('401 canary-reason', b'canary-body'), 'rejected the credentials for me (HTTP 401)'),
-            (('500 canary-reason', b'canary-body'), 'login failed: POST /users/login/: HTTP 500'),
+            (
+                fake.Reply('401 canary-reason', b'canary-body'),
+                'rejected the credentials for me (HTTP 401)',
+            ),
+            (
+                fake.Reply('500 canary-reason', b'canary-body'),
+                'login failed: POST /users/login/: HTTP 500',
+            ),
             (ConnectionRefusedError('canary'), 'Docker Hub unreachable'),
             (
-                (200, fake.Stream(b'{"tok', ConnectionResetError('canary'))),
+                fake.Reply(200, fake.Stream(b'{"tok', ConnectionResetError('canary'))),
                 'HTTP 200, its body was lost (ConnectionResetError)',
             ),
-            ((200, b'canary-not-json'), 'HTTP 200, not a JSON object'),
-            ((200, {'canary': 'no token'}), 'Docker Hub login answered no token'),
+            (fake.Reply(200, b'canary-not-json'), 'HTTP 200, not a JSON object'),
+            (fake.Reply(200, {'canary': 'no token'}), 'Docker Hub login answered no token'),
         ):
             with self.subTest(want), self.assertRaises(SystemExit) as caught:
                 self.hub(reply)
@@ -104,13 +110,16 @@ class HubCalls(unittest.TestCase):
             self.assertNotIn('canary', str(caught.exception.code))
 
     def test_a_read_and_a_write_carry_the_jwt_and_a_refusal_prints_its_status_alone(self):
-        peer = self.hub((200, {'description': 'd'}), (200, {}))
+        peer = self.hub(fake.Reply(200, {'description': 'd'}), fake.Reply(200, {}))
         self.assertEqual(sync.hub_get_repo('jwt', 'o/i'), {'description': 'd'})
         self.assertTrue(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
         self.assertEqual([s.method for s in peer.sent], ['GET', 'PATCH'])
         self.assertEqual({s.headers['authorization'] for s in peer.sent}, {'JWT jwt'})
         self.assertEqual(peer.sent[1].body, {'description': 'n'})
-        self.hub(('403 canary-reason', b'canary-body'), ('422 canary-reason', b'canary-body'))
+        self.hub(
+            fake.Reply('403 canary-reason', b'canary-body'),
+            fake.Reply('422 canary-reason', b'canary-body'),
+        )
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
             self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
             self.assertFalse(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
@@ -121,7 +130,7 @@ class HubCalls(unittest.TestCase):
         )
 
     def test_an_answer_whose_body_is_lost_is_a_failed_read_or_write_not_no_answer(self):
-        lost = (200, fake.Stream(b'{"desc', ConnectionResetError()))
+        lost = fake.Reply(200, fake.Stream(b'{"desc', ConnectionResetError()))
         self.hub(lost, lost)
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
             self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
@@ -135,7 +144,7 @@ class HubCalls(unittest.TestCase):
         )
 
     def test_an_empty_read_is_unreadable_and_an_empty_write_answer_is_taken(self):
-        self.hub((200, b''), (204, b''))
+        self.hub(fake.Reply(200, b''), fake.Reply(204, b''))
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO) as err:
             self.assertIsNone(sync.hub_get_repo('jwt', 'o/i'))
             self.assertTrue(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
@@ -144,7 +153,7 @@ class HubCalls(unittest.TestCase):
         )
 
     def test_a_redirect_is_a_refusal_never_followed(self):
-        peer = self.hub((302, b'', {'Location': 'https://elsewhere.example/'}))
+        peer = self.hub(fake.Reply(302, b'', {'Location': 'https://elsewhere.example/'}))
         with unittest.mock.patch('sys.stderr', new_callable=io.StringIO):
             self.assertFalse(sync.hub_patch('jwt', 'o/i', {'description': 'n'}))
         self.assertEqual(len(peer.connections), 1)

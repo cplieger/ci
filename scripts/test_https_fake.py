@@ -3,16 +3,16 @@
 install(test, peer) replaces http.client.HTTPSConnection for one test, so
 ghrest's own director runs whole (its proxy policy, its HTTPS handler, its TLS
 context and debug level) and only the connection is fake. Each connection
-records what urllib handed it, and `peer.answer(sent)` answers each request:
-(status, body[, headers]), the status a code or a whole status like
-'500 Reason text', the body JSON unless bytes or a Stream, or an
-exception raised while the request is sent, or after it left when wrapped in
-Late. A connection to a host the peer does not serve fails the test. Stub
-answers a script of replies, FakeGitHub one owner's repositories by id.
+records what urllib handed it, and `peer.answer(sent)` answers each request
+with a Reply, an exception raised while the request is sent, or a Late (an
+exception raised once it left). Another answer, or a request to a host the
+peer does not serve, is a fault: the patch fails its caller when it ends.
+Stub answers a script of replies, FakeGitHub one owner's repositories by id.
 """
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import io
 import json
@@ -24,6 +24,8 @@ import ghrest
 
 BEARER = 'test-key'
 API_HOST = 'api.github.com'
+# The exit status of a driver process whose peer recorded a fault (Peer.patch).
+FAULT_EXIT = 97
 
 
 class Sent(NamedTuple):
@@ -44,10 +46,20 @@ class Sent(NamedTuple):
         return json.loads(self.data) if self.data else None
 
 
-class Late(NamedTuple):
+class Reply(NamedTuple):
+    """One answer: a status code or a whole status line ('500 Reason text'), a
+    body (JSON unless bytes or a Stream) and its header fields."""
+
+    status: int | str
+    body: Any
+    headers: dict[str, str] | None = None
+
+
+class Late:
     """A failure once the request has left: raised by the read of its answer."""
 
-    error: BaseException
+    def __init__(self, error: BaseException):
+        self.error = error
 
 
 class Stream:
@@ -106,7 +118,7 @@ class Connection:
     def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
         host = self.tunnel[0] if self.tunnel else self.host
         if host not in self.peer.hosts:
-            self.peer.strays.append(host)
+            self.peer.faults.append(f'a request to {host}, which the peer does not serve')
             raise ConnectionRefusedError(f'{host} is no test peer')
         sent = Sent(
             method, f'https://{host}{url}', {k.lower(): v for k, v in (headers or {}).items()}, body
@@ -115,11 +127,14 @@ class Connection:
         self.method, self.reply = method, self.peer.answer(sent)
         if isinstance(self.reply, BaseException):
             raise self.reply
+        if not isinstance(self.reply, Reply | Late):
+            self.peer.faults.append(f'an answer of type {type(self.reply).__name__} is not a Reply')
+            raise TypeError('a test peer answers a Reply, a Late or an exception')
 
     def getresponse(self):
         if isinstance(self.reply, Late):
             raise self.reply.error
-        status, body, headers = (*self.reply, None)[:3]
+        status, body, headers = self.reply
         fields = dict(headers or {})
         if isinstance(body, Stream):
             pieces = list(body.pieces)
@@ -147,16 +162,21 @@ class Peer:
         self.hosts = hosts
         self.sent: list[Sent] = []
         self.connections: list[Connection] = []
-        self.strays: list[str] = []
+        self.faults: list[str] = []
 
     def answer(self, sent: Sent):
         raise NotImplementedError
 
+    @contextlib.contextmanager
     def patch(self):
-        """The patch that sends every HTTPS connection to this peer."""
-        return unittest.mock.patch.object(
+        """Every HTTPS connection goes to this peer while the context is open; a fault
+        recorded by then fails the caller when it closes."""
+        with unittest.mock.patch.object(
             http.client, 'HTTPSConnection', lambda *a, **kw: Connection(self, *a, **kw)
-        )
+        ):
+            yield self
+        if self.faults:
+            raise AssertionError(f'test peer faults: {self.faults}')
 
 
 class Served(Peer):
@@ -168,10 +188,8 @@ class Served(Peer):
 
 
 def install(test: unittest.TestCase, peer: Peer) -> Peer:
-    """`peer` serves every HTTPS connection while `test` runs; a connection to a
-    host it does not serve fails the test."""
+    """`peer` serves every HTTPS connection while `test` runs; a fault fails the test."""
     test.enterContext(peer.patch())
-    test.addCleanup(lambda: test.assertEqual(peer.strays, [], 'a request left for a host'))
     return peer
 
 
@@ -246,16 +264,16 @@ class FakeGitHub(Peer):
             self.before(sent)
         where = (sent.method, sent.path.partition('?')[0])
         if where in self.refuse:
-            return self.refuse[where], {'message': 'refused'}
+            return Reply(self.refuse[where], {'message': 'refused'})
         if where in self.moved:
             location = ghrest.DIRECT_ORIGIN + self.moved[where]
-            return 301, {'message': 'Moved Permanently'}, {'Location': location}
+            return Reply(301, {'message': 'Moved Permanently'}, {'Location': location})
         return self.route(sent)
 
-    def route(self, sent) -> tuple:
+    def route(self, sent) -> Reply:
         path, _, query = sent.path.partition('?')
         parts = path.split('/')
-        missing = (404, {'message': 'Not Found'})
+        missing = Reply(404, {'message': 'Not Found'})
         if parts[0] != 'repositories' or len(parts) < 2 or not parts[1].isdigit():
             return missing
         repo = self.repos.get(int(parts[1]))
@@ -263,29 +281,34 @@ class FakeGitHub(Peer):
             return missing
         rid, rest, method = int(parts[1]), parts[2:], sent.method
         if not rest and method == 'GET':
-            return 200, repo
+            return Reply(200, repo)
         if rest == ['issues'] and method == 'GET':
             label = parse_qs(query).get('labels', [''])[0]
-            return 200, [
-                i
-                for i in self.issues.get(rid, [])
-                if i['state'] == 'open'
-                and (not label or label in {n.get('name') for n in i['labels']})
-            ]
+            return Reply(
+                200,
+                [
+                    i
+                    for i in self.issues.get(rid, [])
+                    if i['state'] == 'open'
+                    and (not label or label in {n.get('name') for n in i['labels']})
+                ],
+            )
         if rest == ['labels'] and method == 'POST':
             labels = self.labels.setdefault(rid, [])
             if sent.body['name'] in {n['name'] for n in labels}:
-                return 422, {'message': 'Validation Failed', 'errors': [{'code': 'already_exists'}]}
+                return Reply(
+                    422, {'message': 'Validation Failed', 'errors': [{'code': 'already_exists'}]}
+                )
             labels.append(sent.body)
-            return 201, sent.body
+            return Reply(201, sent.body)
         if len(rest) == 2 and rest[0] == 'labels' and method == 'GET':
             name = unquote(rest[1]).casefold()
             found = [n for n in self.labels.get(rid, []) if n['name'].casefold() == name]
-            return (200, found[0]) if found else missing
+            return Reply(200, found[0]) if found else missing
         if rest == ['issues'] and method == 'POST':
             issue = self.open_issue(rid, sent.body['title'], sent.body['body'], sent.body['labels'])
             issue['assignees'] = [{'login': login} for login in sent.body.get('assignees', [])]
-            return 201, issue
+            return Reply(201, issue)
         if len(rest) >= 2 and rest[0] == 'issues' and rest[1].isdigit():
             number = int(rest[1])
             issue = next((i for i in self.issues.get(rid, []) if i['number'] == number), None)
@@ -293,11 +316,11 @@ class FakeGitHub(Peer):
                 return missing
             if rest[2:] == ['comments'] and method == 'POST':
                 self.comments.append((rid, number, sent.body['body']))
-                return 201, {'body': sent.body['body']}
+                return Reply(201, {'body': sent.body['body']})
             if rest[2:] == ['assignees'] and method == 'POST':
                 issue['assignees'] = [{'login': login} for login in sent.body['assignees']]
-                return 201, issue
+                return Reply(201, issue)
             if not rest[2:] and method == 'PATCH':
                 issue.update(sent.body)
-                return 200, issue
+                return Reply(200, issue)
         return missing
