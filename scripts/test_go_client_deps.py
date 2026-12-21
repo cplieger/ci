@@ -197,14 +197,26 @@ class ClientDepsStepTest(unittest.TestCase):
         )
 
     def test_a_declared_system_with_no_package_fails(self) -> None:
-        self.write('.go-os', 'windows\n')
-        self.write('main.go', '//go:build linux\n\npackage main\n\nfunc main() {}\n')
+        self.write('.go-os', 'darwin,windows\n')
+        self.write('main.go', '//go:build linux || darwin\n\npackage main\n\nfunc main() {}\n')
         proc = self.run_step(event='push', base='', ref='refs/heads/main')
         self.assert_fails(
             proc,
-            '::error file=.go-os::client dependencies: cannot check the windows/amd64 cgo=0 build: '
-            'no package of this module builds there\n',
+            '::error file=.go-os::client dependencies: no package of this module builds for '
+            'windows, which .go-os declares\n',
         )
+
+    def test_a_build_that_holds_no_package_is_skipped(self) -> None:
+        self.write('.go-os', 'darwin\n')
+        self.write('main.go', '//go:build cgo\n\npackage main\n\nfunc main() {}\n')
+        self.assert_passes(
+            self.run_step(),
+            'client dependencies: no darwin build imports a package of another module '
+            'of github.com/cplieger/',
+        )
+        self.use('lib.go', LIB, 'cgo')
+        self.marker.unlink(missing_ok=True)
+        self.assert_fails(self.run_step(), imports('cplieger', CLIENT, LIB, 'every build (4)'))
 
     def test_an_import_in_every_build_is_named_once_and_alone(self) -> None:
         # errcode's own import of its internal/sub is errcode's, so it is not named.

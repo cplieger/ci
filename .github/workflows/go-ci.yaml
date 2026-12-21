@@ -126,10 +126,10 @@ jobs:
       # packages and third-party modules only, so no library of the owner needs a
       # Windows or macOS leg. go list reads each such build (amd64 and arm64, cgo
       # off and on, the race tag with cgo, tests included) without compiling it;
-      # files built for Linux only may import anything. In a dev-default repo a run
-      # on main only warns, since main is fixed through dev. The GITHUB_* variables
-      # are the caller's in a reusable call; errexit is off left of the `||`.
-      # scripts/test_go_client_deps.py runs this body.
+      # files built for Linux only may import anything. In a dev-default repo an
+      # import on main only warns, since main is fixed through dev. The GITHUB_*
+      # variables are the caller's in a reusable call; errexit is off left of the
+      # `||`. scripts/test_go_client_deps.py runs this body.
       - name: Client dependencies
         id: client-deps
         continue-on-error: true
@@ -156,24 +156,27 @@ jobs:
             # step into another owner module is named: what that module imports is its own.
             edges='' builds=0
             for os in $goos; do
+              built=
               for arch in amd64 arm64; do
                 for cgo in 0 1; do
                   for tags in '' race; do
                     # Windows refuses a race build without cgo.
                     [ "$cgo:$tags" != 0:race ] || continue
                     build="$os/$arch cgo=$cgo${tags:+ race}"
-                    builds=$((builds + 1))
                     if ! list=$(GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo go list -e -deps -test -tags "$tags" \
                       -json=ImportPath,Module,Imports,Error,DepsErrors ./...); then
                       gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: go list failed' "$build"
                       exit 1
                     fi
-                    if ! err=$(jq -rs '(map(.Error.Err // empty, (.DepsErrors // [])[].Err) | first)
-                      // (if any(.[]; .Module.Main == true) then empty else "no package of this module builds there" end)' <<<"$list") \
+                    if ! err=$(jq -rs 'map(.Error.Err // empty, (.DepsErrors // [])[].Err) | first // empty' <<<"$list") \
                       || [ -n "$err" ]; then
                       gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: %s' "$build" "$err"
                       exit 1
                     fi
+                    # A cgo-only client builds nothing at cgo=0, so an empty build has nothing to check.
+                    has=$(jq -s 'any(.[]; .Module.Main == true)' <<<"$list") || exit 1
+                    [ "$has" = true ] || continue
+                    built=1 builds=$((builds + 1))
                     found=$(jq -rs --arg p "$owner" --arg b "$build" '
                       def foreign: (. // {}) | (.Path // "" | startswith($p)) and (.Main | not);
                       (map({key: .ImportPath, value: .Module}) | from_entries) as $mod
@@ -184,6 +187,10 @@ jobs:
                   done
                 done
               done
+              if [ -z "$built" ]; then
+                gha_annotate error -p file="$f" 'client dependencies: no package of this module builds for %s, which %s declares' "$os" "$f"
+                exit 1
+              fi
             done
             if [ -z "$edges" ]; then
               echo "client dependencies: no $(paste -sd, - <<<"$goos") build imports a package of another module of $owner"
