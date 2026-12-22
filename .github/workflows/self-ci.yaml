@@ -276,10 +276,7 @@ jobs:
           PRETTIER_VERSION: 3.10.3
         run: python3 -m unittest -v scripts.test_synced_prettier
 
-  # The synced ESLint base against stub projects: @cplieger/ui's preset loads
-  # only where a project lists ui, fails when it cannot load, and its named
-  # blocks can be dropped or re-scoped; knip finds no ui dependency in a project
-  # without ui; a test's unobserved promise fails through tsconfig.test.json.
+  # The synced ESLint base and knip on stub projects (scripts/test_eslint_base.py).
   # The pins follow a consumer's own.
   eslint-base:
     runs-on: ubuntu-26.04

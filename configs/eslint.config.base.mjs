@@ -91,12 +91,8 @@ export default [
       sourceType: "module",
       parserOptions: {
         projectService: {
-          // "*.mjs" covers THIS file, synced beside each consumer's
-          // eslint.config.mjs as `eslint.config.base.mjs`, which the
-          // "*.config.mjs" glob below does not match: without it the lint run
-          // fails with "was not found by the project service" on this file.
-          allowDefaultProject: ["*.mjs"],
-          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 20,
+          // The files outside every tsconfig, which a consumer's config appends.
+          allowDefaultProject: [],
         },
         tsconfigRootDir: import.meta.dirname,
       },
@@ -199,7 +195,7 @@ export default [
 
   // 4. Tests and their helpers: relaxed rules (tests deliberately break invariants).
   {
-    files: ["**/*.test.ts", "**/test-helpers/**", "**/__mocks__/**"],
+    files: ["**/*.test.ts", "**/test-helpers/**"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-explicit-any": "off",
@@ -225,7 +221,7 @@ export default [
       "vitest.config.ts",
       "*.config.ts",
       "*.config.mjs",
-      // This file; see the allowDefaultProject note above.
+      // This file, synced as eslint.config.base.mjs, which "*.config.mjs" misses.
       "*.mjs",
       "*.config.js",
       "test-stubs/**",
@@ -234,9 +230,10 @@ export default [
   },
 
   // 6. Tests: typed through the project's tsconfig.test.json, the program that
-  // type-checks them, for the two rules that fail a promise the test never
-  // observes (an assertion that ends after its test), `void` and thenables
-  // included; every other type-checked rule stays off.
+  // type-checks them, for the two rules that fail a promise nothing awaits or
+  // returns (an assertion that can settle after its test), `void` and thenables
+  // included. A rejection handler still marks a promise handled. Every other
+  // type-checked rule stays off.
   {
     files: ["**/*.test.ts"],
     languageOptions: {

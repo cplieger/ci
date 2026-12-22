@@ -72,10 +72,15 @@ export default base;
 
 SOURCE = 'export const forbidden = 1;\n'
 
-# A test that ends before its promise settles: the assertion inside it never runs.
-FLOATING = 'export function later(): Promise<void> {\n  return Promise.resolve();\n}\nlater();\n'
+# An async assertion that nothing awaits: it can settle after its test has ended.
+FLOATING = (
+    'interface Matchers {\n  toBe(expected: number): Promise<void>;\n}\n'
+    'declare function check(actual: Promise<number>): { resolves: Matchers };\n'
+    'check(Promise.resolve(1)).resolves.toBe(2);\n'
+    'export {};\n'
+)
 
-# An async callback where forEach expects a void one: its rejection reaches no one.
+# An async callback where forEach expects a void one: nothing awaits it.
 MISUSED = 'export {};\n[1].forEach(async () => {\n  await Promise.resolve();\n});\n'
 
 OBSERVED = (
@@ -84,7 +89,7 @@ OBSERVED = (
     'export function chain(): Promise<void> {\n  return later();\n}\n'
 )
 
-# `void` marks the promise as dropped on purpose; in a test that still drops the assertion.
+# `void` marks a promise as dropped on purpose; in a test it still drops it.
 VOIDED = 'export function later(): Promise<void> {\n  return Promise.resolve();\n}\nvoid later();\n'
 
 # A thenable that is no Promise: checkThenables reads it as one.
@@ -253,9 +258,11 @@ class UiPreset(unittest.TestCase):
         self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-misused-promises')
 
     def test_every_test_glob_is_typed(self):
+        # Each suffix at another depth: the project root, a nested directory, a tree beside src.
         files = {
-            f'src/a{suffix}': FLOATING
-            for suffix in ('.test.ts', '.fuzz.test.ts', '.property.test.ts')
+            'a.test.ts': FLOATING,
+            'src/x/y/a.fuzz.test.ts': FLOATING,
+            'test/a.property.test.ts': FLOATING,
         }
         run = self.lint(self.project('globs', files=files))
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
@@ -263,6 +270,24 @@ class UiPreset(unittest.TestCase):
             sorted(run.stdout.splitlines()),
             [f'{f} @typescript-eslint/no-floating-promises' for f in sorted(files)],
         )
+
+    def test_floating_promise_fails_with_ui_listed(self):
+        # The ui preset comes after the test block; it must leave the test's parser and rule on.
+        d = self.project(
+            'floating-ui', deps={'@cplieger/ui': '1.0.0'}, files={'src/a.test.ts': FLOATING}
+        )
+        run = self.lint(d)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
+
+    def test_floating_promise_fails_with_ui_listed(self):
+        # The ui preset comes after the test block; it must leave the test's parser and rule on.
+        d = self.project(
+            'floating-ui', deps={'@cplieger/ui': '1.0.0'}, files={'src/a.test.ts': FLOATING}
+        )
+        run = self.lint(d)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
 
     def test_voided_promise_in_a_test_fails(self):
         run = self.lint(self.project('voided', files={'src/a.test.ts': VOIDED}))
@@ -304,12 +329,11 @@ class UiPreset(unittest.TestCase):
         run = self.lint(
             self.project('untyped', files={'src/a.test.ts': OBSERVED}, test_tsconfig=None)
         )
-        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
-        messages = [m['message'] for f in run.report for m in f['messages']] if run.report else []
-        self.assertTrue(
-            any('tsconfig.test.json' in m for m in messages) or 'tsconfig.test.json' in run.stderr,
-            run.stdout + run.stderr,
-        )
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts None')
+        (message,) = [m for f in run.report for m in f['messages']]
+        self.assertTrue(message.get('fatal'), message)
+        self.assertRegex(message['message'], r"Cannot read file '[^']*/tsconfig\.test\.json'")
 
     def test_app_rescopes_the_preset(self):
         d = self.project(
