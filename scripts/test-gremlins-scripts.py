@@ -836,8 +836,8 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     gremlins ever changes how it counts, this fails here rather than publishing a
     number nobody checked.
     """
-    upstream = json.loads(UPSTREAM_V090_REPORT)
-    proc, merged = run_merge(tmp / 'v090', [('.', upstream)], out_name='upstream.json')
+    upstream = json.loads(UPSTREAM_REPORT)
+    proc, merged = run_merge(tmp / 'upstream', [('.', upstream)], out_name='upstream.json')
     check('upstream fixture: merge succeeds', ok=proc.returncode == 0, detail=proc.stderr)
     if merged is not None:
         check(
@@ -869,7 +869,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
 
 
 # gremlins v0.10.1's internal/report/testdata/normal_output.json: the same JSON, reformatted.
-UPSTREAM_V090_REPORT = r"""
+UPSTREAM_REPORT = r"""
 {
     "schema_version": 1,
     "verdict": {
