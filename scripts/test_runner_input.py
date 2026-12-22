@@ -190,11 +190,11 @@ class RunnerInput(unittest.TestCase):
                 calls += 1
                 given = spec.get('with') or {}
                 with self.subTest(template=path.name, job=job):
-                    declared = self.pinned_inputs(m.group(2), m.group(1))
-                    self.assertLessEqual(set(given), set(declared))
                     if m.group(1) in TAKES_RUNNER:
                         callers[m.group(1)] = path.name
                         self.assertEqual(given.get('runner'), '${{ vars.CI_RUNNER }}')
+                    declared = self.pinned_inputs(m.group(2), m.group(1))
+                    self.assertLessEqual(set(given), set(declared))
         self.assertGreaterEqual(calls, 4)
         self.assertEqual(
             callers,
