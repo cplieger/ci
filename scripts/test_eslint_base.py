@@ -72,21 +72,23 @@ export default base;
 
 SOURCE = 'export const forbidden = 1;\n'
 
-# An async assertion that nothing awaits: it can settle after its test has ended.
-FLOATING = (
+# An async matcher, as an assertion library types one.
+MATCHER = (
     'interface Matchers {\n  toBe(expected: number): Promise<void>;\n}\n'
     'declare function check(actual: Promise<number>): { resolves: Matchers };\n'
-    'check(Promise.resolve(1)).resolves.toBe(2);\n'
-    'export {};\n'
 )
+
+# An async assertion that nothing awaits: it can settle after its test has ended.
+FLOATING = MATCHER + 'check(Promise.resolve(1)).resolves.toBe(2);\nexport {};\n'
 
 # An async callback where forEach expects a void one: nothing awaits it.
 MISUSED = 'export {};\n[1].forEach(async () => {\n  await Promise.resolve();\n});\n'
 
+# The same assertion, awaited and returned.
 OBSERVED = (
-    'function later(): Promise<void> {\n  return Promise.resolve();\n}\n'
-    'export async function run(): Promise<void> {\n  await later();\n}\n'
-    'export function chain(): Promise<void> {\n  return later();\n}\n'
+    MATCHER
+    + 'export async function run(): Promise<void> {\n  await check(Promise.resolve(1)).resolves.toBe(1);\n}\n'
+    + 'export function chain(): Promise<void> {\n  return check(Promise.resolve(1)).resolves.toBe(1);\n}\n'
 )
 
 # `void` marks a promise as dropped on purpose; in a test it still drops it.
@@ -272,22 +274,21 @@ class UiPreset(unittest.TestCase):
         )
 
     def test_floating_promise_fails_with_ui_listed(self):
-        # The ui preset comes after the test block; it must leave the test's parser and rule on.
+        # The ui preset comes after the test block and lints the test too; the test's parser and rule stay on.
         d = self.project(
-            'floating-ui', deps={'@cplieger/ui': '1.0.0'}, files={'src/a.test.ts': FLOATING}
+            'floating-ui',
+            deps={'@cplieger/ui': '1.0.0'},
+            files={'src/a.test.ts': FLOATING + SOURCE},
         )
         run = self.lint(d)
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
-
-    def test_floating_promise_fails_with_ui_listed(self):
-        # The ui preset comes after the test block; it must leave the test's parser and rule on.
-        d = self.project(
-            'floating-ui', deps={'@cplieger/ui': '1.0.0'}, files={'src/a.test.ts': FLOATING}
+        self.assertEqual(
+            sorted(run.stdout.splitlines()),
+            [
+                'src/a.test.ts @cplieger/ui/no-forbidden',
+                'src/a.test.ts @typescript-eslint/no-floating-promises',
+            ],
         )
-        run = self.lint(d)
-        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
 
     def test_voided_promise_in_a_test_fails(self):
         run = self.lint(self.project('voided', files={'src/a.test.ts': VOIDED}))

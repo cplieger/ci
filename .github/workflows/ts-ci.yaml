@@ -431,8 +431,8 @@ jobs:
         continue-on-error: true
         env:
           # Tests lint through tsconfig.test.json's program beside the project
-          # service's: the largest suite measured peaked at 3.97 GiB under a
-          # 4 GiB heap.
+          # service's: the largest suite measured peaked at 3.97 GiB of RSS
+          # under a 4 GiB heap.
           NODE_OPTIONS: --max-old-space-size=6144
         run: ( npx eslint . ) || { echo "eslint" >> /tmp/_ci_failures; exit 1; }
 
