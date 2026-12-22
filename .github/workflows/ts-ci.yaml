@@ -429,6 +429,11 @@ jobs:
         id: lint-eslint
         if: ${{ matrix.shard == 1 }}
         continue-on-error: true
+        env:
+          # Tests lint through tsconfig.test.json's program beside the project
+          # service's; the largest suite needs about 4 GiB of heap, node's own
+          # limit on a hosted runner.
+          NODE_OPTIONS: --max-old-space-size=6144
         run: ( npx eslint . ) || { echo "eslint" >> /tmp/_ci_failures; exit 1; }
 
       - name: Typecheck (tsc)

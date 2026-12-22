@@ -95,7 +95,7 @@ export default [
           // eslint.config.mjs as `eslint.config.base.mjs`, which the
           // "*.config.mjs" glob below does not match: without it the lint run
           // fails with "was not found by the project service" on this file.
-          allowDefaultProject: ["*.mjs", "*.test.ts", "*.property.test.ts"],
+          allowDefaultProject: ["*.mjs"],
           maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 20,
         },
         tsconfigRootDir: import.meta.dirname,
@@ -197,15 +197,9 @@ export default [
     },
   },
 
-  // 4. Tests: typed but with relaxed rules (tests deliberately break invariants).
+  // 4. Tests and their helpers: relaxed rules (tests deliberately break invariants).
   {
-    files: [
-      "**/*.test.ts",
-      "**/*.fuzz.test.ts",
-      "**/*.property.test.ts",
-      "**/test-helpers/**",
-      "**/__mocks__/**",
-    ],
+    files: ["**/*.test.ts", "**/test-helpers/**", "**/__mocks__/**"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-explicit-any": "off",
@@ -223,7 +217,7 @@ export default [
     },
   },
 
-  // 5. Generated and config files + tests: drop type-checked rules.
+  // 5. Generated and config files: drop type-checked rules.
   {
     files: [
       "**/*.gen.ts",
@@ -234,14 +228,37 @@ export default [
       // This file; see the allowDefaultProject note above.
       "*.mjs",
       "*.config.js",
-      "**/*.test.ts",
-      "**/*.fuzz.test.ts",
-      "**/*.property.test.ts",
       "test-stubs/**",
     ],
     ...tseslint.configs.disableTypeChecked,
   },
 
-  // 6. @cplieger/ui's design-language rules; see UI_PRESET above.
+  // 6. Tests: typed through the project's tsconfig.test.json, the program that
+  // type-checks them, for the two rules that fail a promise the test never
+  // observes (an assertion that ends after its test), `void` and thenables
+  // included; every other type-checked rule stays off.
+  {
+    files: ["**/*.test.ts"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: "./tsconfig.test.json",
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      ...tseslint.configs.disableTypeChecked.rules,
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { ignoreVoid: false, checkThenables: true },
+      ],
+      "@typescript-eslint/no-misused-promises": [
+        "error",
+        { checksVoidReturn: { attributes: false } },
+      ],
+    },
+  },
+
+  // 7. @cplieger/ui's design-language rules; see UI_PRESET above.
   ...(await uiPreset()),
 ];

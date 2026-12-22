@@ -39,6 +39,8 @@ The synced `codeql.yml` skips CodeQL on a pull request that changes only depende
 
 The synced `eslint.config.base.mjs` adds `@cplieger/ui`'s recommended ESLint rules in a project whose `package.json` lists `@cplieger/ui` in `dependencies`, `devDependencies` or `peerDependencies`. The rules load from the project's own `node_modules`, so they follow its ui version, and a project that lists ui but cannot load `@cplieger/ui/eslint` fails its lint run. Each added block is named `cplieger/ui-recommended`. A repository the web UI rules do not cover drops them in its own `eslint.config.mjs` with `base.filter((c) => c.name !== "cplieger/ui-recommended")`. An app that needs a narrower scope maps those blocks to its own `files` and `ignores`, for example `base.map((c) => (c.name === "cplieger/ui-recommended" ? { ...c, ignores: ["**/*.test.ts"] } : c))`.
 
+The base lints a project's tests (every `*.test.ts`, the `.fuzz.test.ts` and `.property.test.ts` ones included) with the program of its `tsconfig.test.json`, which sits beside its `package.json` and includes every test, for two rules only: `@typescript-eslint/no-floating-promises`, which also reads a `void` promise and a thenable as dropped, and `@typescript-eslint/no-misused-promises`. A test fails its lint run when it leaves a promise, such as an async assertion, that nothing awaits or returns. The other type-checked rules stay off for tests. A project with tests and no `tsconfig.test.json`, or a test that file leaves out, fails its lint run with a parsing error naming the file.
+
 `LICENSE` is never synced. Each repository's license depends on what the repository is, so each one keeps its own.
 
 ## Renovate settings

@@ -1,4 +1,5 @@
-"""The synced ESLint base loads @cplieger/ui's preset exactly where a project lists ui.
+"""The synced ESLint base: @cplieger/ui's preset loads exactly where a project lists ui, and a test's
+promise that nothing observes fails through the project's tsconfig.test.json.
 
 The runs need the *_VERSION pins self-ci.yaml's eslint-base job sets, plus node
 and the npm registry. Without them the suite skips, unless ESLINT_BASE_REQUIRE=1
@@ -71,6 +72,32 @@ export default base;
 
 SOURCE = 'export const forbidden = 1;\n'
 
+# A test that ends before its promise settles: the assertion inside it never runs.
+FLOATING = 'export function later(): Promise<void> {\n  return Promise.resolve();\n}\nlater();\n'
+
+# An async callback where forEach expects a void one: its rejection reaches no one.
+MISUSED = 'export {};\n[1].forEach(async () => {\n  await Promise.resolve();\n});\n'
+
+OBSERVED = (
+    'function later(): Promise<void> {\n  return Promise.resolve();\n}\n'
+    'export async function run(): Promise<void> {\n  await later();\n}\n'
+    'export function chain(): Promise<void> {\n  return later();\n}\n'
+)
+
+# `void` marks the promise as dropped on purpose; in a test that still drops the assertion.
+VOIDED = 'export function later(): Promise<void> {\n  return Promise.resolve();\n}\nvoid later();\n'
+
+# A thenable that is no Promise: checkThenables reads it as one.
+THENABLE = (
+    'export function later(): PromiseLike<void> {\n  return Promise.resolve();\n}\nlater();\n'
+)
+
+# Reported by the stylistic typed rules in source; tests keep every typed rule but the two off.
+STYLE = 'export function pick(v: string | undefined): string {\n  return v as string;\n}\n'
+
+# As the consumers keep them: tsconfig.json leaves tests out, tsconfig.test.json takes every file back in.
+TEST_TSCONFIG = '{"extends": "./tsconfig.json", "include": ["**/*.ts"], "exclude": []}\n'
+
 
 REQUIRE = os.environ.get('ESLINT_BASE_REQUIRE') == '1'
 
@@ -98,8 +125,18 @@ class UiPreset(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def project(self, name, *, deps=None, stub=True, config=PLAIN, files=None, manifest=True):
-        """Writes one project under the shared install and returns its path."""
+    def project(
+        self,
+        name,
+        *,
+        deps=None,
+        stub=True,
+        config=PLAIN,
+        files=None,
+        manifest=True,
+        test_tsconfig=TEST_TSCONFIG,
+    ):
+        """Writes one project under the shared install and returns its path; test_tsconfig=None writes none."""
         d = self.root / name
         d.mkdir()
         shutil.copy(BASE, d / 'eslint.config.base.mjs')
@@ -109,9 +146,14 @@ class UiPreset(unittest.TestCase):
             (d / 'package.json').write_text(json.dumps(pkg))
         (d / 'tsconfig.json').write_text(
             json.dumps(
-                {'compilerOptions': {'strict': True, 'module': 'esnext', 'target': 'es2022'}}
+                {
+                    'compilerOptions': {'strict': True, 'module': 'esnext', 'target': 'es2022'},
+                    'exclude': ['**/*.test.ts'],
+                }
             )
         )
+        if test_tsconfig is not None:
+            (d / 'tsconfig.test.json').write_text(test_tsconfig)
         for rel, text in (files or {'src/a.ts': SOURCE}).items():
             (d / rel).parent.mkdir(parents=True, exist_ok=True)
             (d / rel).write_text(text)
@@ -139,10 +181,12 @@ class UiPreset(unittest.TestCase):
             text=True,
             check=False,
         )
+        run.report = None
         if run.returncode in (0, 1):
+            run.report = json.loads(run.stdout)
             lines = [
                 f'{Path(f["filePath"]).relative_to(d).as_posix()} {m.get("ruleId")}'
-                for f in json.loads(run.stdout)
+                for f in run.report
                 for m in f['messages']
             ]
             run.stdout = '\n'.join(lines)
@@ -197,6 +241,75 @@ class UiPreset(unittest.TestCase):
     def test_exempt_repo_drops_the_preset(self):
         run = self.lint(self.project('dropped', deps={'@cplieger/ui': '1.0.0'}, config=DROP))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_floating_promise_in_a_test_fails(self):
+        run = self.lint(self.project('floating', files={'src/a.test.ts': FLOATING}))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
+
+    def test_misused_promise_in_a_test_fails(self):
+        run = self.lint(self.project('misused', files={'src/a.test.ts': MISUSED}))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-misused-promises')
+
+    def test_every_test_glob_is_typed(self):
+        files = {
+            f'src/a{suffix}': FLOATING
+            for suffix in ('.test.ts', '.fuzz.test.ts', '.property.test.ts')
+        }
+        run = self.lint(self.project('globs', files=files))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(
+            sorted(run.stdout.splitlines()),
+            [f'{f} @typescript-eslint/no-floating-promises' for f in sorted(files)],
+        )
+
+    def test_voided_promise_in_a_test_fails(self):
+        run = self.lint(self.project('voided', files={'src/a.test.ts': VOIDED}))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
+
+    def test_thenable_in_a_test_fails(self):
+        run = self.lint(self.project('thenable', files={'src/a.test.ts': THENABLE}))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/a.test.ts @typescript-eslint/no-floating-promises')
+
+    def test_observed_promise_in_a_test_passes(self):
+        run = self.lint(self.project('observed', files={'src/a.test.ts': OBSERVED}))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_other_typed_rules_stay_off_in_tests(self):
+        # The control: the same text in source is reported, so the test file's silence is the rule set's.
+        files = {'src/a.ts': STYLE, 'src/a.test.ts': STYLE}
+        run = self.lint(self.project('style', files=files))
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(
+            run.stdout, 'src/a.ts @typescript-eslint/non-nullable-type-assertion-style'
+        )
+
+    def test_test_outside_the_test_tsconfig_fails(self):
+        run = self.lint(
+            self.project(
+                'outside',
+                files={'src/a.test.ts': OBSERVED, 'src/b.test.ts': OBSERVED},
+                test_tsconfig='{"extends": "./tsconfig.json", "include": ["src/a.test.ts"], "exclude": []}\n',
+            )
+        )
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stdout, 'src/b.test.ts None')
+        message = next(m['message'] for f in run.report for m in f['messages'])
+        self.assertIn('not found in any of the provided project', message)
+
+    def test_tests_without_a_test_tsconfig_fail(self):
+        run = self.lint(
+            self.project('untyped', files={'src/a.test.ts': OBSERVED}, test_tsconfig=None)
+        )
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        messages = [m['message'] for f in run.report for m in f['messages']] if run.report else []
+        self.assertTrue(
+            any('tsconfig.test.json' in m for m in messages) or 'tsconfig.test.json' in run.stderr,
+            run.stdout + run.stderr,
+        )
 
     def test_app_rescopes_the_preset(self):
         d = self.project(
