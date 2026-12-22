@@ -832,9 +832,10 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
 
     The document is gremlins v0.10.1's own internal/report/testdata/normal_output.json:
     4 killed, 3 lived, 2 not viable, 3 not covered -> 57.142857% efficacy, 70%
-    coverage, and 12 mutants in total, since #490 counts every mutant listed. If
-    gremlins ever changes how it counts, this fails here rather than publishing a
-    number nobody checked.
+    coverage, and 12 mutants in total, since #490 counts every mutant listed. The
+    copy is re-checked against the pinned release at each pin bump, so a change
+    in how gremlins counts fails here rather than publishing a number nobody
+    checked.
     """
     upstream = json.loads(UPSTREAM_REPORT)
     proc, merged = run_merge(tmp / 'upstream', [('.', upstream)], out_name='upstream.json')
@@ -1177,8 +1178,9 @@ def test_missing_module_output_is_unmeasured_not_zero(tmp: Path) -> None:
     """A module whose pass left no report is unmeasured, never a zero.
 
     gremlins v0.10.1's Do writes --output for every run that reaches a verdict, an
-    empty mutant list included (internal/report/report.go:601-605), so a missing
-    document is a pass that never reached one.
+    empty mutant list included (internal/report/report.go:601-605); a pass that
+    reached none, or whose report write failed, leaves no document, and either
+    way the pass measured nothing.
     """
     root = result(
         'github.com/cplieger/thing/v2',
@@ -2025,7 +2027,8 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
 # The keys gremlins v0.10.1 lets a config file set: unknownkeys.go knownKeys, the key
-# constants less the flag-only UnleashMutantKey, plus MutantTypeEnabledKey per type.
+# constants less UnleashMutantKey (set only by its flag or environment variable),
+# plus MutantTypeEnabledKey per type.
 # deprecated.go's old names stay out: they work but print a deprecation warning. gremlins
 # refuses an unknown key itself (Init -> checkConfigFile), so this table only moves
 # that failure from a weekly run into CI.
@@ -2093,8 +2096,9 @@ def test_central_config_keys_are_read(tmp: Path) -> None:
     check(
         'central config: the key table matches the pinned gremlins',
         ok=PINNED_VERSION == 'v0.10.1',
-        detail=f'install-tool.sh pins {PINNED_VERSION}: re-check GREMLINS_LAYOUT and '
-        'gremlins-aggregate.GREMLINS_MUTATORS against that release, then update the pin here',
+        detail=f'install-tool.sh pins {PINNED_VERSION}: re-check GREMLINS_LAYOUT, '
+        'gremlins-aggregate.GREMLINS_MUTATORS and UPSTREAM_REPORT against that release, '
+        'then update the pin here',
     )
     config = gremlins_aggregate.load_config(CENTRAL.read_text())
     unread = unread_keys(config, GREMLINS_LAYOUT)
@@ -9423,9 +9427,10 @@ def test_shard_leaves_a_module_with_no_dry_report_unsized(tmp: Path) -> None:
     """A module whose dry run left no report, or an empty one, is unsized.
 
     gremlins v0.10.1's Do writes --output for every run that reaches a verdict, a dry
-    run included (internal/report/report.go:601-605), so an absent or zero-byte
-    dry-run.json is a dry run that never reached one: it prices nothing, the module
-    is unsized and assign runs it whole and unmeasured in a shard of its own.
+    run included (internal/report/report.go:601-605); a dry run that reached none,
+    or whose report write failed, leaves an absent or zero-byte dry-run.json. It
+    prices nothing, so the module is unsized and assign runs it whole and
+    unmeasured in a shard of its own.
     """
     import contextlib
     import io
@@ -15264,7 +15269,8 @@ def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
     """The unmutated suite is judged where the mutation run runs it, and nowhere else.
 
     v0.10.1 copies no module: `go test -overlay` lays a worker's mutant files over the
-    module, whose root is every worker's cmd.Dir (internal/engine/executor.go:484-485).
+    module, and every worker's cmd.Dir is in the module itself, the module root where
+    this runner starts gremlins (internal/engine/executor.go:484-485).
     A layout of our own would refuse modules the release measures correctly, so
     choose_workers' suite probes and gremlins' coverage run are the controls.
     """
@@ -16842,9 +16848,10 @@ def test_every_publisher_refuses_an_unmeasured_week(tmp: Path) -> None:
 def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path) -> None:
     """A pass answers to the inventory the run registered and to the processes it launched.
 
-    gremlins v0.10.1 reports an Apply failure and a test command that reached no
-    verdict as ERRORED (internal/engine/executor.go:490-496, :708-746), never as a
-    verdict. The inventory digest and the test-process count are the host's, so the
+    gremlins v0.10.1 reports an Apply failure and a test command that ended with no
+    verdict (a signal, a start failure, exit 1 with no failing test) as ERRORED
+    (internal/engine/executor.go:490-496, :708-746), never as a verdict. The
+    inventory digest and the test-process count are the host's, so the
     merge refuses a document whose mutants answer to nothing.
     """
     killed = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])

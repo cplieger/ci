@@ -134,8 +134,9 @@ deadline_rc() {
   return "${INFRA_RC}"
 }
 
-# gremlins budgets each mutant at its package's test time in the coverage run,
-# times this coefficient (default 5:
+# gremlins budgets each mutant at its package's test time in the coverage run
+# (the whole run's time in integration mode, or for a package with no time of
+# its own), times this coefficient (default 5:
 # https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/engine/executor.go#L47-L49).
 # A mutant gets about 1/workers of the CPUs those tests had, so from two workers
 # up 3 x workers is above that default, which a CPU-bound survivor would time out
@@ -402,7 +403,8 @@ fresh_tree() {
 # on docker-rsync-scheduler (three tests on health.DefaultPath = /tmp/.healthy)
 # three attempts each named a different single survivor among three provably
 # equivalent mutants, so its 100.0% weeks (2026-07-20, 07-27, 08-10) measured
-# nothing. v0.10.1 runs every worker's `go test` in the module root itself
+# nothing. v0.10.1 runs every worker's `go test` in the module itself, in the
+# directory gremlins started in, the module root for every call here
 # (internal/engine/executor.go:484-485), so the tree is shared as well as /tmp.
 
 # The condition is detected, not listed: the suite runs alone, then twice at
@@ -845,8 +847,9 @@ EOF
 }
 
 # test_witness records every `go test` the mutation phases launch on the
-# supervisor channel: v0.10.1 reports a test command that reached no verdict as
-# ERRORED, not as a survivor (internal/engine/executor.go:708-746), but the count
+# supervisor channel: v0.10.1 reports a test command that ended with no verdict
+# (a signal, a start failure, exit 1 with no failing test) as ERRORED, not as a
+# survivor (internal/engine/executor.go:708-746), but the count
 # is the host's own. fd 9 survives their redirections of 1 and 2.
 test_witness() {
   local real
