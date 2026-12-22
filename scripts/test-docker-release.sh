@@ -2084,7 +2084,7 @@ for case in 'app|app' '=.|' 'App=.|App' '.app=.|.app' 'a/b=.|a/b' 'app=cmd/app|c
     "$r|$(wc -l <"$GO_LOG" | tr -d ' ')|$(grep -cF "got '${case#*|}'" "$WORK/ss.log")" "1|0|1"
 done
 chk_has "D-B4 naming what it wants" "$(cat "$WORK/ss.log")" \
-  "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got './.hidden'"
+  "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got './cmd/a..b'"
 : >"$GO_LOG"
 r=$(GO_FAIL_TARGET=darwin/amd64 BINARIES='app=.' stage_signed "$DSH" | cut -d'|' -f1)
 chk "D-B5 a failed build fails the step, signing nothing" "$r|$(signed)" "1|0"
