@@ -151,7 +151,7 @@ TIMES_NAME = 'gremlins-out.json.times'
 INVENTORY_NAME = 'gremlins-inventory.json'
 
 # A mutant whose test process reached a verdict. NOT COVERED, SKIPPED and a dry
-# run's RUNNABLE start none (internal/engine/executor.go:459-472 at v0.10.0).
+# run's RUNNABLE start none (internal/engine/executor.go:459-472 at v0.10.1).
 # ERRORED stays out, whether or not a test process started: it reached no verdict,
 # so counting it as executed would let a pass claim more verdicts than the ledger
 # counted test processes for, and let gremlins-shard.COMPLETED price a mutant that
