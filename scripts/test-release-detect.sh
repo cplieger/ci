@@ -4913,6 +4913,7 @@ publish_release() { # <site> [asset file ...] -> rc|the gh calls, one per line j
   echo '[]' >"$PUB_DIR/releases.json"
   if [ -f "$WORK/releases.page1" ]; then cp "$WORK/releases.page1" "$PUB_DIR/releases.json"; fi
   if [ -f "$WORK/releases.page2" ]; then cp "$WORK/releases.page2" "$PUB_DIR/releases.json.p2"; fi
+  [ "$1" != docker ] || [ -n "${PUB_NO_LIST:-}" ] || : >"$rt/assets/binary-assets.txt"
   for f in "${@:2}"; do
     case "$f" in
       empty:*) : >"$rt/assets/${f#empty:}" ;;
@@ -4952,6 +4953,9 @@ READ="api repos/o/app/releases/tags/v9.9.9 --jq .assets[].name"
   chk "W25 nor does a missing SBOM" "$(publish_release docker sbom.spdx.json.sigstore.json)" "1|"
   chk_has "W25 naming it" "$(cat "$WORK/publish.log")" "::error::sbom.spdx.json is missing. v9.9.9 is not published without it."
   chk "W25 nor an empty one" "$(publish_release docker empty:sbom.spdx.json sbom.spdx.json.sigstore.json)" "1|"
+  chk "W25 nor assets handed on without the binary list" "$(PUB_NO_LIST=1 publish_release docker $SBOM_PAIR)" "1|"
+  chk_has "W25 naming the list" "$(cat "$WORK/publish.log")" \
+    "::error::binary-assets.txt is missing, so the binaries v9.9.9 carries are unknown. v9.9.9 is not published without it."
   chk "W25 a dashboard handed on without its signature publishes nothing" \
     "$(publish_release docker $SBOM_PAIR grafana-dashboard.json grafana-dashboard.json.sha256)" "1|"
   chk_has "W25 naming the signature" "$(cat "$WORK/publish.log")" "::error::grafana-dashboard.json.sigstore.json is missing"
