@@ -1,8 +1,6 @@
 // Command envx-keycheck is a go vet tool (go vet -vettool) that reports every
 // use of K or KeyOf from github.com/cplieger/go/envx, at any major version,
-// other than a direct call with a constant first argument. That is the check
-// envx.Key's documentation asks of a consumer's Go gate: with it, every Key
-// names a code constant.
+// other than a direct call with a constant first argument.
 package main
 
 import (
@@ -36,8 +34,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// isKeyFunc reports whether obj is the package-level function K or KeyOf of
-// an envx package.
 func isKeyFunc(obj types.Object) bool {
 	fn, ok := obj.(*types.Func)
 	if !ok || fn.Pkg() == nil || fn.Name() != "K" && fn.Name() != "KeyOf" {

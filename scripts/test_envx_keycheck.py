@@ -34,16 +34,15 @@ func K(name keyName) Key { return Key{name: string(name)} }
 """
 
 
-def step(sid: str) -> dict:
-    steps = yaml.safe_load(WORKFLOW.read_text())['jobs']['validate']['steps']
-    (found,) = [s for s in steps if s.get('id') == sid]
-    return found
+def steps() -> list[dict]:
+    return yaml.safe_load(WORKFLOW.read_text())['jobs']['validate']['steps']
 
 
-def value_use(build: str) -> str:
-    """A file that only `build` compiles (none: every build), holding one value use of envx.K."""
+def use(build: str, call: str = 'envx.K', name: str = '') -> str:
+    """A file that only `build` compiles (empty: every build), declaring `name` (default: from the build) as `call`."""
     head = f'//go:build {build}\n\n' if build else ''
-    return f'{head}package app\n\nimport envx "github.com/cplieger/go/envx/v3"\n\nvar f = envx.K\n'
+    name = name or f'{build or "plain"}Key'
+    return f'{head}package app\n\nimport envx "github.com/cplieger/go/envx/v3"\n\nvar {name} = {call}\n'
 
 
 @unittest.skipUnless(shutil.which('go') or os.environ.get('CI'), 'needs a go toolchain on PATH')
@@ -52,6 +51,19 @@ class EnvxKeysStepTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.shared = pathlib.Path(tempfile.mkdtemp())
         (cls.shared / 'runner').mkdir()
+        cls.base_env = {
+            **os.environ,
+            'CI_TOOLS': str(ROOT / 'scripts'),
+            'RUNNER_TEMP': str(cls.shared / 'runner'),
+            'GOCACHE': str(cls.shared / 'cache'),
+            'GOFLAGS': '',
+            'GOWORK': 'off',
+            'GOTOOLCHAIN': 'local',
+        }
+        # The analyzer's own requirements come from the proxy once; every step run is offline.
+        subprocess.run(
+            ['go', 'mod', 'download'], cwd=ROOT / 'scripts' / 'envx-keycheck', env=cls.base_env, check=True
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -78,28 +90,18 @@ class EnvxKeysStepTest(unittest.TestCase):
             replace github.com/cplieger/go/envx/v3 => ../envx
             """,
         )
-        self.write(
-            'app.go',
-            'package app\n\nimport envx "github.com/cplieger/go/envx/v3"\n\nvar Listen = envx.K("APP_LISTEN")\n',
-        )
+        self.write('app.go', use('', 'envx.K("APP_LISTEN")', 'Listen'))
         self.marker = self.tmp / 'failures'
-        self.env = {
-            **os.environ,
-            'CI_TOOLS': str(ROOT / 'scripts'),
-            'RUNNER_TEMP': str(self.shared / 'runner'),
-            'GOCACHE': str(self.shared / 'cache'),
-            'GOFLAGS': '',
-            'GOWORK': 'off',
-            'GOTOOLCHAIN': 'local',
-        }
+        self.env = {**self.base_env, 'GOPROXY': 'off'}
 
     def write(self, rel: str, text: str) -> None:
         path = self.mod / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
 
-    def run_body(self, sid: str, **env: str) -> subprocess.CompletedProcess[str]:
-        body = step(sid)['run'].replace(MARKER, str(self.marker))
+    def run_body(self, **env: str) -> subprocess.CompletedProcess[str]:
+        (found,) = [s for s in steps() if s.get('id') == 'envx-keys']
+        body = found['run'].replace(MARKER, str(self.marker))
         # go-ci.yaml sets no `shell:`, so the runner runs each block as `bash -e {0}`.
         return subprocess.run(
             ['bash', '-e', '-c', body],
@@ -111,16 +113,12 @@ class EnvxKeysStepTest(unittest.TestCase):
 
     def check_results(self, outcome: str) -> subprocess.CompletedProcess[str]:
         """Check results with every soft step a success but this one."""
-        steps = yaml.safe_load(WORKFLOW.read_text())['jobs']['validate']['steps']
-        (check,) = [s for s in steps if s.get('name') == 'Check results']
-        lines = check['env']['STEP_OUTCOMES'].strip().splitlines()
-        rendered = ''.join(
-            f'{line.split()[0]} {outcome if line.split()[0] == "envx-keys" else "success"}\n'
-            for line in lines
-        )
-        body = check['run'].replace(MARKER, str(self.marker))
+        (check,) = [s for s in steps() if s.get('name') == 'Check results']
+        ids = [line.split()[0] for line in check['env']['STEP_OUTCOMES'].strip().splitlines()]
+        self.assertIn('envx-keys', ids)
+        rendered = ''.join(f'{i} {outcome if i == "envx-keys" else "success"}\n' for i in ids)
         return subprocess.run(
-            ['bash', '-e', '-c', body],
+            ['bash', '-e', '-c', check['run'].replace(MARKER, str(self.marker))],
             cwd=self.mod,
             env={**self.env, 'STEP_OUTCOMES': rendered},
             capture_output=True,
@@ -134,45 +132,67 @@ class EnvxKeysStepTest(unittest.TestCase):
                 return f'{rel}:{n}:{line.index("envx.K") + len("envx.") + 1}'
         raise AssertionError(f'no value use in {rel}')
 
-    def test_direct_calls_pass_in_every_build(self) -> None:
-        proc = self.run_body('envx-keys')
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        for build in ('go vet ./...', 'go vet -race ./...', 'go vet -tags=noui ./...'):
-            self.assertIn(f'envx keys: {build}', proc.stdout)
-        self.assertFalse(self.marker.exists())
-        self.assertEqual(self.check_results('success').returncode, 0)
-
-    def test_a_value_use_in_each_build_fails_the_job(self) -> None:
-        self.write('plain.go', value_use(''))
-        self.write('plain_test.go', value_use('').replace('var f', 'var g'))
-        self.write('race.go', value_use('race').replace('var f', 'var r'))
-        self.write('noui.go', value_use('noui').replace('var f', 'var n'))
-        self.write('live.go', value_use('live').replace('var f', 'var l'))
-        self.write('.go-test-tags', 'live\n')
-        proc = self.run_body('envx-keys')
+    def assert_fails_on(self, proc: subprocess.CompletedProcess[str], *rels: str) -> None:
         out = proc.stdout + proc.stderr
         self.assertEqual(proc.returncode, 1, out)
-        self.assertIn('envx keys: go vet -tags=live ./...', proc.stdout)
-        for rel in ('plain.go', 'plain_test.go', 'race.go', 'noui.go', 'live.go'):
-            with self.subTest(file=rel):
-                self.assertIn(f'{self.position(rel)}: {FINDING}', out)
+        for rel in rels:
+            self.assertIn(f'{self.position(rel)}: {FINDING}', out)
         self.assertEqual(self.marker.read_text(), 'envx keys\n')
         check = self.check_results('failure')
         self.assertEqual(check.returncode, 1, check.stdout + check.stderr)
         self.assertIn('envx keys', check.stderr)
 
-    def test_a_refused_go_test_tags_file_fails(self) -> None:
+    def test_direct_calls_pass(self) -> None:
+        proc = self.run_body()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('envx keys: go vet ./...', proc.stdout)
+        self.assertIn('envx keys: go vet -race ./...', proc.stdout)
+        # noui changes no file here, so Test (noui) skips and so does its build.
+        self.assertNotIn('-tags=noui', proc.stdout)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.check_results('success').returncode, 0)
+
+    def test_a_value_use_in_each_build_is_reported(self) -> None:
+        self.write('plain.go', use(''))
+        self.write('plain_test.go', use('', name='testKey'))
+        self.write('race.go', use('race'))
+        self.write('noui.go', use('noui'))
+        self.write('live.go', use('live'))
+        self.write('.go-test-tags', 'live\n')
+        proc = self.run_body()
+        self.assertIn('envx keys: go vet -tags=noui ./...', proc.stdout)
+        self.assertIn('envx keys: go vet -tags=live ./...', proc.stdout)
+        self.assert_fails_on(proc, 'plain.go', 'plain_test.go', 'race.go', 'noui.go', 'live.go')
+
+    def test_one_failing_build_fails_the_step(self) -> None:
+        for rel, build in (('race.go', 'race'), ('noui.go', 'noui'), ('live.go', 'live')):
+            with self.subTest(build=build):
+                self.setUp()
+                self.write(rel, use(build))
+                if build == 'live':
+                    self.write('.go-test-tags', 'live\n')
+                self.assert_fails_on(self.run_body(), rel)
+
+    def test_a_clean_go_test_tags_build_passes(self) -> None:
+        self.write('live.go', use('live', 'envx.K("LIVE")'))
+        self.write('.go-test-tags', 'live\n')
+        proc = self.run_body()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('envx keys: go vet -tags=live ./...', proc.stdout)
+
+    def test_a_refused_go_test_tags_file_fails_and_vets_the_rest(self) -> None:
+        self.write('plain.go', use(''))
         self.write('.go-test-tags', 'noui\n')
-        proc = self.run_body('envx-keys')
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        proc = self.run_body()
         self.assertIn('envx keys: remove noui from .go-test-tags', proc.stdout)
-        self.assertEqual(self.marker.read_text(), 'envx keys\n')
+        self.assertIn('envx keys: go vet -race ./...', proc.stdout)
+        self.assert_fails_on(proc, 'plain.go')
 
     def test_an_analyzer_that_does_not_build_fails(self) -> None:
         tools = self.tmp / 'tools'
         tools.mkdir()
         shutil.copy(ROOT / 'scripts' / 'go-opt-in-files.sh', tools)
-        proc = self.run_body('envx-keys', CI_TOOLS=str(tools), RUNNER_TEMP=str(self.tmp))
+        proc = self.run_body(CI_TOOLS=str(tools), RUNNER_TEMP=str(self.tmp))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertNotIn('envx keys: go vet', proc.stdout)
         self.assertEqual(self.marker.read_text(), 'envx keys\n')

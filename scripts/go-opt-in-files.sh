@@ -112,6 +112,17 @@ go_test_reads() {
   printf '%s\n' "$names"
 }
 
+# go_tags_change_files <tags>: whether building the module in the working
+# directory with the comma-separated build tags changes which files go list
+# leaves out of its packages. Status 0 prints the change, `<` lines without the
+# tags and `>` lines with them; 1 means no change, 2 that go list failed.
+go_tags_change_files() {
+  local files='{{.ImportPath}}:{{range .IgnoredGoFiles}} {{.}}{{end}}{{range .IgnoredOtherFiles}} {{.}}{{end}}' plain tagged
+  plain=$(go list -e -f "$files" ./...) && tagged=$(go list -e -tags "$1" -f "$files" ./...) || return 2
+  [ "$plain" != "$tagged" ] || return 1
+  diff <(printf '%s\n' "$plain") <(printf '%s\n' "$tagged") | grep '^[<>]' || true
+}
+
 # go_test_tags <module dir>: the comma-separated build tags the module's
 # .go-test-tags names, and nothing when the dir has no such file; status 0. On
 # status 1 stdout is the sentence naming the file and its rule. noui is refused:

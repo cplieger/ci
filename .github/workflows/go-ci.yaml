@@ -122,11 +122,11 @@ jobs:
         continue-on-error: true
         run: ( go vet ./... ) || { echo "vet" >> /tmp/_ci_failures; exit 1; }
 
-      # A Key names a code constant only when every envx K and KeyOf call is
-      # direct, with a constant first argument (envx's Key doc). The check runs
-      # in each build this job vets: the default one, -race, noui and the
-      # module's .go-test-tags. The module's own Go builds the tool, so the
-      # tool's go/types reads the module's language version.
+      # Fails a use of envx's K or KeyOf other than a direct call with a constant
+      # first argument (envx's Key doc), in each build this job vets: the default
+      # one, -race, noui when Test (noui) runs, and the .go-test-tags tags.
+      # GOTOOLCHAIN=auto builds the tool with the newer of the module's Go and the
+      # tool's go line, so its go/types reads the module's language version.
       # errexit is off left of the `||`. scripts/test_envx_keycheck.py runs this body.
       - name: Envx keys
         id: envx-keys
@@ -137,13 +137,18 @@ jobs:
           (
             . "$CI_TOOLS/go-opt-in-files.sh"
             tool="$RUNNER_TEMP/bin/envx-keycheck"
-            GOTOOLCHAIN=local go build -C "$CI_TOOLS/envx-keycheck" -trimpath -o "$tool" . || exit 1
-            builds=('' -race -tags=noui)
-            if [ -f .go-test-tags ]; then
-              tags=$(go_test_tags .) || { echo "envx keys: $tags"; exit 1; }
-              builds+=("-tags=$tags")
-            fi
+            GOTOOLCHAIN=auto go build -C "$CI_TOOLS/envx-keycheck" -trimpath -o "$tool" . || exit 1
             rc=0
+            builds=('' -race)
+            st=0
+            go_tags_change_files noui > /dev/null || st=$?
+            case $st in
+              0) builds+=(-tags=noui) ;;
+              2) echo "envx keys: go list could not list this module's packages"; rc=1 ;;
+            esac
+            if [ -f .go-test-tags ]; then
+              if tags=$(go_test_tags .); then builds+=("-tags=$tags"); else echo "envx keys: $tags"; rc=1; fi
+            fi
             for b in "${builds[@]}"; do
               echo "envx keys: go vet ${b:+$b }./..."
               go vet ${b:+"$b"} -vettool="$tool" ./... || rc=1
@@ -166,25 +171,25 @@ jobs:
       # Files only the `noui` build compiles are not in the race run above.
       # They run here without -race, because a second race run can put a large
       # module past the job's 30 minutes. Go's own file selection decides
-      # whether the tag changes the build: a constraint on any source file moves
-      # it into or out of go list's ignored lists.
+      # whether the tag changes the build (go-opt-in-files.sh's go_tags_change_files).
       # errexit is off left of the `||`. scripts/test_go_noui.py runs this body.
       - name: Test (noui)
         id: test-noui
         continue-on-error: true
         env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
         run: |
           (
-            files='{{.ImportPath}}:{{range .IgnoredGoFiles}} {{.}}{{end}}{{range .IgnoredOtherFiles}} {{.}}{{end}}'
-            plain=$(go list -e -f "$files" ./...) && tagged=$(go list -e -tags noui -f "$files" ./...) \
-              || { echo "::error::noui: go list could not list this module's packages"; exit 1; }
-            if [ "$plain" = "$tagged" ]; then
-              echo "noui: the noui build tag changes no file of this module; skipping"
-              exit 0
-            fi
+            . "$CI_TOOLS/go-opt-in-files.sh"
+            st=0
+            change=$(go_tags_change_files noui) || st=$?
+            case $st in
+              1) echo "noui: the noui build tag changes no file of this module; skipping"; exit 0 ;;
+              2) echo "::error::noui: go list could not list this module's packages"; exit 1 ;;
+            esac
             echo "noui: the noui build tag changes the files these packages leave out (< without it, > with it):"
-            diff <(printf '%s\n' "$plain") <(printf '%s\n' "$tagged") | grep '^[<>]'
+            printf '%s\n' "$change"
             go vet -tags noui ./... \
               && golangci-lint run --allow-parallel-runners --timeout=5m --build-tags=noui ./... \
               && go test -count=1 -tags noui ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./...
@@ -226,15 +231,17 @@ jobs:
               gha_annotate error -p file=.go-test-tags '%s' "$tags"
               exit 1
             fi
-            files='{{.ImportPath}}:{{range .IgnoredGoFiles}} {{.}}{{end}}{{range .IgnoredOtherFiles}} {{.}}{{end}}'
-            plain=$(go list -e -f "$files" ./...) && tagged=$(go list -e -tags "$tags" -f "$files" ./...) \
-              || { echo "::error::tags: go list could not list this module's packages"; exit 1; }
-            if [ "$plain" = "$tagged" ]; then
-              echo "::error file=.go-test-tags::the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
-              exit 1
-            fi
+            st=0
+            change=$(go_tags_change_files "$tags") || st=$?
+            case $st in
+              1)
+                echo "::error file=.go-test-tags::the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
+                exit 1
+                ;;
+              2) echo "::error::tags: go list could not list this module's packages"; exit 1 ;;
+            esac
             echo "tags: $tags changes the files these packages leave out (< without it, > with it):"
-            diff <(printf '%s\n' "$plain") <(printf '%s\n' "$tagged") | grep '^[<>]'
+            printf '%s\n' "$change"
             go vet -tags "$tags" ./... \
               && golangci-lint run --allow-parallel-runners --timeout=5m --build-tags="$tags" ./... \
               && go test -count=1 -tags "$tags" ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./...
