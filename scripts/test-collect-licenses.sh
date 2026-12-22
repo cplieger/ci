@@ -2,7 +2,8 @@
 # Probe configs/collect-licenses.sh. Nothing in this repo builds an image, so without
 # this its two failure directions (a module silently skipped, a false refusal) are
 # only ever measured in a consumer's release. Network-free: the Alpine mode reads
-# file:// fixtures, the Go mode runs with GOPROXY=off and local replace directives.
+# file:// fixtures and a curl stub's https:// ones, the Go mode runs with GOPROXY=off
+# and local replace directives.
 # Run: bash scripts/test-collect-licenses.sh   (exit 0 = pass; SUBJECT=FILE probes a copy)
 set -uo pipefail
 
@@ -34,21 +35,71 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
 # === Alpine mode (--apk) ==========================================================
-# A fixture image root, aports tree, distfiles mirror and SPDX folder, reached through
-# file:// URLs and the APK_LICENSES_* overrides.
+# A fixture image root, aports tree, SPDX folder, distfiles mirror and upstream host
+# (example.org), reached through the APK_LICENSES_* overrides: aports over file://, the
+# two hosts through the curl stub below.
 apk="$root/apk"
 aports="$apk/aports"
-dist="$apk/distfiles/v3.25"
+net="$apk/net"
+dist="$net/distfiles.test/distfiles/v3.25"
+up="$net/example.org"
 spdx="$apk/spdx"
 tree="$apk/tree"
 mkdir -p "$aports" "$dist" "$spdx" "$tree"
-export APK_LICENSES_APORTS="file://$aports" APK_LICENSES_DISTFILES="file://$apk/distfiles"
+export APK_LICENSES_APORTS="file://$aports" APK_LICENSES_DISTFILES="https://distfiles.test/distfiles"
 export APK_LICENSES_SPDX="$spdx"
 for id in MIT BSD-2-Clause GPL-2.0-only OLDAP-2.8 blessing Classpath-exception-2.0; do
   printf 'the %s text\n' "$id" >"$spdx/$id.txt"
 done
 c1=1111111111111111111111111111111111111111
 c2=2222222222222222222222222222222222222222
+
+# A curl stub: a file:// URL goes to the real curl; an https:// URL is served from
+# $net/<host>/<path>, where a <path>.status file answers that HTTP status instead and a
+# host with no folder cannot be resolved, so no fetch reaches the network. It logs each
+# call's arguments.
+mkdir -p "$apk/bin" "$up"
+REAL_CURL=$(command -v curl)
+CURL_LOG="$apk/curl.log"
+export REAL_CURL CURL_LOG CURL_NET="$net" CURL_APORTS="$aports"
+cat >"$apk/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\t' "$@" >>"$CURL_LOG" && printf '\n' >>"$CURL_LOG"
+[ "$1" = -q ] || { echo "stub: curl without -q first: $*" >&2 && exit 2; }
+args=("$@") out="" url="" w=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2 && shift ;;
+    -w) w=$2 && shift ;;
+    --) url=$2 && shift ;;
+  esac
+  shift
+done
+case "$url" in
+  "file://$CURL_APORTS/"*) exec "$REAL_CURL" "${args[@]}" ;;
+  https://*) ;;
+  *) echo "stub: no URL after --: $*" >&2 && exit 2 ;;
+esac
+[ -z "$w" ] || [ "$w" = '%{http_code}' ] || { echo "stub: unexpected -w $w" >&2 && exit 2; }
+rest=${url#https://} && host=${rest%%/*} && path=${rest#*/}
+if [ ! -d "$CURL_NET/$host" ]; then
+  [ -z "$w" ] || printf '000'
+  echo "curl: (6) Could not resolve host: $host" >&2
+  exit 6
+fi
+if [ -f "$CURL_NET/$host/$path.status" ]; then
+  code=$(cat "$CURL_NET/$host/$path.status")
+elif [ -f "$CURL_NET/$host/$path" ]; then
+  code=200 && { cp "$CURL_NET/$host/$path" "$out" || exit 23; }
+else
+  code=404
+fi
+[ -z "$w" ] || printf '%s' "$code"
+if [ "$code" -ge 400 ]; then echo "curl: (22) The requested URL returned error: $code" >&2 && exit 22; fi
+[ "$code" = 200 ] || printf 'a %s body\n' "$code" >"$out"
+SH
+chmod 755 "$apk/bin/curl"
+export PATH="$apk/bin:$PATH"
 
 # srcfile <path under the tree> <text>: one file of an upstream source tree.
 srcfile() {
@@ -61,6 +112,13 @@ tarball() {
   tar -czf "$dist/$1" -C "$tree" "$2"
 }
 
+# upball <path> <top dir>: pack the tree's <top dir> at https://example.org/<path> only, a
+# source the distfiles mirror lacks.
+upball() {
+  mkdir -p "$(dirname -- "$up/$1")"
+  tar -czf "$up/$1" -C "$tree" "$2"
+}
+
 # zipball <distfile> <path under the tree ...>: zip each path under its last component.
 zipball() {
   local zip=$1 p args=()
@@ -70,14 +128,20 @@ zipball() {
 }
 
 # apkbuild <main|community> <commit> <origin> <pkgver> <pkgrel> <builddir> <source ...>:
-# an APKBUILD with the mirror's sha512sums; an empty builddir leaves abuild's default.
+# an APKBUILD with the sha512sums of the archives on the mirror or the upstream host,
+# each named as abuild names it; an empty builddir leaves abuild's default.
 apkbuild() {
-  local repo=$1 commit=$2 origin=$3 ver=$4 rel=$5 bd=$6 s f sums=''
+  local repo=$1 commit=$2 origin=$3 ver=$4 rel=$5 bd=$6 s f a sums=''
   shift 6
   for s in "$@"; do
-    case "$s" in *::*) f=${s%%::*} ;; *) f=${s##*/} ;; esac
-    [ -f "$dist/$f" ] || continue
-    sums="$sums$(sha512sum "$dist/$f" | cut -d' ' -f1)  $f
+    f=${s%%::*} && f=${f##*/}
+    a=$dist/$f
+    if [ ! -f "$a" ]; then
+      a=${s#*::}
+      a=$up/${a#https://example.org/}
+    fi
+    [ -f "$a" ] || continue
+    sums="$sums$(sha512sum "$a" | cut -d' ' -f1)  $f
 "
   done
   mkdir -p "$aports/$commit/$repo/$origin"
@@ -198,6 +262,7 @@ image "$img" "$alpha" "$alpha_libs" "$deep" "$basefs" "$bare" "$utils" "$zipped"
 # Blank lines and surrounding blanks in the manifest are ignored.
 printf '\n  utils  \n' >>"$img.manifest"
 o="$apk/out-ok"
+: >"$CURL_LOG"
 out=$(umask 077 && sh "$SUBJECT" --apk "$img" --manifest "$img.manifest" --out "$o" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ]; then pass 'apk: an image whose every package has a text exits 0'; else fail 'apk: an image whose every package has a text exits 0' "rc=$rc: $out"; fi
@@ -206,6 +271,11 @@ case "$out" in
   "collect-licenses: 9 packages, 8 origins, 24 files under $o") pass 'apk: the summary counts packages, origins and files' ;;
   *) fail 'apk: the summary counts packages, origins and files' "$out" ;;
 esac
+if grep -q '//example.org/' "$CURL_LOG" || ! grep -qF 'https://distfiles.test/distfiles/v3.25/alpha-1.0.tar.gz' "$CURL_LOG"; then
+  fail 'apk: a source on the mirror never reaches its own URL' "$(cat "$CURL_LOG")"
+else
+  pass 'apk: a source on the mirror never reaches its own URL'
+fi
 for rel in LICENSE lib/LICENSE LICENSES/MIT.txt COPYRIGHT; do
   if cmp -s "$tree/alpha-1.0/$rel" "$o/alpha/$rel"; then
     pass "apk: $rel lands at its source-relative path, byte-identical"
@@ -361,7 +431,111 @@ apkbuild main "$c1" gone 1.0 0 '' https://example.org/gone-1.0.tar.gz
 img="$apk/img-gone"
 image "$img" "$basefs" "$(stanza gone 1.0-r0 MIT gone "$c1")"
 apk_run "$img" "$apk/out-gone"
-expect_refusal 'apk: a distfile that cannot be fetched' 1 "gone: cannot fetch file://$dist/gone-1.0.tar.gz" "$apk/out-gone"
+expect_refusal 'apk: a source neither the mirror nor its own URL serves' 1 \
+  "gone: cannot fetch gone-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/gone-1.0.tar.gz answered HTTP 404 and https://example.org/gone-1.0.tar.gz HTTP 404, curl exit 22; distfiles adds new sources in its nightly sync, about 01:00 to 02:00 UTC, so re-run the job after it" \
+  "$apk/out-gone"
+
+# --- Alpine: a source the mirror lacks comes from its own URL -----------------------
+# late: the mirror's nightly sync has not added it; renamed: an alias, named as abuild
+# names a download, the base name of what precedes "::".
+srcfile late-1.0/LICENSE 'late license'
+upball late-1.0.tar.gz late-1.0
+apkbuild main "$c1" late 1.0 0 '' https://example.org/late-1.0.tar.gz
+srcfile renamed-2.0/COPYING 'renamed copying'
+upball download/v2.0.tar.gz renamed-2.0
+apkbuild main "$c1" renamed 2.0 0 '' dl/renamed-2.0.tar.gz::https://example.org/download/v2.0.tar.gz
+img="$apk/img-late"
+image "$img" "$basefs" "$(stanza late 1.0-r0 MIT late "$c1")" "$(stanza renamed 2.0-r0 MIT renamed "$c1")"
+: >"$CURL_LOG"
+apk_run "$img" "$apk/out-late"
+if [ "$rc" -eq 0 ]; then pass 'apk: a source the mirror lacks is fetched from its own URL'; else fail 'apk: a source the mirror lacks is fetched from its own URL' "rc=$rc: $out"; fi
+for pair in 'late-1.0/LICENSE late/LICENSE' 'renamed-2.0/COPYING renamed/COPYING'; do
+  if cmp -s "$tree/${pair% *}" "$apk/out-late/${pair#* }"; then
+    pass "apk: ${pair#* } lands as from the mirror"
+  else
+    fail "apk: ${pair#* } lands as from the mirror" "missing or different: $apk/out-late/${pair#* }"
+  fi
+done
+want="collect-licenses: late: late-1.0.tar.gz is not on distfiles, so it was fetched from its source URL on example.org
+collect-licenses: renamed: renamed-2.0.tar.gz is not on distfiles, so it was fetched from its source URL on example.org"
+if [ "$(printf '%s\n' "$out" | sed '$d')" = "$want" ] && [ "$(printf '%s\n' "$out" | wc -l)" -eq 3 ]; then
+  pass 'apk: a fallback logs one line per archive, then the summary, and nothing else'
+else
+  fail 'apk: a fallback logs one line per archive, then the summary, and nothing else' "$out"
+fi
+# calls: each archive fetch's arguments, tab-separated, its output path as OUT.
+calls=$(awk -F '\t' -v OFS='\t' '/https:\/\// { for (i = 1; i < NF; i++) if ($i == "-o") $(i + 1) = "OUT"; print }' "$CURL_LOG")
+base=$(printf '%s\t' -q -fsS --connect-timeout 10 --max-time 300 --retry 3 --retry-connrefused --retry-delay 5)
+mirror=$(printf '%s\t' --globoff -w '%{http_code}' -o OUT --)
+source=$(printf '%s\t' -L --max-redirs 5 --proto =https --proto-redir =https --globoff -w '%{http_code}' -o OUT --)
+want="${base}${mirror}https://distfiles.test/distfiles/v3.25/late-1.0.tar.gz	
+${base}${source}https://example.org/late-1.0.tar.gz	
+${base}${mirror}https://distfiles.test/distfiles/v3.25/renamed-2.0.tar.gz	
+${base}${source}https://example.org/download/v2.0.tar.gz	"
+if [ "$calls" = "$(printf '%b' "$want")" ]; then
+  pass 'apk: each missing archive is one mirror call for its file name, then one HTTPS-only source call for the URL after "::"'
+else
+  fail 'apk: each missing archive is one mirror call for its file name, then one HTTPS-only source call for the URL after "::"' "$calls"
+fi
+
+srcfile forged-1.0/LICENSE 'forged license'
+upball forged-1.0.tar.gz forged-1.0
+apkbuild main "$c1" forged 1.0 0 '' https://example.org/forged-1.0.tar.gz
+printf 'other bytes\n' >"$up/forged-1.0.tar.gz"
+img="$apk/img-forged"
+image "$img" "$basefs" "$(stanza forged 1.0-r0 MIT forged "$c1")"
+apk_run "$img" "$apk/out-forged"
+expect_refusal 'apk: a source URL serving other bytes' 1 "forged: forged-1.0.tar.gz does not match the APKBUILD's sha512sums" "$apk/out-forged"
+case "$out" in
+  *"was fetched from"*) fail 'apk: and claims no source for the rejected bytes' "$out" ;;
+  *) pass 'apk: and claims no source for the rejected bytes' ;;
+esac
+
+apkbuild main "$c1" teapot 1.0 0 '' https://example.org/teapot-1.0.tar.gz
+printf '418\n' >"$up/teapot-1.0.tar.gz.status"
+img="$apk/img-teapot"
+image "$img" "$basefs" "$(stanza teapot 1.0-r0 MIT teapot "$c1")"
+apk_run "$img" "$apk/out-teapot"
+expect_refusal 'apk: a source host that refuses the runner' 1 \
+  "teapot: cannot fetch teapot-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/teapot-1.0.tar.gz answered HTTP 404 and https://example.org/teapot-1.0.tar.gz HTTP 418, curl exit 22; distfiles adds new sources in its nightly sync, about 01:00 to 02:00 UTC, so re-run the job after it" \
+  "$apk/out-teapot"
+if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'apk: and says it in one line'; else fail 'apk: and says it in one line' "$out"; fi
+
+apkbuild main "$c1" nohost 1.0 0 '' https://unknown.test/nohost-1.0.tar.gz
+img="$apk/img-nohost"
+image "$img" "$basefs" "$(stanza nohost 1.0-r0 MIT nohost "$c1")"
+apk_run "$img" "$apk/out-nohost"
+expect_refusal 'apk: a source host that does not resolve' 1 \
+  "nohost: cannot fetch nohost-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/nohost-1.0.tar.gz answered HTTP 404 and https://unknown.test/nohost-1.0.tar.gz HTTP 000, curl exit 6;" \
+  "$apk/out-nohost"
+
+srcfile down-1.0/LICENSE 'down license'
+tarball down-1.0.tar.gz down-1.0
+apkbuild main "$c1" down 1.0 0 '' https://example.org/down-1.0.tar.gz
+printf '503\n' >"$dist/down-1.0.tar.gz.status"
+img="$apk/img-down"
+image "$img" "$basefs" "$(stanza down 1.0-r0 MIT down "$c1")"
+: >"$CURL_LOG"
+apk_run "$img" "$apk/out-down"
+expect_refusal 'apk: a mirror failure other than a 404' 1 "down: cannot fetch https://distfiles.test/distfiles/v3.25/down-1.0.tar.gz (HTTP 503, curl exit 22)" "$apk/out-down"
+if [ "$(grep -c 'https://' "$CURL_LOG")" = 1 ] && grep -qF 'https://distfiles.test/distfiles/v3.25/down-1.0.tar.gz' "$CURL_LOG"; then
+  pass 'apk: and never tries the source URL'
+else
+  fail 'apk: and never tries the source URL' "$(cat "$CURL_LOG")"
+fi
+case "$out" in
+  *nightly*) fail 'apk: nor names the nightly sync' "$out" ;;
+  *) pass 'apk: nor names the nightly sync' ;;
+esac
+
+srcfile moved-1.0/LICENSE 'moved license'
+tarball moved-1.0.tar.gz moved-1.0
+apkbuild main "$c1" moved 1.0 0 '' https://example.org/moved-1.0.tar.gz
+printf '302\n' >"$dist/moved-1.0.tar.gz.status"
+img="$apk/img-moved"
+image "$img" "$basefs" "$(stanza moved 1.0-r0 MIT moved "$c1")"
+apk_run "$img" "$apk/out-moved"
+expect_refusal 'apk: a mirror redirect is no archive' 1 "moved: cannot fetch https://distfiles.test/distfiles/v3.25/moved-1.0.tar.gz (HTTP 302)" "$apk/out-moved"
 
 img="$apk/img-orphan"
 image "$img" "$basefs" "$(stanza orphan 1.0-r0 MIT orphan "$c1")"

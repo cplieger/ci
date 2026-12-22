@@ -58,7 +58,7 @@ KILL_GRACE=60
 # unknown rather than the deadline's doing, and the run loop records the module's
 # host-observed status as `infrastructure`, which the measurement record refuses.
 INFRA_RC=122
-# gremlins' status for a pass that judged nothing: v0.10.0's report.assess returns
+# gremlins' status for a pass that judged nothing: v0.10.1's report.assess returns
 # NoVerdict when killed+lived is 0 and a mutant timed out, errored, was not
 # viable or flaky (internal/report/report.go:488-494, mapped to 19 by
 # internal/execution/execution.go:109). report.Do writes --output before it
@@ -134,9 +134,10 @@ deadline_rc() {
   return "${INFRA_RC}"
 }
 
-# gremlins budgets each mutant at its package's test time in the coverage run,
-# times this coefficient (default 5:
-# https://github.com/go-gremlins/gremlins/blob/v0.10.0/internal/engine/executor.go#L47-L49).
+# gremlins budgets each mutant at its package's test time in the coverage run
+# (the whole run's time in integration mode, or for a package with no time of
+# its own), times this coefficient (default 5:
+# https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/engine/executor.go#L47-L49).
 # A mutant gets about 1/workers of the CPUs those tests had, so from two workers
 # up 3 x workers is above that default, which a CPU-bound survivor would time out
 # at and drop out of efficacy. At one worker the same formula is deliberately
@@ -150,7 +151,7 @@ timeout_coefficient() {
 # caps a package's budget, its own 60 s floor included, at the whole run's
 # timeout, the suite's time times the coefficient, which only this flag floors,
 # so on a fast suite a mutant would get seconds to fail a waiting test
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.0/internal/engine/executor.go#L224,
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/engine/executor.go#L224,
 # #L268 and #L315).
 MUTANT_TIMEOUT_MIN=60s
 
@@ -164,7 +165,7 @@ BUILD_TAGS="${GREMLINS_TAGS:-}"
 COVER_PKG="${GREMLINS_COVERPKG:-}"
 # ./... credits a block only another package's tests reach, which would otherwise
 # stay NOT COVERED and never run
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.0/internal/coverage/coverage.go#L440-L469).
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/coverage/coverage.go#L440-L469).
 : "${COVER_PKG:=./...}"
 tag_flags=()
 [ -z "${BUILD_TAGS}" ] || tag_flags=(-tags "${BUILD_TAGS}")
@@ -402,7 +403,8 @@ fresh_tree() {
 # on docker-rsync-scheduler (three tests on health.DefaultPath = /tmp/.healthy)
 # three attempts each named a different single survivor among three provably
 # equivalent mutants, so its 100.0% weeks (2026-07-20, 07-27, 08-10) measured
-# nothing. v0.10.0 runs every worker's `go test` in the module root itself
+# nothing. v0.10.1 runs every worker's `go test` in the module itself, in the
+# directory gremlins started in, the module root for every call here
 # (internal/engine/executor.go:484-485), so the tree is shared as well as /tmp.
 
 # The condition is detected, not listed: the suite runs alone, then twice at
@@ -448,7 +450,7 @@ choose_workers() {
 
   # Probe in COPIES: the probe leaves no debris in the tree the run mutates in
   # place, and each phase starts pristine, or a sibling's leftovers read as
-  # interference. The PAIR shares ONE copy, the module root v0.10.0 runs every
+  # interference. The PAIR shares ONE copy, the module root v0.10.1 runs every
   # worker's `go test` in (internal/engine/executor.go:484-485), so a collision
   # on a file the tests own shows up here. guardWorkers (cmd/unleash.go:415-428)
   # serialises only the process whose own coverage run wrote into the module,
@@ -845,8 +847,9 @@ EOF
 }
 
 # test_witness records every `go test` the mutation phases launch on the
-# supervisor channel: v0.10.0 reports a test command that reached no verdict as
-# ERRORED, not as a survivor (internal/engine/executor.go:708-746), but the count
+# supervisor channel: v0.10.1 reports a test command that ended with no verdict
+# (a signal, a start failure, exit 1 with no failing test) as ERRORED, not as a
+# survivor (internal/engine/executor.go:708-746), but the count
 # is the host's own. fd 9 survives their redirections of 1 and 2.
 test_witness() {
   local real

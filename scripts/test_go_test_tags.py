@@ -24,6 +24,7 @@ MARKER = '/tmp/_ci_failures'
 SKIP = 'no .go-test-tags beside go.mod; skipping'
 RUNS = 'changes the files these packages leave out'
 FORMAT = 'must hold one line of comma-separated Go build tags'
+OPT_IN = ROOT / 'scripts' / 'go-opt-in-files.sh'
 TAGGED_TEST = """\
     //go:build integration
 
@@ -74,13 +75,13 @@ class TagsStepTest(unittest.TestCase):
         self.write('integration_test.go', TAGGED_TEST.replace('WANT', str(want)))
 
     def run_step(
-        self, timeout: str = '', module_dir: str = '.'
+        self, timeout: str = '', module_dir: str = '.', tools: pathlib.Path = OPT_IN.parent
     ) -> subprocess.CompletedProcess[str]:
         body = step()['run'].replace(MARKER, str(self.marker))
         env = {
             **os.environ,
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
-            'CI_TOOLS': str(ROOT / 'scripts'),
+            'CI_TOOLS': str(tools),
             'GO_TEST_TIMEOUT': timeout,
             'MODULE_DIR': module_dir,
             'GOFLAGS': '-mod=mod',
@@ -162,6 +163,39 @@ class TagsStepTest(unittest.TestCase):
         self.tagged_test()
         self.write('.go-test-tags', 'integratoin\n')
         self.assert_fails(self.run_step(), 'change no file of this module')
+        self.assertEqual(self.linted(), [])
+
+    def tools(self, opt_in: str | None) -> pathlib.Path:
+        """A CI_TOOLS dir with gha-log.sh and `opt_in` as go-opt-in-files.sh (None: no such file)."""
+        tools = self.tmp / 'tools'
+        tools.mkdir()
+        shutil.copy(ROOT / 'scripts' / 'gha-log.sh', tools)
+        if opt_in is not None:
+            (tools / OPT_IN.name).write_text(opt_in)
+        return tools
+
+    def test_a_go_list_failure_fails_the_step(self) -> None:
+        self.write('go.mod', 'module example.com/app\n\ngo 1.999\n')
+        self.tagged_test()
+        self.write('.go-test-tags', 'integration\n')
+        self.assert_fails(
+            self.run_step(), "::error::tags: go list could not list this module's packages"
+        )
+        self.assertEqual(self.linted(), [])
+
+    def test_an_unexpected_selector_status_fails_the_step(self) -> None:
+        tools = self.tools(OPT_IN.read_text() + 'go_tags_change_files() { return 127; }\n')
+        self.tagged_test()
+        self.write('.go-test-tags', 'integration\n')
+        self.assert_fails(self.run_step(tools=tools), 'tags: go_tags_change_files exited 127')
+        self.assertEqual(self.linted(), [])
+
+    def test_a_missing_opt_in_helper_fails_the_step(self) -> None:
+        self.tagged_test()
+        self.write('.go-test-tags', 'integration\n')
+        proc = self.run_step(tools=self.tools(None))
+        self.assert_fails(proc, OPT_IN.name)
+        self.assertNotIn('command not found', proc.stderr)
         self.assertEqual(self.linted(), [])
 
     def test_a_malformed_file_fails_without_echoing_it(self) -> None:

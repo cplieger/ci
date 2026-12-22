@@ -500,7 +500,7 @@ policy_value() { # <repo name> <key> -> that key's value from the policy step
   sed -n "s/^$2=//p" "$WORK/policy-out"
 }
 chk "D-P12 grelot's Release carries its client as binaries, and no other repository's does" \
-  "$(policy_value grelot binaries)|$(policy_value marotte binaries)|$(policy_value knell binaries)" "grelot=.||"
+  "$(policy_value grelot binaries)|$(policy_value marotte binaries)|$(policy_value knell binaries)" "grelot=./cmd/grelot||"
 chk "D-P13 manade's four runner images carry GitHub's runner and Docker's binaries, and no other repository names one" \
   "$(policy_value manade runner_image_licenses)|$(policy_value marotte runner_image_licenses)" \
   '{"base":"GPL-3.0-or-later AND MIT AND Apache-2.0","build":"GPL-3.0-or-later AND MIT AND Apache-2.0","browser":"GPL-3.0-or-later AND MIT AND Apache-2.0","docker":"GPL-3.0-or-later AND MIT AND Apache-2.0"}|{}'
@@ -1585,7 +1585,7 @@ SH
 chmod 755 "$NBIN/sleep" "$NBIN/cosign"
 NOTESREPO="$WORK/notesrepo"
 git init -q -b main "$NOTESREPO"
-commit_in "$NOTESREPO" "feat: first" main.go=v1 >/dev/null
+commit_in "$NOTESREPO" "feat: first" main.go=v1 go.mod="module example.com/app" .go-os=darwin,windows >/dev/null
 prev_sbom() { # env-prefixed: runs the step in NOTESREPO; prints EXIT=n on failure
   : >"$COSIGN_LOG"
   rm -f "$WORK/sbom-prev.spdx.json"
@@ -1791,24 +1791,31 @@ mkdir -p "$ABIN"
 ln -s "$NBIN/cosign" "$NBIN/sleep" "$ABIN/"
 # The go stub writes each output with what built it: the target, cgo, the
 # ldflags, the package and the first line of main.go in its working directory,
-# and logs the call; GO_FAIL_TARGET fails one target's build.
+# and logs the call; GO_FAIL_TARGET fails one target's build. It refuses a build
+# without -trimpath, -buildmode=exe or GOWORK=off, or of anything but one
+# existing directory named once.
 export GO_LOG="$WORK/go.log"
 cat >"$ABIN/go" <<'SH'
 #!/bin/sh
 [ "$1" = build ] || { echo "stub: unexpected go $*" >&2 && exit 22; }
 shift
-out="" ldflags="" pkg="" trim=""
+out="" ldflags="" pkg="" trim="" exe=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -trimpath) trim=1 ;;
+    -buildmode=exe) exe=1 ;;
     -ldflags) ldflags=$2 && shift ;;
     -o) out=$2 && shift ;;
     -*) echo "stub: unexpected go build flag $1" >&2 && exit 22 ;;
-    *) pkg=$1 ;;
+    *)
+      [ -z "$pkg" ] && [ -n "$1" ] || { echo "stub: go build of an empty or a second package" >&2 && exit 22; }
+      pkg=$1
+      ;;
   esac
   shift
 done
-[ -n "$out" ] && [ -n "$pkg" ] && [ -n "$trim" ] || { echo "stub: go build needs -trimpath, -o and a package" >&2 && exit 22; }
+[ -n "$out" ] && [ -d "$pkg" ] && [ -n "$trim" ] && [ -n "$exe" ] && [ "${GOWORK:-}" = off ] \
+  || { echo "stub: go build needs -trimpath, -buildmode=exe, GOWORK=off, -o and a package" >&2 && exit 22; }
 printf '%s/%s\n' "$GOOS" "$GOARCH" >>"$GO_LOG"
 if [ "${GO_FAIL_TARGET:-}" = "$GOOS/$GOARCH" ]; then echo "stub: build failed" >&2 && exit 1; fi
 printf '%s/%s cgo=%s ldflags=%s pkg=%s main=%s\n' "$GOOS" "$GOARCH" "$CGO_ENABLED" "$ldflags" "$pkg" "$(head -1 main.go)" >"$out"
@@ -1833,14 +1840,15 @@ signed() { grep -c '^sign-blob --yes' "$COSIGN_LOG" || true; }
 printf '%s\n' "owner/app:v1.2.0 $PREV_DIGEST" >"$TAGS"
 envelope bundle "$PREV_DIGEST" >"$COSIGN_VERIFIED"
 chk "D-A2 a tag without a dashboard hands on its attested SBOM and the SBOM's signature" \
-  "$(assets v1.2.0)|$(jq -c . "$ASSETS_DIR/sbom.spdx.json")" "0|sbom.spdx.json sbom.spdx.json.sigstore.json |$(jq -c . <<<"$SPDX")"
+  "$(assets v1.2.0)|$(jq -c . "$ASSETS_DIR/sbom.spdx.json")" "0|binary-assets.txt sbom.spdx.json sbom.spdx.json.sigstore.json |$(jq -c . <<<"$SPDX")"
+chk "D-A2 with an empty binary list, as no client is built" "$(wc -c <"$ASSETS_DIR/binary-assets.txt" | tr -d ' ')" "0"
 chk "D-A2 signed with the release's own bundle name" "$(grep '^sign-blob' "$COSIGN_LOG")|$(cat "$ASSETS_DIR/sbom.spdx.json.sigstore.json")" \
   "sign-blob --yes sbom.spdx.json --bundle sbom.spdx.json.sigstore.json|bundle over $(sha256sum <"$ASSETS_DIR/sbom.spdx.json" | cut -d' ' -f1)"
 : >"$GO_LOG"
 r=$(BINARIES='app=.' assets v1.2.0)
 chk "D-A2 with BINARIES the repair builds the tag's binaries beside its SBOM" "$r|$(signed)" \
   "0|$(sorted_words "$BIN_NAMES binary-assets.txt sbom.spdx.json sbom.spdx.json.sigstore.json")|7"
-chk "D-A2 from the tag's own tree, stamped with the tag" "$(cat "$ASSETS_DIR/app-linux-amd64")" \
+chk "D-A2 from the tag's own tree, with the tag in -ldflags" "$(cat "$ASSETS_DIR/app-linux-amd64")" \
   "linux/amd64 cgo=0 ldflags=-s -w -X main.version=v1.2.0 pkg=. main=$(git -C "$NOTESREPO" show v1.2.0:main.go)"
 DSH=$(commit_in "$NOTESREPO" "feat: ship a dashboard" grafana-dashboard.json='{"uid":"app"}')
 git -C "$NOTESREPO" tag v2.0.0
@@ -1848,7 +1856,7 @@ printf '{"uid":"edited after the tag"}' >"$NOTESREPO/grafana-dashboard.json"
 printf '%s\n' "owner/app:v2.0.0 $PREV_DIGEST" >"$TAGS"
 echo "owner/app $DSH" >"$COSIGN_SIGNED"
 chk "D-A3 a tag shipping a dashboard hands on the dashboard, its checksum and its signature too" "$(assets v2.0.0)|$(signed)" \
-  "0|grafana-dashboard.json grafana-dashboard.json.sha256 grafana-dashboard.json.sigstore.json sbom.spdx.json sbom.spdx.json.sigstore.json |2"
+  "0|binary-assets.txt grafana-dashboard.json grafana-dashboard.json.sha256 grafana-dashboard.json.sigstore.json sbom.spdx.json sbom.spdx.json.sigstore.json |2"
 chk "D-A3 the dashboard is the tag commit's, checked as the release names it" \
   "$(cat "$ASSETS_DIR/grafana-dashboard.json")|$(cd "$ASSETS_DIR" && sha256sum -c grafana-dashboard.json.sha256)" '{"uid":"app"}|grafana-dashboard.json: OK'
 chk "D-A4 a failed SBOM signature hands nothing on" "$(COSIGN_SIGN_RC=1 assets v2.0.0 | cut -d'|' -f1)" "1"
@@ -1878,7 +1886,7 @@ echo "owner/app $OAPI" >"$COSIGN_SIGNED"
 OAPI_ASSETS="openapi.json openapi.json.sha256 openapi.json.sigstore.json"
 DASH_NAMES="grafana-dashboard.json grafana-dashboard.json.sha256 grafana-dashboard.json.sigstore.json"
 chk "D-A9 a tag whose tree holds docs/openapi.json hands it on as openapi.json, with its checksum and signature" \
-  "$(assets v2.0.1)|$(signed)" "0|$DASH_NAMES $OAPI_ASSETS sbom.spdx.json sbom.spdx.json.sigstore.json |3"
+  "$(assets v2.0.1)|$(signed)" "0|binary-assets.txt $DASH_NAMES $OAPI_ASSETS sbom.spdx.json sbom.spdx.json.sigstore.json |3"
 chk "D-A9 the document is the tag commit's, checked as the release names it" \
   "$(cat "$ASSETS_DIR/openapi.json")|$(cd "$ASSETS_DIR" && sha256sum -c openapi.json.sha256)" '{"openapi":"3.1.0"}|openapi.json: OK'
 chk "D-A9 and signed under its asset name" "$(grep -c '^sign-blob --yes openapi.json --bundle openapi.json.sigstore.json$' "$COSIGN_LOG")" "1"
@@ -1913,12 +1921,12 @@ stage_signed() { # <commit> -> rc|the files the finalize step staged, with a log
 [ -s "$WORK/stagesign.sh" ] || fail "D-S0 the finalize step staging the release assets was not extracted"
 chk "D-S0 it runs on stable publishes only" "$(cat "$WORK/stagesign.sh.if")" "\${{ steps.claim.outputs.claimed == 'true' && inputs.channel == 'stable' }}"
 chk "D-S1 a release commit holding docs/openapi.json stages and signs it beside the SBOM and the dashboard" \
-  "$(stage_signed "$OAPI")|$(signed)" "0|$DASH_NAMES $OAPI_ASSETS sbom.spdx.json sbom.spdx.json.sigstore.json |3"
+  "$(stage_signed "$OAPI")|$(signed)" "0|binary-assets.txt $DASH_NAMES $OAPI_ASSETS sbom.spdx.json sbom.spdx.json.sigstore.json |3"
 chk "D-S1 the release commit's document, not the working tree's" \
   "$(cat "$SSRT/release-assets/openapi.json")|$(cd "$SSRT/release-assets" && sha256sum -c openapi.json.sha256)" '{"openapi":"3.1.0"}|openapi.json: OK'
 chk "D-S1 and the SBOM this run generated" "$(cat "$SSRT/release-assets/sbom.spdx.json")" "$SPDX"
 chk "D-S2 a release commit without it stages what it staged before" \
-  "$(stage_signed "$DSH")|$(signed)" "0|$DASH_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json |2"
+  "$(stage_signed "$DSH")|$(signed)" "0|binary-assets.txt $DASH_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json |2"
 chk "D-S3 a failed signature fails the step" "$(COSIGN_SIGN_RC=1 COSIGN_SIGN_FAIL=openapi.json stage_signed "$OAPI" | cut -d'|' -f1)" "1"
 chk_has "D-S3 naming the bundle" "$(cat "$WORK/ss.log")" \
   "::error::openapi.json.sigstore.json is missing, because cosign could not sign openapi.json. v2.0.1 is not published without it."
@@ -2000,7 +2008,7 @@ chk "D-DB2 each from its own file" "$(grep -c 'grafana-dashboard-messages.json:a
 printf '%s\n' "owner/app:v2.0.3 $PREV_DIGEST" >"$TAGS"
 echo "owner/app $TWO" >"$COSIGN_SIGNED"
 chk "D-DB3 a tag shipping two dashboards hands on both, each with its checksum and signature" "$(assets v2.0.3)|$(signed)" \
-  "0|$(sorted_words "$DASH_NAMES $MSG_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|3"
+  "0|$(sorted_words "binary-assets.txt $DASH_NAMES $MSG_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|3"
 chk "D-DB3 signed in the Release's order, the second dashboard from the tag's tree" \
   "$(grep '^sign-blob' "$COSIGN_LOG" | cut -d' ' -f3 | tr '\n' ' ')|$(cmp -s "$ASSETS_DIR/grafana-dashboard-messages.json" "$TWO_FIXTURE/grafana-dashboard-messages.json" && echo same)|$(cd "$ASSETS_DIR" && sha256sum -c grafana-dashboard-messages.json.sha256)" \
   "sbom.spdx.json grafana-dashboard.json grafana-dashboard-messages.json |same|grafana-dashboard-messages.json: OK"
@@ -2009,7 +2017,7 @@ chk "D-DB3 a failed signature of the second dashboard hands nothing on" \
 chk_has "D-DB3 naming that bundle" "$(cat "$WORK/assets.log")" \
   "::error::grafana-dashboard-messages.json.sigstore.json is missing, because cosign could not sign grafana-dashboard-messages.json. v2.0.3 is not published without it."
 chk "D-DB4 a release commit holding two dashboards stages and signs both" \
-  "$(stage_signed "$TWO")|$(signed)" "0|$(sorted_words "$DASH_NAMES $MSG_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|3"
+  "$(stage_signed "$TWO")|$(signed)" "0|$(sorted_words "binary-assets.txt $DASH_NAMES $MSG_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|3"
 chk "D-DB4 and the Release names both, the main dashboard first" \
   "$(bash "$ROOT/scripts/release-assets.sh" names v2.0.1 "$SSRT/release-assets" | tr '\n' ' ')" \
   "sbom.spdx.json sbom.spdx.json.sigstore.json $DASH_NAMES $MSG_NAMES "
@@ -2040,31 +2048,145 @@ chk "D-B1 Go is set up only for an opted-in stable publish, before the step" \
   "$(gate '."binaries-go-if"')|$(gate '."binaries-go-order"')|$(gate '."binaries-go-with" | tojson')" \
   "\${{ steps.claim.outputs.claimed == 'true' && inputs.channel == 'stable' && inputs.binaries != '' }}|true|{\"go-version\":\"stable\",\"cache\":false}"
 : >"$GO_LOG"
-chk "D-B2 without BINARIES nothing is built" "$(stage_signed "$DSH" | cut -d'|' -f1)|$(wc -l <"$GO_LOG" | tr -d ' ')" "0|0"
+chk "D-B2 without BINARIES nothing is built, and the list is written empty" \
+  "$(stage_signed "$DSH" | cut -d'|' -f1)|$(wc -l <"$GO_LOG" | tr -d ' ')|$(wc -c <"$SSRT/release-assets/binary-assets.txt" | tr -d ' ')" "0|0|0"
+rm "$SSRT/release-assets/binary-assets.txt"
+: >"$COSIGN_LOG"
+chk "D-B2 a directory without the list signs nothing" \
+  "$(PATH="$ABIN:$BIN:$PATH" bash "$ROOT/scripts/release-assets.sh" sign v2.0.1 "$SSRT/release-assets" 2>&1 >/dev/null || echo "EXIT=$?")|$(signed)" \
+  "::error::binary-assets.txt is missing, so the binaries v2.0.1 carries are unknown. v2.0.1 is not published without it.
+EXIT=1|0"
+chk "D-B2 and names no asset" \
+  "$(bash "$ROOT/scripts/release-assets.sh" names v2.0.1 "$SSRT/release-assets" 2>/dev/null || echo "EXIT=$?")" "EXIT=1"
 printf 'v9-working-tree\n' >"$NOTESREPO/main.go"
 r=$(BINARIES='app=.' stage_signed "$DSH")
 git -C "$NOTESREPO" checkout -q -- main.go
-chk "D-B3 BINARIES builds six targets, each with its checksum and signature, beside the other assets" \
+chk "D-B3 BINARIES builds Linux and each .go-os system on both arches, each with its checksum and signature, beside the other assets" \
   "$r|$(signed)" "0|$(sorted_words "$BIN_NAMES binary-assets.txt $DASH_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|8"
-chk "D-B3 each from the release commit's tree, without cgo, stamped with the tag" \
+chk "D-B3 each from the release commit's tree, without cgo, with the tag in -ldflags" \
   "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
   "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=$(git -C "$NOTESREPO" show "$DSH:main.go")"
-chk "D-B3 and its checksum matches it" "$(cd "$SSRT/release-assets" && sha256sum -c app-linux-arm64.sha256)" "app-linux-arm64: OK"
+DSH_MAIN=$(git -C "$NOTESREPO" show "$DSH:main.go")
+each_binary() { # -> each listed binary's target when its stub output and its checksum record are its own, else "bad <file>"
+  local f t
+  while IFS= read -r f; do
+    t=${f#app-} t=${t%.exe} t=${t/-//}
+    if [ "$(head -1 "$f")" = "$t cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=$DSH_MAIN" ] \
+      && [ "$(cat "$f.sha256")" = "$(sha256sum "$f")" ]; then
+      printf '%s ' "$t"
+    else
+      printf 'bad %s ' "$f"
+    fi
+  done <binary-assets.txt
+}
+chk "D-B3 each binary is built for its own target from the commit, with its own checksum record" \
+  "$(cd "$SSRT/release-assets" && each_binary)" "linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 "
 chk "D-B3 the list names the six binaries in target order" "$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt")" \
   "app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 app-windows-amd64.exe app-windows-arm64.exe "
 chk "D-B3 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
-for bad in 'app' '=.' 'App=.' '.app=.' 'a/b=.' 'app=cmd/app' 'app=/abs' 'app=./../x'; do
+for case in 'app|app' '=.|' 'App=.|App' '.app=.|.app' 'a/b=.|a/b' 'app=cmd/app|cmd/app' 'app=/abs|/abs' 'app=./|./' \
+  'app=./cmd/app/|./cmd/app/' 'app=.//cmd/app|.//cmd/app' 'app=./../x|./../x' 'app=./.hidden|./.hidden' \
+  'app=./cmd...|./cmd...' 'app=./cmd/a..b|./cmd/a..b'; do
+  bad=${case%%|*}
   : >"$GO_LOG"
   r=$(BINARIES="$bad" stage_signed "$DSH" | cut -d'|' -f1)
-  chk "D-B4 BINARIES '$bad' fails the step before any build" "$r|$(wc -l <"$GO_LOG" | tr -d ' ')" "1|0"
+  chk "D-B4 BINARIES '$bad' fails the step before any build, naming '${case#*|}'" \
+    "$r|$(wc -l <"$GO_LOG" | tr -d ' ')|$(grep -cF "got '${case#*|}'" "$WORK/ss.log")" "1|0|1"
 done
-chk_has "D-B4 naming what it wants" "$(cat "$WORK/ss.log")" "the package in BINARIES must stay inside the repository, got './../x'"
+chk_has "D-B4 naming what it wants" "$(cat "$WORK/ss.log")" \
+  "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got './cmd/a..b'"
 : >"$GO_LOG"
-r=$(GO_FAIL_TARGET=darwin/amd64 BINARIES='app=./cmd/app' stage_signed "$DSH" | cut -d'|' -f1)
+r=$(GO_FAIL_TARGET=darwin/amd64 BINARIES='app=.' stage_signed "$DSH" | cut -d'|' -f1)
 chk "D-B5 a failed build fails the step, signing nothing" "$r|$(signed)" "1|0"
+chk "D-B5 and lists no binary" "$([ -e "$SSRT/release-assets/binary-assets.txt" ] && echo list || echo none)" "none"
 chk_has "D-B5 naming the binary and the target" "$(cat "$WORK/ss.log")" \
-  "::error::app-darwin-amd64 is missing, because go build of ./cmd/app for darwin/amd64 failed. v2.0.1 is not published without it."
+  "::error::app-darwin-amd64 is missing, because go build of . for darwin/amd64 failed. v2.0.1 is not published without it."
 chk "D-B5 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
+mkdir -p "$WORK/stale"
+printf 'app-linux-amd64\n' >"$WORK/stale/binary-assets.txt"
+r=0
+(cd "$NOTESREPO" && PATH="$ABIN:$PATH" GO_FAIL_TARGET=linux/arm64 BINARIES=app=. \
+  bash "$ROOT/scripts/release-assets.sh" build "$DSH" v2.0.1 "$WORK/stale") >"$WORK/stale.log" 2>&1 || r=$?
+chk "D-B5 a failed build where an earlier one wrote a list leaves none" \
+  "$r|$([ -e "$WORK/stale/binary-assets.txt" ] && echo list || echo none)" "1|none"
+git -C "$NOTESREPO" checkout -q -b binaries "$DSH"
+git -C "$NOTESREPO" rm -q .go-os
+git -C "$NOTESREPO" commit -q -m "chore: Linux only"
+B_LINUX=$(git -C "$NOTESREPO" rev-parse HEAD)
+B_ROOTCMD=$(commit_in "$NOTESREPO" "feat: a client command" cmd/app/main.go=root-client)
+B_DARWIN=$(commit_in "$NOTESREPO" "feat: a macOS client" .go-os=darwin)
+B_NESTED=$(commit_in "$NOTESREPO" "feat: a client module" cmd/app/go.mod="module example.com/app/cmd/app" \
+  cmd/app/.go-os=windows cmd/app/main.go=nested-client cmd/app/internal/x/x.go=x)
+ln -s "$WORK" "$NOTESREPO/cmd/out"
+git -C "$NOTESREPO" add cmd/out
+git -C "$NOTESREPO" commit -q -m "chore: a link out of the tree"
+B_LINK=$(git -C "$NOTESREPO" rev-parse HEAD)
+git -C "$NOTESREPO" rm -q go.mod .go-os
+B_NOMOD=$(commit_in "$NOTESREPO" "chore: no root module" tools/gen/main.go=gen)
+B_BADOS=$(commit_in "$NOTESREPO" "chore: a bad .go-os" cmd/app/.go-os=linux)
+git -C "$NOTESREPO" rm -q cmd/app/go.mod cmd/app/.go-os
+printf 'module example.com/out\n' >"$WORK/outside.mod"
+ln -s "$WORK/outside.mod" "$NOTESREPO/cmd/app/go.mod"
+ln -s app "$NOTESREPO/cmd/alias"
+ln -s "$WORK/no-such.mod" "$NOTESREPO/tools/gen/go.mod"
+mkdir -p "$NOTESREPO/tools/dir/go.mod"
+printf 'dir\n' >"$NOTESREPO/tools/dir/main.go"
+printf 'not a module\n' >"$NOTESREPO/tools/dir/go.mod/README"
+git -C "$NOTESREPO" add cmd/app/go.mod cmd/alias tools/gen/go.mod tools/dir
+git -C "$NOTESREPO" commit -q -m "chore: linked go.mod files and a linked package path"
+B_MODLINK=$(git -C "$NOTESREPO" rev-parse HEAD)
+git -C "$NOTESREPO" checkout -q api-document
+built() { # <commit> <package> -> rc|the binary list|the targets go built, with a log in $WORK/ss.log
+  local r list=$SSRT/release-assets/binary-assets.txt
+  : >"$GO_LOG"
+  r=$(BINARIES="app=$2" stage_signed "$1" | cut -d'|' -f1)
+  echo "$r|$(if [ -e "$list" ]; then tr '\n' ' ' <"$list"; else echo "no list"; fi)|$(tr '\n' ' ' <"$GO_LOG")"
+}
+LINUX_BINS="app-linux-amd64 app-linux-arm64" LINUX_GO="linux/amd64 linux/arm64"
+WIN_BINS="$LINUX_BINS app-windows-amd64.exe app-windows-arm64.exe " WIN_GO="$LINUX_GO windows/amd64 windows/arm64 "
+chk "D-B6 a module with no .go-os gets Linux binaries alone, whatever the checkout declares" "$(built "$B_LINUX" .)" \
+  "0|$LINUX_BINS |$LINUX_GO "
+chk "D-B6 a command below the root module is that module's" "$(built "$B_ROOTCMD" ./cmd/app)" "0|$LINUX_BINS |$LINUX_GO "
+chk "D-B6 and go builds it by its path, from the root" "$(head -c 200 "$SSRT/release-assets/app-linux-arm64")" \
+  "linux/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=./cmd/app main=$DSH_MAIN"
+chk "D-B6 one declared system adds its two" "$(built "$B_DARWIN" .)" \
+  "0|$LINUX_BINS app-darwin-amd64 app-darwin-arm64 |$LINUX_GO darwin/amd64 darwin/arm64 "
+chk "D-B6 the package's own module decides, not the root's" "$(built "$B_NESTED" ./cmd/app)" "0|$WIN_BINS|$WIN_GO"
+chk "D-B6 and go builds it inside that module" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
+  "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=nested-client"
+chk "D-B6 a directory below it takes the nearest module's" "$(built "$B_NESTED" ./cmd/app/internal/x)" "0|$WIN_BINS|$WIN_GO"
+chk "D-B6 and is built as named, from that module" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
+  "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=./internal/x main=nested-client"
+chk "D-B6 a nested module needs no root module" "$(built "$B_NOMOD" ./cmd/app)" "0|$WIN_BINS|$WIN_GO"
+chk "D-B7 a package directory the tree lacks fails before any build" "$(built "$B_NESTED" ./cmd/none)" "1|no list|"
+chk_has "D-B7 naming it" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_NESTED}: ./cmd/none is no directory inside the tree. v2.0.1 is not published without it."
+chk "D-B7 so does a link out of the tree" "$(built "$B_LINK" ./cmd/out)" "1|no list|"
+chk_has "D-B7 naming it too" "$(cat "$WORK/ss.log")" "./cmd/out is no directory inside the tree"
+chk "D-B7 a package in no module fails before any build" "$(built "$B_NOMOD" ./tools/gen)" "1|no list|"
+chk_has "D-B7 naming the package" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_NOMOD}: no go.mod is at or above ./tools/gen. v2.0.1 is not published without it."
+chk "D-B7 a malformed .go-os fails before any build" "$(built "$B_BADOS" ./cmd/app)" "1|no list|"
+chk_has "D-B7 naming the file by its repository path" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_BADOS}: cmd/app/.go-os must hold one line of comma-separated GOOS names"
+chk "D-B7 a go.mod that is a link fails before any build" "$(built "$B_MODLINK" ./cmd/app)" "1|no list|"
+chk_has "D-B7 naming it" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_MODLINK}: cmd/app/go.mod is a symlink. v2.0.1 is not published without it."
+chk "D-B7 a dangling one too" "$(built "$B_MODLINK" ./tools/gen)" "1|no list|"
+chk_has "D-B7 naming it, not a module above it" "$(cat "$WORK/ss.log")" "tools/gen/go.mod is a symlink"
+chk "D-B7 a directory named go.mod is no module, as go reads it" "$(built "$B_MODLINK" ./tools/dir)" "1|no list|"
+chk_has "D-B7 so the walk goes on past it" "$(cat "$WORK/ss.log")" "no go.mod is at or above ./tools/dir"
+chk "D-B7 so does a package path through a link inside the tree" "$(built "$B_MODLINK" ./cmd/alias)" "1|no list|"
+chk_has "D-B7 naming the path" "$(cat "$WORK/ss.log")" \
+  "::error::app cannot be built from ${B_MODLINK}: ./cmd/alias is no directory inside the tree. v2.0.1 is not published without it."
+chk "D-B7 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
+mkdir -p "$WORK/bt-tmp" "$WORK/bt-out"
+r=0
+(cd "$NOTESREPO" && PATH="$ABIN:$PATH" TMPDIR="$WORK/bt-tmp" BINARIES=app=. \
+  bash "$ROOT/scripts/release-assets.sh" build no-such-commit v2.0.1 "$WORK/bt-out") >"$WORK/bt.log" 2>&1 || r=$?
+chk "D-B7 a tree git cannot check out fails, leaving no temporary directory" "$r|$(find "$WORK/bt-tmp" -mindepth 1 | wc -l | tr -d ' ')" "1|0"
+chk_has "D-B7 naming the tree" "$(cat "$WORK/bt.log")" "::error::git cannot check out no-such-commit to build app"
+git -C "$NOTESREPO" branch -q -D binaries
 git -C "$NOTESREPO" checkout -q main
 git -C "$NOTESREPO" tag -d v2.0.1 v2.0.2 >/dev/null
 git -C "$NOTESREPO" branch -q -D api-document
@@ -2724,6 +2846,7 @@ staged() { # <asset name...>: what the stage-and-sign step left for the create
   rm -rf "$STAGED"
   mkdir -p "$STAGED"
   for f; do echo "bytes of $f" >"$STAGED/$f"; done
+  : >"$STAGED/binary-assets.txt"
 }
 release_store() { # <state> [asset names...]: the store as the run finds it
   echo "$1" >"$REL_DIR/state"
@@ -2806,6 +2929,13 @@ out_rel=$(finalize_release)
 chk "D-I12 a listed binary staged without its signature fails before any GitHub call" \
   "$(printf '%s' "$out_rel" | sed -n 's/^EXIT=//p')|$(wc -l <"$GH_LOG" | tr -d ' ')" "1|0"
 chk_has "D-I12 naming the signature" "$out_rel" "::error::app-darwin-arm64.sigstore.json is missing. v2.0.0 is not published without it."
+staged "${ALL_ASSETS[@]}"
+rm "$STAGED/binary-assets.txt"
+release_store absent
+out_rel=$(finalize_release)
+chk "D-I13 a staged directory without the binary list fails before any GitHub call" \
+  "$(printf '%s' "$out_rel" | sed -n 's/^EXIT=//p')|$(wc -l <"$GH_LOG" | tr -d ' ')" "1|0"
+chk_has "D-I13 naming the list" "$out_rel" "::error::binary-assets.txt is missing, so the binaries v2.0.0 carries are unknown."
 staged "${ALL_ASSETS[@]}"
 
 release_store absent

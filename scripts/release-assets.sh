@@ -2,7 +2,7 @@
 # An image's Release assets in one directory: the SBOM, each tree file (the tree's dashboards, then
 # TREE_FILES) and any opted-in client binaries, each with a cosign bundle and, but the SBOM, a .sha256.
 #   stage <tree-ish> <dir>  writes each tree file the tree holds into an existing <dir>, with its checksum; reads git in the working directory
-#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree for each BINARY_TARGETS entry as <name>-<goos>-<goarch>[.exe] with its checksum, stamped -X main.version=<tag>, and lists them in <dir>/binary-assets.txt; nothing without BINARIES
+#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree, inside its module, for linux and each system the module's .go-os declares, on amd64 and arm64, as <name>-<goos>-<goarch>[.exe] with its checksum, linked with -X main.version=<tag> (a no-op unless main declares version), and lists them in <dir>/binary-assets.txt once all are built; without BINARIES it builds nothing and writes the list empty
 #   sign <tag> <dir>        writes <file>.sigstore.json beside the SBOM and each staged file
 #   names <tag> <dir>       prints the Release's asset names, one per line; fails naming the first file <dir> lacks or holds empty
 #   check <tag> <name...>   fails naming the first name GITHUB_REPOSITORY's published Release of <tag> does not list
@@ -16,13 +16,15 @@ TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TOOLS/retry.sh"
 # shellcheck source=SCRIPTDIR/gh-api.sh
 . "$TOOLS/gh-api.sh"
+# shellcheck source=SCRIPTDIR/go-opt-in-files.sh
+. "$TOOLS/go-opt-in-files.sh"
 
 SBOM=sbom.spdx.json
 # A file's asset name is its basename, so no two paths here may share one, nor
 # a dashboard's (dashboards.sh).
 TREE_FILES=(docs/openapi.json)
-BINARY_TARGETS=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64)
-# Not an asset: sign and names read it to know which binaries the build step made.
+# Not an asset: the build step writes it once every binary is built, empty without
+# BINARIES; sign and names refuse a directory without it rather than guess.
 BINARY_LIST=binary-assets.txt
 
 die() {
@@ -69,9 +71,40 @@ cmd_stage() { # <tree-ish> <dir>
   done <<<"$paths"
 }
 
+# client_module <package>, in the tree's worktree: the repository path of the
+# package's module, the nearest go.mod at or above it. On status 1 stdout is the
+# reason.
+client_module() {
+  local mod=$1 top dir
+  # A symlink could lead the build out of the tree or past the module the path
+  # names, so the package's real path must be the one it is named by.
+  top=$(pwd -P)
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || dir=
+  if [ "$dir" != "$top${1#.}" ]; then
+    printf '%s is no directory inside the tree' "$1"
+    return 1
+  fi
+  until [ -f "$mod/go.mod" ] || [ -L "$mod/go.mod" ]; do
+    if [ "$mod" = . ]; then
+      printf 'no go.mod is at or above %s' "$1"
+      return 1
+    fi
+    mod=${mod%/*}
+  done
+  if [ -L "$mod/go.mod" ]; then
+    printf '%s/go.mod is a symlink' "${mod#./}"
+    return 1
+  fi
+  printf '%s' "${mod#./}"
+}
+
 cmd_build() { # <tree-ish> <tag> <dir>
-  local tree=$1 tag=$2 dir=$3 name pkg src target goos goarch out
-  [ -n "${BINARIES:-}" ] || return 0
+  local tree=$1 tag=$2 dir=$3 name pkg mod oses rel goos goarch out built=()
+  rm -f -- "$dir/$BINARY_LIST"
+  if [ -z "${BINARIES:-}" ]; then
+    : >"$dir/$BINARY_LIST"
+    return 0
+  fi
   case "$BINARIES" in
     *=*) name=${BINARIES%%=*} pkg=${BINARIES#*=} ;;
     *) die "BINARIES must be <name>=<package>, got '${BINARIES}'" ;;
@@ -79,42 +112,46 @@ cmd_build() { # <tree-ish> <tag> <dir>
   case "$name" in
     '' | .* | *[!a-z0-9._-]*) die "the binary name in BINARIES must be lowercase letters, digits, '.', '_' or '-', got '${name}'" ;;
   esac
-  case "$pkg" in
-    . | ./*) ;;
-    *) die "the package in BINARIES must be . or ./<dir>, got '${pkg}'" ;;
-  esac
-  case "/$pkg/" in
-    */../*) die "the package in BINARIES must stay inside the repository, got '${pkg}'" ;;
-  esac
+  [[ "$pkg" =~ ^\.(/[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*)*$ ]] \
+    || die "the package in BINARIES must be . or ./<dir>, each part of <dir> a plain name, got '${pkg}'"
   # A worktree of the tree, so the binary is the release commit's whatever the
   # job checked out.
-  src=$(mktemp -d)
-  git worktree add --quiet --detach "$src" "$tree" || die "git cannot check out ${tree} to build ${name}"
-  : >"$dir/$BINARY_LIST"
-  for target in "${BINARY_TARGETS[@]}"; do
-    goos=${target%/*} goarch=${target#*/}
-    out="${name}-${goos}-${goarch}"
-    [ "$goos" != windows ] || out="${out}.exe"
-    if ! (cd "$src" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-      go build -trimpath -ldflags "-s -w -X main.version=${tag}" -o "$dir/$out" "$pkg"); then
-      git worktree remove --force "$src"
-      die "${out} is missing, because go build of ${pkg} for ${target} failed. ${tag} is not published without it."
-    fi
-    (cd "$dir" && sha256sum "$out" >"$out.sha256")
-    printf '%s\n' "$out" >>"$dir/$BINARY_LIST"
+  BUILD_TREE=$(mktemp -d)
+  trap 'git worktree remove --force "$BUILD_TREE" 2>/dev/null || rm -rf -- "$BUILD_TREE"' EXIT
+  git worktree add --quiet --detach "$BUILD_TREE" "$tree" || die "git cannot check out ${tree} to build ${name}"
+  mod=$(cd "$BUILD_TREE" 2>&1 && client_module "$pkg") \
+    || die "${name} cannot be built from ${tree}: ${mod}. ${tag} is not published without it."
+  oses=$(cd "$BUILD_TREE" 2>&1 && go_os_list "$mod") \
+    || die "${name} cannot be built from ${tree}: ${oses}. ${tag} is not published without it."
+  # go refuses a nested module's package from the root, and a go.work would
+  # build it against the workspace's modules, not the module's requirements.
+  rel=$pkg
+  [ "$mod" = . ] || rel=.${pkg#"./$mod"}
+  for goos in linux $oses; do
+    for goarch in amd64 arm64; do
+      out="${name}-${goos}-${goarch}"
+      [ "$goos" != windows ] || out="${out}.exe"
+      (cd "$BUILD_TREE/$mod" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOWORK=off \
+        go build -trimpath -buildmode=exe -ldflags "-s -w -X main.version=${tag}" -o "$dir/$out" "$rel") \
+        || die "${out} is missing, because go build of ${pkg} for ${goos}/${goarch} failed. ${tag} is not published without it."
+      (cd "$dir" && sha256sum "$out" >"$out.sha256")
+      built+=("$out")
+    done
   done
-  git worktree remove --force "$src"
+  printf '%s\n' "${built[@]}" >"$dir/$BINARY_LIST"
 }
 
-binaries_in() { # <dir> -> the binary names the build step listed, one per line
-  [ ! -e "$1/$BINARY_LIST" ] || cat "$1/$BINARY_LIST"
+binaries_in() { # <tag> <dir> -> the binary names the build step listed, one per line
+  [ -f "$2/$BINARY_LIST" ] || die "${BINARY_LIST} is missing, so the binaries ${1} carries are unknown. ${1} is not published without it."
+  cat "$2/$BINARY_LIST"
 }
 
 cmd_sign() { # <tag> <dir>
-  local tag=$1 dir=$2 tree_names name
+  local tag=$1 dir=$2 tree_names binaries name
   local files=("$SBOM")
   [ -s "$dir/$SBOM" ] || die "${SBOM} is missing. ${tag} is not published without it."
   tree_names=$(staged_names "$dir")
+  binaries=$(binaries_in "$tag" "$dir")
   while IFS= read -r name; do
     [ ! -e "$dir/$name" ] || files+=("$name")
   done <<<"$tree_names"
@@ -122,7 +159,7 @@ cmd_sign() { # <tag> <dir>
     [ -n "$name" ] || continue
     [ -s "$dir/$name" ] || die "${name} is missing. ${tag} is not published without it."
     files+=("$name")
-  done < <(binaries_in "$dir")
+  done <<<"$binaries"
   cd "$dir"
   for name in "${files[@]}"; do
     # cosign v3 requires --bundle: its one .sigstore.json carries the
@@ -134,9 +171,10 @@ cmd_sign() { # <tag> <dir>
 }
 
 cmd_names() { # <tag> <dir>
-  local tag=$1 dir=$2 tree_names name f
+  local tag=$1 dir=$2 tree_names binaries name f
   local names=("$SBOM" "$SBOM.sigstore.json")
   tree_names=$(staged_names "$dir")
+  binaries=$(binaries_in "$tag" "$dir")
   while IFS= read -r name; do
     for f in "$name" "$name.sha256" "$name.sigstore.json"; do
       if [ -e "$dir/$f" ]; then
@@ -147,7 +185,7 @@ cmd_names() { # <tag> <dir>
   done <<<"$tree_names"
   while IFS= read -r name; do
     [ -z "$name" ] || names+=("$name" "$name.sha256" "$name.sigstore.json")
-  done < <(binaries_in "$dir")
+  done <<<"$binaries"
   for f in "${names[@]}"; do
     [ -s "$dir/$f" ] || die "${f} is missing. ${tag} is not published without it."
   done
