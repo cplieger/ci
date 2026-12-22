@@ -135,7 +135,7 @@ jobs:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           (
-            . "$CI_TOOLS/go-opt-in-files.sh"
+            . "$CI_TOOLS/go-opt-in-files.sh" || exit 1
             tool="$RUNNER_TEMP/bin/envx-keycheck"
             GOTOOLCHAIN=auto go build -C "$CI_TOOLS/envx-keycheck" -trimpath -o "$tool" . || exit 1
             rc=0
@@ -144,7 +144,9 @@ jobs:
             go_tags_change_files noui > /dev/null || st=$?
             case $st in
               0) builds+=(-tags=noui) ;;
+              1) ;;
               2) echo "envx keys: go list could not list this module's packages"; rc=1 ;;
+              *) echo "envx keys: go_tags_change_files exited $st"; rc=1 ;;
             esac
             if [ -f .go-test-tags ]; then
               if tags=$(go_test_tags .); then builds+=("-tags=$tags"); else echo "envx keys: $tags"; rc=1; fi
@@ -181,12 +183,14 @@ jobs:
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
         run: |
           (
-            . "$CI_TOOLS/go-opt-in-files.sh"
+            . "$CI_TOOLS/go-opt-in-files.sh" || exit 1
             st=0
             change=$(go_tags_change_files noui) || st=$?
             case $st in
+              0) ;;
               1) echo "noui: the noui build tag changes no file of this module; skipping"; exit 0 ;;
               2) echo "::error::noui: go list could not list this module's packages"; exit 1 ;;
+              *) echo "noui: go_tags_change_files exited $st"; exit 1 ;;
             esac
             echo "noui: the noui build tag changes the files these packages leave out (< without it, > with it):"
             printf '%s\n' "$change"
@@ -222,7 +226,7 @@ jobs:
         run: |
           (
             . "$CI_TOOLS/gha-log.sh"
-            . "$CI_TOOLS/go-opt-in-files.sh"
+            . "$CI_TOOLS/go-opt-in-files.sh" || exit 1
             if [ ! -f .go-test-tags ]; then
               echo "tags: no .go-test-tags beside go.mod; skipping"
               exit 0
@@ -234,11 +238,13 @@ jobs:
             st=0
             change=$(go_tags_change_files "$tags") || st=$?
             case $st in
+              0) ;;
               1)
                 echo "::error file=.go-test-tags::the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
                 exit 1
                 ;;
               2) echo "::error::tags: go list could not list this module's packages"; exit 1 ;;
+              *) echo "tags: go_tags_change_files exited $st"; exit 1 ;;
             esac
             echo "tags: $tags changes the files these packages leave out (< without it, > with it):"
             printf '%s\n' "$change"

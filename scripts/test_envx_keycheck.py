@@ -22,6 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / '.github' / 'workflows' / 'go-ci.yaml'
 MARKER = '/tmp/_ci_failures'
 FINDING = 'envx.K must be called directly, with a constant first argument'
+OPT_IN = (ROOT / 'scripts' / 'go-opt-in-files.sh').read_text()
 
 STUB = """\
 package envx
@@ -62,7 +63,10 @@ class EnvxKeysStepTest(unittest.TestCase):
         }
         # The analyzer's own requirements come from the proxy once; every step run is offline.
         subprocess.run(
-            ['go', 'mod', 'download'], cwd=ROOT / 'scripts' / 'envx-keycheck', env=cls.base_env, check=True
+            ['go', 'mod', 'download'],
+            cwd=ROOT / 'scripts' / 'envx-keycheck',
+            env=cls.base_env,
+            check=True,
         )
 
     @classmethod
@@ -125,6 +129,16 @@ class EnvxKeysStepTest(unittest.TestCase):
             text=True,
         )
 
+    def tools(self, opt_in: str | None = OPT_IN, analyzer: bool = True) -> pathlib.Path:
+        """A CI_TOOLS dir with `opt_in` as go-opt-in-files.sh (None: no such file) and, if `analyzer`, the analyzer."""
+        tools = self.tmp / 'tools'
+        tools.mkdir()
+        if opt_in is not None:
+            (tools / 'go-opt-in-files.sh').write_text(opt_in)
+        if analyzer:
+            shutil.copytree(ROOT / 'scripts' / 'envx-keycheck', tools / 'envx-keycheck')
+        return tools
+
     def position(self, rel: str) -> str:
         """The `file:line:col` go vet prints for the K in the file's one value use."""
         for n, line in enumerate((self.mod / rel).read_text().splitlines(), 1):
@@ -180,19 +194,50 @@ class EnvxKeysStepTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('envx keys: go vet -tags=live ./...', proc.stdout)
 
-    def test_a_refused_go_test_tags_file_fails_and_vets_the_rest(self) -> None:
-        self.write('plain.go', use(''))
+    def test_a_use_only_the_default_build_compiles_is_reported(self) -> None:
+        self.write('norace.go', use('!race', name='noRaceKey'))
+        proc = self.run_body()
+        self.assertNotIn('-tags=', proc.stdout)
+        self.assert_fails_on(proc, 'norace.go')
+
+    def test_a_refused_go_test_tags_file_fails_on_its_own(self) -> None:
         self.write('.go-test-tags', 'noui\n')
         proc = self.run_body()
         self.assertIn('envx keys: remove noui from .go-test-tags', proc.stdout)
+        self.assertNotIn(FINDING, proc.stdout + proc.stderr)
+        self.assert_fails_on(proc)
+
+    def test_a_refused_go_test_tags_file_keeps_the_other_builds(self) -> None:
+        self.write('noui.go', use('noui'))
+        self.write('.go-test-tags', 'noui\n')
+        proc = self.run_body()
+        self.assertIn('envx keys: remove noui from .go-test-tags', proc.stdout)
+        self.assertIn('envx keys: go vet -tags=noui ./...', proc.stdout)
+        self.assert_fails_on(proc, 'noui.go')
+
+    def test_a_go_list_failure_fails_the_step(self) -> None:
+        go_mod = (self.mod / 'go.mod').read_text()
+        self.write('go.mod', go_mod.replace('go 1.27', 'go 1.999'))
+        proc = self.run_body()
+        self.assertIn("envx keys: go list could not list this module's packages", proc.stdout)
+        self.assert_fails_on(proc)
+
+    def test_an_unexpected_selector_status_fails_and_vets_the_rest(self) -> None:
+        tools = self.tools(OPT_IN + 'go_tags_change_files() { return 127; }\n')
+        proc = self.run_body(CI_TOOLS=str(tools))
+        self.assertIn('envx keys: go_tags_change_files exited 127', proc.stdout)
         self.assertIn('envx keys: go vet -race ./...', proc.stdout)
-        self.assert_fails_on(proc, 'plain.go')
+        self.assert_fails_on(proc)
+
+    def test_a_missing_opt_in_helper_fails_before_any_build(self) -> None:
+        proc = self.run_body(CI_TOOLS=str(self.tools(None)))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('go-opt-in-files.sh', proc.stderr)
+        self.assertNotIn('envx keys:', proc.stdout)
+        self.assertEqual(self.marker.read_text(), 'envx keys\n')
 
     def test_an_analyzer_that_does_not_build_fails(self) -> None:
-        tools = self.tmp / 'tools'
-        tools.mkdir()
-        shutil.copy(ROOT / 'scripts' / 'go-opt-in-files.sh', tools)
-        proc = self.run_body(CI_TOOLS=str(tools), RUNNER_TEMP=str(self.tmp))
+        proc = self.run_body(CI_TOOLS=str(self.tools(analyzer=False)), RUNNER_TEMP=str(self.tmp))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertNotIn('envx keys: go vet', proc.stdout)
         self.assertEqual(self.marker.read_text(), 'envx keys\n')

@@ -25,6 +25,7 @@ MARKER = '/tmp/_ci_failures'
 SKIP = 'changes no file of this module; skipping'
 RUNS = 'changes the files these packages leave out'
 LINT = 'run --allow-parallel-runners --timeout=5m --build-tags=noui ./...'
+OPT_IN = ROOT / 'scripts' / 'go-opt-in-files.sh'
 
 
 def step() -> dict:
@@ -57,12 +58,14 @@ class NouiStepTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
 
-    def run_step(self, timeout: str = '', lint_rc: int = 0) -> subprocess.CompletedProcess[str]:
+    def run_step(
+        self, timeout: str = '', lint_rc: int = 0, tools: pathlib.Path = OPT_IN.parent
+    ) -> subprocess.CompletedProcess[str]:
         body = step()['run'].replace(MARKER, str(self.marker))
         env = {
             **os.environ,
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
-            'CI_TOOLS': str(ROOT / 'scripts'),
+            'CI_TOOLS': str(tools),
             'GO_TEST_TIMEOUT': timeout,
             'LINT_RC': str(lint_rc),
             'GOFLAGS': '-mod=mod',
@@ -217,6 +220,28 @@ class NouiStepTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('::error::noui: go list', proc.stdout)
         self.assertNotIn(SKIP, proc.stdout)
+        self.assertEqual(self.marker.read_text(), 'noui\n')
+
+    def test_an_unexpected_selector_status_fails_the_step(self) -> None:
+        tools = self.tmp / 'tools'
+        tools.mkdir()
+        (tools / OPT_IN.name).write_text(
+            OPT_IN.read_text() + 'go_tags_change_files() { return 127; }\n'
+        )
+        proc = self.run_step(tools=tools)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('noui: go_tags_change_files exited 127', proc.stdout)
+        self.assertEqual(self.linted(), [])
+        self.assertEqual(self.marker.read_text(), 'noui\n')
+
+    def test_a_missing_opt_in_helper_fails_the_step(self) -> None:
+        tools = self.tmp / 'tools'
+        tools.mkdir()
+        proc = self.run_step(tools=tools)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(OPT_IN.name, proc.stderr)
+        self.assertNotIn('noui:', proc.stdout)
+        self.assertEqual(self.linted(), [])
         self.assertEqual(self.marker.read_text(), 'noui\n')
 
     def test_a_vet_failure_under_the_tag_fails_before_lint(self) -> None:
