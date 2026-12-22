@@ -122,6 +122,35 @@ jobs:
         continue-on-error: true
         run: ( go vet ./... ) || { echo "vet" >> /tmp/_ci_failures; exit 1; }
 
+      # A Key names a code constant only when every envx K and KeyOf call is
+      # direct, with a constant first argument (envx's Key doc). The check runs
+      # in each build this job vets: the default one, -race, noui and the
+      # module's .go-test-tags. The module's own Go builds the tool, so the
+      # tool's go/types reads the module's language version.
+      # errexit is off left of the `||`. scripts/test_envx_keycheck.py runs this body.
+      - name: Envx keys
+        id: envx-keys
+        continue-on-error: true
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+        run: |
+          (
+            . "$CI_TOOLS/go-opt-in-files.sh"
+            tool="$RUNNER_TEMP/bin/envx-keycheck"
+            GOTOOLCHAIN=local go build -C "$CI_TOOLS/envx-keycheck" -trimpath -o "$tool" . || exit 1
+            builds=('' -race -tags=noui)
+            if [ -f .go-test-tags ]; then
+              tags=$(go_test_tags .) || { echo "envx keys: $tags"; exit 1; }
+              builds+=("-tags=$tags")
+            fi
+            rc=0
+            for b in "${builds[@]}"; do
+              echo "envx keys: go vet ${b:+$b }./..."
+              go vet ${b:+"$b"} -vettool="$tool" ./... || rc=1
+            done
+            exit "$rc"
+          ) || { echo "envx keys" >> /tmp/_ci_failures; exit 1; }
+
       - name: Lint (golangci-lint)
         id: lint-golangci-lint
         continue-on-error: true
@@ -343,6 +372,7 @@ jobs:
           # step outputs can pass the kernel's 128 KiB limit for one variable.
           STEP_OUTCOMES: |
             vet ${{ steps.vet.outcome }}
+            envx-keys ${{ steps.envx-keys.outcome }}
             lint-golangci-lint ${{ steps.lint-golangci-lint.outcome }}
             test-race ${{ steps.test-race.outcome }}
             test-noui ${{ steps.test-noui.outcome }}
