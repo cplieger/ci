@@ -98,7 +98,6 @@ EXCLUDE_PATTERNS=(
   '(^|/)eslint\.config\.base\.mjs$'
   '(^|/)vitest\.config\.(ts|js)$'
   '(^|/)tsconfig\.(test|tests|node|stryker)\.json$'
-  # Test runner configs: Stryker's vitest runner, Playwright.
   '(^|/)vitest\.stryker\.config\.(ts|mts|cts|js|mjs|cjs)$'
   '(^|/)playwright\.config\.(ts|mts|cts|js|mjs|cjs)$'
   # Root-anchored only: a nested static-src/tsconfig.json is a tsc build input
