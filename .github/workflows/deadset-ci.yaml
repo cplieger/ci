@@ -15,7 +15,7 @@ on:
       report-only:
         description: >-
           The targets, a JSON list, whose findings are reported without failing the job;
-          a refusal or a run with no answer still fails it.
+          a refusal, a run with no answer or a partial run still fails it.
         type: string
         default: '[]'
       repository:
@@ -571,6 +571,10 @@ jobs:
               gha_annotate error 'deadset exited %s at %s but wrote no SARIF report to %s/run/report.json.sarif, though --formats=text,sarif asked for one, so its findings cannot reach code scanning.' "$rc" "$target" "$dir"
               return 1
             fi
+            # Prepare SARIF uploads a target's report only when this records a verdict.
+            if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+              echo true > "$dir/verdict" || return 1
+            fi
             case "$rc" in
               0)
                 if [ "$report_only" = true ] \
@@ -596,6 +600,10 @@ jobs:
                 ;;
               4)
                 gha_annotate error 'deadset left a cross-language finding pending at %s (exit 4): a deadset-edges.json edge names a side no analyzer in this run reported, so the finding was neither confirmed nor cleared. Check that analysis.languages holds every language the edge spans. At a root with no go.mod, Go belongs to its modules, and no run sees an edge from the root into a module.' "$target"
+                return 1
+                ;;
+              5)
+                gha_annotate error 'deadset published no verdict at %s (exit 5, partial): a checker failed a question, so deadset withholds every finding there, report-only or not. The stop line above names the failure, and %s/run/report.json lists it under checker_failures.' "$target" "$dir"
                 return 1
                 ;;
               127)
@@ -646,7 +654,9 @@ jobs:
       # carries, that tool's alerts in the category.
       # GitHub takes at most 20 runs in one upload, and the action combines a
       # folder's reports into one, so the reports go into batch folders of at
-      # most 20 runs, one per upload step below.
+      # most 20 runs, one per upload step below. Only a report whose run the step
+      # above recorded a verdict for goes up: an upload closes every alert the
+      # report leaves out.
       - name: Prepare SARIF
         id: sarif
         if: ${{ !cancelled() && steps.target.outputs.work != '' }}
@@ -679,6 +689,10 @@ jobs:
             sarif="$dir/run/report.json.sarif"
             if [ ! -f "$sarif" ]; then continue; fi
             target=$(cat "$dir/target")
+            if [ ! -f "$dir/verdict" ] || [ "$(cat "$dir/verdict")" != true ]; then
+              gha_annotate notice 'No verdict was recorded for deadset at %s, so its SARIF report is skipped and its code scanning alerts stay as they were.' "$target"
+              continue
+            fi
             category=deadset/
             prefix=""
             if [ "$target" != . ]; then
@@ -716,7 +730,7 @@ jobs:
             ' "$sarif" > "$WORK/upload/$batch/$i.sarif"
           done
           if [ ! -d "$WORK/upload" ]; then
-            echo "deadset wrote no SARIF report, so there is nothing to upload."
+            echo "No run that reached a verdict wrote a SARIF report, so there is nothing to upload."
             exit 0
           fi
           for ((b = 0; b <= batch && b < steps; b++)); do
