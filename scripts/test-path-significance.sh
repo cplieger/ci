@@ -1176,6 +1176,46 @@ H1=$(commit "fix: corpus fixtures")
 chk "S67 a test tooling name a non-test //go:embed names still ships" "$(paths "$H0" "$H1")" \
   'true|[]|[]|["corpus/fixtures/x/target/playwright.config.ts","corpus/fixtures/x/target/stryker.config.cjs","corpus/fixtures/x/target/test-helpers/page.ts"]'
 chk "S67 and the release owes the root" "$(release S67 dev "$H0" "$H0" "$H1")" 'true|[]|[]'
+# deadset-spec's corpus holds package.json files as data.
+put corpus/fixtures/x/target/package.json '{"name":"t","devDependencies":{"a":"1"}}'
+put tools/package.json '{"name":"tools","devDependencies":{"a":"1"}}'
+H2=$(commit "feat: fixture manifests")
+put corpus/fixtures/x/target/package.json '{"name":"t","devDependencies":{"a":"2"}}'
+put tools/package.json '{"name":"tools","devDependencies":{"a":"2"}}'
+H3=$(commit "fix: fixture manifests")
+chk "S68 an embedded package.json ships whole; an unembedded one does not" "$(paths "$H2" "$H3")" \
+  'true|[]|[]|["corpus/fixtures/x/target/package.json"]'
+chk "S68 and the release owes the root" "$(release S68 dev "$H2" "$H2" "$H3")" 'true|[]|[]'
+chk "S69 a tree the manifest embed check cannot read fails the run" \
+  "$(failing_paths 'ls-tree -r --name-only *' 1 "$H2" "$H3")" '2|1'
+chk_has "S69 and says why" "$(cat "$WORK/perr")" "cannot read the //go:embed directives at $H3"
+export REPO_TYPE=go SUBPACKAGES_JSON='[]' GO_LANES_JSON='["lane"]'
+newrepo embedded-manifests-lane
+put go.mod 'module example.com/app'
+put main.go 'package main'
+put lane/go.mod 'module example.com/app/lane'
+put lane/lane.go 'package lane
+
+import "embed"
+
+//go:embed all:fixtures web/package.json
+var Fixtures embed.FS'
+put lane/fixtures/package.json '{"name":"f","devDependencies":{"a":"1"}}'
+put lane/fixtures/jsr.json '{"name":"@o/f","version":"1.0.0"}'
+put lane/tools/package.json '{"name":"tools","devDependencies":{"a":"1"}}'
+put lane/web/jsr.json '{"name":"@o/w","version":"1.0.0"}'
+put lane/web/package.json '{"name":"@o/w","devDependencies":{"a":"1"}}'
+M0=$(commit "feat: initial")
+git tag v1.0.0 "$M0"
+git tag lane/v1.0.0 "$M0"
+put lane/fixtures/package.json '{"name":"f","devDependencies":{"a":"2"}}'
+put lane/fixtures/jsr.json '{"name":"@o/f","version":"1.0.1"}'
+put lane/tools/package.json '{"name":"tools","devDependencies":{"a":"2"}}'
+put lane/web/package.json '{"name":"@o/w","devDependencies":{"a":"2"}}'
+M1=$(commit "fix(lane): fixture manifests")
+chk "S70 an embedded manifest in a lane owes that lane" "$(release S70 dev "$M0" "$M0" "$M1")" 'false|[]|["lane"]'
+chk "S70 and MODE=paths names each embedded manifest, a published one's devDependencies included" "$(paths "$M0" "$M1")" \
+  'false|[]|["lane"]|["lane/fixtures/jsr.json","lane/fixtures/package.json","lane/web/package.json"]'
 cd "$WORK" || exit 1
 
 echo "PASS: path significance ($PASS checks)"

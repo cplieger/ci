@@ -320,10 +320,14 @@ shipped_fields() {
     del(.devDependencies, .overrides, .version) | . as $m
     | ($m | del(.exports, .imports, .typesVersions) | sortkeys) + {exports: $m.exports, imports: $m.imports, typesVersions: $m.typesVersions}' 2>/dev/null || true
 }
-refine_manifests() { # <from> <paths> -> the paths less each manifest file that ships nothing since <from>
-  local from=$1 paths=$2 pj b h l
+refine_manifests() { # <from> <paths> -> the paths less each manifest file that ships nothing since <from>; dies when the tree cannot be read
+  local from=$1 paths=$2 pj b h l manifests embedded
+  manifests=$(grep -E '(^|/)(package|jsr)\.json$' <<<"$paths" || true)
+  embedded=$(embedded_of "$manifests") || exit 2
   while IFS= read -r pj; do
     [ -z "$pj" ] && continue
+    # A non-test //go:embed keeps the file's bytes, so an embedded manifest ships whole.
+    grep -qxF -- "$pj" <<<"$embedded" && continue
     case "$pj" in
       */jsr.json | jsr.json)
         # Only a published manifest's jsr.json is judged. Under a lane, any
@@ -356,10 +360,10 @@ refine_manifests() { # <from> <paths> -> the paths less each manifest file that 
         note "$pj changed none of the fields it ships, so it is not significant" >&2
       fi
     fi
-  done < <(grep -E '(^|/)(package|jsr)\.json$' <<<"$paths" || true)
+  done <<<"$manifests"
   printf '%s' "$paths"
 }
-[ -z "$SIGNIFICANT" ] || SIGNIFICANT=$(refine_manifests "$BEFORE" "$SIGNIFICANT")
+[ -z "$SIGNIFICANT" ] || SIGNIFICANT=$(refine_manifests "$BEFORE" "$SIGNIFICANT") || exit 2
 
 # A path under a subpackage or owned by a lane belongs to that one, never to
 # the root.
@@ -477,7 +481,7 @@ for l in "${GO_LANES[@]}"; do
   fi
   note "lane ${l}: deriving changed paths from ${anchor}..HEAD (newest lane tag on this channel)"
   lane_diff=$(git -c core.quotePath=false diff --no-renames --name-only "$anchor..$HEAD" -- "$l/")
-  lane_diff=$(refine_manifests "$anchor" "$lane_diff")
+  lane_diff=$(refine_manifests "$anchor" "$lane_diff") || exit 2
   if [ -n "$lane_diff" ]; then
     lane_shipped=$(shipped "$lane_diff") || exit 2
     attribute "$anchor" "$lane_shipped" "$l"

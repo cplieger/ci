@@ -200,7 +200,8 @@ def directives_at(commit: str) -> tuple[frozenset[str], dict[str, list[str]]]:
         for n in git('ls-tree', '-r', '--name-only', commit).splitlines()
         if n == 'go.mod' or n.endswith('/go.mod')
     }
-    # One read of every directive: `git grep` exits 1 when nothing matches.
+    # One read of every directive: `git grep` exits 1 when nothing matches, and
+    # any other status fails, a signal's negative one included.
     proc = subprocess.run(
         [
             'git',
@@ -221,7 +222,7 @@ def directives_at(commit: str) -> tuple[frozenset[str], dict[str, list[str]]]:
         text=True,
         check=False,
     )
-    if proc.returncode > 1:
+    if proc.returncode not in (0, 1):
         workflow_commands.say(t'go-embeds: git grep failed: {proc.stderr.strip()}', file=sys.stderr)
         sys.exit(2)
     lines = []

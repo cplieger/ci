@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location(
     'go_embeds', pathlib.Path(__file__).resolve().parent / 'go-embeds.py'
@@ -235,6 +236,22 @@ class Embeds(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertEqual(ge.go_skips(name), want)
+
+    def test_a_git_grep_ended_by_a_signal_fails_closed(self):
+        real = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            if argv[:2] == ['git', 'grep']:
+                return subprocess.CompletedProcess(argv, -9, '', '')
+            if argv[:2] == ['git', 'ls-tree']:
+                return subprocess.CompletedProcess(argv, 0, 'go.mod\n', '')
+            return real(argv, *args, **kwargs)
+
+        ge.directives_at.cache_clear()
+        self.addCleanup(ge.directives_at.cache_clear)
+        with mock.patch.object(ge.subprocess, 'run', run), self.assertRaises(SystemExit) as raised:
+            ge.directives_at('HEAD')
+        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == '__main__':
