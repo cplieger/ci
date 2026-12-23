@@ -1052,6 +1052,7 @@ jobs:
 
       # Advisory, with finalize's scan settings.
       - name: Trivy scan published image
+        id: trivy
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -1063,8 +1064,12 @@ jobs:
           severity: 'HIGH,CRITICAL'
           ignore-unfixed: true
 
+      # An upload replaces its category's alerts, so only a scan that finished
+      # uploads: one that failed partway or never ran has no complete report.
+      # `outcome` is the scan's own result; continue-on-error makes its
+      # `conclusion` success.
       - name: Upload Trivy SARIF
-        if: ${{ always() && hashFiles('trivy-image.sarif') != '' }}
+        if: ${{ always() && steps.trivy.outcome == 'success' }}
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
@@ -1431,6 +1436,7 @@ jobs:
       # the base image) is coverage gitleaks' git-tree scan cannot provide, so
       # a change of Trivy's default must not drop it.
       - name: Trivy scan published image
+        id: trivy
         if: ${{ steps.claim.outputs.claimed == 'true' }}
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -1443,11 +1449,8 @@ jobs:
           severity: 'HIGH,CRITICAL'
           ignore-unfixed: true
 
-      # Skipped when the scan wrote nothing (it never ran, or died first), so an
-      # earlier failure is not followed by a missing-file error that reads as
-      # a second one.
       - name: Upload Trivy SARIF
-        if: ${{ always() && steps.claim.outputs.claimed == 'true' && hashFiles('trivy-image.sarif') != '' }}
+        if: ${{ always() && steps.claim.outputs.claimed == 'true' && steps.trivy.outcome == 'success' }}
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
