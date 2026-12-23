@@ -3,7 +3,7 @@ module github.com/cplieger/ci/actions/dashboard-check/promql-check
 go 1.27.5
 
 require (
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/prometheus/prometheus v0.317.0
 )
 
