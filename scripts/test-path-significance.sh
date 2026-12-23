@@ -1093,6 +1093,61 @@ git tag b/v1.0.0-dev.1 "$F2"
 put README.md '# lanes, v2'
 F3=$(commit "docs: readme")
 chk "S60 once tagged on dev the lane is measured from its tag" "$(release S60t dev "$F2" "" "$F3")" 'false|[]|[]'
+
+# ── Test helper folders and test runner configs are not significant ────────
+export REPO_TYPE=ts SUBPACKAGES_JSON='[]' GO_LANES_JSON='[]'
+newrepo test-tooling
+put jsr.json '{"name":"@o/ui","version":"1.0.0"}'
+put package.json '{"name":"@o/ui","files":["src/","!src/**/test-helpers/**"]}'
+put src/index.ts 'export {}'
+put src/testing/test-helpers/silence-probe.ts 'export {}'
+put vitest.config.ts 'export default {}'
+put vitest.stryker.config.ts 'export default {}'
+put CONTRIBUTING.md '# contributing'
+G0=$(commit "feat: initial")
+git tag v1.0.0-dev.1 "$G0"
+put src/testing/test-helpers/silence-probe.ts 'export const probe = 1'
+put vitest.config.ts 'export default { reporters: [] }'
+put vitest.stryker.config.ts 'export default { reporters: [] }'
+put CONTRIBUTING.md '# contributing, v2'
+G1=$(commit "test: end a CI run whose page stops answering")
+chk "S61 a change to test helpers and runner configs alone releases nothing" "$(release S61 dev "$G0" "" "$G1")" 'false|[]|[]'
+chk "S61 MODE=paths finds nothing significant either" "$(paths "$G0" "$G1")" 'false|[]|[]|[]'
+put playwright.config.ts 'export default {}'
+put web/playwright.config.mjs 'export default {}'
+put stryker.config.mjs 'export default {}'
+put tsconfig.stryker.json '{}'
+put stryker.weekly.json '{"weekly": false}'
+put src/a/test-helpers/x.ts 'export {}'
+G2=$(commit "test: more runner configs")
+chk "S62 each test runner config and a nested test-helpers folder is not significant" "$(paths "$G1" "$G2")" 'false|[]|[]|[]'
+put vitest.shared.config.ts 'export default {}'
+put src/playwright/config.ts 'export {}'
+put src/test-helpers.ts 'export {}'
+put src/helpers/x.ts 'export {}'
+put src/my-test-helpers/x.ts 'export {}'
+put stryker.config.mjs.map '{}'
+put tsconfig.stryker.prod.json '{}'
+G3=$(commit "feat: names that only look like test tooling")
+chk "S63 a near miss of each name still ships" "$(paths "$G2" "$G3")" \
+  'true|[]|[]|["src/helpers/x.ts","src/my-test-helpers/x.ts","src/playwright/config.ts","src/test-helpers.ts","stryker.config.mjs.map","tsconfig.stryker.prod.json","vitest.shared.config.ts"]'
+git mv src/a/test-helpers/x.ts src/a/x.ts
+G4=$(commit "refactor: move a helper into the shipped source")
+chk "S64 a file moved out of a test-helpers folder ships at its new path" "$(paths "$G3" "$G4")" 'true|[]|[]|["src/a/x.ts"]'
+mkdir -p src/test-helpers
+git mv src/helpers/x.ts src/test-helpers/x.ts
+G5=$(commit "refactor: move a shipped file into a test-helpers folder")
+chk "S66 a file moved into a test-helpers folder counts at its old path" "$(paths "$G4" "$G5")" 'true|[]|[]|["src/helpers/x.ts"]'
+export REPO_TYPE=docker
+newrepo docker-test-tooling
+put Dockerfile 'FROM scratch'
+put web/playwright.config.ts 'export default {}'
+D0=$(commit "feat: initial")
+put web/playwright.config.ts 'export default { retries: 1 }'
+put web/test-helpers/page.ts 'export {}'
+D1=$(commit "test: e2e retries")
+chk "S65 in an image repo, a test runner config and a test helper are not significant" "$(paths "$D0" "$D1")" 'false|[]|[]|[]'
+chk "S65 and release mode rebuilds nothing for them" "$(release S65r stable "$D0" "$D0" "$D1")" 'false|[]|[]'
 cd "$WORK" || exit 1
 
 echo "PASS: path significance ($PASS checks)"
