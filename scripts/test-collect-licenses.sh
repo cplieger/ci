@@ -700,14 +700,43 @@ dep "$root/lower" example.com/lower lower
 printf 'the lowercase license\n' >"$root/lower/license.md"
 
 dep "$root/bare" example.com/bare bare
+# A third-party notice is not the module's own license, so bare still has none.
+printf '# bare notices\n' >"$root/bare/THIRD_PARTY_NOTICES.md"
 
 # test-only and tool-only modules must NOT be collected: attribution covers what is
 # linked into the binary, not the module graph.
 dep "$root/testonly" example.com/testonly testonly
 printf 'the testonly license\n' >"$root/testonly/LICENSE"
 
+# nested keeps texts below its root: port is a ported upstream with its LICENSE and
+# THIRD_PARTY_NOTICES.md, port/deep the package the app links, data embeds a folder whose
+# data set keeps its terms one level down, and neither other nor a testdata folder is linked.
+mkdir -p "$root/nested/port/deep/testdata" "$root/nested/data/cldr/core" "$root/nested/other"
+printf 'module example.com/nested\n\ngo %s\n' "$goversion" >"$root/nested/go.mod"
+printf 'the nested license\n' >"$root/nested/LICENSE"
+printf '# nested notices\n' >"$root/nested/THIRD_PARTY_NOTICES.md"
+printf 'package port\n' >"$root/nested/port/port.go"
+printf 'the port upstream license\n' >"$root/nested/port/LICENSE"
+printf '# port notices\n' >"$root/nested/port/THIRD_PARTY_NOTICES.md"
+printf 'package deep\n\nfunc Name() string { return "deep" }\n' >"$root/nested/port/deep/deep.go"
+printf 'a fixture license\n' >"$root/nested/port/deep/testdata/LICENSE"
+cat >"$root/nested/data/data.go" <<'EOF'
+package data
+
+import "embed"
+
+//go:embed cldr
+var CLDR embed.FS
+
+const Likely = "cldr/core/likely.json"
+EOF
+printf '{}\n' >"$root/nested/data/cldr/core/likely.json"
+printf 'the data terms\n' >"$root/nested/data/cldr/core/LICENSE"
+printf 'package other\n' >"$root/nested/other/other.go"
+printf 'the other license\n' >"$root/nested/other/LICENSE"
+
 app="$root/app"
-mkdir -p "$app/cmd/app" "$app/cmd/helper" "$app/internal/lib"
+mkdir -p "$app/cmd/app" "$app/cmd/helper" "$app/internal/lib" "$app/internal/vendored"
 cat >"$app/go.mod" <<EOF
 module example.com/app
 
@@ -718,6 +747,7 @@ require (
 	example.com/copying v0.0.0
 	example.com/licensed v0.0.0
 	example.com/lower v0.0.0
+	example.com/nested v0.0.0
 	example.com/testonly v0.0.0
 )
 
@@ -726,21 +756,29 @@ replace (
 	example.com/copying => ../copying
 	example.com/licensed => ../licensed
 	example.com/lower => ../lower
+	example.com/nested => ../nested
 	example.com/testonly => ../testonly
 )
 EOF
 printf 'the app license\n' >"$app/LICENSE"
 printf 'app\nCopyright 2026 cplieger\nhttps://github.com/cplieger/app\n' >"$app/NOTICE"
 printf '# Third-party notices\n' >"$app/THIRD_PARTY_NOTICES.md"
+# A copy of upstream code inside the main module, with its own texts.
+printf 'package vendored\n\nfunc Name() string { return "vendored" }\n' >"$app/internal/vendored/vendored.go"
+printf 'the vendored upstream license\n' >"$app/internal/vendored/LICENSE"
+printf '# vendored notices\n' >"$app/internal/vendored/THIRD_PARTY_NOTICES.md"
 cat >"$app/cmd/app/main.go" <<'EOF'
 package main
 
 import (
 	"example.com/app/internal/lib"
+	"example.com/app/internal/vendored"
 	"example.com/licensed"
+	"example.com/nested/data"
+	"example.com/nested/port/deep"
 )
 
-func main() { println(lib.Name(), licensed.Name()) }
+func main() { println(lib.Name(), licensed.Name(), vendored.Name(), data.Likely, deep.Name()) }
 EOF
 cat >"$app/cmd/helper/main.go" <<'EOF'
 package main
@@ -797,7 +835,7 @@ run "$root/out"
 if [ "$rc" -eq 0 ]; then pass 'with the override in place the run exits 0'; else fail 'with the override in place the run exits 0' "rc=$rc: $out"; fi
 if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'success prints exactly one line'; else fail 'success prints exactly one line' "$out"; fi
 case "$out" in
-  'collect-licenses: 6 modules, 10 files under '*) pass 'the summary counts modules and files' ;;
+  'collect-licenses: 7 modules, 18 files under '*) pass 'the summary counts modules and files' ;;
   *) fail 'the summary counts modules and files' "$out" ;;
 esac
 
@@ -814,6 +852,25 @@ expect_file 'a lowercase license.md is collected' "$o/example.com/lower/license.
 expect_absent 'a Go source file named like a license is not collected' "$o/example.com/licensed/licensed.go"
 expect_file 'the override file lands under the module path' "$o/example.com/bare/LICENSE.txt"
 expect_absent 'a test-only module is not collected' "$o/example.com/testonly"
+expect_file 'a dependency THIRD_PARTY_NOTICES.md lands under the module path' "$o/example.com/nested/THIRD_PARTY_NOTICES.md"
+expect_file 'a license in a linked package'\''s parent lands at its path' "$o/example.com/nested/port/LICENSE"
+expect_file 'a THIRD_PARTY_NOTICES.md in a linked package'\''s parent lands at its path' "$o/example.com/nested/port/THIRD_PARTY_NOTICES.md"
+expect_file 'the terms beside a file an embedded folder holds land at its path' "$o/example.com/nested/data/cldr/core/LICENSE"
+if cmp -s "$root/nested/data/cldr/core/LICENSE" "$o/example.com/nested/data/cldr/core/LICENSE"; then
+  pass 'an embedded data set'\''s terms are byte-identical to the source'
+else
+  fail 'an embedded data set'\''s terms are byte-identical to the source' 'bytes differ'
+fi
+expect_absent 'a folder with no text gets no folder' "$o/example.com/nested/port/deep"
+expect_absent 'an unlinked sibling package'\''s license is not collected' "$o/example.com/nested/other"
+expect_file 'a main module package'\''s own license lands under the image root' "$o/app/internal/vendored/LICENSE"
+expect_file 'a main module package'\''s notices land under the image root' "$o/app/internal/vendored/THIRD_PARTY_NOTICES.md"
+expect_file 'a module root'\''s third-party notice travels with the override' "$o/example.com/bare/THIRD_PARTY_NOTICES.md"
+if cmp -s "$root/nested/port/LICENSE" "$o/example.com/nested/port/LICENSE"; then
+  pass 'a nested license is byte-identical to the source'
+else
+  fail 'a nested license is byte-identical to the source' 'bytes differ'
+fi
 goroot=$(go env GOROOT)
 if cmp -s "$goroot/LICENSE" "$o/go/LICENSE"; then
   pass 'the Go standard library license lands under go/, byte-identical'
@@ -836,6 +893,7 @@ run "$root/out-scoped" ./cmd/helper
 if [ "$rc" -eq 0 ]; then pass 'a package pattern narrows the root set'; else fail 'a package pattern narrows the root set' "rc=$rc: $out"; fi
 expect_file 'a scoped run collects the scoped root'\''s modules' "$root/out-scoped/example.com/copying/COPYING"
 expect_absent 'a scoped run leaves out modules only other roots link' "$root/out-scoped/example.com/licensed"
+expect_absent 'a scoped run leaves out a main module package it does not link' "$root/out-scoped/app/internal/vendored"
 
 run "$root/out-none" ./internal/...
 if [ "$rc" -eq 1 ]; then pass 'a pattern matching no main package exits 1'; else fail 'a pattern matching no main package exits 1' "rc=$rc: $out"; fi
@@ -869,6 +927,86 @@ case "$out" in
   *"the Go toolchain at $fakeroot has no LICENSE"*) pass 'the refusal names the toolchain directory' ;;
   *) fail 'the refusal names the toolchain directory' "$out" ;;
 esac
+
+# --- a failed go list fails closed, never reads as no package ----------------------
+for call in 'list -f' 'list -deps'; do
+  cat >"$fakebin/go" <<EOF
+#!/bin/sh
+if [ "\$1 \$2" = '$call' ]; then echo 'go: a load error' >&2; exit 1; fi
+exec '$realgo' "\$@"
+EOF
+  out=$(cd "$app" && PATH="$fakebin:$PATH" sh "$SUBJECT" --name app --out "$root/out-golist" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 1 ]; then pass "a failed go $call exits 1"; else fail "a failed go $call exits 1" "rc=$rc: $out"; fi
+  want='go list cannot read the packages ./...'
+  [ "$call" = 'list -f' ] || want='go list cannot list what the main packages in ./... link'
+  case "$out" in
+    *"$want"*'its error is above'*) pass "a failed go $call is named, its error kept" ;;
+    *) fail "a failed go $call is named, its error kept" "$out" ;;
+  esac
+  case "$out" in
+    *'go: a load error'*) ;;
+    *) fail "a failed go $call keeps go's own message" "$out" ;;
+  esac
+  expect_absent "a failed go $call leaves no image root" "$root/out-golist/app"
+done
+
+# --- a listing go answers with no package, or with a package of no module, fails closed --
+for fake in 'empty' 'nomodule'; do
+  cat >"$fakebin/go" <<EOF
+#!/bin/sh
+if [ "\$1 \$2" = 'list -deps' ]; then
+  [ '$fake' = empty ] || printf 'm\\texample.com/loose\\n'
+  exit 0
+fi
+exec '$realgo' "\$@"
+EOF
+  out=$(cd "$app" && PATH="$fakebin:$PATH" sh "$SUBJECT" --name app --out "$root/out-$fake" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 1 ]; then pass "a $fake listing exits 1"; else fail "a $fake listing exits 1" "rc=$rc: $out"; fi
+  want='go list listed no package for ./...'
+  [ "$fake" = empty ] || want='example.com/loose belongs to no module'
+  case "$out" in
+    *"$want"*) pass "a $fake listing is named" ;;
+    *) fail "a $fake listing is named" "$out" ;;
+  esac
+  expect_absent "a $fake listing leaves no image root" "$root/out-$fake/app"
+done
+
+# --- a split-out module maps one path twice: the same bytes are one text, others fail -----
+# split is module example.com/nested/port, split out of nested, whose port/LICENSE lands at
+# the path split's root LICENSE does.
+mkdir -p "$root/split/api" "$app/cmd/split"
+printf 'module example.com/nested/port\n\ngo %s\n' "$goversion" >"$root/split/go.mod"
+printf 'package api\n\nfunc Name() string { return "api" }\n' >"$root/split/api/api.go"
+cp "$root/nested/port/LICENSE" "$root/split/LICENSE"
+printf 'require example.com/nested/port v0.0.0\n\nreplace example.com/nested/port => ../split\n' >>"$app/go.mod"
+cat >"$app/cmd/split/main.go" <<'EOF'
+package main
+
+import (
+	"example.com/nested/port/api"
+	"example.com/nested/port/deep"
+)
+
+func main() { println(api.Name(), deep.Name()) }
+EOF
+run "$root/out-twin" ./cmd/split
+if [ "$rc" -eq 0 ]; then pass 'the same bytes at one path are one text'; else fail 'the same bytes at one path are one text' "rc=$rc: $out"; fi
+expect_file 'the shared path holds the text' "$root/out-twin/example.com/nested/port/LICENSE"
+printf 'the split module license\n' >"$root/split/LICENSE"
+run "$root/out-clash" ./cmd/split
+if [ "$rc" -eq 1 ]; then pass 'two different texts for one path exit 1'; else fail 'two different texts for one path exit 1' "rc=$rc: $out"; fi
+case "$out" in
+  *'two texts for example.com/nested/port/LICENSE: '*'/nested/port/LICENSE and '*'/split/LICENSE'*) pass 'the refusal names the path and both texts' ;;
+  *) fail 'the refusal names the path and both texts' "$out" ;;
+esac
+if cmp -s "$root/nested/port/LICENSE" "$root/out-clash/example.com/nested/port/LICENSE"; then
+  pass 'the first text is not replaced'
+else
+  fail 'the first text is not replaced' 'bytes differ'
+fi
+rm -rf "$app/cmd/split"
 
 # --- --src walks another module directory, --out stays relative to the caller ---------
 (cd "$root" && sh "$SUBJECT" --src "$app" --name app --out out-src ./... >/dev/null 2>&1)
