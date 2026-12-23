@@ -122,6 +122,97 @@ jobs:
         continue-on-error: true
         run: ( go vet ./... ) || { echo "vet" >> /tmp/_ci_failures; exit 1; }
 
+      # A .go-os module builds off Linux from the standard library, its own
+      # packages and third-party modules only, so no library of the owner needs a
+      # Windows or macOS leg. go list reads each such build (amd64 and arm64, cgo
+      # off and on, the race tag with cgo, tests included) without compiling it;
+      # files built for Linux only may import anything. In a dev-default repo an
+      # import on main only warns, since main is fixed through dev. The GITHUB_*
+      # variables are the caller's in a reusable call; errexit is off left of the
+      # `||`. scripts/test_go_client_deps.py runs this body.
+      - name: Client dependencies
+        id: client-deps
+        continue-on-error: true
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MODULE_DIR: ${{ inputs.working-directory }}
+        run: |
+          (
+            . "$CI_TOOLS/gha-log.sh"
+            . "$CI_TOOLS/go-opt-in-files.sh" || exit 1
+            f=.go-os
+            [ "$MODULE_DIR" = . ] || f="$MODULE_DIR/.go-os"
+            if ! goos=$(go_os_list .); then
+              gha_annotate error -p file="$f" '%s' "$goos"
+              exit 1
+            fi
+            if [ -z "$goos" ]; then
+              echo "client dependencies: no .go-os, so this module runs on Linux only"
+              exit 0
+            fi
+            owner="github.com/$GITHUB_REPOSITORY_OWNER/"
+            # Each line: importing package, imported package, build. An importer inside
+            # another owner module is skipped: what that module imports is its own.
+            edges='' builds=0
+            for os in $goos; do
+              built=
+              for arch in amd64 arm64; do
+                for cgo in 0 1; do
+                  for tags in '' race; do
+                    # Windows refuses a race build without cgo.
+                    [ "$cgo:$tags" != 0:race ] || continue
+                    build="$os/$arch cgo=$cgo${tags:+ race}"
+                    if ! list=$(GOOS=$os GOARCH=$arch CGO_ENABLED=$cgo go list -e -deps -test -tags "$tags" \
+                      -json=ImportPath,Module,Imports,Error ./...); then
+                      gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: go list failed' "$build"
+                      exit 1
+                    fi
+                    if ! err=$(jq -rs 'map(.Error.Err // empty) | first // empty' <<<"$list") \
+                      || [ -n "$err" ]; then
+                      gha_annotate error -p file="$f" 'client dependencies: cannot check the %s build: %s' "$build" "$err"
+                      exit 1
+                    fi
+                    # A cgo-only client builds nothing at cgo=0, so an empty build has nothing to check.
+                    has=$(jq -s 'any(.[]; .Module.Main == true)' <<<"$list") || exit 1
+                    [ "$has" = true ] || continue
+                    built=1 builds=$((builds + 1))
+                    found=$(jq -rs --arg p "$owner" --arg b "$build" '
+                      def foreign: (. // {}) | (.Path // "" | startswith($p)) and (.Main | not);
+                      (map({key: .ImportPath, value: .Module}) | from_entries) as $mod
+                      | .[] | select($mod[.ImportPath] | foreign | not) | .ImportPath as $from | (.Imports // [])[]
+                      | select($mod[.] | foreign)
+                      | [($from, .) | sub(" \\[.*\\]$"; "")] + [$b] | join("\t")' <<<"$list") || exit 1
+                    edges+=${found:+$found$'\n'}
+                  done
+                done
+              done
+              if [ -z "$built" ]; then
+                gha_annotate error -p file="$f" 'client dependencies: no package of this module builds for %s, which %s declares' "$os" "$f"
+                exit 1
+              fi
+            done
+            if [ -z "$edges" ]; then
+              echo "client dependencies: no ${goos//$'\n'/,} build imports a package of another module of $owner"
+              exit 0
+            fi
+            kind=error
+            if [ "$DEFAULT_BRANCH" = dev ] && {
+              { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ]; } \
+                || [ "$GITHUB_REF" = refs/heads/main ]
+            }; then
+              kind=warning
+            fi
+            grouped=$(awk -F'\t' -v all="$builds" '
+              NF == 3 && !dup[$0]++ { k = $1 FS $2; if (!n[k]++) keys[++m] = k; b[k] = n[k] > 1 ? b[k] ", " $3 : $3 }
+              END { for (i = 1; i <= m; i++) { k = keys[i]; print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) } }' <<<"$edges") || exit 1
+            while IFS=$'\t' read -r from to seen; do
+              gha_annotate "$kind" -p file="$f" '%s imports %s, a package of another module of %s, in %s; %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only or drop it; a module that ships nothing for Windows or macOS drops %s instead' \
+                "$from" "$to" "$owner" "$seen" "$f" "$f"
+            done <<<"$grouped"
+            [ "$kind" = warning ]
+          ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
+
       # Fails a use of envx's K or KeyOf other than a direct call with a constant
       # first argument (envx's Key doc), in each build this job vets: the default
       # one, -race, noui when Test (noui) runs, and the .go-test-tags tags.
@@ -223,16 +314,19 @@ jobs:
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
+          MODULE_DIR: ${{ inputs.working-directory }}
         run: |
           (
             . "$CI_TOOLS/gha-log.sh"
             . "$CI_TOOLS/go-opt-in-files.sh" || exit 1
+            f=.go-test-tags
+            [ "$MODULE_DIR" = . ] || f="$MODULE_DIR/.go-test-tags"
             if [ ! -f .go-test-tags ]; then
               echo "tags: no .go-test-tags beside go.mod; skipping"
               exit 0
             fi
             if ! tags=$(go_test_tags .); then
-              gha_annotate error -p file=.go-test-tags '%s' "$tags"
+              gha_annotate error -p file="$f" '%s' "$tags"
               exit 1
             fi
             st=0
@@ -240,7 +334,7 @@ jobs:
             case $st in
               0) ;;
               1)
-                echo "::error file=.go-test-tags::the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
+                gha_annotate error -p file="$f" "the tags in .go-test-tags change no file of this module, so this step would test nothing. Name the tags its tests' //go:build lines use, or delete the file"
                 exit 1
                 ;;
               2) echo "::error::tags: go list could not list this module's packages"; exit 1 ;;
@@ -385,6 +479,7 @@ jobs:
           # step outputs can pass the kernel's 128 KiB limit for one variable.
           STEP_OUTCOMES: |
             vet ${{ steps.vet.outcome }}
+            client-deps ${{ steps.client-deps.outcome }}
             envx-keys ${{ steps.envx-keys.outcome }}
             lint-golangci-lint ${{ steps.lint-golangci-lint.outcome }}
             test-race ${{ steps.test-race.outcome }}
