@@ -3,7 +3,9 @@ calls (testdata/security-scan/head.json, generated from HEAD before the publishe
 existed, and carrying a later deliberate edit to a job it holds, so the comparison still
 proves the published mode left that job alone), and a two-branch repository's main scans
 its published image.
-daily-security.yaml: the workflow dispatches through scripts/dispatch_scans.py."""
+daily-security.yaml: the workflow dispatches through scripts/dispatch_scans.py.
+Every code scanning upload in ci's workflows and actions sends only the report of a step
+that finished."""
 
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +61,9 @@ RENAMED = {'Install Cosign': 'Install cosign'}
 # went with it.
 UNCACHED = 'Build image (no push)'
 DROPPED = 'Resolve OS package refresh key'
+UPLOAD_SARIF = 'github/codeql-action/upload-sarif@'
+STEP_OUTPUT = re.compile(r'\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}')
+SARIF = '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}'
 
 
 class Scope(workflow_replay.Scope):
@@ -125,15 +131,70 @@ def profile(
 
 
 def running(job: dict, ctx: tuple[str, str, str], outputs: dict[str, str]) -> list[str]:
-    """The steps that run, given the profile as HEAD's step or the new job outputs it."""
+    """The steps that run, given the profile as HEAD's step or the new job outputs it. A step
+    that runs succeeds and one that does not is skipped, as its `steps` outcome then reads."""
+    steps = {'profile': {'outputs': outputs}}
     sc = scope(
         github=github(*ctx),
-        steps={'profile': {'outputs': outputs}},
+        steps=steps,
         needs={'profile': {'outputs': outputs, 'result': 'success'}},
         inputs={'severity': 'HIGH,CRITICAL', 'dockerfile': './Dockerfile'},
         env={},
     )
-    return [s['name'] for s in job['steps'] if sc.condition(s.get('if'))]
+    ran = []
+    for step in job['steps']:
+        runs = sc.condition(step.get('if'))
+        if runs:
+            ran.append(step['name'])
+        if step.get('id'):
+            outcome = 'success' if runs else 'skipped'
+            steps.setdefault(step['id'], {'outputs': {}})['outcome'] = outcome
+    return ran
+
+
+def operands(text: str, op: str) -> list[str]:
+    """The operands of `op` at the top level of an expression, outside quotes and parentheses."""
+    parts, depth, quoted, start = [], 0, False, 0
+    for i, c in enumerate(text):
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c in '()':
+            depth += 1 if c == '(' else -1
+        elif not quoted and not depth and text.startswith(op, i):
+            parts.append(text[start:i])
+            start = i + len(op)
+    parts.append(text[start:])
+    return [p.strip() for p in parts]
+
+
+def conjuncts(cond: str) -> list[str]:
+    """The top-level `&&` operands of an `if:` expression; none when a top-level `||` gives the
+    step another way to run."""
+    text = cond.strip().removeprefix('${{').removesuffix('}}')
+    return operands(text, '&&') if len(operands(text, '||')) == 1 else []
+
+
+def step_files() -> list[pathlib.Path]:
+    """Every YAML file of the repository that names the code scanning upload action, in any
+    casing (GitHub resolves an action's owner and name case-insensitively)."""
+    found = []
+    for top, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
+        found += [pathlib.Path(top, f) for f in files if f.endswith(('.yaml', '.yml'))]
+    return sorted(p for p in found if UPLOAD_SARIF in p.read_text().lower())
+
+
+def sarif_uploads():
+    """(file, job, upload step, the steps before it) for every code scanning upload, in a
+    workflow's jobs or a composite action's steps."""
+    for path in step_files():
+        doc = yaml.safe_load(path.read_text()) or {}
+        jobs = doc.get('jobs') or {'runs': doc.get('runs') or {}}
+        for name, job in jobs.items():
+            steps = job.get('steps') or []
+            for i, step in enumerate(steps):
+                if str(step.get('uses', '')).lower().startswith(UPLOAD_SARIF):
+                    yield path.relative_to(ROOT), name, step, steps[:i]
 
 
 def needs(published: str, image: str = 'true', platforms: str = '') -> dict:
@@ -239,6 +300,8 @@ class SecurityScanPublishedMode(unittest.TestCase):
         self.assertLessEqual(set(PUBLISHED_STEPS), set(steps))
         self.assertFalse(set(BUILD_STEPS) & set(steps))
         self.assertIn('Trivy filesystem scan (advisory)', steps)
+        # No image scan ran, so a trivy-image.sarif in the checkout is not this run's report.
+        self.assertNotIn('Upload SARIF — image', steps)
 
     def test_the_profile_builds_only_a_dockerfile_outside_the_published_mode(self):
         for dockerfile, ctx, want in (
@@ -388,6 +451,7 @@ class SecurityScanPublishedMode(unittest.TestCase):
                 **git_env,
                 'PATH': f'{stubs}:{os.environ["PATH"]}',
                 'RUNNER_TEMP': str(temp),
+                'GITHUB_REPOSITORY_OWNER': 'cplieger',
                 'STUB_LOG': str(base / 'calls'),
                 'CI_TOOLS': str(SCRIPTS),
                 'GITHUB_OUTPUT': str(base / 'out'),
@@ -436,6 +500,70 @@ class SecurityScanPublishedMode(unittest.TestCase):
             self.assertEqual(doc['commit'], 'f' * 40)
             self.assertEqual(doc['errors'], ['govulncheck of lane: failed: lane: no packages'])
             self.assertIn('govulncheck', {s for f in doc['findings'] for s in f['sources']})
+
+
+class CodeScanningUploads(unittest.TestCase):
+    """An upload replaces its category's alerts, so each one sends only the report of a step that
+    finished: the report file being there says nothing about how its scan ended."""
+
+    def test_every_upload_waits_for_the_step_that_wrote_its_report(self):
+        seen = set()
+        for path, job, upload, before in sarif_uploads():
+            seen.add(path)
+            with self.subTest(file=str(path), job=job, step=upload.get('name')):
+                gate = conjuncts(str(upload.get('if', '')))
+                self.assertFalse([c for c in gate if 'hashFiles' in c], gate)
+                # A later step's failure must not drop a finished scan's report.
+                self.assertTrue({'always()', '!cancelled()'} & set(gate), gate)
+                report = str(upload['with']['sarif_file']).strip()
+                staged = STEP_OUTPUT.fullmatch(report)
+                if staged:
+                    # A folder the named step stages only from runs that reached a verdict.
+                    self.assertIn(staged[1], [s.get('id') for s in before])
+                    self.assertIn(f"steps.{staged[1]}.outputs.{staged[2]} != ''", gate)
+                    continue
+                names = {report, os.path.normpath(report)}
+                writers = [
+                    s
+                    for s in before
+                    if os.path.normpath(str((s.get('with') or {}).get('output', ''))) in names
+                    or any(n in str(s.get('run', '')) for n in names)
+                ]
+                self.assertEqual(len(writers), 1, [s.get('name') for s in writers])
+                self.assertIn(f"steps.{writers[0].get('id')}.outcome == 'success'", gate)
+        self.assertEqual(seen, {p.relative_to(ROOT) for p in step_files()})
+        self.assertTrue(seen)
+
+    def test_a_history_scan_that_fails_after_writing_its_report_uploads_nothing(self):
+        job = workflow('security-scan.yaml')['jobs']['gitleaks-history']
+        steps = {s['name']: s for s in job['steps']}
+        scan = steps['Scan full git history (gitleaks, advisory)']
+        upload = steps['Upload SARIF — gitleaks history']
+        for rc, uploads in ((1, False), (0, True)):
+            with self.subTest(rc=rc), tempfile.TemporaryDirectory() as tmp:
+                base = pathlib.Path(tmp)
+                tools, stub = base / 'tools', base / 'gitleaks'
+                tools.mkdir()
+                # gitleaks writes the report of what it read even when a scan error fails it.
+                stub.write_text(
+                    '#!/bin/sh\n'
+                    'while [ "$1" != --report-path ]; do shift; done\n'
+                    f"printf '%s' '{SARIF}' > \"$2\"\n"
+                    f'exit {rc}\n'
+                )
+                stub.chmod(0o755)
+                (tools / 'install-tool.sh').write_text(f'echo {stub}\n')
+                env = {'CI_TOOLS': str(tools), 'RUNNER_TEMP': str(base)}
+                proc = bash(scan['run'], env, base)
+                self.assertEqual(proc.returncode, rc, proc.stderr)
+                report = json.loads((base / 'gitleaks-history.sarif').read_text())
+                self.assertEqual(report['version'], '2.1.0')
+                outcome = 'success' if rc == 0 else 'failure'
+                sc = scope(
+                    steps={scan.get('id'): {'outputs': {}, 'outcome': outcome}},
+                    github=github('main', 'schedule', 'refs/heads/main'),
+                )
+                self.assertEqual(sc.condition(upload['if']), uploads)
 
 
 class DailySecurity(unittest.TestCase):

@@ -3028,8 +3028,8 @@ chk "D-L4 a login that never succeeds stops after five attempts and fails the st
 chk_has "D-L4 naming the failure" "$out_l" "::error::login_once failed after 5 attempts"
 chk "D-L5 the build job moves the ci source out of the build context before building" \
   "$(gate '."build-steps" | (index("Move the ci source out of the build context") < index("Build and push by digest")) and (index("Check out the ci source") < index("Log in to GHCR"))')" "true"
-chk "D-L6 the SARIF upload runs only when the scan wrote its file" "$(gate '."sarif-if"')" \
-  "\${{ always() && steps.claim.outputs.claimed == 'true' && hashFiles('trivy-image.sarif') != '' }}"
+chk "D-L6 the SARIF upload runs only when the scan finished" "$(gate '."sarif-if"')" \
+  "\${{ always() && steps.claim.outputs.claimed == 'true' && steps.trivy.outcome == 'success' }}"
 # ── image-test: the consumer's image tests, on the pushed amd64 digest ───────
 chk "D-IT1 image-test follows a successful build that has an amd64 leg" \
   "$(gate '."image-test".needs | join(",")')|$(gate '."image-test".if')" \

@@ -79,7 +79,7 @@ for a in "$@"; do
 done
 rc_name="DEADSET_RC_$(basename "$PWD" | tr -c 'A-Za-z0-9\\n' _)"
 rc="${!rc_name:-${DEADSET_RC:-0}}"
-if [ "${DEADSET_SARIF:-1}" = 1 ] && [ "$rc" -le 1 ]; then
+if [ "${DEADSET_SARIF:-1}" = always ] || { [ "${DEADSET_SARIF:-1}" = 1 ] && [ "$rc" -le 1 ]; }; then
   mkdir -p "$d"
   if [ "${DEADSET_RESULTS:-0}" = 1 ]; then
     echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"deadset-go"}},"results":[{"ruleId":"DS1"}]}]}' \\
@@ -1058,11 +1058,22 @@ class Analyze(Harness):
             '2': 'refused the run at . (exit 2)',
             '3': 'produced no answer at . (exit 3)',
             '4': 'left a cross-language finding pending at . (exit 4)',
-            '5': 'exited 5 at ., which is no verdict',
+            '5': 'published no verdict at . (exit 5, partial)',
+            '6': 'exited 6 at ., which is no verdict',
         }
         for rc, message in cases.items():
             with self.subTest(rc=rc):
                 self.assert_failed(self.analyze(DEADSET_RC=rc), message)
+
+    def test_only_a_run_that_reached_a_verdict_is_recorded_for_the_upload(self):
+        verdict = self.work / '0' / 'verdict'
+        for rc, recorded in (('0', True), ('1', True), ('2', False), ('3', False), ('4', False), ('5', False)):
+            with self.subTest(rc=rc):
+                verdict.unlink(missing_ok=True)
+                shutil.rmtree(self.run_dir, ignore_errors=True)
+                self.analyze(DEADSET_RC=rc, DEADSET_SARIF='always')
+                self.assertTrue((self.run_dir / 'report.json.sarif').is_file())
+                self.assertEqual(verdict.is_file() and verdict.read_text() == 'true\n', recorded)
 
     def test_an_analysis_that_finds_no_program_fails(self):
         run = self.analyze(DEADSET_RC='3', ANALYZE_ERR=TS_NO_PROGRAM)
@@ -1158,6 +1169,33 @@ class Analyze(Harness):
                 run = self.targets('beta', DEADSET_RC_beta=rc, REPORT_ONLY='["beta"]')
                 self.assertEqual(run.rc, 1, run.out)
                 self.assertNotIn('::warning::', run.out)
+
+    def test_a_partial_run_fails_a_report_only_target_and_keeps_the_stop_line(self):
+        stop = 'deadset: stop: the TypeScript checker failed a question at beta'
+        for exit_code in ('on', 'off'):
+            with self.subTest(exit_code=exit_code):
+                run = self.targets(
+                    'beta', DEADSET_RC='5', REPORT_ONLY='["beta"]', ANALYZE_ERR=stop, EXIT_CODE=exit_code
+                )
+                self.assertEqual(run.rc, 1, run.out)
+                self.assertIn('::error::deadset published no verdict at beta (exit 5, partial)', run.out)
+                self.assertIn(f'{self.work}/0/run/report.json lists it under checker_failures', run.out)
+                self.assertEqual(run.out.count(stop), 1, run.out)
+                self.assertNotIn('::warning::', run.out)
+
+    def test_the_upload_takes_only_the_targets_whose_run_reached_a_verdict(self):
+        self.repo = committed_repo(self.tmp / 'shared', {f'{t}/go.mod': 'module x\n' for t in ('alpha', 'beta', 'gamma')})
+        self.work = self.make_work(['alpha', 'beta', 'gamma'])
+        (self.work / '2' / 'analyze').write_text('false\n')
+        env = {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'}
+        analyzed = self.run_step(STEP, self.repo, {**env, 'DEADSET_RC_beta': '4', 'DEADSET_SARIF': 'always'})
+        self.assertEqual(analyzed.rc, 1, analyzed.out)
+        self.assertTrue((self.work / '1' / 'run' / 'report.json.sarif').is_file())
+        run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(self.work)})
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(sorted(p.name for p in Path(run.outputs['batch-1']).iterdir()), ['0.sarif'])
+        self.assertIn('::notice::No verdict was recorded for deadset at beta', run.out)
+        self.assertNotIn('gamma', run.out)
 
     def test_a_report_only_target_with_nothing_to_report_is_named(self):
         run = self.targets('beta', REPORT_ONLY='["beta"]')
@@ -1656,13 +1694,16 @@ class SpecSkew(Harness):
 
 
 class Sarif(Harness):
-    def prepare_all(self, reports: dict[str, dict | None]) -> StepRun:
-        """Prepare SARIF over one target per entry, with that SARIF report or none."""
+    def prepare_all(self, reports: dict[str, dict | None], no_verdict: tuple[str, ...] = ()) -> StepRun:
+        """Prepare SARIF over one target per entry, with that SARIF report or none; each report is
+        from a run that reached a verdict, except those of the targets in no_verdict."""
         work = self.make_work(list(reports))
-        for i, sarif in enumerate(reports.values()):
+        for i, (target, sarif) in enumerate(reports.items()):
             if sarif is not None:
                 (work / str(i) / 'run').mkdir()
                 (work / str(i) / 'run' / 'report.json.sarif').write_text(json.dumps(sarif))
+                if target not in no_verdict:
+                    (work / str(i) / 'verdict').write_text('true\n')
         run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(work)})
         self.assertEqual(run.rc, 0, run.out)
         return run
@@ -1744,6 +1785,19 @@ class Sarif(Harness):
     def test_a_run_that_ended_without_a_report_uploads_nothing(self):
         self.assertNotIn('batch-1', self.prepare('.', sarif=None).outputs)
 
+    def test_a_report_from_a_run_with_no_verdict_stays_out_of_the_upload(self):
+        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
+        run = self.prepare_all({'.': SARIF, 'm1': one}, no_verdict=('m1',))
+        (doc,) = self.uploaded(run)
+        self.assertEqual({r['automationDetails']['id'] for r in doc['runs']}, {'deadset/'})
+        self.assertIn(
+            '::notice::No verdict was recorded for deadset at m1, so its SARIF report is skipped and its code scanning alerts stay as they were.',
+            run.out,
+        )
+        run = self.prepare_all({'.': SARIF}, no_verdict=('.',))
+        self.assertNotIn('batch-1', run.outputs)
+        self.assertIn('No run that reached a verdict wrote a SARIF report, so there is nothing to upload.', run.out)
+
     def batches(self, modules: int) -> StepRun:
         one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
         return self.prepare_all({'.': SARIF, **{f'm{i:02}': one for i in range(modules)}})
@@ -1763,6 +1817,7 @@ class Sarif(Harness):
         for i in range(81):
             (work / str(i) / 'run').mkdir()
             (work / str(i) / 'run' / 'report.json.sarif').write_text(json.dumps(one))
+            (work / str(i) / 'verdict').write_text('true\n')
         run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(work)})
         self.assertEqual(run.rc, 1, run.out)
         self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2', 'batch-3', 'batch-4'])
