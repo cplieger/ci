@@ -1093,6 +1093,89 @@ git tag b/v1.0.0-dev.1 "$F2"
 put README.md '# lanes, v2'
 F3=$(commit "docs: readme")
 chk "S60 once tagged on dev the lane is measured from its tag" "$(release S60t dev "$F2" "" "$F3")" 'false|[]|[]'
+
+# ── Test helper folders and test runner configs are not significant ────────
+export REPO_TYPE=ts SUBPACKAGES_JSON='[]' GO_LANES_JSON='[]'
+newrepo test-tooling
+put jsr.json '{"name":"@o/ui","version":"1.0.0"}'
+put package.json '{"name":"@o/ui","files":["src/","!src/**/test-helpers/**"]}'
+put src/index.ts 'export {}'
+put src/testing/test-helpers/silence-probe.ts 'export {}'
+put vitest.config.ts 'export default {}'
+put vitest.stryker.config.ts 'export default {}'
+put CONTRIBUTING.md '# contributing'
+G0=$(commit "feat: initial")
+git tag v1.0.0-dev.1 "$G0"
+put src/testing/test-helpers/silence-probe.ts 'export const probe = 1'
+put vitest.config.ts 'export default { reporters: [] }'
+put vitest.stryker.config.ts 'export default { reporters: [] }'
+put CONTRIBUTING.md '# contributing, v2'
+G1=$(commit "test: end a CI run whose page stops answering")
+chk "S61 a change to test helpers, runner configs and CONTRIBUTING.md releases nothing" "$(release S61 dev "$G0" "" "$G1")" 'false|[]|[]'
+chk "S61 MODE=paths finds nothing significant either" "$(paths "$G0" "$G1")" 'false|[]|[]|[]'
+put playwright.config.ts 'export default {}'
+put web/playwright.config.mjs 'export default {}'
+put stryker.config.mjs 'export default {}'
+put tsconfig.stryker.json '{}'
+put stryker.weekly.json '{"weekly": false}'
+put src/a/test-helpers/x.ts 'export {}'
+G2=$(commit "test: more runner configs")
+chk "S62 playwright, stryker and tsconfig.stryker configs, the weekly opt-out and a nested test-helpers folder are not significant" "$(paths "$G1" "$G2")" 'false|[]|[]|[]'
+chk "S62 and release mode releases nothing" "$(release S62 dev "$G1" "" "$G2")" 'false|[]|[]'
+put vitest.shared.config.ts 'export default {}'
+put src/playwright/config.ts 'export {}'
+put src/test-helpers.ts 'export {}'
+put src/helpers/x.ts 'export {}'
+put src/my-test-helpers/x.ts 'export {}'
+put stryker.config.mjs.map '{}'
+put stryker.weekly.json.bak '{}'
+put tsconfig.stryker.prod.json '{}'
+G3=$(commit "feat: names that only look like test tooling")
+chk "S63 a near miss of each name still ships" "$(paths "$G2" "$G3")" \
+  'true|[]|[]|["src/helpers/x.ts","src/my-test-helpers/x.ts","src/playwright/config.ts","src/test-helpers.ts","stryker.config.mjs.map","stryker.weekly.json.bak","tsconfig.stryker.prod.json","vitest.shared.config.ts"]'
+chk "S63 and release mode releases the root" "$(release S63 dev "$G2" "" "$G3")" 'true|[]|[]'
+git mv src/a/test-helpers/x.ts src/a/x.ts
+G4=$(commit "refactor: move a helper into the shipped source")
+chk "S64 a file moved out of a test-helpers folder ships at its new path" "$(paths "$G3" "$G4")" 'true|[]|[]|["src/a/x.ts"]'
+chk "S64 and release mode releases the root" "$(release S64 dev "$G3" "" "$G4")" 'true|[]|[]'
+mkdir -p src/test-helpers
+git mv src/helpers/x.ts src/test-helpers/x.ts
+G5=$(commit "refactor: move a shipped file into a test-helpers folder")
+chk "S65 a file moved into a test-helpers folder counts at its old path" "$(paths "$G4" "$G5")" 'true|[]|[]|["src/helpers/x.ts"]'
+chk "S65 and release mode releases the root" "$(release S65 dev "$G4" "" "$G5")" 'true|[]|[]'
+export REPO_TYPE=docker
+newrepo docker-test-tooling
+put Dockerfile 'FROM scratch'
+put web/playwright.config.ts 'export default {}'
+D0=$(commit "feat: initial")
+put web/playwright.config.ts 'export default { retries: 1 }'
+put web/test-helpers/page.ts 'export {}'
+D1=$(commit "test: e2e retries")
+chk "S66 in an image repo, a test runner config and a test helper are not significant" "$(paths "$D0" "$D1")" 'false|[]|[]|[]'
+chk "S66 and release mode rebuilds nothing for them" "$(release S66 stable "$D0" "$D0" "$D1")" 'false|[]|[]'
+# deadset-spec embeds all:corpus/fixtures, and its fixtures hold these names as data.
+export REPO_TYPE=go SUBPACKAGES_JSON='[]' GO_LANES_JSON='[]'
+newrepo embedded-test-tooling
+put go.mod 'module example.com/spec'
+put spec.go 'package spec
+
+import "embed"
+
+//go:embed all:corpus/fixtures
+var Fixtures embed.FS'
+put corpus/fixtures/x/target/playwright.config.ts 'export default {}'
+put corpus/fixtures/x/target/stryker.config.cjs 'module.exports = {}'
+put corpus/fixtures/x/target/test-helpers/page.ts 'export {}'
+H0=$(commit "feat: initial")
+git tag v1.0.0 "$H0"
+for f in corpus/fixtures/x/target/playwright.config.ts corpus/fixtures/x/target/stryker.config.cjs \
+  corpus/fixtures/x/target/test-helpers/page.ts; do
+  put "$f" 'export const v = 2'
+done
+H1=$(commit "fix: corpus fixtures")
+chk "S67 a test tooling name a non-test //go:embed names still ships" "$(paths "$H0" "$H1")" \
+  'true|[]|[]|["corpus/fixtures/x/target/playwright.config.ts","corpus/fixtures/x/target/stryker.config.cjs","corpus/fixtures/x/target/test-helpers/page.ts"]'
+chk "S67 and the release owes the root" "$(release S67 dev "$H0" "$H0" "$H1")" 'true|[]|[]'
 cd "$WORK" || exit 1
 
 echo "PASS: path significance ($PASS checks)"

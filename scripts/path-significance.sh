@@ -97,14 +97,18 @@ EXCLUDE_PATTERNS=(
   '(^|/)eslint\.config\.(mjs|js|cjs)$'
   '(^|/)eslint\.config\.base\.mjs$'
   '(^|/)vitest\.config\.(ts|js)$'
-  '(^|/)tsconfig\.(test|tests|node)\.json$'
+  '(^|/)tsconfig\.(test|tests|node|stryker)\.json$'
+  '(^|/)vitest\.stryker\.config\.(ts|mts|cts|js|mjs|cjs)$'
+  '(^|/)playwright\.config\.(ts|mts|cts|js|mjs|cjs)$'
   # Root-anchored only: a nested static-src/tsconfig.json is a tsc build input
   # of the web client a Go binary embeds.
   '^tsconfig\.json$'
   '(^|/)deadset(-ignore|-baseline|-edges)?\.json$'
   # knip's configs.
   '(^|/)(\.knip\.jsonc?|knip\.(jsonc?|[jt]s)|knip\.config\.[jt]s)$'
-  '(^|/)stryker\.config\.json$'
+  '(^|/)stryker\.config\.(json|js|mjs|cjs)$'
+  # The weekly mutation run's opt-out (scripts/stryker-shard.py): CI input.
+  '(^|/)stryker\.weekly\.json$'
   '(^|/)\.golangci\.(yaml|yml)$'
   # go-ci's opt-in to a module's build-tagged tests: CI input, never shipped.
   '(^|/)\.go-test-tags$'
@@ -158,6 +162,7 @@ EXCLUDE_PATTERNS=(
   '\.fuzz\.test\.ts$'
   '\.property\.test\.ts$'
   '(^|/)__test-helpers__/'
+  '(^|/)test-helpers/'
   '(^|/)__snapshots__/'
   '(^|/)test-stubs/'
   '(^|/)fc-strict-setup\.ts$'
