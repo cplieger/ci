@@ -162,7 +162,8 @@ jobs:
     needs: fanout
     strategy:
       fail-fast: false
-      # Each call runs up to 4 jobs at once: 8 of the account's 40, for about two days.
+      # Each call runs up to 5 jobs at once: 10 of the account's 40. With 8 the run
+      # could last until Sunday night, and monthly.yaml counts on it being over.
       max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
