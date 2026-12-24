@@ -20,7 +20,6 @@ did not finish; rerun it or
 every major — drop the suffix
 failed for {p.tag}; STOPPING. Restore with:
 failed for {p.tag}; aborting before any
-found in input; did the run
 git-cliff config; the default resolves
 git-cliff\'s version base; delete both)
 has issues disabled; skipped {args.mode} for
@@ -52,14 +51,11 @@ report diffs only; no push, no
 required_linear_history=on (want off; the merge model
 rulesets unreadable (API); rulesets not graded
 runs unreadable (API); version tags not
-start with {PREFIX!r}; the action's output
 suffix (want '{want}'; apps use the
-suites in 'entries'; nothing was published
 sum layer sizes; skipping size badge
 sync failed — {detail}
 the canonical — the next sync
 the concurrency probe; letting gremlins report
-the newest point; 0 means leave
 this tag (repeatable; unknown tags are
 trigger move-major-tag.yaml — neither is possible
 unreachable history) — treating all tracked
