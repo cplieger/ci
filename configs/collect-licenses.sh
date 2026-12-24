@@ -464,27 +464,29 @@ files=0
 missing=""
 
 # copy_files SRC_DIR DEST_DIR all|licenses: copy the regular files at SRC_DIR's root (all
-# of them, or the license and notice names only) into DEST_DIR; sets $copied, and $own to
-# the license texts among them: a third-party notice covers copied code, not the folder's.
+# of them, or the license and notice names only) into DEST_DIR; sets $copied, $same when an
+# earlier copy already holds one of them, and $own to the license texts among them: a
+# third-party notice covers copied code, not the folder's.
 # Two modules can map one path (a parent's sub/LICENSE and module sub's own): the same
 # bytes are one text, and two different texts fail the build rather than one replacing
 # the other.
 copy_files() {
   copied=0
+  same=""
   own=0
   for f in "$1"/*; do
     [ -f "$f" ] || continue
     if [ "$3" = licenses ]; then
       case "$(printf '%s' "${f##*/}" | tr '[:lower:]' '[:upper:]')" in
         *.GO) continue ;;
-        THIRD_PARTY_NOTICES*) ;;
+        THIRD_PARTY_NOTICES* | THIRD-PARTY*) ;;
         LICENSE* | LICENCE* | COPYING* | NOTICE*) own=$((own + 1)) ;;
         *) continue ;;
       esac
     fi
     to=$2/${f##*/}
     if [ -e "$to" ]; then
-      cmp -s "$f" "$to" && continue
+      cmp -s "$f" "$to" && same=1 && continue
       first=$(awk -F "$tab" -v to="$to" '$1 == to { print $2; exit }' "$work/placed")
       printf 'collect-licenses: two texts for %s: %s and %s\n' "${to#"$OUT/"}" \
         "${first:-a text already in $OUT}" "$f" >&2
@@ -581,7 +583,7 @@ while IFS="$tab" read -r path dir folder; do
   [ "$folder" = "$dir" ] || continue
   if [ "$own" -eq 0 ] && [ "$path" != "$main_path" ]; then
     copy_files "$main_dir/licenses/$path" "$OUT/$path" all
-    if [ "$copied" -eq 0 ]; then
+    if [ "$copied" -eq 0 ] && [ -z "$same" ]; then
       missing="$missing
 $path (at $dir; add licenses/$path/ to the repo or drop the module)"
       continue

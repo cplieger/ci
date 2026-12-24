@@ -2,7 +2,7 @@
 # An image's Release assets in one directory: the SBOM, each tree file (the tree's dashboards, then
 # TREE_FILES) and any opted-in client binaries, each with a cosign bundle and, but the SBOM, a .sha256.
 #   stage <tree-ish> <dir>  writes each tree file the tree holds into an existing <dir>, with its checksum; reads git in the working directory
-#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree, inside its module, for linux and each system the module's .go-os declares, on amd64 and arm64, as <name>-<goos>-<goarch>[.exe] with its checksum, linked with -X main.version=<tag> (a no-op unless main declares version), and lists them in <dir>/binary-assets.txt once all are built; without BINARIES it builds nothing and writes the list empty
+#   build <tree-ish> <tag> <dir>  with BINARIES=<name>=<package>, builds the package at the tree, inside its module, for linux and each system the module's .go-os declares, on amd64 and arm64, as <name>-<goos>-<goarch>[.exe] with its checksum, linked with -X main.version=<tag> (a no-op unless main declares version), writes the license texts of all they link as LICENSES.txt with its checksum, and lists binaries and texts in <dir>/binary-assets.txt once all are built; without BINARIES it builds nothing and writes the list empty
 #   sign <tag> <dir>        writes <file>.sigstore.json beside the SBOM and each staged file
 #   names <tag> <dir>       prints the Release's asset names, one per line; fails naming the first file <dir> lacks or holds empty
 #   check <tag> <name...>   fails naming the first name GITHUB_REPOSITORY's published Release of <tag> does not list
@@ -26,6 +26,7 @@ TREE_FILES=(docs/openapi.json)
 # Not an asset: the build step writes it once every binary is built, empty without
 # BINARIES; sign and names refuse a directory without it rather than guess.
 BINARY_LIST=binary-assets.txt
+LICENSE_TEXTS=LICENSES.txt
 
 die() {
   gha_annotate error '%s' "$*" >&2
@@ -117,7 +118,8 @@ cmd_build() { # <tree-ish> <tag> <dir>
   # A worktree of the tree, so the binary is the release commit's whatever the
   # job checked out.
   BUILD_TREE=$(mktemp -d)
-  trap 'git worktree remove --force "$BUILD_TREE" 2>/dev/null || rm -rf -- "$BUILD_TREE"' EXIT
+  TEXTS=$(mktemp -d)
+  trap 'git worktree remove --force "$BUILD_TREE" 2>/dev/null || rm -rf -- "$BUILD_TREE"; rm -rf -- "$TEXTS"' EXIT
   git worktree add --quiet --detach "$BUILD_TREE" "$tree" || die "git cannot check out ${tree} to build ${name}"
   mod=$(cd "$BUILD_TREE" 2>&1 && client_module "$pkg") \
     || die "${name} cannot be built from ${tree}: ${mod}. ${tag} is not published without it."
@@ -136,8 +138,19 @@ cmd_build() { # <tree-ish> <tag> <dir>
         || die "${out} is missing, because go build of ${pkg} for ${goos}/${goarch} failed. ${tag} is not published without it."
       (cd "$dir" && sha256sum "$out" >"$out.sha256")
       built+=("$out")
+      # Per target, because a module can be linked on one system alone.
+      (cd "$BUILD_TREE/$mod" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+        sh "$TOOLS/../configs/collect-licenses.sh" --name "$name" --out "$TEXTS" "$rel") \
+        || die "${LICENSE_TEXTS} is missing, because the license texts of ${out} could not be collected. ${tag} is not published without it."
     done
   done
+  (cd "$TEXTS" && find . -type f | LC_ALL=C sort | while IFS= read -r out; do
+    printf '======== %s ========\n\n' "${out#./}"
+    cat "$out"
+    printf '\n\n'
+  done) >"$dir/$LICENSE_TEXTS"
+  (cd "$dir" && sha256sum "$LICENSE_TEXTS" >"$LICENSE_TEXTS.sha256")
+  built+=("$LICENSE_TEXTS")
   printf '%s\n' "${built[@]}" >"$dir/$BINARY_LIST"
 }
 

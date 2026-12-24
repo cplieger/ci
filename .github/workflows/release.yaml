@@ -566,7 +566,12 @@ jobs:
             docker-fclones-scheduler)
               IMAGE_LICENSES="Apache-2.0 AND MIT" ;;
             subflux)
-              IMAGE_LICENSES="AGPL-3.0-or-later AND GPL-2.0-or-later" ;;
+              IMAGE_LICENSES="AGPL-3.0-or-later AND GPL-3.0-only AND GPL-2.0-or-later" ;;
+            seadex-scout)
+              IMAGE_LICENSES="GPL-3.0-or-later AND GPL-3.0-only" ;;
+            pg-autodump)
+              # psql links readline (GPL-3.0-or-later).
+              IMAGE_LICENSES="Apache-2.0 AND PostgreSQL AND GPL-3.0-or-later" ;;
             marotte)
               IMAGE_LICENSES="AGPL-3.0-or-later AND OFL-1.1" ;;
             web-terminal-kiro|web-terminal-server)

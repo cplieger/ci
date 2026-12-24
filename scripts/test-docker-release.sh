@@ -1585,7 +1585,7 @@ SH
 chmod 755 "$NBIN/sleep" "$NBIN/cosign"
 NOTESREPO="$WORK/notesrepo"
 git init -q -b main "$NOTESREPO"
-commit_in "$NOTESREPO" "feat: first" main.go=v1 go.mod="module example.com/app" .go-os=darwin,windows >/dev/null
+commit_in "$NOTESREPO" "feat: first" main.go=v1 go.mod="module example.com/app" .go-os=darwin,windows LICENSE=app-license >/dev/null
 prev_sbom() { # env-prefixed: runs the step in NOTESREPO; prints EXIT=n on failure
   : >"$COSIGN_LOG"
   rm -f "$WORK/sbom-prev.spdx.json"
@@ -1793,10 +1793,25 @@ ln -s "$NBIN/cosign" "$NBIN/sleep" "$ABIN/"
 # ldflags, the package and the first line of main.go in its working directory,
 # and logs the call; GO_FAIL_TARGET fails one target's build. It refuses a build
 # without -trimpath, -buildmode=exe or GOWORK=off, or of anything but one
-# existing directory named once.
-export GO_LOG="$WORK/go.log"
+# existing directory named once. For collect-licenses.sh it reports a module
+# that links the standard library and, on Windows alone, a second module.
+export GO_LOG="$WORK/go.log" GO_ROOT="$WORK/goroot" GO_WINMOD="$WORK/winmod"
+mkdir -p "$GO_ROOT" "$GO_WINMOD"
+echo go-license >"$GO_ROOT/LICENSE"
+echo winmod-license >"$GO_WINMOD/LICENSE"
 cat >"$ABIN/go" <<'SH'
 #!/bin/sh
+case "$*" in
+  'env GOROOT') echo "$GO_ROOT" && exit ;;
+  'list -m -f {{.Path}}') echo example.com/app && exit ;;
+  'list -m -f {{.Dir}}') pwd && exit ;;
+  'list -f '*) echo example.com/app && exit ;;
+  'list -deps -f '*)
+    printf 'd\texample.com/app\t%s\t%s\n' "$PWD" "$PWD"
+    [ "$GOOS" != windows ] || printf 'd\texample.com/winmod\t%s\t%s\n' "$GO_WINMOD" "$GO_WINMOD"
+    exit
+    ;;
+esac
 [ "$1" = build ] || { echo "stub: unexpected go $*" >&2 && exit 22; }
 shift
 out="" ldflags="" pkg="" trim="" exe=""
@@ -1823,8 +1838,8 @@ SH
 chmod 755 "$ABIN/go"
 sorted_words() { tr ' ' '\n' <<<"$*" | sed '/^$/d' | sort | tr '\n' ' '; }
 BIN_NAMES=""
-for t in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64.exe windows-arm64.exe; do
-  BIN_NAMES="$BIN_NAMES app-$t app-$t.sha256 app-$t.sigstore.json"
+for t in app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 app-windows-amd64.exe app-windows-arm64.exe LICENSES.txt; do
+  BIN_NAMES="$BIN_NAMES $t $t.sha256 $t.sigstore.json"
 done
 assets() { # <tag> -> rc|the files handed on, in ASSETS_DIR, with a log in $WORK/assets.log
   local rc=0
@@ -1847,7 +1862,7 @@ chk "D-A2 signed with the release's own bundle name" "$(grep '^sign-blob' "$COSI
 : >"$GO_LOG"
 r=$(BINARIES='app=.' assets v1.2.0)
 chk "D-A2 with BINARIES the repair builds the tag's binaries beside its SBOM" "$r|$(signed)" \
-  "0|$(sorted_words "$BIN_NAMES binary-assets.txt sbom.spdx.json sbom.spdx.json.sigstore.json")|7"
+  "0|$(sorted_words "$BIN_NAMES binary-assets.txt sbom.spdx.json sbom.spdx.json.sigstore.json")|8"
 chk "D-A2 from the tag's own tree, with the tag in -ldflags" "$(cat "$ASSETS_DIR/app-linux-amd64")" \
   "linux/amd64 cgo=0 ldflags=-s -w -X main.version=v1.2.0 pkg=. main=$(git -C "$NOTESREPO" show v1.2.0:main.go)"
 DSH=$(commit_in "$NOTESREPO" "feat: ship a dashboard" grafana-dashboard.json='{"uid":"app"}')
@@ -2062,7 +2077,7 @@ printf 'v9-working-tree\n' >"$NOTESREPO/main.go"
 r=$(BINARIES='app=.' stage_signed "$DSH")
 git -C "$NOTESREPO" checkout -q -- main.go
 chk "D-B3 BINARIES builds Linux and each .go-os system on both arches, each with its checksum and signature, beside the other assets" \
-  "$r|$(signed)" "0|$(sorted_words "$BIN_NAMES binary-assets.txt $DASH_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|8"
+  "$r|$(signed)" "0|$(sorted_words "$BIN_NAMES binary-assets.txt $DASH_NAMES sbom.spdx.json sbom.spdx.json.sigstore.json")|9"
 chk "D-B3 each from the release commit's tree, without cgo, with the tag in -ldflags" \
   "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
   "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=$(git -C "$NOTESREPO" show "$DSH:main.go")"
@@ -2077,12 +2092,15 @@ each_binary() { # -> each listed binary's target when its stub output and its ch
     else
       printf 'bad %s ' "$f"
     fi
-  done <binary-assets.txt
+  done < <(grep -v '^LICENSES' binary-assets.txt)
 }
 chk "D-B3 each binary is built for its own target from the commit, with its own checksum record" \
   "$(cd "$SSRT/release-assets" && each_binary)" "linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 "
-chk "D-B3 the list names the six binaries in target order" "$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt")" \
-  "app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 app-windows-amd64.exe app-windows-arm64.exe "
+chk "D-B3 the list names the six binaries in target order, then their license texts" "$(tr '\n' ' ' <"$SSRT/release-assets/binary-assets.txt")" \
+  "app-linux-amd64 app-linux-arm64 app-darwin-amd64 app-darwin-arm64 app-windows-amd64.exe app-windows-arm64.exe LICENSES.txt "
+chk "D-B3 which hold the texts of all any binary links, one system's modules included, with their checksum" \
+  "$(sed '/^$/d' "$SSRT/release-assets/LICENSES.txt" | tr '\n' ' ')|$(cd "$SSRT/release-assets" && sha256sum -c LICENSES.txt.sha256)" \
+  "======== app/LICENSE ======== app-license ======== example.com/winmod/LICENSE ======== winmod-license ======== go/LICENSE ======== go-license |LICENSES.txt: OK"
 chk "D-B3 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
 for case in 'app|app' '=.|' 'App=.|App' '.app=.|.app' 'a/b=.|a/b' 'app=cmd/app|cmd/app' 'app=/abs|/abs' 'app=./|./' \
   'app=./cmd/app/|./cmd/app/' 'app=.//cmd/app|.//cmd/app' 'app=./../x|./../x' 'app=./.hidden|./.hidden' \
@@ -2101,6 +2119,10 @@ chk "D-B5 a failed build fails the step, signing nothing" "$r|$(signed)" "1|0"
 chk "D-B5 and lists no binary" "$([ -e "$SSRT/release-assets/binary-assets.txt" ] && echo list || echo none)" "none"
 chk_has "D-B5 naming the binary and the target" "$(cat "$WORK/ss.log")" \
   "::error::app-darwin-amd64 is missing, because go build of . for darwin/amd64 failed. v2.0.1 is not published without it."
+r=$(GO_WINMOD="$WORK/no-license" BINARIES='app=.' stage_signed "$DSH" | cut -d'|' -f1)
+chk "D-B5 a linked module without a license text fails the step, signing nothing" "$r|$(signed)" "1|0"
+chk_has "D-B5 naming the file and the binary" "$(cat "$WORK/ss.log")" \
+  "::error::LICENSES.txt is missing, because the license texts of app-windows-amd64.exe could not be collected. v2.0.1 is not published without it."
 chk "D-B5 and leaves no worktree behind" "$(git -C "$NOTESREPO" worktree list | wc -l | tr -d ' ')" "1"
 mkdir -p "$WORK/stale"
 printf 'app-linux-amd64\n' >"$WORK/stale/binary-assets.txt"
@@ -2116,7 +2138,7 @@ B_LINUX=$(git -C "$NOTESREPO" rev-parse HEAD)
 B_ROOTCMD=$(commit_in "$NOTESREPO" "feat: a client command" cmd/app/main.go=root-client)
 B_DARWIN=$(commit_in "$NOTESREPO" "feat: a macOS client" .go-os=darwin)
 B_NESTED=$(commit_in "$NOTESREPO" "feat: a client module" cmd/app/go.mod="module example.com/app/cmd/app" \
-  cmd/app/.go-os=windows cmd/app/main.go=nested-client cmd/app/internal/x/x.go=x)
+  cmd/app/.go-os=windows cmd/app/main.go=nested-client cmd/app/internal/x/x.go=x cmd/app/LICENSE=client-license)
 ln -s "$WORK" "$NOTESREPO/cmd/out"
 git -C "$NOTESREPO" add cmd/out
 git -C "$NOTESREPO" commit -q -m "chore: a link out of the tree"
@@ -2142,15 +2164,15 @@ built() { # <commit> <package> -> rc|the binary list|the targets go built, with 
   r=$(BINARIES="app=$2" stage_signed "$1" | cut -d'|' -f1)
   echo "$r|$(if [ -e "$list" ]; then tr '\n' ' ' <"$list"; else echo "no list"; fi)|$(tr '\n' ' ' <"$GO_LOG")"
 }
-LINUX_BINS="app-linux-amd64 app-linux-arm64" LINUX_GO="linux/amd64 linux/arm64"
-WIN_BINS="$LINUX_BINS app-windows-amd64.exe app-windows-arm64.exe " WIN_GO="$LINUX_GO windows/amd64 windows/arm64 "
+LINUX_BINS="app-linux-amd64 app-linux-arm64" TEXTS="LICENSES.txt" LINUX_GO="linux/amd64 linux/arm64"
+WIN_BINS="$LINUX_BINS app-windows-amd64.exe app-windows-arm64.exe $TEXTS " WIN_GO="$LINUX_GO windows/amd64 windows/arm64 "
 chk "D-B6 a module with no .go-os gets Linux binaries alone, whatever the checkout declares" "$(built "$B_LINUX" .)" \
-  "0|$LINUX_BINS |$LINUX_GO "
-chk "D-B6 a command below the root module is that module's" "$(built "$B_ROOTCMD" ./cmd/app)" "0|$LINUX_BINS |$LINUX_GO "
+  "0|$LINUX_BINS $TEXTS |$LINUX_GO "
+chk "D-B6 a command below the root module is that module's" "$(built "$B_ROOTCMD" ./cmd/app)" "0|$LINUX_BINS $TEXTS |$LINUX_GO "
 chk "D-B6 and go builds it by its path, from the root" "$(head -c 200 "$SSRT/release-assets/app-linux-arm64")" \
   "linux/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=./cmd/app main=$DSH_MAIN"
 chk "D-B6 one declared system adds its two" "$(built "$B_DARWIN" .)" \
-  "0|$LINUX_BINS app-darwin-amd64 app-darwin-arm64 |$LINUX_GO darwin/amd64 darwin/arm64 "
+  "0|$LINUX_BINS app-darwin-amd64 app-darwin-arm64 $TEXTS |$LINUX_GO darwin/amd64 darwin/arm64 "
 chk "D-B6 the package's own module decides, not the root's" "$(built "$B_NESTED" ./cmd/app)" "0|$WIN_BINS|$WIN_GO"
 chk "D-B6 and go builds it inside that module" "$(head -c 200 "$SSRT/release-assets/app-windows-arm64.exe")" \
   "windows/arm64 cgo=0 ldflags=-s -w -X main.version=v2.0.1 pkg=. main=nested-client"

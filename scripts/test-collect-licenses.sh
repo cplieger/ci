@@ -755,6 +755,8 @@ dep() {
 dep "$root/licensed" example.com/licensed licensed
 printf 'the licensed license\n' >"$root/licensed/LICENSE"
 printf 'the licensed notice\n' >"$root/licensed/NOTICE"
+# mholt/acmez names its notice of copied code THIRD-PARTY.
+printf 'the licensed copied code\n' >"$root/licensed/THIRD-PARTY"
 
 dep "$root/copying" example.com/copying copying
 printf 'the copying license\n' >"$root/copying/COPYING"
@@ -902,9 +904,13 @@ run "$root/out"
 if [ "$rc" -eq 0 ]; then pass 'with the override in place the run exits 0'; else fail 'with the override in place the run exits 0' "rc=$rc: $out"; fi
 if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'success prints exactly one line'; else fail 'success prints exactly one line' "$out"; fi
 case "$out" in
-  'collect-licenses: 7 modules, 18 files under '*) pass 'the summary counts modules and files' ;;
+  'collect-licenses: 7 modules, 19 files under '*) pass 'the summary counts modules and files' ;;
   *) fail 'the summary counts modules and files' "$out" ;;
 esac
+
+# release-assets.sh collects every target of a client into one tree.
+run "$root/out"
+if [ "$rc" -eq 0 ]; then pass 'a second run into the same tree exits 0, the override included'; else fail 'a second run into the same tree exits 0, the override included' "rc=$rc: $out"; fi
 
 o="$root/out"
 expect_file 'the image root carries LICENSE' "$o/app/LICENSE"
@@ -913,6 +919,7 @@ expect_file 'the image root carries THIRD_PARTY_NOTICES.md' "$o/app/THIRD_PARTY_
 expect_absent 'the main module is not duplicated under its module path' "$o/example.com/app"
 expect_file 'a dependency LICENSE lands under the module path' "$o/example.com/licensed/LICENSE"
 expect_file 'a dependency NOTICE travels with its LICENSE' "$o/example.com/licensed/NOTICE"
+expect_file 'a THIRD-PARTY file is a third-party notice' "$o/example.com/licensed/THIRD-PARTY"
 expect_file 'a COPYING file is a license file' "$o/example.com/copying/COPYING"
 expect_absent 'a LICENSES directory is not copied as a file' "$o/example.com/copying/LICENSES"
 expect_file 'a lowercase license.md is collected' "$o/example.com/lower/license.md"
