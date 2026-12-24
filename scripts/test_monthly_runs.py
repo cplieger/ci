@@ -33,6 +33,8 @@ case "$2" in
     jq -r "$4" "$RUNS/$name.json" ;;
 esac
 """
+# The step runs on 21 January 2027.
+DATE = '#!/usr/bin/env bash\nPATH=${PATH#*:} exec date -d 2027-01-21 "$@"\n'
 
 
 def run(minutes: int, conclusion: str = 'failure', title: str = 'Monthly x') -> dict:
@@ -40,24 +42,32 @@ def run(minutes: int, conclusion: str = 'failure', title: str = 'Monthly x') -> 
     return {
         'display_title': title,
         'conclusion': conclusion,
+        'created_at': '2027-01-07T08:00:00Z',
         'run_started_at': '2027-01-07T08:00:00Z',
         'updated_at': end,
     }
 
 
 FULL = run(600)
+DECEMBER = {**FULL, 'created_at': '2026-12-31T08:00:00Z'}
 # The hour of waiting for GitHub's request limit, and then red.
 AT_ONCE = run(75)
 
 
 class Monthly(unittest.TestCase):
-    def start(self, runs: dict[str, list[dict]], **env: str) -> tuple[int, list[str]]:
-        """The step's exit and the workflows it started, given this month's RUNS."""
+    def start(
+        self, runs: dict[str, list[dict]], december: tuple[str, ...] = (GO, WEB, LINKS), **env: str
+    ) -> tuple[int, list[str]]:
+        """The step's exit and the workflows it started, given this month's RUNS and
+        the names that had a full run in DECEMBER."""
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / 'bin').mkdir()
         gh_stub.install(tmp / 'bin', GH)
+        (tmp / 'bin' / 'date').write_text(DATE)
+        (tmp / 'bin' / 'date').chmod(0o755)
         for name in (GO, WEB, LINKS):
-            (tmp / f'{name}.json').write_text(json.dumps({'workflow_runs': runs.get(name, [])}))
+            listed = runs.get(name, []) + [DECEMBER] * (name in december)
+            (tmp / f'{name}.json').write_text(json.dumps({'workflow_runs': listed}))
         github = {'token': 't', 'ref_name': 'main', 'repository': 'cplieger/ci'}
         (tmp / 'ctx.json').write_text(json.dumps({'github': github}))
         (tmp / 'cwd').mkdir()
@@ -100,6 +110,11 @@ class Monthly(unittest.TestCase):
 
     def test_a_run_limited_to_some_repositories_is_not_the_month_s_run(self):
         self.assertEqual(self.start({GO: [run(600, 'success', 'Monthly x (access)')]}), (0, [GO]))
+
+    def test_a_run_last_month_never_had_turns_it_red_until_it_had_its_turn(self):
+        self.assertEqual(self.start({GO: [FULL]}, december=(GO, LINKS)), (1, [WEB]))
+        self.assertEqual(self.start({GO: [FULL], WEB: [AT_ONCE]}, december=(GO,)), (1, [LINKS]))
+        self.assertEqual(self.start({GO: [FULL], WEB: [FULL]}, december=(GO, LINKS)), (0, [LINKS]))
 
     def test_a_listing_that_cannot_be_read_starts_nothing_and_fails(self):
         self.assertEqual(self.start({}, FAIL=WEB), (1, []))

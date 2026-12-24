@@ -56,6 +56,7 @@ TARGET_CODE_JOBS = {
 # Scheduled jobs that hold CI_SCHEDULE or the run's token and run no target code; a
 # `repo` job only passes CI_SCHEDULE to the per-repository workflow it calls.
 NO_TARGET_CODE = {
+    ('monthly.yaml', 'start'),
     ('weekly-stryker.yaml', 'fanout'),
     ('weekly-stryker.yaml', 'repo'),
     ('mutation-stryker-repo.yaml', 'shard'),
@@ -87,9 +88,9 @@ LISTING_WORKFLOWS = [
     'weekly-links.yaml',
     'weekly-stryker.yaml',
 ]
-# Every weekly workflow and every per-repository entry a repository can call for
+# Every weekly workflow, the one that starts the monthly runs and every per-repository entry a repository can call for
 # itself: the rule binds the jobs that run a repository's code wherever they run.
-SCHEDULED = ('weekly-*.yaml', '*-repo.yaml')
+SCHEDULED = ('monthly.yaml', 'weekly-*.yaml', '*-repo.yaml')
 TOOLCHAIN = ('actions/setup-go@', 'actions/setup-node@')
 
 

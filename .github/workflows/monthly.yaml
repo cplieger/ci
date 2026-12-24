@@ -4,6 +4,8 @@
 # that failed is made up on a later Thursday, and a run of up to three days is over
 # before animap-source's export on Monday 08:30 UTC. Cron alone cannot say this: a day
 # of the month falls on any weekday, and with a weekday beside it means either.
+# It ends red while one of them had no full run since last month began, because a run
+# that never got going reports nothing itself.
 name: Monthly runs
 
 on:
@@ -48,19 +50,27 @@ jobs:
           set -euo pipefail
           . scripts/gh-api.sh
           month=$(date -u +%Y-%m)
+          last=$(date -u -d "${month}-01 -1 day" +%Y-%m)
           for run in weekly-gremlins weekly-stryker weekly-links; do
-            gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${run}.yaml/runs?branch=${REF}&created=%3E%3D${month}-01&per_page=100" --jq "
-              [.workflow_runs[] | select(.display_title | endswith(\")\") | not)]
-              | \"\(length) \(any(.[]; .conclusion == \"success\"
-                or (.updated_at | fromdate) - (.run_started_at | fromdate) > 7200)) ${run}\"" >>"${RUNNER_TEMP}/runs"
+            gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${run}.yaml/runs?branch=${REF}&created=%3E%3D${last}-01&per_page=100" --jq "
+              [.workflow_runs[] | select(.display_title | endswith(\")\") | not)
+                | {now: (.created_at >= \"${month}\"), full: (.conclusion == \"success\"
+                  or (.updated_at | fromdate) - (.run_started_at | fromdate) > 7200)}]
+              | \"\(map(select(.now)) | length) \(any(.[]; .now and .full)) ${run} \(any(.[]; .full and (.now | not)))\"" \
+              >>"${RUNNER_TEMP}/runs"
           done
           due=$(sort -s -n -k1,1 "${RUNNER_TEMP}/runs" | awk '$2 == "false" && !n++ { print $3 }')
           if [ -z "${due}" ]; then
             echo "every monthly run had its turn in ${month}"
-            exit 0
+          else
+            gh_api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${due}.yaml/dispatches" -f ref="${REF}"
+            gha_say 'started %s' "${due}"
           fi
-          gh_api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${due}.yaml/dispatches" -f ref="${REF}"
-          gha_say 'started %s' "${due}"
+          missed=$(awk '$2 $4 == "falsefalse" { printf " %s", $3 }' "${RUNNER_TEMP}/runs")
+          if [ -n "${missed}" ]; then
+            gha_annotate error 'no full run since %s-01:%s' "${last}" "${missed}"
+            exit 1
+          fi
 
   # `needs:` must list every other job in this workflow.
   notify:
