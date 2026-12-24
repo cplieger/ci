@@ -251,7 +251,7 @@ class SkeletonTest(unittest.TestCase):
     def test_links_body(self) -> None:
         proc = self.links_body('cplieger/ci')
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(proc.stdout.startswith('Automated weekly external-link check.'))
+        self.assertTrue(proc.stdout.startswith('Automated monthly external-link check.'))
         self.assertIn(
             '<!-- links-data -->\n## Errors\n\n* [404] https://example.invalid/x\n<!-- /links-data -->',
             proc.stdout,
