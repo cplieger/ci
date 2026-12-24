@@ -594,6 +594,8 @@ def live_label(n: int, n_runs: int, *, judged: bool) -> tuple[str, str]:
             f'Unconfirmed — LIVED in {n} of {n_runs} runs and judged in fewer than all of them',
             ' open',
         )
+    if n_runs == 1:
+        return 'Lived: no test caught it', ''
     if n == n_runs:
         return f'Solid gap — LIVED in all {n_runs} runs (known coverage hole)', ''
     if n == 1:

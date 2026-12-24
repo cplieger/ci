@@ -924,7 +924,7 @@ jq = args[args.index('--jq') + 1] if '--jq' in args else ''
 if '/jobs' in url:
     # The walk's one page, as `gh api -i` prints it.
     sys.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + json.dumps({'jobs': scenario['jobs']}))
-elif jq == '.run_started_at':
+elif jq == '.run_started_at' and not os.environ.get('GH_GATE_NO_RUN'):
     sys.stdout.write(scenario['run_started_at'] + '\n')
 else:
     sys.stderr.write('gate stub gh: unhandled url %s\n' % url)
@@ -1079,6 +1079,12 @@ class GatePolicyTest(unittest.TestCase):
         self.assertEqual(self.tracker_mode(), 'recur')
         body = Path(self.tracker_flag('--body-file')).read_text()
         self.assertIn('GitHub did not list the jobs, so open the run', body)
+
+    def test_a_start_github_does_not_give_counts_as_unwatched(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {'GH_GATE_NO_RUN': '1'}):
+            proc = self.run_gate(event='workflow_dispatch', jobs=FAILED_JOBS, minutes_ago=5)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.tracker_mode(), 'recur')
 
     def test_schedule_green_closes(self) -> None:
         proc = self.run_gate(event='schedule', jobs=SUCCESS_JOBS, minutes_ago=5)

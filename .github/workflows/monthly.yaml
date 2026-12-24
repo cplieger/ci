@@ -38,7 +38,8 @@ jobs:
           python-version: "3.15"
 
       # A run limited to some repositories carries their names in its title, `(...)`. One
-      # that ended red within the hour tested nothing, so its month is still open.
+      # that ended red within two hours, an hour of which may be the wait for GitHub's
+      # request limit, tested next to nothing, so its month is still open.
       - name: Start the monthly run that is due
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,10 +49,10 @@ jobs:
           . scripts/gh-api.sh
           month=$(date -u +%Y-%m)
           for run in weekly-gremlins weekly-stryker weekly-links; do
-            gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${run}.yaml/runs?created=%3E%3D${month}-01&per_page=100" --jq "
+            gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${run}.yaml/runs?branch=${REF}&created=%3E%3D${month}-01&per_page=100" --jq "
               [.workflow_runs[] | select(.display_title | endswith(\")\") | not)]
               | \"\(length) \(any(.[]; .conclusion == \"success\"
-                or (.updated_at | fromdate) - (.run_started_at | fromdate) > 3600)) ${run}\"" >>"${RUNNER_TEMP}/runs"
+                or (.updated_at | fromdate) - (.run_started_at | fromdate) > 7200)) ${run}\"" >>"${RUNNER_TEMP}/runs"
           done
           due=$(sort -s -n -k1,1 "${RUNNER_TEMP}/runs" | awk '$2 == "false" && !n++ { print $3 }')
           if [ -z "${due}" ]; then

@@ -150,13 +150,17 @@ jobs:
 
           # Duration of THIS attempt, from the run's own start, so a rerun is
           # timed from when it started rather than from the first attempt.
-          started=$(gh_api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq '.run_started_at')
-          minutes=$(( ( $(date -u +%s) - $(date -u -d "$started" +%s) ) / 60 ))
+          minutes=-1
+          if started=$(gh_api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq '.run_started_at'); then
+            minutes=$(( ( $(date -u +%s) - $(date -u -d "$started" +%s) ) / 60 ))
+          fi
           # GitHub has stamped run_started_at an hour past the runner's clock
-          # (run 41288831230), which made a negative duration.
+          # (run 41288831230), which made a negative duration. A run whose
+          # duration is unknown counts as unwatched.
           duration="${minutes} min"
           if [ "$minutes" -lt 0 ]; then
             duration='duration unknown'
+            minutes=$WATCHED_MINUTES
           fi
 
           full_scope=false

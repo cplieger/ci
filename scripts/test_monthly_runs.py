@@ -46,7 +46,8 @@ def run(minutes: int, conclusion: str = 'failure', title: str = 'Monthly x') -> 
 
 
 FULL = run(600)
-AT_ONCE = run(2)
+# The hour of waiting for GitHub's request limit, and then red.
+AT_ONCE = run(75)
 
 
 class Monthly(unittest.TestCase):
@@ -73,6 +74,10 @@ class Monthly(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, environ), redirect_stderr(io.StringIO()):
             rc = workflow_replay.main(argv)
         calls = (tmp / 'log').read_text().splitlines()
+        self.assertEqual(
+            sum('.yaml/runs?' in c for c in calls),
+            sum('.yaml/runs?branch=main&' in c for c in calls),
+        )
         started = [c for c in calls if '/dispatches' in c]
         for call in started:
             self.assertTrue(call.endswith('.yaml/dispatches -f ref=main'), call)

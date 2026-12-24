@@ -14583,12 +14583,19 @@ def test_workflow_leaves_a_module_with_no_mutant_out_of_the_call(tmp: Path) -> N
     where = tmp / 'no-mutant'
     stub_tools(where / 'scripts', {})
     (where / 'scripts' / 'gremlins-container.sh').write_text(
-        'mkdir -p "plan/modules/$2"\nfiles=\'[{"file_name": "a.go"}]\'\n[ "$1" != b ] || files=null\n'
+        'mkdir -p "plan/modules/$2"\nfiles=\'[{"file_name": "a.go"}]\'\ncase "$1" in b | d) files=null ;; esac\n'
         '[ "$1" != c ] || exit 1\nprintf \'{"files": %s}\' "$files" >"plan/modules/$2/dry-run.json"\n'
     )
     (where / 'scripts' / 'gremlins-shard.py').write_text(
         'import sys\nopen("shard.args", "w").write(" ".join(sys.argv[1:]))\n'
     )
+    for module, size_of_go in (('b', 100), ('d', 20000)):
+        (where / 'source' / module).mkdir(parents=True)
+        (where / 'source' / module / 'main.go').write_text('/' * size_of_go)
+        (where / 'source' / module / 'main_test.go').write_text('/' * 20000)
+    git = ['git', '-C', str(where / 'source'), '-c', 'user.name=t', '-c', 'user.email=t@t']
+    for args in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'fixture']):
+        subprocess.run([*git, *args], check=True)
     proc = subprocess.run(
         ['bash', '-c', size['run']],
         cwd=where,
@@ -14600,8 +14607,8 @@ def test_workflow_leaves_a_module_with_no_mutant_out_of_the_call(tmp: Path) -> N
             'GITHUB_WORKSPACE': str(where),
             'GITHUB_OUTPUT': str(where / 'output'),
             'REPO': 'x',
-            'SHA': FIXTURE_SHA,
-            'MODULES': '. b c',
+            'SHA': 'HEAD',
+            'MODULES': '. b c d',
             'JOB_TIMEOUT_MINUTES': '350',
             **stamped_deadline('plan', '90'),
         },
@@ -14609,10 +14616,10 @@ def test_workflow_leaves_a_module_with_no_mutant_out_of_the_call(tmp: Path) -> N
     args = (where / 'shard.args').read_text() if (where / 'shard.args').exists() else ''
     out = (where / 'output').read_text().splitlines() if (where / 'output').exists() else []
     check(
-        'workflow sizing: a module whose dry run lists no mutant leaves the call as untested, and '
-        'one whose sizing failed stays in it',
+        'workflow sizing: a small module whose dry run lists no mutant leaves the call as '
+        'untested, and a large one or one whose sizing failed stays in it',
         ok=proc.returncode == 0
-        and out == ['modules=. c', 'untested= b']
+        and out == ['modules=. c d', 'untested= b']
         and '=plan/modules/0 --sizing-exit=.=0 --module=c=plan/modules/2 --sizing-exit=c=1' in args
         and '--module=b=' not in args
         and '::notice::x module b has no mutant' in proc.stdout,

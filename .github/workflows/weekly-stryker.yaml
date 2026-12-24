@@ -22,8 +22,10 @@ permissions:
 env:
   GH_MAX_WAIT: "3700"
 
+# One queue for both mutation runs, so the second one waits for the first.
 concurrency:
-  group: weekly-stryker
+  group: mutation
+  queue: max
   cancel-in-progress: false
 
 jobs:

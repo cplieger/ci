@@ -259,8 +259,12 @@ jobs:
             echo "::endgroup::"
             # A finished dry run that lists no mutant is a module with nothing to
             # test, such as a lone main.go: it is named as untested, not refused.
+            # Only a small one, under the 10,000 bytes weekly-gremlins.yaml asks of a
+            # repository, so a tool that finds no mutant anywhere stays an error.
             if [ "${rc}" -eq 0 ] && [ "${#modules[@]}" -gt 1 ] \
-              && jq -e '(.files // []) == []' "plan/modules/${i}/dry-run.json" >/dev/null 2>&1; then
+              && jq -e '(.files // []) == []' "plan/modules/${i}/dry-run.json" >/dev/null 2>&1 \
+              && [ "$(git -C source ls-tree -r -l "${SHA}" -- "${m}" \
+                | awk '$5 ~ /[.]go$/ && $5 !~ /_test[.]go$/ { n += $4 } END { print n + 0 }')" -lt 10000 ]; then
               gha_annotate notice '%s module %s has no mutant, so this call leaves it out' "${REPO}" "${m}"
               unset 'sized[-1]' 'plan_args[-1]'
               empty+=("${m}")
