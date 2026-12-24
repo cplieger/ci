@@ -127,7 +127,8 @@ on:
         description: >-
           The client a stable Release carries as binaries, <name>=<package>
           (the caller's policy step resolves it per repo). Empty builds none.
-          scripts/release-assets.sh builds the package for each of its targets.
+          scripts/release-assets.sh builds the package for each of its targets,
+          with one LICENSES.txt beside them.
         type: string
         default: ""
     secrets:
