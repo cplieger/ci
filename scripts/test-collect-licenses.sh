@@ -299,6 +299,14 @@ for rel in LICENSE lib/LICENSE LICENSES/MIT.txt COPYRIGHT; do
     fail "apk: $rel lands at its source-relative path, byte-identical" "missing or different: $o/alpha/$rel"
   fi
 done
+if sh "$SUBJECT" --source-text --out "$root/source-only" \
+  && [ "$(cd "$root/source-only" && find . -type f)" = ./SOURCE-CODE.txt ]; then
+  pass 'source text: --source-text writes that file alone'
+else
+  fail 'source text: --source-text writes that file alone' "$(find "$root/source-only" 2>&1)"
+fi
+source_text="$root/source-only/SOURCE-CODE.txt"
+if cmp -s "$source_text" "$o/SOURCE-CODE.txt"; then pass 'apk: the tree carries the source text'; else fail 'apk: the tree carries the source text' "missing or different: $o/SOURCE-CODE.txt"; fi
 expect_absent 'apk: a license.c source file is not collected' "$o/alpha/license.c"
 expect_absent 'apk: a COPYING.in template is not collected' "$o/alpha/docs"
 expect_absent 'apk: other source files are not collected' "$o/alpha/src"
@@ -913,6 +921,7 @@ run "$root/out"
 if [ "$rc" -eq 0 ]; then pass 'a second run into the same tree exits 0, the override included'; else fail 'a second run into the same tree exits 0, the override included' "rc=$rc: $out"; fi
 
 o="$root/out"
+if cmp -s "$source_text" "$o/SOURCE-CODE.txt"; then pass 'the tree carries the source text'; else fail 'the tree carries the source text' "missing or different: $o/SOURCE-CODE.txt"; fi
 expect_file 'the image root carries LICENSE' "$o/app/LICENSE"
 expect_file 'the image root carries NOTICE' "$o/app/NOTICE"
 expect_file 'the image root carries THIRD_PARTY_NOTICES.md' "$o/app/THIRD_PARTY_NOTICES.md"
