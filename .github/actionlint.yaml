@@ -6,6 +6,6 @@ paths:
   .github/workflows/{ci,release,docker-release,security-scan,fuzz-repo,mutation-gremlins-repo,mutation-stryker-repo,perf-ci,perf-measure,perf-trend,ts-ci,go-ci,go-os-ci,deadset-ci,codeql,shell-ci,crash-suite}.yaml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id: number;'
-  .github/workflows/promote.yaml:
+  .github/workflows/{promote,self-release}.yaml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The fixtures write workflow text holding a literal $CI_TOOLS, which must not expand here.
 # shellcheck disable=SC2016
-# Probe self-release.yaml's "List the scripts consumers run" step and the gate's scripts/ match.
-# The step body is extracted from the workflow and run in fixture trees, so what is tested ships.
+# Probe self-release.yaml's "List the scripts consumers run" step, the gate's scripts/ match and
+# its check for a later release.
+# The step bodies are extracted from the workflow and run in fixture trees, so what is tested ships.
 # Run: bash scripts/test-self-release-tools.sh   (exit 0 = pass)
 set -uo pipefail
 
@@ -83,6 +84,41 @@ done
 for f in scripts/other.sh scripts/gomodx/main.go scripts/test-run.sh; do
   if matches "$f"; then fail "the gate ignores $f" "pattern: $pattern"; else pass "the gate ignores $f"; fi
 done
+
+# The gate step in a history of three commits, each changing an action, tagged at the first
+# and the last: tests that finish late must not release the middle one behind the last.
+r="$WORK/history"
+mkdir -p "$r/actions/a" "$r/scripts" "$WORK/bin"
+cp "$ROOT/scripts/gha-log.sh" "$ROOT/scripts/release-tag.sh" "$r/scripts/"
+printf '#!/bin/sh\necho v1.0.1\n' >"$WORK/bin/git-cliff"
+chmod 755 "$WORK/bin/git-cliff"
+rgit() {
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" -c user.name=t -c user.email=t@example.com "$@"
+}
+rgit init -q -b main
+for n in 1 2 3; do
+  printf '%s\n' "$n" >"$r/actions/a/action.yml"
+  rgit add actions
+  rgit commit -q -m "$n"
+done
+rgit tag v1.0.0 main~2
+rgit tag v1.1.0 main
+rgit tag v1 main
+gate() { # gate <label> <commit> <force> <the step's outputs, one line>
+  rgit checkout -q "$2"
+  : >"$WORK/out"
+  out=$(cd "$r" && PATH="$WORK/bin:$PATH" GITHUB_WORKSPACE="$r" GITHUB_OUTPUT="$WORK/out" FORCE=$3 \
+    CLIFF_CONFIG=none TOOL_SCRIPTS=' ' bash -e "$WORK/gate.sh" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(tr '\n' ' ' <"$WORK/out")" = "$4 " ]; then pass "$1"; else fail "$1" "rc=$rc: $(cat "$WORK/out"): $out"; fi
+}
+gate 'a commit a later release contains cuts no tag' main~1 false 'cut=false'
+gate 'nor does a forced run on it' main~1 true 'cut=false'
+printf '#!/bin/sh\necho v1.1.0\n' >"$WORK/bin/git-cliff"
+gate 'a forced run on the released commit itself still cuts one' main true 'cut=true version=v1.1.1'
+rgit tag -d v1.1.0 >/dev/null
+printf '#!/bin/sh\necho v1.0.1\n' >"$WORK/bin/git-cliff"
+gate 'a commit no release contains cuts its tag' main~1 false 'cut=true version=v1.0.1'
 
 if [ "$failures" -ne 0 ]; then
   printf 'FAILED: %d check(s)\n' "$failures" >&2

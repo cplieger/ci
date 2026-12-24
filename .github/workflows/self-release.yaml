@@ -8,15 +8,18 @@
 # include minus INTERNAL_WORKFLOWS, so a new reusable workflow fails safe.
 name: Self-release
 
+# self-ci.yaml calls this after every test job of the commit passed, and nothing else starts
+# it: a trigger of its own would release a commit whose tests failed.
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       force:
         description: "Cut a tag even if the path gate finds no propagatable change (version still computed by cliff, patch-bumped if cliff declines)."
         type: boolean
         default: false
+    secrets:
+      RELEASE_PAT:
+        required: true
 
 # Top-level read-only (least privilege). The tag push and
 # GitHub Release use RELEASE_PAT, not GITHUB_TOKEN, because a tag pushed with
@@ -26,10 +29,12 @@ on:
 permissions:
   contents: read
 
-# Serialize so two quick pushes can't race to compute/push the same tag.
+# Serialize so two quick pushes can't race to compute/push the same tag. Without queue: max
+# an older commit whose tests finish late would cancel a newer one's waiting release.
 concurrency:
   group: self-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
@@ -136,7 +141,7 @@ jobs:
       - name: Decide whether to cut a tag
         id: gate
         env:
-          FORCE: ${{ github.event.inputs.force }}
+          FORCE: ${{ inputs.force }}
           CLIFF_CONFIG: .github/cliff-ci.toml
           TOOL_SCRIPTS: ${{ steps.tools.outputs.scripts }}
         run: |
@@ -148,6 +153,16 @@ jobs:
           # move-major-tag.yaml keeps on the release commit do not match.
           merged=$(git tag --merged HEAD --sort=-v:refname)
           LAST_TAG=$(grep -m1 -E -- "$(release_tag_re stable)" <<<"$merged" || true)
+
+          # The tests of two pushes finish in either order. Once a later commit is released,
+          # a tag here would move vX / vX.Y back to this one.
+          containing=$(git tag --contains HEAD --sort=-v:refname)
+          LATER_TAG=$(grep -m1 -E -- "$(release_tag_re stable)" <<<"$containing" || true)
+          if [ -n "$LATER_TAG" ] && [ "$LATER_TAG" != "$LAST_TAG" ]; then
+            echo "${LATER_TAG} is on a later commit and already contains this one. No tag needed."
+            echo "cut=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # A non-zero exit or empty output is a hard failure, never a silent
           # skip. --unreleased anchors cliff's base at the actual latest tag:
@@ -371,16 +386,3 @@ jobs:
           gh release create "${VERSION}" \
             --title "${VERSION}" \
             --notes-file /tmp/RELEASE_NOTES.md
-
-  # `needs:` must list every other job in this workflow.
-  notify:
-    needs: release
-    if: always()
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-    uses: ./.github/workflows/notify-failure.yaml
-    with:
-      workflow: ${{ github.workflow }}
-      run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
