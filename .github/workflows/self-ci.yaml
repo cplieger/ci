@@ -315,7 +315,7 @@ jobs:
           # renovate: datasource=npm depName=@eslint/js
           ESLINT_JS_VERSION: 10.0.1
           # renovate: datasource=npm depName=typescript-eslint
-          TYPESCRIPT_ESLINT_VERSION: 8.76.0
+          TYPESCRIPT_ESLINT_VERSION: 8.77.0
           # renovate: datasource=npm depName=@typescript/typescript6
           TYPESCRIPT6_VERSION: 6.0.2
           # renovate: datasource=npm depName=knip
