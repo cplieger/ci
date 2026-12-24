@@ -52,6 +52,9 @@ IDEMPOTENT = frozenset({'GET', 'PUT', 'PATCH', 'DELETE'})
 # gh-api.sh's GH_TRIES and GH_BACKOFF are these (test_gh_api.py keeps them equal).
 TRIES = 4
 BACKOFF = 2
+# The longest wait for a rate limit to lift, in seconds: a run nobody waits for sets
+# GH_MAX_WAIT past the hour GitHub's limit takes to reset.
+MAX_WAIT = int(os.environ.get('GH_MAX_WAIT') or 600)
 # GitHub's rule when neither retry-after nor an exhausted primary limit says how
 # long: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
 SECONDARY_WAIT = 60
@@ -330,7 +333,7 @@ class Pacer:
     ApiError instead, sending nothing.
     """
 
-    def __init__(self, gap=0.0, sleep=time.sleep, clock=time.monotonic, max_wait=600):
+    def __init__(self, gap=0.0, sleep=time.sleep, clock=time.monotonic, max_wait=MAX_WAIT):
         self.gap, self.sleep, self.clock, self.max_wait = gap, sleep, clock, max_wait
         # Held across a write's sleep, so writers queue; reads never take it.
         self._writes = threading.Lock()
@@ -750,7 +753,7 @@ class Client:
         run=None,
         sleep=time.sleep,
         now=time.time,
-        max_wait=600,
+        max_wait=MAX_WAIT,
         tries=TRIES,
         timeout=None,
         pause=None,

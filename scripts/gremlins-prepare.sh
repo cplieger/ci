@@ -394,6 +394,20 @@ if [ -n "${GREMLINS_MODULE:-}" ]; then
   # The other dirs are not this call's entries.
   refused='[]'
 fi
+# The modules the plan job's sizing found no mutant in: the run job leaves them out.
+if [ -n "${LEAVE_OUT:-}" ] && [ -z "${GREMLINS_MODULE:-}" ]; then
+  kept=()
+  for d in "${modules[@]}"; do
+    case " ${LEAVE_OUT} " in
+      *" ${d} "*)
+        untested+=("${d}")
+        [ "${d}" = . ] || unmeasured+=("${d}")
+        ;;
+      *) kept+=("${d}") ;;
+    esac
+  done
+  modules=("${kept[@]}")
+fi
 {
   echo "modules=${modules[*]}"
   echo "untested=${untested[*]}"

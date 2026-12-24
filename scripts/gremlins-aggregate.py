@@ -448,22 +448,22 @@ def run_mode(summary: dict) -> str:
 
 HEADER_TPL = """# Gremlins mutation testing tracker
 
-Auto-updated weekly by [`{ci}/.github/workflows/weekly-gremlins.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml).
+Auto-updated monthly by [`{ci}/.github/workflows/weekly-gremlins.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: {week_ending}
 
-**This week**: {eff_mean}% efficacy (±{eff_stddev}% across {attempts} runs), {cov_mean}% mutant coverage. {live_count} live mutant{plural}.
+**This week**: {eff_mean}% efficacy{spread}, {cov_mean}% mutant coverage. {live_count} live mutant{plural}.
 {trend_line}{caution_lines}
-## Rolling 12-week history
+## Rolling 12-run history
 """
 
 UNMEASURED_TPL = """# Gremlins mutation testing tracker
 
-Auto-updated weekly by [`{ci}/.github/workflows/weekly-gremlins.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml).
+Auto-updated monthly by [`{ci}/.github/workflows/weekly-gremlins.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: {week_ending}
 
 **This week is not a measurement of the whole repository**, so it publishes no score and the history below is unchanged:
 {reason_lines}
-## Rolling 12-week history
+## Rolling 12-run history
 """
 
 HISTORY_HEADER = """| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out | Errored |
@@ -511,7 +511,7 @@ LEGEND = """## How to read
   week measured before this column existed, not a week without them.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
-mutant LIVED in** (N = attempts that week, normally 3):
+mutant LIVED in** (N = attempts of that run, normally 1):
 
 - **Rare flake (1/N)**: a mutant your tests KILLED in every other run and let
   through in one. **Most actionable** — almost always means a flaky test that's
@@ -536,7 +536,7 @@ whose verdicts differ only between modes, so "usually catches it" is never said
 over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
->5% below the rolling 12-week mean of the weeks run in the same mode with the
+>5% below the rolling 12-run mean of the weeks run in the same mode with the
 same mutators.
 
 A ⚠️ line under "This week" means the number describes the measurement, not the
@@ -958,8 +958,9 @@ def build_body(
             ci=ci,
             week_ending=week,
             eff_mean=eff_mean,
-            eff_stddev=eff_stddev,
-            attempts=agg['attempts'],
+            spread=f' (±{eff_stddev}% across {agg["attempts"]} runs)'
+            if agg['attempts'] > 1
+            else '',
             cov_mean=cov_mean,
             live_count=live_count,
             plural='' if live_count == 1 else 's',

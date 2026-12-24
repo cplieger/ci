@@ -1542,7 +1542,7 @@ jobs:
       # Internal link + anchor check. OFFLINE only: this resolves relative links
       # and, with --include-fragments, heading anchors. It never touches the
       # network, so it cannot go red because a third party rotted a URL, which
-      # is what qualifies it to gate. External URL checking runs weekly and
+      # is what qualifies it to gate. External URL checking runs monthly and
       # advisory instead (weekly-links.yaml). Measured scope across the
       # cplieger repos is ~207 fragment-bearing links, so this is a small
       # deterministic check, not a backlog.

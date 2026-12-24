@@ -25,7 +25,7 @@ jobs:
       security-events: write
     uses: ./.github/workflows/ci.yaml
 
-  # Probes for the scripts behind each repo's weekly mutation number, which
+  # Probes for the scripts behind each repo's mutation number, which
   # nothing else executes until their own cron fires. Not part of `validate`
   # (that comes from the consumer-facing meta ci.yaml); a failure here shows as
   # a red check on the PR.
@@ -74,7 +74,7 @@ jobs:
       - name: Probe shared artifact-repo discovery
         run: bash scripts/test-discover-artifact-repos.sh
 
-  # The pairing the weekly mutation runner depends on and no probe can reach
+  # The pairing the mutation run depends on and no probe can reach
   # without a Docker daemon: the pinned gremlins release asset mounted read-only
   # into an older consumer image, where it must still start and kill a mutant.
   gremlins-smoke:
@@ -370,9 +370,8 @@ jobs:
 
   # The two-channel release scripts:
   # release_channels.py (tag shapes and repo tables), promote.py (the
-  # promotion checks), ghcr_retention.py (the dev-version selection),
-  # audit.py (the ruleset and webhook grading of both branch models) and the
-  # strict-mode scan of the release-channel workflows' run blocks.
+  # promotion checks), audit.py (the ruleset and webhook grading of both branch
+  # models) and the strict-mode scan of the release-channel workflows' run blocks.
   release-channel-scripts:
     runs-on: ubuntu-26.04
     # A hang detector, not a budget: its suite measures 11 minutes of wall time on four cores

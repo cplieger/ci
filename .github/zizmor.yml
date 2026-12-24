@@ -32,7 +32,7 @@ rules:
       - backfill-release-sbom-sigs.yaml
       - community-data-refresh.yaml
       - daily-security.yaml
-      - ghcr-retention.yaml
+      - monthly.yaml
       - move-major-tag.yaml
       - promote.yaml
       - rebuild-stale.yaml
@@ -41,7 +41,6 @@ rules:
       - sync-hub-overviews.yaml
       - sync.yaml
       - trigger-renovate.yaml
-      - weekly-bench.yaml
       - weekly-fuzz.yaml
       - weekly-gremlins.yaml
       - weekly-links.yaml

@@ -1,16 +1,15 @@
-# Weekly EXTERNAL link check across every public repo of the owner this ci
-# runs under, Thursdays 22:00 UTC. Report-only on purpose: a third party can rot a link overnight,
-# and a check that can go red with nobody changing anything must not gate.
+# EXTERNAL link check across every public repo of the owner this ci runs under,
+# started once a month by monthly.yaml. Report-only on purpose: a third party can rot
+# a link overnight, and a check that can go red with nobody changing anything must not gate.
 # The meta ci.yaml `markdown` job's offline lychee run is the blocking half.
 # Reports to a per-repo `Broken external links` tracker issue (label
 # broken-links), updated in place and closed when a run finds nothing.
 # Exclusions live in this repo's `.github/lychee.toml`, read via a second
 # sparse checkout, because the noise is uniform across the repos.
-name: Weekly links
+name: Monthly links
+run-name: ${{ github.workflow }}${{ inputs.only && format(' ({0})', inputs.only) }}
 
 on:
-  schedule:
-    - cron: "0 22 * * 4"   # Thursday 22:00 UTC
   workflow_dispatch:
     inputs:
       only:
@@ -22,6 +21,10 @@ permissions:
   contents: read
   # Issue writes happen in CONSUMER repos via the CI_SCHEDULE PAT.
 
+# Past the hour GitHub's request limit takes to reset; each job's timeout leaves room for it.
+env:
+  GH_MAX_WAIT: "3700"
+
 concurrency:
   group: weekly-links
   cancel-in-progress: false
@@ -30,7 +33,7 @@ jobs:
   fanout:
     cache-mode: none
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 75
     outputs:
       matrix: ${{ steps.fanout.outputs.matrix }}
     steps:
@@ -70,7 +73,7 @@ jobs:
           owner_known "$OWNER" github.repository_owner
           # Public only: a private repo's docs have no external readers to
           # protect, and the two private repos check their own links in their
-          # bespoke weekly FULL battery. Forks excluded org-wide (a fork's
+          # bespoke FULL battery. Forks excluded org-wide (a fork's
           # docs are upstream's).
           # REST rather than `gh repo list`: GraphQL quota is shared with every
           # other token of the account owner and can be exhausted by unrelated load.
@@ -101,11 +104,11 @@ jobs:
     if: ${{ needs.fanout.outputs.matrix != '[]' }}
     strategy:
       fail-fast: false
-      max-parallel: 4   # Own day; 4 leaves 16 of the 20-job cap free
+      max-parallel: 4   # of the account's 40
       matrix:
         include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 85
     permissions:
       contents: read
     env:
@@ -217,3 +220,5 @@ jobs:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       scope: ${{ inputs.only }}
+      # A full run is started by monthly.yaml, and nobody watches it.
+      watched-minutes: ${{ inputs.only && 30 || 0 }}

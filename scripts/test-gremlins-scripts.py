@@ -2497,7 +2497,7 @@ def test_aggregate_flags_sudden_perfect_week(tmp: Path) -> None:
     existing = tmp / 'existing.md'
     existing.write_text(
         '# Gremlins mutation testing tracker\n\n'
-        '## Rolling 12-week history\n'
+        '## Rolling 12-run history\n'
         '<!-- gremlins-data -->\n'
         '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy |\n'
         '|---|---|---|---|---|---|\n'
@@ -2572,7 +2572,7 @@ def test_aggregate_never_names_an_older_week_as_last_week(tmp: Path) -> None:
     existing = tmp / 'existing.md'
     existing.write_text(
         '# Gremlins mutation testing tracker\n\n'
-        '## Rolling 12-week history\n'
+        '## Rolling 12-run history\n'
         '<!-- gremlins-data -->\n'
         '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy |\n'
         '|---|---|---|---|---|---|\n'
@@ -2649,7 +2649,7 @@ def test_aggregate_reads_last_week_from_the_newest_row(tmp: Path) -> None:
     existing = tmp / 'existing.md'
     existing.write_text(
         '# Gremlins mutation testing tracker\n\n'
-        '## Rolling 12-week history\n'
+        '## Rolling 12-run history\n'
         '<!-- gremlins-data -->\n'
         '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy |\n'
         '|---|---|---|---|---|---|\n'
@@ -3520,7 +3520,7 @@ def test_merge_records_the_mode(tmp: Path) -> None:
 
 MODE_HISTORY = (
     '# Gremlins mutation testing tracker\n\n'
-    '## Rolling 12-week history\n'
+    '## Rolling 12-run history\n'
     '<!-- gremlins-data -->\n'
     '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode '
     '| Mutators |\n'
@@ -3652,7 +3652,7 @@ def test_aggregate_marks_a_mode_switch(tmp: Path) -> None:
 # mutants block under unleash: no Mutators cell, and gremlins' default types.
 LEGACY_HISTORY = (
     '# Gremlins mutation testing tracker\n\n'
-    '## Rolling 12-week history\n'
+    '## Rolling 12-run history\n'
     '<!-- gremlins-data -->\n'
     '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode |\n'
     '|---|---|---|---|---|---|---|\n'
@@ -3733,7 +3733,7 @@ def test_aggregate_starts_a_baseline_when_the_mutators_change(tmp: Path) -> None
     )
     check(
         'mutator switch: the next week compares against the new baseline only',
-        ok=flag == 'true' and '-25.0% from 12-week mean (50.0%)' in after.stdout,
+        ok=flag == 'true' and '-25.0% from 12-run mean (50.0%)' in after.stdout,
         detail=after.stdout[:900],
     )
 
@@ -3750,7 +3750,7 @@ def test_aggregate_starts_a_baseline_when_the_mutators_change(tmp: Path) -> None
 # suite's own measured time: no Timeout policy and no Timed out cell.
 POLICY_HISTORY = (
     '# Gremlins mutation testing tracker\n\n'
-    '## Rolling 12-week history\n'
+    '## Rolling 12-run history\n'
     '<!-- gremlins-data -->\n'
     '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode '
     '| Mutators |\n'
@@ -7779,7 +7779,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
     check(
         'workflow shards: setup, plan and shard jobs feed the run',
         ok={'setup', 'plan', 'shard', 'run'} <= set(jobs)
-        and jobs.get('run', {}).get('needs') == ['setup', 'shard'],
+        and jobs.get('run', {}).get('needs') == ['setup', 'plan', 'shard'],
         detail=str(list(jobs)),
     )
     if not {'plan', 'shard', 'run'} <= set(jobs):
@@ -7867,6 +7867,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
         env={
             **os.environ,
             'GITHUB_WORKSPACE': str(sized),
+            'GITHUB_OUTPUT': str(sized / 'output'),
             'REPO': 'x',
             'SHA': FIXTURE_SHA,
             'MODULES': '. tools',
@@ -7939,6 +7940,7 @@ def test_workflow_plans_then_shards_the_run(tmp: Path) -> None:
             env={
                 **os.environ,
                 'GITHUB_WORKSPACE': str(sized),
+                'GITHUB_OUTPUT': str(sized / 'output'),
                 'REPO': 'x',
                 'SHA': FIXTURE_SHA,
                 'MODULES': '. tools',
@@ -10131,10 +10133,10 @@ def test_workflow_shard_step_plans_the_call(tmp: Path) -> None:
     out = work / 'output'
     for label, sizing, want_rows, want_names in (
         (
-            'with no sizing each attempt runs in one job',
+            'with no sizing the one attempt runs in one job',
             None,
-            [{'repo': 'a', 'attempt': n, 'sha': FIXTURE_SHA} for n in (1, 2, 3)],
-            '{gremlins-a~-1,gremlins-a~-2,gremlins-a~-3}',
+            [{'repo': 'a', 'attempt': 1, 'sha': FIXTURE_SHA}],
+            'gremlins-a~-1',
         ),
     ):
         out.unlink(missing_ok=True)
@@ -14431,10 +14433,10 @@ def test_workflow_continues_past_an_ordinary_module_refusal_and_still_fails(tmp:
     proc, states, launched = replay_module_loop(where, '. b c', container)
     asked = (where / 'shard.args').read_text() if (where / 'shard.args').exists() else ''
     check(
-        'workflow refusal: an ordinary module failure is recorded with its phase and exit, every '
+        'workflow refusal: a module that fails twice is recorded with its phase and exit, every '
         'module after it still runs, and the step fails for it',
         ok=proc.returncode == 1
-        and launched == ['.|run', 'b|run', 'c|run']
+        and launched == ['.|run', 'b|run', 'b|run', 'c|run']
         and states
         == {
             'modules': [
@@ -14452,6 +14454,24 @@ def test_workflow_continues_past_an_ordinary_module_refusal_and_still_fails(tmp:
         'the modules that did finish reaches next week',
         ok='costs' not in asked,
         detail=f'{asked!r:.400}',
+    )
+
+
+def test_workflow_runs_a_module_that_failed_once_more(tmp: Path) -> None:
+    container = (
+        'printf \'%s|%s\\n\' "$1" "${3-}" >>container.log\nmkdir -p "results/$2"\n'
+        '[ "$1" != b ] || [ -e failed ] || { : >failed; exit 137; }\n'
+        'printf \'#workers\\t2\\n\' >"results/$2/gremlins-out.json.times"\n'
+    )
+    proc, states, launched = replay_module_loop(tmp / 'again', '. b', container)
+    check(
+        'workflow retry: a module that failed on its own runs once more, and a second run that '
+        'ends well completes it',
+        ok=proc.returncode == 0
+        and launched == ['.|run', 'b|run', 'b|run']
+        and [m['state'] for m in states['modules']] == ['completed', 'completed']
+        and 'x module b failed (exit 137), so it runs once more' in proc.stdout,
+        detail=f'rc={proc.returncode} {states} {launched} {proc.stdout[-400:]}',
     )
 
 
@@ -14524,6 +14544,7 @@ def test_workflow_sizes_no_later_module_after_one_cannot_be_confirmed_dead(tmp: 
         env={
             **os.environ,
             'GITHUB_WORKSPACE': str(where),
+            'GITHUB_OUTPUT': str(where / 'output'),
             'REPO': 'x',
             'SHA': FIXTURE_SHA,
             'MODULES': '. b c',
@@ -14550,6 +14571,52 @@ def test_workflow_sizes_no_later_module_after_one_cannot_be_confirmed_dead(tmp: 
         and load_script('gremlins_shard', SHARD).NO_SIZING_RUN == 'none'
         and 'UNREAPED_RC=123' in CONTAINER.read_text(),
         detail=f'{proc.stdout[-300:]}',
+    )
+
+
+def test_workflow_leaves_a_module_with_no_mutant_out_of_the_call(tmp: Path) -> None:
+    size = next(
+        s
+        for s in workflow_jobs()['plan']['steps']
+        if s.get('name') == "Size each module's mutation work"
+    )
+    where = tmp / 'no-mutant'
+    stub_tools(where / 'scripts', {})
+    (where / 'scripts' / 'gremlins-container.sh').write_text(
+        'mkdir -p "plan/modules/$2"\nfiles=\'[{"file_name": "a.go"}]\'\n[ "$1" != b ] || files=null\n'
+        '[ "$1" != c ] || exit 1\nprintf \'{"files": %s}\' "$files" >"plan/modules/$2/dry-run.json"\n'
+    )
+    (where / 'scripts' / 'gremlins-shard.py').write_text(
+        'import sys\nopen("shard.args", "w").write(" ".join(sys.argv[1:]))\n'
+    )
+    proc = subprocess.run(
+        ['bash', '-c', size['run']],
+        cwd=where,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            'GITHUB_WORKSPACE': str(where),
+            'GITHUB_OUTPUT': str(where / 'output'),
+            'REPO': 'x',
+            'SHA': FIXTURE_SHA,
+            'MODULES': '. b c',
+            'JOB_TIMEOUT_MINUTES': '350',
+            **stamped_deadline('plan', '90'),
+        },
+    )
+    args = (where / 'shard.args').read_text() if (where / 'shard.args').exists() else ''
+    out = (where / 'output').read_text().splitlines() if (where / 'output').exists() else []
+    check(
+        'workflow sizing: a module whose dry run lists no mutant leaves the call as untested, and '
+        'one whose sizing failed stays in it',
+        ok=proc.returncode == 0
+        and out == ['modules=. c', 'untested= b']
+        and '=plan/modules/0 --sizing-exit=.=0 --module=c=plan/modules/2 --sizing-exit=c=1' in args
+        and '--module=b=' not in args
+        and '::notice::x module b has no mutant' in proc.stdout,
+        detail=f'rc={proc.returncode} {out} {args!r:.300} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
 
 
@@ -16049,7 +16116,7 @@ def test_aggregate_links_the_weekly_workflow_of_the_ci_it_runs_in(tmp: Path) -> 
 
 GATE_HISTORY = (
     '# Gremlins mutation testing tracker\n\n'
-    '## Rolling 12-week history\n'
+    '## Rolling 12-run history\n'
     '<!-- gremlins-data -->\n'
     '| Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode '
     '| Mutators | Timeout policy | Timed out |\n'
@@ -17545,7 +17612,9 @@ def main() -> int:
         test_container_refuses_a_module_when_the_host_reserve_is_spent,
         test_container_reclaims_a_root_owned_slot_before_the_next_module,
         test_workflow_continues_past_an_ordinary_module_refusal_and_still_fails,
+        test_workflow_runs_a_module_that_failed_once_more,
         test_workflow_stops_dispatching_when_a_container_cannot_be_confirmed_dead,
+        test_workflow_leaves_a_module_with_no_mutant_out_of_the_call,
         test_workflow_sizes_no_later_module_after_one_cannot_be_confirmed_dead,
         test_runner_classifies_a_phase_from_the_timer_that_fired,
         test_runner_probe_keeps_a_demonstrated_pair_failure_over_an_inconclusive_half,

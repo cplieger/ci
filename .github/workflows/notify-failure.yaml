@@ -1,6 +1,6 @@
 # Files an unwatched workflow's red result as ONE tracker issue per workflow.
 # A run that nobody watches to the end has no reader otherwise: a red X in the
-# Actions tab notifies no one, which is how `Weekly stryker` stayed red for
+# Actions tab notifies no one, which is how the Stryker run stayed red for
 # three consecutive weeks (2026-08-29 through 09-12) with nothing announcing it.
 #
 # Which runs count as unwatched is a decided policy (see the verdict below):
@@ -17,7 +17,7 @@
 # notifies nobody otherwise.
 #
 # This tracks the RUNNER failing. The result trackers some callers maintain
-# (`bench-tracker`, `broken-links`, `gremlins-tracker`, `stryker-tracker`)
+# (`broken-links`, `gremlins-tracker`, `stryker-tracker`)
 # describe the code under test, which is a different fact.
 #
 # Call it as the final job of a workflow with `needs:` on EVERY other job and
@@ -129,13 +129,7 @@ jobs:
           label='weekly-ci-failure'
           tracker="${GITHUB_WORKSPACE}/ci/scripts/tracker_issue.py"
 
-          jobs=$(gh_walk "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" --key jobs | jq -s .)
-          # This job is always in its own run's list, so an empty read is a
-          # failed read; acting on it would close the tracker as green.
-          if [ "$(jq length <<<"$jobs")" -eq 0 ]; then
-            gha_annotate error 'the jobs API returned no jobs for run %s, so the tracker is left alone' "${RUN_ID}"
-            exit 1
-          fi
+          jobs=$(gh_walk "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" --key jobs | jq -s .) || jobs='[]'
 
           # A timed-out job concludes `cancelled`, not `failure` (measured on
           # a 15-minute cap), so anything but success or skipped is red.
@@ -143,6 +137,12 @@ jobs:
             | "- \(.name): \(.conclusion)"
               + ([.steps[]? | select(.conclusion == "failure") | .name] | if length > 0 then " (" + join(", ") + ")" else "" end)' \
             <<<"$jobs")
+          # This job is always in its own run's list, so an empty read is a failed
+          # read, which counts as red: a run of many jobs that GitHub could not list
+          # would otherwise fail with nobody told.
+          if [ "$(jq length <<<"$jobs")" -eq 0 ]; then
+            red='- unknown: GitHub did not list the jobs, so open the run'
+          fi
           running=$(jq '[.[] | select(.status != "completed")] | length' <<<"$jobs")
           if [ "$running" -gt 1 ]; then
             gha_annotate warning "%s jobs are still running while this one reports. List every other job in the caller's needs:" "${running}"

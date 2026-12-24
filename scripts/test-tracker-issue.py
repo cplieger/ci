@@ -1070,6 +1070,16 @@ class GatePolicyTest(unittest.TestCase):
         comment = Path(self.tracker_flag('--comment-file')).read_text()
         self.assertIn('Context: scheduled run on main, full scope, 5 min\n', comment)
 
+    def test_a_job_list_github_does_not_give_counts_as_red(self) -> None:
+        proc = self.run_gate(event='schedule', jobs=[], minutes_ago=5)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.tracker_mode(), 'recur')
+        proc = self.run_gate(event='schedule', jobs='not a list', minutes_ago=5)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.tracker_mode(), 'recur')
+        body = Path(self.tracker_flag('--body-file')).read_text()
+        self.assertIn('GitHub did not list the jobs, so open the run', body)
+
     def test_schedule_green_closes(self) -> None:
         proc = self.run_gate(event='schedule', jobs=SUCCESS_JOBS, minutes_ago=5)
         self.assertEqual(proc.returncode, 0, proc.stderr)

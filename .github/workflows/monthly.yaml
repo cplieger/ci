@@ -1,0 +1,75 @@
+# Starts the runs that are due once a month, one each Thursday: the first in the
+# list below that had no full run yet this calendar month, one that failed at once
+# after the others. So two of them never run side by side, a start GitHub dropped or
+# that failed is made up on a later Thursday, and a run of up to three days is over
+# before animap-source's export on Monday 08:30 UTC. Cron alone cannot say this: a day
+# of the month falls on any weekday, and with a weekday beside it means either.
+name: Monthly runs
+
+on:
+  schedule:
+    - cron: "0 8 * * 4"   # Thursday 08:00 UTC, after the fuzz run of Wednesday 22:00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monthly
+  cancel-in-progress: false
+
+jobs:
+  start:
+    cache-mode: none
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # A run limited to some repositories carries their names in its title, `(...)`. One
+      # that ended red within the hour tested nothing, so its month is still open.
+      - name: Start the monthly run that is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          . scripts/gh-api.sh
+          month=$(date -u +%Y-%m)
+          for run in weekly-gremlins weekly-stryker weekly-links; do
+            gh_api "repos/${GITHUB_REPOSITORY}/actions/workflows/${run}.yaml/runs?created=%3E%3D${month}-01&per_page=100" --jq "
+              [.workflow_runs[] | select(.display_title | endswith(\")\") | not)]
+              | \"\(length) \(any(.[]; .conclusion == \"success\"
+                or (.updated_at | fromdate) - (.run_started_at | fromdate) > 3600)) ${run}\"" >>"${RUNNER_TEMP}/runs"
+          done
+          due=$(sort -s -n -k1,1 "${RUNNER_TEMP}/runs" | awk '$2 == "false" && !n++ { print $3 }')
+          if [ -z "${due}" ]; then
+            echo "every monthly run had its turn in ${month}"
+            exit 0
+          fi
+          gh_api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/${due}.yaml/dispatches" -f ref="${REF}"
+          gha_say 'started %s' "${due}"
+
+  # `needs:` must list every other job in this workflow.
+  notify:
+    needs: [start]
+    if: always()
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/notify-failure.yaml
+    with:
+      workflow: ${{ github.workflow }}
+      run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
