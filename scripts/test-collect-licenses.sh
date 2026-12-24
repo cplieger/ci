@@ -35,9 +35,9 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
 # === Alpine mode (--apk) ==========================================================
-# A fixture image root, aports tree, SPDX folder, distfiles mirror and upstream host
-# (example.org), reached through the APK_LICENSES_* overrides: aports over file://, the
-# two hosts through the curl stub below.
+# A fixture image root, aports tree, SPDX folder, distfiles mirror, upstream host
+# (example.org) and commit history (history.test), reached through the APK_LICENSES_*
+# overrides: aports over file://, the three hosts through the curl stub below.
 apk="$root/apk"
 aports="$apk/aports"
 net="$apk/net"
@@ -47,18 +47,19 @@ spdx="$apk/spdx"
 tree="$apk/tree"
 mkdir -p "$aports" "$dist" "$spdx" "$tree"
 export APK_LICENSES_APORTS="file://$aports" APK_LICENSES_DISTFILES="https://distfiles.test/distfiles"
-export APK_LICENSES_SPDX="$spdx"
+export APK_LICENSES_SPDX="$spdx" APK_LICENSES_HISTORY="https://history.test/commits"
 for id in MIT BSD-2-Clause GPL-2.0-only OLDAP-2.8 blessing Classpath-exception-2.0; do
   printf 'the %s text\n' "$id" >"$spdx/$id.txt"
 done
 c1=1111111111111111111111111111111111111111
 c2=2222222222222222222222222222222222222222
+c3=3333333333333333333333333333333333333333
 
 # A curl stub: a file:// URL goes to the real curl; an https:// URL is served from
 # $net/<host>/<path>, where a <path>.status file answers that HTTP status instead and a
 # host with no folder cannot be resolved, so no fetch reaches the network. It logs each
 # call's arguments.
-mkdir -p "$apk/bin" "$up"
+mkdir -p "$apk/bin" "$up" "$net/history.test"
 REAL_CURL=$(command -v curl)
 CURL_LOG="$apk/curl.log"
 export REAL_CURL CURL_LOG CURL_NET="$net" CURL_APORTS="$aports"
@@ -151,6 +152,21 @@ apkbuild() {
     [ -z "$bd" ] || printf 'builddir="%s"\n' "$bd"
     printf 'sha512sums="\n%s"\n' "$sums"
   } >"$aports/$commit/$repo/$origin/APKBUILD"
+}
+
+# history <origin> <commit ...>: the feed of the commits that touched main/<origin>'s
+# APKBUILD, newest first, as GitHub serves it at the newest.
+history() {
+  local origin=$1 dir="$net/history.test/commits/$2/main/$1" c
+  shift
+  mkdir -p "$dir"
+  {
+    printf '<feed>\n  <id>tag:github.com,2008:/alpinelinux/aports/commits/%s/main/%s/APKBUILD</id>\n' "$1" "$origin"
+    for c in "$@"; do
+      printf '  <entry>\n    <id>tag:github.com,2008:Grit::Commit/%s</id>\n  </entry>\n' "$c"
+    done
+    printf '</feed>\n'
+  } >"$dir/APKBUILD.atom"
 }
 
 # stanza <name> <version> <license> <origin> <commit> [arch]: one installed-db entry.
@@ -428,11 +444,12 @@ apk_run "$img" "$apk/out-nosum"
 expect_refusal 'apk: a tarball with no sha512sums line' 1 "nosum: nosum-1.0.tar.gz does not match the APKBUILD's sha512sums" "$apk/out-nosum"
 
 apkbuild main "$c1" gone 1.0 0 '' https://example.org/gone-1.0.tar.gz
+history gone "$c1"
 img="$apk/img-gone"
 image "$img" "$basefs" "$(stanza gone 1.0-r0 MIT gone "$c1")"
 apk_run "$img" "$apk/out-gone"
-expect_refusal 'apk: a source neither the mirror nor its own URL serves' 1 \
-  "gone: cannot fetch gone-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/gone-1.0.tar.gz answered HTTP 404 and https://example.org/gone-1.0.tar.gz HTTP 404, curl exit 22; distfiles adds new sources in its nightly sync, about 01:00 to 02:00 UTC, so re-run the job after it" \
+expect_refusal 'apk: a new package whose source neither the mirror nor its own URL serves' 1 \
+  "gone: cannot fetch gone-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/gone-1.0.tar.gz answered HTTP 404 and https://example.org/gone-1.0.tar.gz HTTP 404, curl exit 22, and none of its earlier versions can stand in; distfiles adds new sources in its nightly sync, about 01:00 to 02:00 UTC, so re-run the job after it" \
   "$apk/out-gone"
 
 # --- Alpine: a source the mirror lacks comes from its own URL -----------------------
@@ -478,6 +495,56 @@ else
   fail 'apk: each missing archive is one mirror call for its file name, then one HTTPS-only source call for the URL after "::"' "$calls"
 fi
 
+# --- Alpine: an earlier version stands in for a source no server has yet -------------
+# fresh: of 1.2 only the first archive is there and of 1.1 none is, so 1.0's texts serve.
+srcfile fresh-1.0/LICENSE 'fresh license, 1.0'
+tarball fresh-1.0.tar.gz fresh-1.0
+srcfile fresh-1.2/LICENSE 'fresh license, 1.2'
+srcfile fresh-1.2/COPYING 'fresh copying, 1.2'
+tarball fresh-1.2.tar.gz fresh-1.2
+apkbuild main "$c3" fresh 1.2 0 '' https://example.org/fresh-1.2.tar.gz https://example.org/fresh-data-1.2.tar.gz
+apkbuild main "$c2" fresh 1.1 0 '' https://example.org/fresh-1.1.tar.gz
+apkbuild main "$c1" fresh 1.0 4 '' https://example.org/fresh-1.0.tar.gz
+history fresh "$c3" "$c2" "$c1"
+img="$apk/img-fresh"
+image "$img" "$basefs" "$(stanza fresh 1.2-r0 MIT fresh "$c3")"
+apk_run "$img" "$apk/out-fresh"
+if [ "$rc" -eq 0 ]; then pass 'apk: a new version with no source yet does not stop the build'; else fail 'apk: a new version with no source yet does not stop the build' "rc=$rc: $out"; fi
+if cmp -s "$tree/fresh-1.0/LICENSE" "$apk/out-fresh/fresh/LICENSE" \
+  && [ "$(find "$apk/out-fresh/fresh" -type f | LC_ALL=C sort | tr '\n' ' ')" = "$apk/out-fresh/fresh/LICENSE $apk/out-fresh/fresh/spdx/MIT.txt " ]; then
+  pass 'apk: its texts are those of the last version whose archives are all there, and no other'
+else
+  fail 'apk: its texts are those of the last version whose archives are all there, and no other' "$(find "$apk/out-fresh/fresh" -type f -exec head {} + 2>&1)"
+fi
+want="basefs 3-r2 MIT basefs aports@$c1/main/basefs/APKBUILD
+fresh 1.2-r0 MIT fresh aports@$c3/main/fresh/APKBUILD (license texts of 1.0-r4, aports@$c1/main/fresh/APKBUILD)"
+if [ "$(cat "$apk/out-fresh/APK-MANIFEST" 2>&1)" = "$want" ]; then pass 'apk: the APK-MANIFEST says which version its texts are of, on that row alone'; else fail 'apk: the APK-MANIFEST says which version its texts are of, on that row alone' "$(cat "$apk/out-fresh/APK-MANIFEST" 2>&1)"; fi
+case "$out" in
+  "collect-licenses: fresh: cannot fetch fresh-data-1.2.tar.gz: "*"; using the license texts of 1.0-r4, aports@$c1/main/fresh/APKBUILD, which names the same licenses
+collect-licenses: 2 packages, 2 origins, "*) pass 'apk: and the log says so in one line' ;;
+  *) fail 'apk: and the log says so in one line' "$out" ;;
+esac
+
+# A license that changed since is refused: the package's own, and one line of a subpackage's.
+srcfile relic-1.0/LICENSE 'relic license, 1.0'
+tarball relic-1.0.tar.gz relic-1.0
+for field in own subpackage; do
+  apkbuild main "$c1" relic 1.0 0 '' https://example.org/relic-1.0.tar.gz
+  apkbuild main "$c2" relic 1.1 0 '' https://example.org/relic-1.1.tar.gz
+  if [ "$field" = own ]; then
+    sed -i 's/^license=.*/license="MIT"/' "$aports/$c2/main/relic/APKBUILD"
+  else
+    printf 'libs() {\n\tlicense="MIT\n\t\tAND BSD-2-Clause"\n}\n' >>"$aports/$c1/main/relic/APKBUILD"
+    printf 'libs() {\n\tlicense="MIT\n\t\tAND blessing"\n}\n' >>"$aports/$c2/main/relic/APKBUILD"
+  fi
+  history relic "$c2" "$c1"
+  img="$apk/img-relic-$field"
+  image "$img" "$basefs" "$(stanza relic 1.1-r0 MIT relic "$c2")"
+  apk_run "$img" "$apk/out-relic-$field"
+  expect_refusal "apk: a version with no source yet and a new license ($field)" 1 \
+    'curl exit 22, and its license fields differ from those of 1.0-r0 before it; distfiles' "$apk/out-relic-$field"
+done
+
 srcfile forged-1.0/LICENSE 'forged license'
 upball forged-1.0.tar.gz forged-1.0
 apkbuild main "$c1" forged 1.0 0 '' https://example.org/forged-1.0.tar.gz
@@ -497,7 +564,7 @@ img="$apk/img-teapot"
 image "$img" "$basefs" "$(stanza teapot 1.0-r0 MIT teapot "$c1")"
 apk_run "$img" "$apk/out-teapot"
 expect_refusal 'apk: a source host that refuses the runner' 1 \
-  "teapot: cannot fetch teapot-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/teapot-1.0.tar.gz answered HTTP 404 and https://example.org/teapot-1.0.tar.gz HTTP 418, curl exit 22; distfiles adds new sources in its nightly sync, about 01:00 to 02:00 UTC, so re-run the job after it" \
+  "teapot: cannot fetch teapot-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/teapot-1.0.tar.gz answered HTTP 404 and https://example.org/teapot-1.0.tar.gz HTTP 418, curl exit 22, and its history at https://history.test/commits/$c1/main/teapot/APKBUILD.atom cannot be read; distfiles adds new sources in its nightly sync, about 01:00 to 02:00 UTC, so re-run the job after it" \
   "$apk/out-teapot"
 if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'apk: and says it in one line'; else fail 'apk: and says it in one line' "$out"; fi
 
@@ -506,7 +573,7 @@ img="$apk/img-nohost"
 image "$img" "$basefs" "$(stanza nohost 1.0-r0 MIT nohost "$c1")"
 apk_run "$img" "$apk/out-nohost"
 expect_refusal 'apk: a source host that does not resolve' 1 \
-  "nohost: cannot fetch nohost-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/nohost-1.0.tar.gz answered HTTP 404 and https://unknown.test/nohost-1.0.tar.gz HTTP 000, curl exit 6;" \
+  "nohost: cannot fetch nohost-1.0.tar.gz: https://distfiles.test/distfiles/v3.25/nohost-1.0.tar.gz answered HTTP 404 and https://unknown.test/nohost-1.0.tar.gz HTTP 000, curl exit 6, and " \
   "$apk/out-nohost"
 
 srcfile down-1.0/LICENSE 'down license'

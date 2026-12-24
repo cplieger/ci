@@ -226,12 +226,11 @@ class ActionlintCarveOut(unittest.TestCase):
             groups = [doc.get('concurrency'), *(j.get('concurrency') for j in doc['jobs'].values())]
             return any(isinstance(g, dict) and 'queue' in g for g in groups)
 
-        queued = {
-            f'.github/workflows/{p.name}'
-            for p in WORKFLOWS
-            if queues(yaml.safe_load(p.read_text()))
-        }
-        self.assertEqual({self.queue_glob}, queued)
+        listed = set(
+            re.fullmatch(r'\.github/workflows/\{(.+)\}\.yaml', self.queue_glob)[1].split(',')
+        )
+        queued = {p.stem for p in WORKFLOWS if queues(yaml.safe_load(p.read_text()))}
+        self.assertEqual(listed, queued)
         message = 'unexpected key "queue" for "concurrency" section'
         self.assertRegex(message, self.queue_pattern)
         self.assertNotRegex(message.replace('queue', 'group'), self.queue_pattern)

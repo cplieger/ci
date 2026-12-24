@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Once the tests pass, cut a tag even if the change reaches no other repository."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -439,3 +444,53 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+  # A release reaches every consumer unreviewed, so it waits for every job above.
+  # scripts/test_self_release_needs.py fails when `needs:` leaves one out.
+  release:
+    needs:
+      - ci
+      - measurement-scripts
+      - gremlins-smoke
+      - tracker-scripts
+      - alert-rules
+      - jsr-dry-run
+      - renovate-config
+      - synced-prettier
+      - eslint-base
+      - copy-of-check
+      - release-channel-scripts
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/self-release.yaml
+    with:
+      force: ${{ inputs.force || false }}
+    secrets:
+      RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
+
+  # `needs:` must list every other job in this workflow. A failed test on main stops every
+  # release until it is fixed, so it files the tracker.
+  notify:
+    needs:
+      - ci
+      - measurement-scripts
+      - gremlins-smoke
+      - tracker-scripts
+      - alert-rules
+      - jsr-dry-run
+      - renovate-config
+      - synced-prettier
+      - eslint-base
+      - copy-of-check
+      - release-channel-scripts
+      - release
+    if: always() && github.event_name != 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/notify-failure.yaml
+    with:
+      workflow: ${{ github.workflow }}
+      run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
