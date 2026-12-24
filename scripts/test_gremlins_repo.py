@@ -198,6 +198,37 @@ class GremlinsRepo(unittest.TestCase):
         self.assertTrue((self.cwd / 'prep' / 'config' / '0' / '.gremlins.yaml').is_file())
         self.assertTrue((self.cwd / 'prep' / 'blobs' / '0.json').is_file())
 
+    def test_a_module_the_plan_found_no_mutant_in_is_left_out_of_the_run(self):
+        self.caller_checkout(
+            {
+                'go.mod': 'module example.com/x\n\ngo 1.26\n',
+                'x.go': 'package x\n\nfunc A() int { return 1 }\n',
+                'tool/go.mod': 'module example.com/x/tool\n\ngo 1.26\n',
+                'tool/main.go': 'package main\n\nfunc main() {}\n',
+            }
+        )
+        out = self.tmp / 'output'
+        proc = subprocess.run(
+            ['bash', 'scripts/gremlins-prepare.sh', 'cplieger/x'],
+            cwd=self.cwd,
+            env={
+                **os.environ,
+                'GITHUB_REPOSITORY_OWNER': 'cplieger',
+                'GITHUB_OUTPUT': str(out),
+                'SOURCE_READY': '1',
+                'LEAVE_OUT': ' tool',
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        lines = out.read_text().splitlines()
+        self.assertIn('modules=.', lines)
+        self.assertIn('untested=tool', lines)
+        # The outer module does not take it over either.
+        self.assertIn('tool', (self.cwd / 'prep' / 'config' / '0' / '.gremlins.yaml').read_text())
+
     def no_history_warning(self, *, history: bool) -> str:
         """The shard job's annotation step, run with and without the fetch's file."""
         body = next(

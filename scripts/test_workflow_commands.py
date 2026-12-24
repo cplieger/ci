@@ -610,34 +610,18 @@ class PlainWriters(unittest.TestCase):
         return self.run_('bash', str(script), *args, **env)
 
     def test_python_writers(self):
-        nothing = str(self.tmp / INJECT)
-        no_bench = self.tmp / f'{INJECT}.txt'
-        no_bench.write_text('PASS\n')
         rows = {
             'audit': lambda: '\n'.join(
                 load(SCRIPTS / 'audit.py').repo_lines(
                     {'name': INJECT, 'infra': False, 'visibility': 'public'}, [INJECT], [], []
                 )
             ),
-            'bench-aggregate': lambda: self.py(
-                'bench-aggregate.py',
-                *('--repo', INJECT, '--repo-url', 'u', '--data-file', nothing),
-                *('--week', 'w', '--run-url', 'u'),
-            ),
-            'bench-fix-attribution': lambda: self.py(
-                'bench-fix-attribution.py',
-                *('--data-file', nothing, '--expect-commit', 'c', '--commit-json', nothing),
-                '--repo-url',
-                'u',
-            ),
-            'bench-stability': lambda: self.py('bench-stability.py', str(no_bench)),
             'classify-repos': lambda: self.call(
                 lambda: load(SCRIPTS / 'classify-repos.py').log_profile(
                     INJECT, {'lang': 'go', 'is_web': False}
                 )
             ),
             'community_data_refresh': self.community_data_refresh,
-            'ghcr_retention': self.ghcr_retention,
             'go-embeds': lambda: self.py('go-embeds.py', '--with-commits', 'a..b', INJECT, 'x'),
             'gorelease-accept': self.gorelease_accept,
             'gremlins-aggregate': lambda: self.py(
@@ -832,16 +816,6 @@ class PlainWriters(unittest.TestCase):
         a = argparse.Namespace(repo='cplieger/arrapi', plan=str(plan))
         with unittest.mock.patch.object(cdr, 'apply_issues', return_value=[INJECT]):
             return self.call(lambda: cdr.cmd_issues(a))
-
-    def ghcr_retention(self) -> str:
-        gr = load(SCRIPTS / 'ghcr_retention.py')
-        with (
-            unittest.mock.patch.object(gr, 'packages_root', return_value='users/cplieger/packages'),
-            unittest.mock.patch.object(gr, 'list_packages', return_value=[]),
-            unittest.mock.patch.object(gr, 'render_table', return_value=f'{INJECT}\n'),
-            unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}),
-        ):
-            return self.call(lambda: gr.main(['--dry-run']))
 
     def gorelease_accept(self) -> str:
         ga = load(SCRIPTS / 'gorelease-accept.py')

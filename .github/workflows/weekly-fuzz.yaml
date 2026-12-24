@@ -14,6 +14,10 @@ permissions:
   contents: read
   # Issue ops happen in CONSUMER repos via CI_SCHEDULE PAT, not GITHUB_TOKEN.
 
+# Past the hour GitHub's request limit takes to reset; each job's timeout leaves room for it.
+env:
+  GH_MAX_WAIT: "3700"
+
 concurrency:
   group: weekly-fuzz
   cancel-in-progress: false
@@ -22,7 +26,7 @@ jobs:
   fanout:
     cache-mode: none
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 80
     outputs:
       shard_matrix: ${{ steps.fanout.outputs.shard_matrix }}
       repo_matrix: ${{ steps.fanout.outputs.repo_matrix }}
@@ -194,7 +198,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.fanout.outputs.repo_matrix) }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 80
     permissions:
       contents: read
     env:

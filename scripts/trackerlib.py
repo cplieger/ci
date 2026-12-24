@@ -148,7 +148,7 @@ def trend_marker(mean: float, history: list[float], weeks: int = ROLLING_WEEKS) 
         symbol = '↗'
     else:
         symbol = '↘'
-    return f'**Trend**: {symbol} {delta:+.1f}% from {weeks}-week mean ({rolling:.1f}%).'
+    return f'**Trend**: {symbol} {delta:+.1f}% from {weeks}-run mean ({rolling:.1f}%).'
 
 
 def regression(mean: float, history: list[float], threshold: float) -> bool:

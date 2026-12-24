@@ -27,7 +27,7 @@ Outputs:
              every report was missing/unparseable — the workflow then leaves
              the tracker issue untouched instead of writing a misleading 0%).
 
-Body format mirrors the gremlins tracker (sentinel blocks, rolling 12-week
+Body format mirrors the gremlins tracker (sentinel blocks, rolling 12-run
 table, bucketed mutants, preserved free-form notes) so downstream tooling can
 parse both with one shape. Differences: single-run line (no stddev), history
 sentinels are <!-- stryker-data -->, and the buckets are Survived (tests ran
@@ -142,13 +142,13 @@ def aggregate(entry_dirs: list[tuple[str, Path]]):
 
 HEADER_TPL = """# Stryker mutation testing tracker
 
-Auto-updated weekly by [`{ci}/.github/workflows/weekly-stryker.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-stryker.yaml).
+Auto-updated monthly by [`{ci}/.github/workflows/weekly-stryker.yaml`](https://github.com/{ci}/blob/main/.github/workflows/weekly-stryker.yaml).
 Last update: {week_ending}
 
 **This week**: {score}% mutation score, {cov}% mutant coverage. {surviving} surviving mutant{plural}.
 {per_dir_line}{trend_line}
 
-## Rolling 12-week history
+## Rolling 12-run history
 """
 
 HISTORY_HEADER = """| Run (UTC) | Score | Mutant coverage | Surviving | Δ score |
@@ -172,7 +172,7 @@ The "Current surviving mutants" section is bucketed by status:
   accept the gap if the file is deliberately untested glue.
 
 The `mutation-regression` label is added when this week's score drops
->5% below the rolling 12-week mean.
+>5% below the rolling 12-run mean.
 
 ## Free-form notes
 

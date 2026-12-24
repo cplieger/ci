@@ -95,7 +95,7 @@ jobs:
       # One call's own cap, which bounds it whichever pool `runner` names. The
       # weekly run holds every repository's shards to 6 together, so this is the
       # whole central run's shard budget and not one repository's share of it: a
-      # hosted call spends 6 of the account's 20 outside that run's cap, which is
+      # hosted call spends 6 of the account's 40 outside that run's cap, which is
       # why a caller names its own pool in `runner`.
       max-parallel: 6
       matrix:

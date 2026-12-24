@@ -3,11 +3,11 @@
 This repository's run logs and artifacts are world-readable, so every fanout keeps
 only repositories that are public, not archived and not forks, and a target is
 cloned anonymously. A job that runs a target's code (its tests, mutants, fuzz
-targets or benchmarks) then references no secret: GitHub hands every secret a job
+targets) then references no secret: GitHub hands every secret a job
 references to its runner, where that code could read it. CI_SCHEDULE stays in the
 jobs that list, publish or file issues and run no target code. Those jobs take each
 repo from their own matrix and read only the artifacts named for it, because target
-code writes the artifacts they read. The fanouts and the bench smoke, stryker stage,
+code writes the artifacts they read. The fanouts and the stryker stage,
 badge and tracker steps are replayed with stub binaries.
 """
 
@@ -52,12 +52,11 @@ TARGET_CODE_JOBS = {
     ('mutation-gremlins-repo.yaml', 'run'),
     ('fuzz-repo.yaml', 'fuzz'),
     ('weekly-fuzz.yaml', 'fuzz'),
-    ('weekly-bench.yaml', 'smoke'),
-    ('weekly-bench.yaml', 'run'),
 }
 # Scheduled jobs that hold CI_SCHEDULE or the run's token and run no target code; a
 # `repo` job only passes CI_SCHEDULE to the per-repository workflow it calls.
 NO_TARGET_CODE = {
+    ('monthly.yaml', 'start'),
     ('weekly-stryker.yaml', 'fanout'),
     ('weekly-stryker.yaml', 'repo'),
     ('mutation-stryker-repo.yaml', 'shard'),
@@ -72,9 +71,6 @@ NO_TARGET_CODE = {
     ('fuzz-repo.yaml', 'report'),
     ('weekly-fuzz.yaml', 'fanout'),
     ('weekly-fuzz.yaml', 'report'),
-    ('weekly-bench.yaml', 'fanout'),
-    ('weekly-bench.yaml', 'publish'),
-    ('weekly-bench.yaml', 'aggregate'),
     ('weekly-links.yaml', 'fanout'),
     ('weekly-links.yaml', 'run'),
 }
@@ -87,15 +83,14 @@ HISTORY_JOBS = {
 }
 # The workflows that list repositories, and the per-repository ones they call.
 LISTING_WORKFLOWS = [
-    'weekly-bench.yaml',
     'weekly-fuzz.yaml',
     'weekly-gremlins.yaml',
     'weekly-links.yaml',
     'weekly-stryker.yaml',
 ]
-# Every weekly workflow and every per-repository entry a repository can call for
+# Every weekly workflow, the one that starts the monthly runs and every per-repository entry a repository can call for
 # itself: the rule binds the jobs that run a repository's code wherever they run.
-SCHEDULED = ('weekly-*.yaml', '*-repo.yaml')
+SCHEDULED = ('monthly.yaml', 'weekly-*.yaml', '*-repo.yaml')
 TOOLCHAIN = ('actions/setup-go@', 'actions/setup-node@')
 
 
@@ -171,8 +166,7 @@ class TokenScope(unittest.TestCase):
         self.assertNotIn('extraheader', (SCRIPTS / 'gremlins-prepare.sh').read_text())
 
 
-# One page of `user/repos`. Every fanout keeps xmlx and zpub only; xmlx and
-# jsonx are bench-enrolled, zpub and zpriv are not.
+# One page of `user/repos`. Every fanout keeps xmlx and zpub only.
 _ROWS = [
     {'name': 'xmlx', 'visibility': 'public', 'private': False, 'archived': False, 'fork': False},
     {'name': 'jsonx', 'visibility': 'private', 'private': True, 'archived': False, 'fork': False},
@@ -212,9 +206,9 @@ case "$*" in
 esac
 """
 # A clone holds a Go module with a fuzz target ($TREES/<repo>.fuzz of them when
-# that file exists) and a benchmark, and a stryker config in each dir
+# that file exists), and a stryker config in each dir
 # $TREES/<repo> lists (the root when it lists none). Each dir $TREES/<repo>.mods
-# lists is a nested module with one fuzz target and one benchmark, and with
+# lists is a nested module with one fuzz target, and with
 # $TREES/<repo>.noroot the root holds no module. Every clone holds 12000 bytes
 # of non-test Go, past the gremlins fanout's size floor. With $TREES/<repo>.nohead the
 # clone succeeds but leaves no resolvable HEAD, with $TREES/<repo>.noclone it
@@ -234,7 +228,7 @@ mkdir -p "$dest"
 head -c 12000 /dev/zero | tr '\0' ' ' >"$dest/big.go"
 if [ ! -f "$TREES/$r.noroot" ]; then
   printf 'module example.com/%s\n' "$r" >"$dest/go.mod"
-  printf 'package x\nfunc FuzzX(f *testing.F) {}\nfunc BenchmarkX(b *testing.B) {}\n' >"$dest/x_test.go"
+  printf 'package x\nfunc FuzzX(f *testing.F) {}\n' >"$dest/x_test.go"
   [ -f "$TREES/$r.fuzz" ] && seq 2 "$(cat "$TREES/$r.fuzz")" | sed 's/.*/func FuzzX&(f *testing.F) {}/' >>"$dest/x_test.go"
 fi
 if [ -f "$TREES/$r.mods" ]; then
@@ -242,7 +236,7 @@ if [ -f "$TREES/$r.mods" ]; then
     mkdir -p "$dest/$m"
     printf 'module example.com/%s/%s\n' "$r" "$m" >"$dest/$m/go.mod"
     printf 'package m\n' >"$dest/$m/m.go"
-    printf 'package m\nfunc FuzzM(f *testing.F) {}\nfunc BenchmarkM(b *testing.B) {}\n' >"$dest/$m/m_test.go"
+    printf 'package m\nfunc FuzzM(f *testing.F) {}\n' >"$dest/$m/m_test.go"
   done <"$TREES/$r.mods"
 fi
 dirs=.
@@ -440,7 +434,6 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
         for name in (
             'weekly-gremlins.yaml',
             'weekly-fuzz.yaml',
-            'weekly-bench.yaml',
         ):
             for job, spec in load(name)['jobs'].items():
                 for s in spec.get('steps', []):
@@ -452,7 +445,7 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
                                 self.assertIn(
                                     'timeout 120 git', ' '.join(lines[max(0, i - 1) : i + 1])
                                 )
-        self.assertEqual(seen, 4)
+        self.assertEqual(seen, 2)
 
     def test_the_gremlins_fanout_runs_a_repo_it_cannot_clone_so_its_call_shows_it(self):
         outputs = self.fanout('weekly-gremlins.yaml', noclone=('zpub',))
@@ -519,179 +512,6 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
         fuzz = self.fanout('weekly-fuzz.yaml', nohead=('zpub',))
         self.assertEqual([e['repo'] for e in json.loads(fuzz['repo_matrix'])], ['xmlx'])
         self.assertEqual([e['repo'] for e in json.loads(fuzz['shard_matrix'])], ['xmlx'])
-
-    def test_the_bench_fanout_emits_each_enrolled_module_once(self):
-        outputs = self.fanout(
-            'weekly-bench.yaml', extra=('go',), mods={'go': ['xmlx', 'jsonx']}, noroot=('go',)
-        )
-        self.assertEqual(
-            json.loads(outputs['matrix']),
-            [
-                {
-                    'repo': 'go',
-                    'full_name': 'cplieger/go',
-                    'sha': SHA,
-                    'dir': d,
-                    'slug': d,
-                    'key': f'go/{d}',
-                }
-                for d in ('xmlx', 'jsonx')
-            ],
-        )
-        self.assertEqual(outputs['live'], 'cplieger/xmlx cplieger/zpub cplieger/go')
-        self.assertIn('go/xmlx', outputs['enrolled'].split())
-
-    def test_a_repo_whose_keys_enrol_apart_is_cloned_once_and_dropped_whole(self):
-        # ENROLLED puts langtag between go/keyenc and go/urlform.
-        outputs = self.fanout(
-            'weekly-bench.yaml',
-            extra=('go', 'langtag'),
-            mods={'go': ['keyenc', 'urlform']},
-            noroot=('go',),
-            noclone=('go',),
-        )
-        self.assertEqual([e['key'] for e in json.loads(outputs['matrix'])], ['langtag'])
-        self.assertEqual(sum(url.endswith('/go.git') for url in self.clones), 1)
-
-    def test_a_repo_with_no_head_drops_every_key_and_is_read_once(self):
-        outputs = self.fanout(
-            'weekly-bench.yaml',
-            extra=('go', 'langtag'),
-            mods={'go': ['keyenc', 'urlform']},
-            noroot=('go',),
-            nohead=('go',),
-        )
-        self.assertEqual([e['key'] for e in json.loads(outputs['matrix'])], ['langtag'])
-        self.assertEqual(sum(url.endswith('/go.git') for url in self.clones), 1)
-
-    def test_the_bench_only_filter_takes_a_repo_or_one_key(self):
-        for only, keys in (('go', ['go/xmlx', 'go/jsonx']), ('go/jsonx', ['go/jsonx'])):
-            with self.subTest(only=only):
-                outputs = self.fanout(
-                    'weekly-bench.yaml',
-                    github={'event_name': 'workflow_dispatch', 'event': {'inputs': {'only': only}}},
-                    extra=('go',),
-                    mods={'go': ['xmlx', 'jsonx']},
-                    noroot=('go',),
-                )
-                self.assertEqual([e['key'] for e in json.loads(outputs['matrix'])], keys)
-
-
-GIT_STUB = """#!/usr/bin/env bash
-dest="${@: -1}"
-url="${@: -2:1}"
-r=$(basename "$url" .git)
-h=no
-case "$*" in *extraheader*) h=yes ;; esac
-printf 'git %s header=%s\n' "${url#https://github.com/}" "$h" >>"$STUB_LOG"
-[ "$r" = d ] && exit 128
-mkdir -p "$dest"
-printf 'module example.com/%s\n' "$r" >"$dest/go.mod"
-[ "$r" = b ] || printf 'package x\nfunc BenchmarkX(b *testing.B) {}\n' >"$dest/x_test.go"
-if [ "$r" = m ]; then
-  mkdir -p "$dest/sub"
-  printf 'module example.com/m/sub\n' >"$dest/sub/go.mod"
-  printf 'package sub\n' >"$dest/sub/s.go"
-  printf 'package sub\nfunc BenchmarkS(b *testing.B) {}\n' >"$dest/sub/s_test.go"
-fi
-"""
-GO_STUB = """#!/usr/bin/env bash
-printf 'go %s\n' "$3" >>"$STUB_LOG"
-if [ "$3" = "scan/${FAIL_REPO:-}" ]; then echo 'panic: boom'; exit 1; fi
-echo PASS
-"""
-
-
-class BenchSmoke(unittest.TestCase):
-    def replay(
-        self,
-        live: str = 'cplieger/a cplieger/b cplieger/d cplieger/.github',
-        enrolled: str = '',
-        github: dict | None = None,
-        **env: str,
-    ) -> tuple[int, dict, list[str]]:
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        bindir = tmp / 'bin'
-        bindir.mkdir()
-        for name, body in (('git', GIT_STUB), ('go', GO_STUB)):
-            (bindir / name).write_text(body)
-            (bindir / name).chmod(0o755)
-        (tmp / 'cwd').mkdir()
-        log = tmp / 'stub.log'
-        github = github or WEEKLY_GITHUB
-        context = {
-            'job': {'workflow_repository': github['repository']},
-            'github': github,
-            'secrets': {},
-            'needs': {
-                'fanout': {'result': 'success', 'outputs': {'live': live, 'enrolled': enrolled}}
-            },
-        }
-        (tmp / 'ctx.json').write_text(json.dumps(context))
-        argv = ['--workflow', str(WORKFLOWS / 'weekly-bench.yaml'), '--job', 'smoke']
-        argv += ['--context', str(tmp / 'ctx.json'), '--cwd', str(tmp / 'cwd')]
-        argv += ['--out', str(tmp / 'out.json'), '--skip', 'Setup Go']
-        environ = {'PATH': f'{bindir}:{os.environ["PATH"]}', 'STUB_LOG': str(log), **env}
-        with unittest.mock.patch.dict(os.environ, environ), redirect_stderr(io.StringIO()):
-            rc = workflow_replay.main(argv)
-        result = json.loads((tmp / 'out.json').read_text())
-        summary = pathlib.Path(result['runner_temp'], 'summary.md')
-        result['summary'] = summary.read_text() if summary.exists() else ''
-        return rc, result, log.read_text().splitlines() if log.exists() else []
-
-    def test_the_fanout_s_repositories_are_cloned_anonymously_and_run(self):
-        rc, result, log = self.replay()
-        self.assertEqual(rc, 0, result.get('failed'))
-        self.assertFalse(result['summary'].strip())
-        self.assertEqual(
-            log,
-            [
-                'git cplieger/a.git header=no',
-                'git cplieger/b.git header=no',
-                'git cplieger/d.git header=no',
-                'git cplieger/.github.git header=no',
-                'go scan/a',
-                'go scan/.github',
-            ],
-        )
-
-    def test_two_owners_each_smoke_clones_its_own_repositories(self):
-        for owner in owner_fixture.ACCOUNT_TYPES:
-            with self.subTest(owner):
-                github = {**WEEKLY_GITHUB, 'repository': f'{owner}/ci', 'repository_owner': owner}
-                rc, result, log = self.replay(live=f'{owner}/a', github=github)
-                self.assertEqual(rc, 0, result.get('failed'))
-                self.assertEqual(log, [f'git {owner}/a.git header=no', 'go scan/a'])
-
-    def test_a_benchmark_that_does_not_run_fails_the_job(self):
-        rc, result, log = self.replay(FAIL_REPO='a')
-        self.assertEqual(rc, 1)
-        self.assertIn('Execute every unenrolled benchmark once', result['failed'])
-        self.assertIn('### a: benchmark does not run', result['summary'])
-        self.assertIn('panic: boom', result['summary'])
-        self.assertIn('go scan/.github', log)
-
-    def test_an_empty_list_from_the_fanout_fails_the_job(self):
-        rc, result, log = self.replay(live='')
-        self.assertEqual(rc, 1)
-        self.assertIn(
-            'Clone every live repo and list its unenrolled modules with benchmarks',
-            result['failed'],
-        )
-        self.assertEqual(log, [])
-
-    def test_an_enrolled_key_is_skipped_and_a_nested_module_runs_on_its_own(self):
-        rc, result, log = self.replay(live='cplieger/a cplieger/m', enrolled='a langtag m')
-        self.assertEqual(rc, 0, result.get('failed'))
-        self.assertEqual(
-            log, ['git cplieger/a.git header=no', 'git cplieger/m.git header=no', 'go scan/m/sub']
-        )
-
-    def test_a_run_that_checks_no_module_fails_the_job(self):
-        rc, result, log = self.replay(live='cplieger/a cplieger/b', enrolled='a')
-        self.assertEqual(rc, 1)
-        self.assertIn('Execute every unenrolled benchmark once', result['failed'])
-        self.assertEqual(log, ['git cplieger/a.git header=no', 'git cplieger/b.git header=no'])
 
 
 PUBLISH_BADGE_STUB = """#!/usr/bin/env bash
@@ -1197,7 +1017,7 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
             log,
             [
                 (
-                    f'shard matrix --repo a --plan sizing/plan.json --sha {sha} --attempts 3 '
+                    f'shard matrix --repo a --plan sizing/plan.json --sha {sha} --attempts 1 '
                     '--history history/costs.json --out-plan run-plans/plan.json'
                 )
             ],
@@ -1433,265 +1253,6 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
                 self.assertEqual(log, [])
 
 
-class BenchPublish(unittest.TestCase):
-    ARGS = (
-        '--skip',
-        'Checkout ci (for the attribution fix)',
-        '--skip',
-        "Download this entry's medians",
-        '--stop-before',
-        'Ensure benchmarks branch exists',
-    )
-
-    def medians(self, content: str | None) -> tuple[int, dict]:
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (tmp / 'cwd' / 'bench').mkdir(parents=True)
-        (tmp / 'cwd' / '_ci' / 'scripts').mkdir(parents=True)
-        (tmp / 'cwd' / '_ci' / 'scripts' / 'gha-log.sh').symlink_to(SCRIPTS / 'gha-log.sh')
-        if content is not None:
-            (tmp / 'cwd' / 'bench' / 'bench.json').write_text(content)
-        rc, result, _ = replay_job(tmp, 'weekly-bench.yaml', 'publish', list(self.ARGS))
-        return rc, result
-
-    def test_only_a_non_empty_series_of_medians_is_published(self):
-        series = json.dumps([{'name': 'BenchmarkX', 'unit': 'ns/op', 'value': 1}])
-        for content, want in ((series, 'true'), ('[]', ''), ('', ''), (None, ''), ('{', '')):
-            with self.subTest(content=content):
-                rc, result = self.medians(content)
-                self.assertEqual(rc, 0, result.get('failed'))
-                self.assertEqual(result['steps']['medians']['outputs'].get('ok', ''), want)
-
-    def test_every_step_after_the_check_waits_for_it(self):
-        steps = load('weekly-bench.yaml')['jobs']['publish']['steps']
-        names = [s.get('name') for s in steps]
-        later = steps[names.index('Check the medians') + 1 :]
-        self.assertEqual(len(later), 3)
-        for s in later:
-            with self.subTest(step=s.get('name')):
-                self.assertEqual(s.get('if'), "${{ steps.medians.outputs.ok == 'true' }}")
-        download = steps[names.index("Download this entry's medians")]['with']
-        self.assertEqual(download['pattern'], 'bench-raw-${{ matrix.repo }}=${{ matrix.slug }}')
-        upload = next(
-            s
-            for s in load('weekly-bench.yaml')['jobs']['run']['steps']
-            if s.get('name') == 'Keep the raw samples'
-        )
-        self.assertEqual(upload['with']['name'], download['pattern'])
-
-    def test_the_tracker_reads_the_branch_after_the_publish(self):
-        self.assertIn('publish', load('weekly-bench.yaml')['jobs']['aggregate']['needs'])
-
-
-# git for the per-module bench steps: a clone is a real repository holding the
-# root's and jsonx's data.js, ls-remote finds the branch, and a push fails the
-# first $FAIL_PUSHES times.
-MODULE_GIT_STUB = """#!/usr/bin/env bash
-printf 'git %s\\n' "$*" >>"$STUB_LOG"
-case "$1" in
-  ls-remote) exit 0 ;;
-  clone)
-    dest="${@: -1}"
-    mkdir -p "$dest/jsonx"
-    printf 'old\\n' >"$dest/data.js"
-    printf 'old\\n' >"$dest/jsonx/data.js"
-    /usr/bin/git -C "$dest" init -q -b benchmarks
-    /usr/bin/git -C "$dest" add -A
-    /usr/bin/git -C "$dest" -c user.name=t -c user.email=t@t commit -qm init
-    exit 0 ;;
-esac
-case " $* " in
-  *" push "*)
-    n=$(($(cat "$PUSHES" 2>/dev/null || echo 0) + 1))
-    echo "$n" >"$PUSHES"
-    [ "$n" -gt "${FAIL_PUSHES:-0}" ]
-    exit ;;
-esac
-exec /usr/bin/git "$@"
-"""
-FIX_STUB = """import os, pathlib, sys
-a = sys.argv[1:]
-data = pathlib.Path(a[a.index('--data-file') + 1])
-with open(os.environ['STUB_LOG'], 'a') as log:
-    log.write(f'fix {data.relative_to(data.parents[1]) if data.parent.name != "data" else data.name}\\n')
-    log.write(f"fix --repo-url {a[a.index('--repo-url') + 1]}\\n")
-data.write_text('fixed\\n')
-"""
-LOGGING_TRACKER_STUB = """import os, pathlib, sys
-a = sys.argv[1:]
-mode, title = a[a.index('--mode') + 1], a[a.index('--title') + 1]
-with open(os.environ['STUB_LOG'], 'a') as log:
-    log.write(f"tracker {a[a.index('--repo') + 1]} {mode} {title}\\n")
-if mode == 'fetch':
-    pathlib.Path(a[a.index('--body-file') + 1]).write_text('')
-"""
-AGGREGATE_STUB = """import os, pathlib, sys
-a = sys.argv[1:]
-data = a[a.index('--data-file') + 1]
-with open(os.environ['STUB_LOG'], 'a') as log:
-    log.write(f"aggregate {a[a.index('--repo') + 1]} {a[a.index('--repo-url') + 1]} --module {a[a.index('--module') + 1]} {pathlib.Path(data).parent.name}/{pathlib.Path(data).name}\\n")
-pathlib.Path(a[a.index('--entries-marker-file') + 1]).write_text('1')
-pathlib.Path(a[a.index('--regression-marker-file') + 1]).write_text('false')
-print('body')
-"""
-
-
-class BenchPerModule(unittest.TestCase):
-    """Each enrolled module publishes and tracks its own series on the repo's branch."""
-
-    def stubs(self, tmp: pathlib.Path) -> pathlib.Path:
-        bindir = tmp / 'bin'
-        bindir.mkdir()
-        (bindir / 'git').write_text(MODULE_GIT_STUB)
-        gh_stub.install(
-            bindir, '#!/usr/bin/env bash\nprintf \'gh %s\\n\' "$*" >>"$STUB_LOG"\necho "{}"\n'
-        )
-        for f in bindir.iterdir():
-            f.chmod(0o755)
-        return bindir
-
-    def repoint(
-        self, dir_: str, fail_pushes: int = 0, full: str = 'cplieger/go'
-    ) -> tuple[int, dict, list[str]]:
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        bindir = self.stubs(tmp)
-        (tmp / 'cwd' / 'bench').mkdir(parents=True)
-        (tmp / 'cwd' / 'bench' / 'bench.json').write_text(
-            '[{"name": "B", "unit": "ns/op", "value": 1}]'
-        )
-        (tmp / 'cwd' / '_ci' / 'scripts').mkdir(parents=True)
-        (tmp / 'cwd' / '_ci' / 'scripts' / 'bench-fix-attribution.py').write_text(FIX_STUB)
-        for name in ('gh-api.sh', 'gha-log.sh', 'ghrest.py', 'workflow_commands.py'):
-            (tmp / 'cwd' / '_ci' / 'scripts' / name).symlink_to(SCRIPTS / name)
-        slug = 'root' if dir_ == '.' else dir_
-        key = 'go' if dir_ == '.' else f'go/{dir_}'
-        args = [
-            '--skip',
-            'Checkout ci (for the attribution fix)',
-            '--skip',
-            "Download this entry's medians",
-        ]
-        args += ['--skip', 'Publish + compare']
-        return replay_job(
-            tmp,
-            'weekly-bench.yaml',
-            'publish',
-            args,
-            matrix={
-                'repo': 'go',
-                'full_name': full,
-                'sha': 'f00d',
-                'dir': dir_,
-                'slug': slug,
-                'key': key,
-            },
-            github={'sha': 'c1c1'},
-            PATH=f'{bindir}:{os.environ["PATH"]}',
-            PUSHES=str(tmp / 'pushes'),
-            FAIL_PUSHES=str(fail_pushes),
-            GIT_CONFIG_GLOBAL='/dev/null',
-            GITHUB_SHA='c1c1',
-        )
-
-    def test_each_module_publishes_under_its_own_dir(self):
-        steps = load('weekly-bench.yaml')['jobs']['publish']['steps']
-        publish = next(s for s in steps if s.get('name') == 'Publish + compare')
-        self.assertEqual(publish['with']['benchmark-data-dir-path'], '${{ matrix.dir }}')
-
-    def test_the_re_point_edits_the_entry_s_own_data_file(self):
-        for dir_, want in (('jsonx', 'fix jsonx/data.js'), ('.', 'fix data.js')):
-            with self.subTest(dir=dir_):
-                rc, result, log = self.repoint(dir_)
-                self.assertEqual(rc, 0, result.get('failed'))
-                self.assertIn(want, log)
-                self.assertEqual(sum(line.startswith('git clone') for line in log), 1)
-
-    def test_two_owners_each_publish_to_their_own_repository(self):
-        for owner in owner_fixture.ACCOUNT_TYPES:
-            with self.subTest(owner):
-                full = f'{owner}/go'
-                rc, result, log = self.repoint('jsonx', full=full)
-                self.assertEqual(rc, 0, result.get('failed'))
-                self.assertIn(f'gh api repos/{full}/commits/f00d', log)
-                remotes = re.findall(r'github\.com/(\S+?)\.git', '\n'.join(log))
-                self.assertEqual(len(remotes), 2, log)
-                self.assertIn(f'fix --repo-url https://github.com/{full}', log)
-                self.assertEqual(set(remotes), {full})
-                steps = {
-                    s.get('name'): s for s in load('weekly-bench.yaml')['jobs']['publish']['steps']
-                }
-                scope = workflow_replay.Scope({'matrix': {'repo': 'go', 'full_name': full}}, {}, [])
-                self.assertEqual(
-                    scope.render(steps['Publish + compare']['with']['gh-repository']),
-                    f'github.com/{full}',
-                )
-                checkout = next(
-                    s
-                    for s in load('weekly-bench.yaml')['jobs']['run']['steps']
-                    if s.get('name') == 'Checkout consumer at the discovered SHA'
-                )
-                self.assertEqual(scope.render(checkout['with']['repository']), full)
-
-    def test_a_refused_push_starts_over_from_a_fresh_clone(self):
-        rc, result, log = self.repoint('jsonx', fail_pushes=1)
-        self.assertEqual(rc, 0, result.get('failed'))
-        self.assertEqual(sum(line.startswith('git clone') for line in log), 2)
-        self.assertEqual(log.count('fix jsonx/data.js'), 2)
-
-    def test_a_push_refused_five_times_fails_the_entry(self):
-        rc, result, log = self.repoint('jsonx', fail_pushes=9)
-        self.assertEqual(rc, 1)
-        self.assertIn('Re-point the data point at the benchmarked commit', result['failed'])
-        self.assertEqual(sum(line.startswith('git clone') for line in log), 5)
-
-    def test_the_tracker_of_a_nested_module_names_its_dir_and_reads_its_series(self):
-        for owner in owner_fixture.ACCOUNT_TYPES:
-            with self.subTest(owner):
-                self.check_tracker(owner)
-
-    def check_tracker(self, owner: str) -> None:
-        full = f'{owner}/go'
-        tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        bindir = self.stubs(tmp)
-        scripts = tmp / 'cwd' / 'scripts'
-        scripts.mkdir(parents=True)
-        (scripts / 'tracker_issue.py').write_text(LOGGING_TRACKER_STUB)
-        (scripts / 'bench-aggregate.py').write_text(AGGREGATE_STUB)
-        (scripts / 'gha-log.sh').symlink_to(SCRIPTS / 'gha-log.sh')
-        entry = {'repo': 'go', 'full_name': full, 'sha': 'f00d'}
-        matrix = [
-            {**entry, 'dir': '.', 'slug': 'root', 'key': 'go'},
-            {**entry, 'dir': 'jsonx', 'slug': 'jsonx', 'key': 'go/jsonx'},
-        ]
-        rc, result, log = replay_job(
-            tmp,
-            'weekly-bench.yaml',
-            'aggregate',
-            ['--skip', 'Checkout ci (for the aggregator)'],
-            needs={'fanout': {'result': 'success', 'outputs': {'matrix': json.dumps(matrix)}}},
-            PATH=f'{bindir}:{os.environ["PATH"]}',
-            GIT_CONFIG_GLOBAL='/dev/null',
-            GITHUB_SERVER_URL='https://github.com',
-            GITHUB_REPOSITORY=f'{owner}/ci',
-            GITHUB_RUN_ID='1',
-        )
-        self.assertEqual(rc, 0, result.get('failed'))
-        url = f'https://github.com/{full}'
-        self.assertEqual(
-            [line for line in log if not line.startswith('git ')],
-            [
-                f'tracker {full} fetch Benchmark regression tracker',
-                f'aggregate go {url} --module . data/data.js',
-                f'tracker {full} upsert Benchmark regression tracker',
-                f'tracker {full} fetch Benchmark regression tracker: jsonx',
-                f'aggregate go {url} --module jsonx jsonx/data.js',
-                f'tracker {full} upsert Benchmark regression tracker: jsonx',
-            ],
-        )
-        clones = [line for line in log if line.startswith('git clone')]
-        self.assertEqual(len(clones), 2)
-        self.assertTrue(all(f'@github.com/{full}.git' in c for c in clones), clones)
-
-
 # go for the fuzz shard: one package whose one target writes a reproducer.
 FUZZ_GO_STUB = """#!/usr/bin/env bash
 printf 'go %s cwd=%s GOWORK=%s\\n' "$1" "${PWD##*/target}" "${GOWORK:-}" >>"$STUB_LOG"
@@ -1880,7 +1441,6 @@ LISTING_READS = {
 }
 # The fanouts that list through owner.sh.
 OWNER_FANOUTS = (
-    'weekly-bench.yaml',
     'weekly-fuzz.yaml',
     'weekly-gremlins.yaml',
     'weekly-links.yaml',
@@ -1902,8 +1462,7 @@ class Owner(FanoutReplay, unittest.TestCase):
         for owner, own in owner_fixture.OWN_REPO.items():
             other = next(f for o, f in owner_fixture.OWN_REPO.items() if o != owner)
             name = own.split('/')[1]
-            # Bench lists only the repositories it enrols by name: its own test below.
-            for workflow in (w for w in OWNER_FANOUTS if w != 'weekly-bench.yaml'):
+            for workflow in OWNER_FANOUTS:
                 with self.subTest(owner, workflow=workflow):
                     outputs = self.fanout(
                         workflow, owner=owner, listing=owner_fixture.TWO_OWNER_LISTING
@@ -1943,25 +1502,6 @@ class Owner(FanoutReplay, unittest.TestCase):
                         self.assertEqual(
                             json.loads(outputs['matrix']), [{'repo': name, 'full_name': own}]
                         )
-
-    def test_two_owners_each_bench_fanout_reaches_only_its_own_repository(self):
-        # langtag and auth are both enrolled, so each owner has one to measure.
-        own_of = {'cplieger': 'cplieger/langtag', 'escarcelle': 'escarcelle/auth'}
-        listing = [owner_fixture.repo_row(*full.split('/')) for full in own_of.values()]
-        for owner, own in own_of.items():
-            other = next(f for o, f in own_of.items() if o != owner)
-            with self.subTest(owner):
-                outputs = self.fanout('weekly-bench.yaml', owner=owner, listing=listing)
-                self.assertEqual(self.gh, [f'api users/{owner} --jq .type', LISTING_READS[owner]])
-                self.assertEqual(self.clones, [f'https://github.com/{own}.git'])
-                self.assertEqual(outputs['live'], own)
-                self.assertEqual(
-                    [(e['key'], e['full_name']) for e in json.loads(outputs['matrix'])],
-                    [(own.split('/')[1], own)],
-                )
-                self.assertIn(
-                    f"enrolled repo '{other.split('/')[1]}' is not live", self.annotations
-                )
 
     def test_a_third_owner_or_none_is_refused_before_any_call(self):
         for owner, words in (

@@ -24,7 +24,7 @@ REPORT_CAP_BYTES = 60000
 def preamble(ci: str) -> str:
     """The body's opening, naming `ci`, the repository whose exclusion list applies."""
     return (
-        'Automated weekly external-link check. Report-only: this never blocks a merge.\n'
+        'Automated monthly external-link check. Report-only: this never blocks a merge.\n'
         '\n'
         'Each entry below is a link a reader cannot open. Known false positives are already '
         'filtered: 429 and 5xx are accepted, loopback URLs are skipped, and hosts that block CI '

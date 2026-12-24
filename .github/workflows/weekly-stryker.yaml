@@ -1,13 +1,12 @@
-# Weekly Stryker mutation testing of every TS package dir that commits a
-# stryker config, in the public repositories of the owner this ci runs under;
-# the Go twin is weekly-gremlins.yaml. Each repo is one call of
+# Stryker mutation testing of every TS package dir that commits a stryker config, in
+# the public repositories of the owner this ci runs under, started once a month by
+# monthly.yaml; the Go twin is weekly-gremlins.yaml. Each repo is one call of
 # mutation-stryker-repo.yaml, so one repo's failure ends only its own call. The opt-in contract, the opt-out,
 # the badge and the tracker are documented in docs/workflows.md "The scheduled runs".
-name: Weekly stryker
+name: Monthly stryker
+run-name: ${{ github.workflow }}${{ inputs.only && format(' ({0})', inputs.only) }}
 
 on:
-  schedule:
-    - cron: "0 22 * * 6"   # Saturday 22:00 UTC
   workflow_dispatch:
     inputs:
       only:
@@ -19,15 +18,21 @@ permissions:
   contents: read
   # Badge pushes happen in CONSUMER repos via the CI_SCHEDULE PAT.
 
+# Past the hour GitHub's request limit takes to reset; each job's timeout leaves room for it.
+env:
+  GH_MAX_WAIT: "3700"
+
+# One queue for both mutation runs, so the second one waits for the first.
 concurrency:
-  group: weekly-stryker
+  group: mutation
+  queue: max
   cancel-in-progress: false
 
 jobs:
   fanout:
     cache-mode: none
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 75
     outputs:
       repos: ${{ steps.fanout.outputs.repos }}
       matrix: ${{ steps.fanout.outputs.matrix }}
@@ -142,8 +147,8 @@ jobs:
     uses: ./.github/workflows/mutation-stryker-repo.yaml
     with:
       repository: ${{ matrix.full_name }}
-      # Only the scheduled run honours a dir's opt-out; a dispatch tests it.
-      honour-opt-out: ${{ github.event_name == 'schedule' }}
+      # Only a full run honours a dir's opt-out; one limited to some repositories tests it.
+      honour-opt-out: ${{ inputs.only == '' }}
     secrets:
       CI_SCHEDULE: ${{ secrets.CI_SCHEDULE }}
 
@@ -195,3 +200,5 @@ jobs:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       scope: ${{ inputs.only }}
+      # A full run is started by monthly.yaml, and nobody watches it.
+      watched-minutes: ${{ inputs.only && 30 || 0 }}

@@ -53,8 +53,7 @@ COMPUTE = CI_ROOT / 'actions/git-cliff-version/compute.sh'
 RECONCILIATION_SUBJECT = 'release: promote dev into main'
 DIGEST_TRAILER = 'Promoted-Digest'
 REGISTRY = 'ghcr.io'
-# ghcr_retention.is_candidate deletes only a version whose every tag is a dev or a
-# `sha-` tag, so this tag keeps a promoted digest for good.
+# Keeps a promoted digest tagged for good, whatever later deletes dev and `sha-` tags.
 PROMOTED_TAG_PREFIX = 'promoted-'
 DIGEST_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
 CLONE_URL = 'https://github.com/{owner}/{repo}'

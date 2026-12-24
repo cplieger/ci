@@ -1,12 +1,12 @@
 # Stryker mutation testing tracker
 
-Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-stryker.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-stryker.yaml).
+Auto-updated monthly by [`cplieger/ci/.github/workflows/weekly-stryker.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-stryker.yaml).
 Last update: 2026-09-14 22:30
 
 **This week**: 93.7% mutation score, 98.9% mutant coverage. 6 surviving mutants.
-**Trend**: ↗ +2.9% from 12-week mean (90.8%).
+**Trend**: ↗ +2.9% from 12-run mean (90.8%).
 
-## Rolling 12-week history
+## Rolling 12-run history
 <!-- stryker-data -->
 | Run (UTC) | Score | Mutant coverage | Surviving | Δ score |
 |---|---|---|---|---|
@@ -60,7 +60,7 @@ The "Current surviving mutants" section is bucketed by status:
   accept the gap if the file is deliberately untested glue.
 
 The `mutation-regression` label is added when this week's score drops
->5% below the rolling 12-week mean.
+>5% below the rolling 12-run mean.
 
 ## Free-form notes
 

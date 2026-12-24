@@ -1,12 +1,11 @@
-# Weekly mutation testing across the Go-having public repositories of the owner
-# this ci runs under. Runs happen here rather than by cross-repo
+# Mutation testing across the Go-having public repositories of the owner this ci
+# runs under, started once a month by monthly.yaml. Runs happen here rather than by cross-repo
 # workflow_dispatch, so one place bounds concurrency. Each repo is one call of
 # mutation-gremlins-repo.yaml, so one repo's failure ends only its own call.
-name: Weekly gremlins
+name: Monthly gremlins
+run-name: ${{ github.workflow }}${{ inputs.only && format(' ({0})', inputs.only) }}
 
 on:
-  schedule:
-    - cron: "0 22 * * 0"   # Sunday 22:00 UTC
   workflow_dispatch:
     inputs:
       only:
@@ -18,15 +17,21 @@ permissions:
   contents: read
   # Issue ops happen in CONSUMER repos via CI_SCHEDULE PAT, not GITHUB_TOKEN.
 
+# Past the hour GitHub's request limit takes to reset; each job's timeout leaves room for it.
+env:
+  GH_MAX_WAIT: "3700"
+
+# One queue for both mutation runs, so the second one waits for the first.
 concurrency:
-  group: weekly-gremlins
+  group: mutation
+  queue: max
   cancel-in-progress: false
 
 jobs:
   fanout:
     cache-mode: none
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 80
     outputs:
       repos: ${{ steps.fanout.outputs.repos }}
       matrix: ${{ steps.fanout.outputs.matrix }}
@@ -90,7 +95,7 @@ jobs:
 
           # Keep repos that:
           #   - hold a Go module, at the root or nested (scripts/go-units.sh,
-          #     the rule weekly fuzz and bench use)
+          #     the rule the fuzz run uses)
           #   - have at least 200 LOC of non-test Go (heuristic to skip tiny
           #     repos like db-dumper where mutation testing yields nothing)
           # A repo whose reads fail runs all the same: its own call then fails
@@ -157,8 +162,8 @@ jobs:
     needs: fanout
     strategy:
       fail-fast: false
-      # Each call runs up to 6 jobs at once: 12 of the account's 20, leaving
-      # >=4 for ad-hoc PR work.
+      # Each call runs up to 5 jobs at once: 10 of the account's 40. With 8 the run
+      # could last until Sunday night, and monthly.yaml counts on it being over.
       max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
@@ -219,3 +224,5 @@ jobs:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       scope: ${{ inputs.only }}
+      # A full run is started by monthly.yaml, and nobody watches it.
+      watched-minutes: ${{ inputs.only && 30 || 0 }}

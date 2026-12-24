@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain one automation-owned issue: the transport the scheduled writers share.
 
-The weekly and daily workflows that file findings as issues (bench, fuzz,
+The scheduled workflows that file findings as issues (fuzz,
 gremlins, links, stryker trackers and the notify-failure run tracker) all go
 through this script instead of carrying their own issue shell. One copy means
 one answer to the three questions the copies used to disagree on:
@@ -68,9 +68,7 @@ ALWAYS_LABEL = 'auto-generated'
 # the neutral pair, so a caller's typo creates a grey label rather than failing.
 LABELS = {
     'auto-generated': ('ededed', 'Maintained by automation'),
-    'bench-regression': ('b60205', 'Benchmark regression'),
-    'bench-tracker': ('0e8a16', 'Weekly benchmark tracker'),
-    'broken-links': ('d93f0b', 'Automated weekly external-link check'),
+    'broken-links': ('d93f0b', 'Automated external-link check'),
     'fuzz-finding': ('b60205', 'Fuzz-discovered regression'),
     'gremlins-tracker': ('5319e7', 'Gremlins mutation testing tracker'),
     'mutation-regression': ('b60205', 'Mutation efficacy regression'),

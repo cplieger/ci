@@ -610,11 +610,13 @@ jobs:
     needs: [discover, shard, merge]
     if: ${{ always() && needs.shard.result == 'success' && needs.shard.outputs.merge != '[]' && inputs.dir == '' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 80
     permissions:
       contents: read
     env:
       GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+      # Past the hour GitHub's request limit takes to reset, inside the job's timeout.
+      GH_MAX_WAIT: "3700"
     steps:
       - name: Require the CI_SCHEDULE secret
         env:

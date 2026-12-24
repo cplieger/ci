@@ -1,13 +1,13 @@
 # Gremlins mutation testing tracker
 
-Auto-updated weekly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
+Auto-updated monthly by [`cplieger/ci/.github/workflows/weekly-gremlins.yaml`](https://github.com/cplieger/ci/blob/main/.github/workflows/weekly-gremlins.yaml).
 Last update: 2026-09-14 22:30
 
 **This week**: 90.2% efficacy (±0.9% across 3 runs), 88.9% mutant coverage. 15 live mutants.
 
 > ⚠️ **Verdicts disagree across attempts.** 3 mutants came back LIVED in some of the 3 runs and KILLED in others, so one verdict per disagreement is false and the mean is partly noise. Either a flaky test, or cross-worker interference in the runner — gremlins workers share one `/tmp`, so a test bound to a fixed absolute path can delete a marker another worker is polling for (the weekly runner probes for that and drops to `--workers 1` when it reproduces). Equivalent mutants cannot all be killed, so a 100% attempt next to a survivor in another attempt is a measurement failure, not a perfect score.
 
-## Rolling 12-week history
+## Rolling 12-run history
 <!-- gremlins-data -->
 | Run (UTC) | Mean efficacy | Stddev | Mutant coverage | Live mutants | Δ efficacy | Mode | Mutators | Timeout policy | Timed out | Errored |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -93,7 +93,7 @@ Last update: 2026-09-14 22:30
   week measured before this column existed, not a week without them.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
-mutant LIVED in** (N = attempts that week, normally 3):
+mutant LIVED in** (N = attempts of that run, normally 1):
 
 - **Rare flake (1/N)**: a mutant your tests KILLED in every other run and let
   through in one. **Most actionable** — almost always means a flaky test that's
@@ -118,7 +118,7 @@ whose verdicts differ only between modes, so "usually catches it" is never said
 over fewer verdicts than runs.
 
 The `mutation-regression` label is added when this week's mean efficacy drops
->5% below the rolling 12-week mean of the weeks run in the same mode with the
+>5% below the rolling 12-run mean of the weeks run in the same mode with the
 same mutators.
 
 A ⚠️ line under "This week" means the number describes the measurement, not the

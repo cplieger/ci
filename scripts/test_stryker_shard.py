@@ -1872,7 +1872,7 @@ class Wiring(unittest.TestCase):
             repo['with'],
             {
                 'repository': '${{ matrix.full_name }}',
-                'honour-opt-out': "${{ github.event_name == 'schedule' }}",
+                'honour-opt-out': "${{ inputs.only == '' }}",
             },
         )
         self.assertEqual(repo['secrets'], {'CI_SCHEDULE': '${{ secrets.CI_SCHEDULE }}'})

@@ -555,6 +555,7 @@ cid_launch "${RUN_HANDLE}" \
   -v "${tree}":/work \
   -v "${seed}":/seed:ro \
   -v "${scratch}":/scratch \
+  --mount type=volume,destination=/tmp \
   -v "${config}":"/work/${m}/.gremlins.yaml":ro \
   -v "${PWD}/scripts/gremlins-run.sh":/gremlins-run.sh:ro \
   -v "${PWD}/scripts/gha-log.sh":/gha-log.sh:ro \

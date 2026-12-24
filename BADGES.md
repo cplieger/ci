@@ -65,7 +65,7 @@ path is always the plain `REPO`).
 
 `Go Reference` uses `MODPATH` (with the `/v2` suffix if any); `Go version`
 always uses the bare `REPO`. Omit the **Mutation** badge on
-repos below the weekly-gremlins size threshold (≈200 LOC of non-test Go) — they
+repos below the gremlins size threshold (≈200 LOC of non-test Go) — they
 get no mutation run, so the badge would read `invalid`.
 
 ### TypeScript library
@@ -80,13 +80,13 @@ package, so unless `package.json` declared `engines.node` it rendered
 package page as the npm badge, so it fails principle #5 (every badge earns its
 place). Dropped org-wide (`actions`, `reactive`). The **Mutation (TS)** badge
 is the Stryker counterpart of the Go gremlins badge: `weekly-stryker.yaml`
-(Saturdays) publishes `mutation-ts.json` to the same `badges` branch for any
+(once a month) publishes `mutation-ts.json` to the same `badges` branch for any
 package dir that opts in by committing a `stryker.config.*` plus the
 `@stryker-mutator/core` + `vitest-runner` devDependencies (same colour bands
-as the Go badge). It links to the repo's `stryker-tracker` issue — the weekly
+as the Go badge). It links to the repo's `stryker-tracker` issue — the
 tracker with the rolling score history and surviving-mutant list, exactly like
 the Go badge links to `gremlins-tracker`. Include it only on repos that are
-actually enrolled; it reads `invalid` until the first Saturday run publishes
+actually enrolled; it reads `invalid` until the first run publishes
 the file. Currently all five TS libraries are enrolled (`actions`, `fetch`,
 `reactive`, `ui-primitives`, `web-terminal-ui`).
 
@@ -124,7 +124,7 @@ weakest occupant (principle #5).
 - **No Mutation (TS) badge on image repos**, even where the app's web frontend
   is Stryker-enrolled (`marotte`, `subflux`, `web-terminal-kiro`): the row
   already sits at the 8-badge cap, and an image README's audience is
-  deployers, not TS consumers — the weekly score lives in the repo's
+  deployers, not TS consumers — the score lives in the repo's
   `stryker-tracker` issue and the run summary instead. The frontends stay
   enrolled in `weekly-stryker.yaml`; only the badge is omitted.
 - `CONTAINER` is the GHCR package name. It equals `REPO` for every current
@@ -159,19 +159,19 @@ weakest occupant (principle #5).
 The **Mutation** badge reads `mutation.json` from the same orphan `badges`
 branch. It is published by the `badge` job in `cplieger/ci`'s
 `weekly-gremlins.yaml`, which runs gremlins (Go mutation testing) across every
-Go-having repo above ≈200 LOC of non-test Go, three times each, on a weekly
-schedule (Sundays 22:00 UTC). `scripts/gremlins-aggregate.py --badge-file`
-computes the mean efficacy (kill rate) from the per-attempt artifacts and
+Go-having repo above ≈200 LOC of non-test Go once a month.
+`scripts/gremlins-aggregate.py --badge-file`
+computes the efficacy (kill rate) from the run's artifacts and
 `actions/publish-badge/publish-badge.sh` force-pushes `mutation.json` alongside
 its sibling badge files. Colour bands are ≥85 brightgreen,
 ≥75 green, ≥50 yellow, ≥30 orange, else red, because a healthy suite kills most
 but rarely all runnable mutants (equivalent mutants form a noise floor). The
-badge links to the per-repo `gremlins-tracker` issue, which carries the rolling
-12-week history and the current live-mutant list. It shows `invalid` until the
-first weekly run publishes the file, and updates weekly (not per-push — mutation
-testing is too expensive for the PR path). A week that did not measure every Go
+badge links to the per-repo `gremlins-tracker` issue, which carries the history of
+the last 12 runs and the current live-mutant list. It shows `invalid` until the
+first run publishes the file, and updates monthly (not per-push — mutation
+testing is too expensive for the PR path). A run that did not measure every Go
 module of the repo publishes no score, so the badge keeps the last measured
-week's value and the tracker issue names each reason.
+run's value and the tracker issue names each reason.
 
 `actions/publish-badge/publish-badge.sh` requires a token with `contents:write` on the target
 repo. An in-repo publisher uses the consumer's own `GITHUB_TOKEN`;

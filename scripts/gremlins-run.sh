@@ -117,6 +117,15 @@ phase_lost() {
   [ ! -s "$1" ] && [ ! -s "$1.expired" ] && [ "$2" -ne 137 ]
 }
 
+# say_failure LOG prints LOG's failing tests by name, then its last 20 lines, which a
+# long suite fills with what ran after them.
+say_failure() {
+  {
+    grep -hE -- '--- FAIL|^FAIL|panic:' "$1" | head -20 || true
+    tail --lines=20 "$1"
+  } | gha_say_lines
+}
+
 # deadline_rc STATUS [REC] classifies a bounded phase's exit by the record that
 # accounts for it: the phase's own status, 124 where the timer fired, and
 # INFRA_RC where neither record covers it, which is no deadline whatever the
@@ -603,7 +612,7 @@ if [ -n "${PLAN_DIR:-}" ]; then
     "${limit[@]}" gremlins unleash --dry-run "${unleash_flags[@]}" \
       --output "${PLAN_DIR}/dry-run.json" . >/tmp/gremlins-plan-dry.log 2>&1 || dry_rc=$?
     if [ "${dry_rc}" -ne 0 ]; then
-      tail --lines=20 /tmp/gremlins-plan-dry.log | gha_say_lines
+      say_failure /tmp/gremlins-plan-dry.log
       plan_rc=0
       deadline_rc "${dry_rc}" || plan_rc=$?
       if [ "${plan_rc}" -eq 124 ]; then
@@ -747,7 +756,7 @@ cover_and_inventory() {
       return "${INFRA_RC}"
     fi
     gha_annotate error 'the coverage run failed (exit %s): the test suite does not pass, so its mutants cannot be measured' "${rc}"
-    tail --lines=20 "${log}" | gha_say_lines
+    say_failure "${log}"
     return 1
   fi
   gha_say_lines <"${log}"

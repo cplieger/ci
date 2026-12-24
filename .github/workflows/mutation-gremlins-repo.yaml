@@ -1,6 +1,6 @@
 # Mutation-tests one repository with gremlins: sizes its Go modules,
-# shards each attempt by measured cost, runs the attempts, records the costs next
-# week prices from, and publishes the badge and tracker issue.
+# shards the run by measured cost, runs it, records the costs the next run
+# prices from, and publishes the badge and tracker issue.
 # weekly-gremlins.yaml calls it once per public repository, and a repository
 # calls it for itself; docs/workflows.md "The scheduled runs" documents the
 # contract.
@@ -140,8 +140,8 @@ jobs:
     # this job's sizing reached the plan or not.
     outputs:
       sha: ${{ steps.prepare.outputs.sha }}
-      modules: ${{ steps.prepare.outputs.modules }}
-      untested: ${{ steps.prepare.outputs.untested }}
+      modules: ${{ steps.size.outputs.modules || steps.prepare.outputs.modules }}
+      untested: ${{ steps.size.outputs.untested || steps.prepare.outputs.untested }}
       refused: ${{ steps.prepare.outputs.refused }}
     steps:
       # The deadline is stamped before anything else runs, so checkout, setup,
@@ -213,8 +213,10 @@ jobs:
         run: bash scripts/gremlins-prepare.sh "${FULL}"
 
       - name: Size each module's mutation work
+        id: size
         env:
           REPO: ${{ needs.setup.outputs.repo }}
+          UNTESTED: ${{ steps.prepare.outputs.untested }}
           SHA: ${{ steps.prepare.outputs.sha }}
           PLANNED_SHA: ${{ steps.prepare.outputs.sha }}
           MODULES: ${{ steps.prepare.outputs.modules }}
@@ -235,10 +237,13 @@ jobs:
           # scripts/gremlins-shard.py assign owns how it is sharded.
           read -ra modules <<<"${MODULES}"
           plan_args=()
+          sized=()
+          empty=()
           for i in "${!modules[@]}"; do
             m="${modules[i]}"
             # The host names the plan directory by the module's index, never by
             # the module's own path, so no two modules can be handed one.
+            sized+=("${m}")
             plan_args+=("--module=${m}=plan/modules/${i}")
             if [ "$(date +%s)" -ge "${PLAN_DEADLINE}" ]; then
               gha_annotate error 'the plan deadline passed before %s module %s started' "${REPO}" "${m}"
@@ -252,6 +257,19 @@ jobs:
             # plan/modules/<slot> from the index passed beside it.
             bash scripts/gremlins-container.sh "${m}" "${i}" plan || rc=$?
             echo "::endgroup::"
+            # A finished dry run that lists no mutant is a module with nothing to
+            # test, such as a lone main.go: it is named as untested, not refused.
+            # Only a small one, under the 10,000 bytes weekly-gremlins.yaml asks of a
+            # repository, so a tool that finds no mutant anywhere stays an error.
+            if [ "${rc}" -eq 0 ] && [ "${#modules[@]}" -gt 1 ] \
+              && jq -e '(.files // []) == []' "plan/modules/${i}/dry-run.json" >/dev/null 2>&1 \
+              && [ "$(git -C source ls-tree -r -l "${SHA}" -- "${m}" \
+                | awk '$5 ~ /[.]go$/ && $5 !~ /_test[.]go$/ { n += $4 } END { print n + 0 }')" -lt 10000 ]; then
+              gha_annotate notice '%s module %s has no mutant, so this call leaves it out' "${REPO}" "${m}"
+              unset 'sized[-1]' 'plan_args[-1]'
+              empty+=("${m}")
+              continue
+            fi
             # The host's own view of how that container ended, which decides
             # whether the module is sized: plan.env is the container's own file,
             # and a run can write sized=1 and then die.
@@ -267,6 +285,7 @@ jobs:
                 "${REPO}" "${m}"
               for j in "${!modules[@]}"; do
                 [ "${j}" -gt "${i}" ] || continue
+                sized+=("${modules[j]}")
                 plan_args+=("--module=${modules[j]}=plan/modules/${j}")
                 plan_args+=("--sizing-exit=${modules[j]}=none")
               done
@@ -276,6 +295,10 @@ jobs:
               gha_annotate error 'sizing %s module %s failed (exit %s)' "${REPO}" "${m}" "${rc}"
             fi
           done
+          {
+            echo "modules=${sized[*]}"
+            echo "untested=${UNTESTED:-}${empty[*]:+ ${empty[*]}}"
+          } >>"$GITHUB_OUTPUT"
           python3 scripts/gremlins-shard.py plan --repo "${REPO}" --sha "${SHA}" \
             "${plan_args[@]}" --blobs prep/blobs --out plan/plan.json
 
@@ -360,7 +383,7 @@ jobs:
         run: |
           set -euo pipefail
           matrix=$(python3 scripts/gremlins-shard.py matrix --repo "${REPO}" --plan sizing/plan.json \
-            --sha "${SHA}" --attempts 3 --history history/costs.json \
+            --sha "${SHA}" --attempts 1 --history history/costs.json \
             --out-plan run-plans/plan.json)
           # The record, badge and aggregate jobs download exactly these names (a
           # brace list for several), so no other call's artifact reaches them.
@@ -387,15 +410,13 @@ jobs:
 
   run:
     name: run (${{ matrix.attempt }}${{ matrix.shards && format(', shard {0} of {1}', matrix.shard, matrix.shards) || '' }})
-    needs: [setup, shard]
+    needs: [setup, plan, shard]
     if: ${{ !cancelled() && needs.shard.result == 'success' }}
     strategy:
       fail-fast: false
-      # One call's own cap, which bounds it whichever pool `runner` names: the
-      # weekly run composes it with 2 repos at once (12 of the account's 20,
-      # leaving >=4 for PR work), and a repository calling for itself spends at
-      # most what one repository's leg of that run does.
-      max-parallel: 6
+      # One call's own cap, which bounds it whichever pool `runner` names; the
+      # monthly run has 2 repositories going at once.
+      max-parallel: 5
       matrix:
         include: ${{ fromJSON(needs.shard.outputs.matrix) }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
@@ -482,6 +503,7 @@ jobs:
           # Every matrix row carries the commit the plan job prepared, so this
           # checkout is that commit and no attempt follows a moving branch.
           PLANNED_SHA: ${{ matrix.sha }}
+          LEAVE_OUT: ${{ needs.plan.outputs.untested }}
           # The deadline this job owns, which bounds the clone and preparation.
           PREPARE_DEADLINE: ${{ env.RUN_DEADLINE }}
         run: |
@@ -614,11 +636,20 @@ jobs:
             gha_annotate group 'gremlins %s module %s' "${REPO}" "${m}"
             states[i]=started
             record_states || states_lost=1
-            mrc=0
             # The host names this module's results directory by its own index in
             # the loop: no name the measured module chose reaches a host path.
-            GREMLINS_MODE="${modes[i]}" GREMLINS_WORKERS="${workers[i]}" \
-              bash scripts/gremlins-container.sh "${m}" "${slots[i]}" run || mrc=$?
+            # One failed test, memory kill or download would cost the whole
+            # repository its score, so a module gets a second try, which starts from
+            # empty directories. A deadline (124) or an end nobody established (122,
+            # 123) gets none.
+            for try in 1 2; do
+              mrc=0
+              GREMLINS_MODE="${modes[i]}" GREMLINS_WORKERS="${workers[i]}" \
+                bash scripts/gremlins-container.sh "${m}" "${slots[i]}" run || mrc=$?
+              case "${mrc}" in 0 | 122 | 123 | 124) break ;; esac
+              [ "${try}" -eq 2 ] || gha_annotate warning '%s module %s failed (exit %s), so it runs once more' \
+                "${REPO}" "${m}" "${mrc}"
+            done
             echo "::endgroup::"
             if [ "$mrc" -ne 0 ]; then
               states[i]=stopped
@@ -894,11 +925,13 @@ jobs:
     needs: [setup, plan, shard, run]
     if: ${{ always() && needs.shard.result == 'success' && inputs.module == '' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 80
     permissions:
       contents: read
     env:
       GH_TOKEN: ${{ secrets.CI_SCHEDULE }}
+      # Past the hour GitHub's request limit takes to reset, inside the job's timeout.
+      GH_MAX_WAIT: "3700"
     steps:
       - name: Checkout ci (for scripts/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

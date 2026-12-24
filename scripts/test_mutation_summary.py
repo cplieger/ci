@@ -719,7 +719,8 @@ class Calls(unittest.TestCase):
     def test_the_gremlins_plan_job_exports_the_untested_modules(self):
         wf = yaml.safe_load(WORKFLOW['gremlins'].read_text())
         self.assertEqual(
-            wf['jobs']['plan']['outputs']['untested'], '${{ steps.prepare.outputs.untested }}'
+            wf['jobs']['plan']['outputs']['untested'],
+            '${{ steps.size.outputs.untested || steps.prepare.outputs.untested }}',
         )
 
     def test_a_pipeline_job_that_did_not_run_leaves_its_entries_not_run_and_red(self):
