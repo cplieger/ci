@@ -144,7 +144,8 @@ cmd_build() { # <tree-ish> <tag> <dir>
         || die "${LICENSE_TEXTS} is missing, because the license texts of ${out} could not be collected. ${tag} is not published without it."
     done
   done
-  (cd "$TEXTS" && find . -type f | LC_ALL=C sort | while IFS= read -r out; do
+  # SOURCE-CODE.txt is about images.
+  (cd "$TEXTS" && find . -type f ! -path ./SOURCE-CODE.txt | LC_ALL=C sort | while IFS= read -r out; do
     printf '======== %s ========\n\n' "${out#./}"
     cat "$out"
     printf '\n\n'
