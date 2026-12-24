@@ -124,54 +124,6 @@ class GoldenBodyTest(unittest.TestCase):
             str(FIXTURES / 'stryker'),
         )
 
-    def test_bench_golden(self) -> None:
-        self.check_golden(
-            'bench',
-            'bench-aggregate.py',
-            '--repo',
-            'pathinside',
-            '--repo-url',
-            'https://github.com/cplieger/pathinside',
-            '--data-file',
-            str(FIXTURES / 'bench' / 'data.txt'),
-        )
-
-    def test_bench_golden_regressed_only(self) -> None:
-        """The week `bench-regression` fires on: regressions, nothing improved, nothing new.
-
-        The lone Regressed block is the one findings shape that ends with a
-        blank line before the closing sentinel; the all-buckets fixture above
-        cannot see it.
-        """
-        body, marker = self.check_golden(
-            'bench',
-            'bench-aggregate.py',
-            '--repo',
-            'pathinside',
-            '--repo-url',
-            'https://github.com/cplieger/pathinside',
-            '--data-file',
-            str(FIXTURES / 'bench' / 'data-regressed.txt'),
-            expected='expected-regressed',
-        )
-        self.assertEqual(marker, 'true')
-        self.assertIn('<summary>Regressed —', body)
-        self.assertNotIn('<summary>Improved —', body)
-        self.assertNotIn('<summary>First measurement —', body)
-        self.assertIn('</details>\n\n<!-- /bench-findings -->', body)
-
-    def test_bench_module_body_names_the_module_and_links_its_series(self) -> None:
-        """A nested module's tracker differs from the root's only in its header."""
-        args = ('--repo', 'go', '--repo-url', 'https://github.com/cplieger/go')
-        args += ('--data-file', str(FIXTURES / 'bench' / 'data.txt'))
-        root = render('bench-aggregate.py', *args)
-        module = render('bench-aggregate.py', *args, '--module', 'pathinside')
-        self.assertTrue(module.startswith('# Benchmark regression tracker: pathinside\n'))
-        self.assertIn('Weekly medians for `go/pathinside`', module)
-        self.assertIn('/tree/benchmarks/pathinside)', module)
-        self.assertEqual(module.split('\n## Trend', 1)[1], root.split('\n## Trend', 1)[1])
-        self.assertTrue(root.startswith('# Benchmark regression tracker\n'))
-
 
 class HistoryBlockTest(unittest.TestCase):
     def block(self, existing: str, row: str, run_id: str = '', keep: int = 12) -> str:
@@ -179,20 +131,6 @@ class HistoryBlockTest(unittest.TestCase):
 
     def rows(self, block: str) -> list[str]:
         return trackerlib.history_lines(block, 'x-data')
-
-    def test_bench_links_the_benchmarks_branch_of_the_given_repository(self) -> None:
-        # The action stamps repoUrl with the ci it runs in until the re-point step
-        # rewrites it, which the fixture's series still shows.
-        data = str(FIXTURES / 'bench' / 'data.txt')
-        self.assertIn('"repoUrl":"https://github.com/cplieger/ci"', Path(data).read_text())
-        for owner in ('cplieger', 'escarcelle'):
-            with self.subTest(owner):
-                url = f'https://github.com/{owner}/go'
-                body = render(
-                    'bench-aggregate.py', '--repo', 'go', '--repo-url', url, '--data-file', data
-                )
-                self.assertIn(f'({url}/tree/benchmarks)', body)
-                self.assertNotIn('/ci/tree/', body)
 
     def test_first_row_has_no_delta_and_carries_the_run_marker(self) -> None:
         block = self.block('', '| 2026-09-14 22:30 | 80.0% |', '101')
@@ -268,7 +206,7 @@ class SkeletonTest(unittest.TestCase):
         self.assertEqual(trackerlib.trend_marker(80.0, []), '')
         self.assertEqual(
             trackerlib.trend_marker(80.0, [70.0, 75.0]),
-            '**Trend**: ↗ +7.5% from 12-week mean (72.5%).',
+            '**Trend**: ↗ +7.5% from 12-run mean (72.5%).',
         )
         self.assertIn('↘ -2.5%', trackerlib.trend_marker(70.0, [72.5]))
         self.assertIn('→ +0.4%', trackerlib.trend_marker(72.9, [72.5]))

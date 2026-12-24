@@ -57,7 +57,6 @@ suffix (want '{want}'; apps use the
 suites in 'entries'; nothing was published
 sum layer sizes; skipping size badge
 sync failed — {detail}
-test -bench` output; reads stdin when
 the canonical — the next sync
 the concurrency probe; letting gremlins report
 the newest point; 0 means leave

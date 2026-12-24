@@ -7,7 +7,7 @@ extend = "configs/ruff.toml"
 
 [lint.extend-per-file-ignores]
 # The importable modules in scripts/ (the aggregators and links-body.py import
-# trackerlib; promote.py, ghcr_retention.py, audit.py and classify-repos.py
+# trackerlib; promote.py, audit.py and classify-repos.py
 # import release_channels; the REST callers import ghrest; classify-repos.py
 # and sync-files.py import fanout; the dashboard-check tests import
 # dashboard_check_fixtures; the mutation shard planners import mutation_cost, and
