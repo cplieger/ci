@@ -107,7 +107,7 @@ def check(name: str, *, ok: bool, detail: str = '') -> None:
 
 
 def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
-    """A gremlins v0.10.1 --output document from [(file_name, [(status, type), ...])].
+    """A gremlins v0.10.2 --output document from [(file_name, [(status, type), ...])].
 
     The counters follow internal/report: mutants_total counts every mutant listed
     (go-gremlins/gremlins#490), efficacy is killed/(killed+lived) and 0 when nothing
@@ -158,33 +158,33 @@ def result(module: str, files: list[tuple[str, list[tuple[str, str]]]]) -> dict:
 
 
 EXECUTED_STATUSES = frozenset({'KILLED', 'LIVED', 'TIMED OUT', 'RUN TIMED OUT', 'NOT VIABLE'})
+REPORT_NAME = 'gremlins-out-report.json'
 
 
-def inventory_doc(docs: list[dict | None], extra: tuple = ()) -> dict:
+def inventory_doc(doc: dict, extra: tuple = ()) -> dict:
     """The document gremlins-run.sh analyses a module into before its first test.
 
-    Its identities are every mutant the passes report, which is what a healthy run
+    Its identities are every mutant the report names, which is what a healthy run
     registers, plus EXTRA (file, line, column, type) rows no report accounts for.
     """
     files: dict[str, list[dict]] = {}
-    for doc in docs:
-        for fe in (doc or {}).get('files') or []:
-            for m in fe['mutations']:
-                files.setdefault(fe['file_name'], []).append(
-                    {
-                        'type': m['type'],
-                        'status': 'NOT COVERED',
-                        'line': m['line'],
-                        'column': m['column'],
-                    }
-                )
+    for fe in doc['files']:
+        for m in fe['mutations']:
+            files.setdefault(fe['file_name'], []).append(
+                {
+                    'type': m['type'],
+                    'status': 'NOT COVERED',
+                    'line': m['line'],
+                    'column': m['column'],
+                }
+            )
     for name, line, column, type_ in extra:
         files.setdefault(name, []).append(
             {'type': type_, 'status': 'NOT COVERED', 'line': line, 'column': column}
         )
     if not files:
-        # A run registers its inventory before the first pass, so a fixture whose
-        # passes reported nothing still has one to answer to.
+        # A run registers its inventory before the pass, so a fixture whose
+        # report names nothing still has one to answer to.
         files['a.go'] = [
             {'type': 'ARITHMETIC_BASE', 'status': 'NOT COVERED', 'line': 1, 'column': 1}
         ]
@@ -195,8 +195,7 @@ def inventory_doc(docs: list[dict | None], extra: tuple = ()) -> dict:
 
 
 def ledger_text(
-    claimed: int,
-    outcomes: list[tuple[int, str, str | None]],
+    report: str,
     *,
     cover: tuple[str, str] | None = ('covered', 'set'),
     policy: str | None = 'pkgmin60-coef3',
@@ -205,11 +204,12 @@ def ledger_text(
 ) -> str:
     """The supervisor ledger rows gremlins-run.sh writes on fd 2 for one module's run.
 
-    cover=None leaves the coverage row out, policy=None the three launch rows and
+    REPORT is the digest the pass's report is sealed under. cover=None leaves the
+    coverage row out, policy=None the three launch rows and
     inventory=None the inventory seal, which is how a ledger recording less than a
     run does is driven.
     """
-    rows = [f'#passes\t{claimed}\n']
+    rows = []
     if cover is not None:
         rows.append(f'#cover\t{cover[0]}\t{cover[1]}\n')
     if policy is not None:
@@ -217,8 +217,7 @@ def ledger_text(
     if inventory is not None:
         rows.append(f'#inventory\t{inventory}\n')
     rows += ['#test\tunleash\n'] * tests
-    for n, outcome, digest in outcomes:
-        rows.append(f'#pass\t{n}\t{outcome}' + (f'\t{digest}\n' if digest else '\n'))
+    rows.append(f'#report\t{report}\n')
     return ''.join(rows)
 
 
@@ -232,79 +231,6 @@ STAT_KEY = {
     'INVERT_LOOPCTRL': 'invert_loop_ctrl',
 }
 
-
-def recount(doc: dict, files: list[dict]) -> dict:
-    """DOC with FILES and the counters internal/report derives from them."""
-    counts: dict[str, int] = {}
-    stats: dict[str, int] = {}
-    for fe in files:
-        for m in fe['mutations']:
-            counts[m['status']] = counts.get(m['status'], 0) + 1
-            stats[STAT_KEY[m['type']]] = stats.get(STAT_KEY[m['type']], 0) + 1
-    killed, lived = counts.get('KILLED', 0), counts.get('LIVED', 0)
-    nc, nv = counts.get('NOT COVERED', 0), counts.get('NOT VIABLE', 0)
-    return {
-        **doc,
-        'test_efficacy': (killed / (killed + lived) * 100) if killed else 0.0,
-        'mutations_coverage': ((killed + lived) / (killed + lived + nc) * 100)
-        if killed + lived
-        else 0.0,
-        'mutants_total': sum(counts.values()),
-        'mutants_killed': killed,
-        'mutants_lived': lived,
-        'mutants_not_viable': nv,
-        'mutants_not_covered': nc,
-        'mutator_statistics': stats,
-        'files': files,
-    }
-
-
-def whole_passes(docs: list[dict | None]) -> list[dict | None]:
-    """Each pass's document as gremlins writes one: every mutant of the module in it.
-
-    A pass executes only the mutants its own coverage profile covers and reports
-    every other one of the module as NOT COVERED (gremlins-merge.py PASS_RANK), so
-    passes naming disjoint mutants would make a report that folds fewer identities
-    than the run registered look like a normal one.
-    """
-    seen: dict[str, dict[tuple, dict]] = {}
-    for doc in docs:
-        for fe in (doc or {}).get('files') or []:
-            for m in fe['mutations']:
-                seen.setdefault(fe['file_name'], {}).setdefault(
-                    (m['line'], m['column'], m['type']),
-                    {
-                        'type': m['type'],
-                        'status': 'NOT COVERED',
-                        'line': m['line'],
-                        'column': m['column'],
-                    },
-                )
-    out: list[dict | None] = []
-    for doc in docs:
-        if doc is None or not (doc.get('files') or []):
-            out.append(doc)
-            continue
-        mine = {
-            fe['file_name']: {(m['line'], m['column'], m['type']): m for m in fe['mutations']}
-            for fe in doc.get('files') or []
-        }
-        files = [
-            {
-                'file_name': name,
-                'mutations': [mine.get(name, {}).get(k, base) for k, base in muts.items()],
-            }
-            for name, muts in seen.items()
-        ]
-        held = {(name, *k) for name, muts in mine.items() for k in muts}
-        whole = {(name, *k) for name, muts in seen.items() for k in muts}
-        # A document that already names every mutant of the module keeps its own
-        # bytes, counters and all: a fixture about a counter that does not add up
-        # must reach the merge as it was written.
-        out.append(doc if held == whole else recount(doc, files))
-    return out
-
-
 COST_LINE = re.compile(
     r'^\s*(KILLED|LIVED|TIMED OUT|NOT VIABLE)\s+(\S+) at (.+):(\d+):(\d+)(?: \[[^]]*\])?\s*$'
 )
@@ -315,7 +241,7 @@ def mutant_line(
 ) -> str:
     """One per-mutant line in the bytes gremlins prints it in, for a fixture to carry.
 
-    internal/report/report.go:666 at v0.10.1 right-aligns the status to 14 columns,
+    internal/report/report.go:666 at v0.10.2 right-aligns the status to 14 columns,
     one past the longest status name (statusWidth, :773-787), then prints the type,
     the position and the id:
     `        KILLED ARITHMETIC_BASE at add.go:4:11 [add.go:Add:ARITHMETIC_BASE#1]`.
@@ -372,7 +298,6 @@ def cost_argv(
     policy: str = 'pkgmin60-coef3',
     workers: int = 2,
     launch: str = '1',
-    passes: int = 1,
     keep: bool = True,
     ledgers: bool = True,
 ) -> list[str]:
@@ -413,8 +338,7 @@ def cost_argv(
         rec = times.with_name(f'{times.name}.ledger')
         rec.write_text(
             ledger_text(
-                passes,
-                [(n, 'report', None) for n in range(1, passes + 1)],
+                '0' * 64,
                 policy=policy,
                 inventory='0' * 64,
             )
@@ -429,167 +353,66 @@ def cost_argv(
     return [*args, '--merged', str(doc)]
 
 
-def executed_count(docs: list[dict | None]) -> int:
-    """The mutants DOCS report a verdict for, which is one test process each."""
-    return sum(
-        1
-        for doc in docs
-        for fe in (doc or {}).get('files') or []
-        for m in fe['mutations']
-        if m['status'] in EXECUTED_STATUSES
-    )
-
-
-def host_ledger(
-    results: Path,
-    ledger: Path,
-    docs: list[dict | None],
-    *,
-    reports: dict[int, Path] | None = None,
-    policy: str = 'pkgmin60-coef3',
-) -> None:
+def host_ledger(results: Path, ledger: Path, doc: dict, report: Path) -> None:
     """The inventory a run registered and the ledger the host captured off its stderr.
 
-    DOCS are the documents the module's passes reported, None for a pass that
-    exited without one, and REPORTS the file whose bytes a pass's row seals where
-    it is not the pass's own report in RESULTS.
+    DOC is the document the module's pass reported and REPORT the file whose bytes
+    the ledger seals.
     """
     inventory = results / 'gremlins-inventory.json'
-    inventory.write_text(json.dumps(inventory_doc(docs)))
-    rows = []
-    for n, doc in enumerate(docs, start=1):
-        path = (reports or {}).get(n, results / f'gremlins-out-pass-{n}.json')
-        sealed = (
-            hashlib.sha256(path.read_bytes()).hexdigest()
-            if doc is not None and path.is_file() and not path.is_symlink()
-            else None
-        )
-        rows.append((n, 'report' if doc is not None else 'unknown', sealed))
+    inventory.write_text(json.dumps(inventory_doc(doc)))
     ledger.write_text(
         ledger_text(
-            len(docs),
-            rows,
-            policy=policy,
+            hashlib.sha256(report.read_bytes()).hexdigest(),
             inventory=hashlib.sha256(inventory.read_bytes()).hexdigest(),
-            tests=executed_count(docs),
+            tests=1,
         )
     )
-
-
-def repass_ledger(ledger: Path, rows: str) -> None:
-    """Replace a ledger's pass rows with ROWS, keeping the rows that seal the run.
-
-    The coverage, launch and inventory rows name bytes on disk, so a case about
-    which outcomes a pass reached leaves them as the run wrote them.
-    """
-    kept = [r for r in ledger.read_text().splitlines(keepends=True) if not r.startswith('#pass\t')]
-    ledger.write_text(''.join(kept) + rows)
 
 
 def manifest(
     tmp: Path,
     dir_: str,
-    docs: list[dict | None],
+    doc: dict,
     mode: str | None = 'per-package',
-    ids: list[str] | None = None,
-    names: list[str] | None = None,
     policy: str | None = 'pkgmin60-coef3',
-    outcomes: list[str] | None = None,
-    launch: int | None = None,
-    starts: int | None = None,
-    ledger: int | None = None,
-    ledger_outcomes: list[str] | None = None,
     no_ledger: bool = False,
-    cover: tuple[str, str] | None = ('covered', 'set'),
     tests: int | None = None,
     extra_inventory: tuple = (),
     seal: bool = True,
-    ledger_policy: str | None = None,
 ) -> list[str]:
-    """Write one module's pass reports, the manifest gremlins-run.sh records for them,
-    its times file and the supervisor ledger the host captured off its stderr.
+    """Write one module's gremlins report DOC, the manifest gremlins-run.sh records
+    beside it and the supervisor ledger the host captured off its stderr.
 
-    docs: one gremlins document per pass, None for a pass that exited without one.
     mode=None and policy=None omit their key, as a manifest from a run that
-    recorded neither would. ids, names and outcomes override the pass ids, report
-    file names and recorded outcomes the runner would use, launch the pass count
-    its times header recorded at launch (len(docs)) and starts the number of
-    `#start` rows that header carries (one per pass). ledger and ledger_outcomes
-    override the launch count and the outcomes the supervisor ledger recorded,
-    and no_ledger leaves the ledger out of the arguments altogether. cover is the
-    coverage state and mode that ledger seals, tests the number of test processes
-    it counted (the executed mutants of every pass by default), extra_inventory
-    mutant identities the run registered that no report accounts for, seal=False
-    a ledger whose inventory digest names other bytes, and ledger_policy a budget
-    the ledger recorded other than the manifest's.
+    recorded neither would. no_ledger leaves the ledger out of the arguments
+    altogether, tests is the number of test processes it counted (the executed
+    mutants by default), extra_inventory mutant identities the run registered that
+    the report does not account for, and seal=False a ledger whose inventory digest
+    names other bytes.
     """
     where = tmp / 'results' / (dir_ if dir_ != '.' else 'root')
     where.mkdir(parents=True, exist_ok=True)
-    docs = whole_passes(docs)
-    passes = []
-    for n, doc in enumerate(docs, start=1):
-        name = names[n - 1] if names else f'gremlins-out-pass-{n}.json'
-        if doc is not None:
-            (where / name).write_text(json.dumps(doc))
-        passes.append(
-            {
-                'id': ids[n - 1] if ids else f'pass {n}',
-                'report': name,
-                'outcome': outcomes[n - 1]
-                if outcomes
-                else ('unknown' if doc is None else 'report'),
-            }
-        )
-    doc = {'module': dir_, 'passes': passes}
-    if mode is not None:
-        doc['mode'] = mode
-    if policy is not None:
-        doc['timeout_policy'] = policy
-    (where / 'manifest.json').write_text(json.dumps(doc))
-    said = len(docs) if launch is None else launch
-    opened = said if starts is None else starts
-    (where / 'gremlins-out.json.times').write_text(
-        f'#passes\t{said}\n'
-        + ''.join(f'#start\t17.{n}\n#end\t18.{n}\n' for n in range(1, opened + 1))
+    report = where / REPORT_NAME
+    report.write_text(json.dumps(doc))
+    said = {'module': dir_, 'mode': mode, 'timeout_policy': policy}
+    (where / 'manifest.json').write_text(
+        json.dumps({k: v for k, v in said.items() if v is not None})
     )
     inventory = where / 'gremlins-inventory.json'
-    inventory.write_text(json.dumps(inventory_doc(docs, extra_inventory)))
-    digest = hashlib.sha256(inventory.read_bytes()).hexdigest()
-    ran = sum(
-        1
-        for doc in docs
-        for fe in (doc or {}).get('files') or []
-        for m in fe['mutations']
-        if m['status'] in EXECUTED_STATUSES
-    )
+    inventory.write_text(json.dumps(inventory_doc(doc, extra_inventory)))
     args = ['--module', f'{dir_}={where / "manifest.json"}']
     if no_ledger:
         return args
-    claimed = said if ledger is None else ledger
-    recorded = []
-    for n, entry in enumerate(passes, start=1):
-        outcome = ledger_outcomes[n - 1] if ledger_outcomes else entry['outcome']
-        report = where / entry['report']
-        sealed = (
-            hashlib.sha256(report.read_bytes()).hexdigest()
-            if outcome == 'report' and report.is_file()
-            else None
-        )
-        if outcome != 'pending':
-            recorded.append((n, outcome, sealed))
-    # A ledger claiming more passes than the manifest lists records an outcome for
-    # each of them: the shortened pair is the manifest's, not the ledger's.
-    recorded += [(n, 'report', None) for n in range(len(passes) + 1, claimed + 1)]
+    ran = sum(m['status'] in EXECUTED_STATUSES for fe in doc['files'] for m in fe['mutations'])
     supervisor = tmp / 'supervisor'
     supervisor.mkdir(parents=True, exist_ok=True)
     rec = supervisor / f'{dir_.replace("/", "=")}.ledger'
     rec.write_text(
         ledger_text(
-            claimed,
-            recorded,
-            cover=cover,
-            policy=ledger_policy or (policy if policy is not None else 'suite-product'),
-            inventory=digest if seal else 'f' * 64,
+            hashlib.sha256(report.read_bytes()).hexdigest(),
+            policy=policy or 'suite-product',
+            inventory=hashlib.sha256(inventory.read_bytes()).hexdigest() if seal else 'f' * 64,
             tests=ran if tests is None else tests,
         )
     )
@@ -598,13 +421,13 @@ def manifest(
 
 def run_merge(
     tmp: Path,
-    modules: list[tuple[str, dict | None]],
+    modules: list[tuple[str, dict]],
     out_name: str = 'merged.json',
     modes: dict[str, str | None] | None = None,
     skip: tuple[str, ...] = (),
     policies: dict[str, str | None] | None = None,
 ):
-    """Write each module's one-pass manifest (None = a pass that found no mutants) and merge.
+    """Write each module's report and manifest, and merge.
 
     modes: {dir: mode} for the manifest, a value of None leaving the mode out.
     policies: {dir: timeout policy}, the same way.
@@ -617,7 +440,7 @@ def run_merge(
         args += manifest(
             tmp,
             dir_,
-            [data],
+            data,
             mode=mode.strip() if mode else mode,
             policy=policy.strip() if policy else policy,
         )
@@ -762,7 +585,7 @@ def merged_rows(
                     'run_timed_out',
                 )
             },
-            'ledger': {'passes': 1, 'rows': [[1, 'report']], 'cover': ['covered', 'set']},
+            'ledger': {'cover': ['covered', 'set']},
         }
         for d in dirs
     ]
@@ -830,7 +653,7 @@ def attempt_dir(art: Path, repo: str, attempt: int) -> Path:
 def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     """The recompute must reproduce a REAL gremlins document, not just ours.
 
-    The document is gremlins v0.10.1's own internal/report/testdata/normal_output.json:
+    The document is gremlins v0.10.2's own internal/report/testdata/normal_output.json:
     4 killed, 3 lived, 2 not viable, 3 not covered -> 57.142857% efficacy, 70%
     coverage, and 12 mutants in total, since #490 counts every mutant listed. The
     copy is re-checked against the pinned release at each pin bump, so a change
@@ -856,7 +679,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
             ok=merged['mutants_total'] == 12,
             detail=str(merged['mutants_total']),
         )
-    # A total that leaves the unjudged mutants out is a document v0.10.1 never
+    # A total that leaves the unjudged mutants out is a document v0.10.2 never
     # writes, so the self-check refuses it rather than folding a wrong count.
     stale = {**upstream, 'mutants_total': 9}
     proc, merged = run_merge(tmp / 'stale', [('.', stale)], out_name='upstream.json')
@@ -869,7 +692,7 @@ def test_upstream_fixture_roundtrips(tmp: Path) -> None:
     )
 
 
-# gremlins v0.10.1's internal/report/testdata/normal_output.json: the same JSON, reformatted.
+# gremlins v0.10.2's internal/report/testdata/normal_output.json: the same JSON, reformatted.
 UPSTREAM_REPORT = r"""
 {
     "schema_version": 1,
@@ -1171,31 +994,6 @@ def test_inconsistent_input_is_fatal(tmp: Path) -> None:
         'inconsistent input: names the field',
         ok='mutants_killed' in proc.stderr,
         detail=proc.stderr[-300:],
-    )
-
-
-def test_missing_module_output_is_unmeasured_not_zero(tmp: Path) -> None:
-    """A module whose pass left no report is unmeasured, never a zero.
-
-    gremlins v0.10.1's Do writes --output for every run that reaches a verdict, an
-    empty mutant list included (internal/report/report.go:601-605); a pass that
-    reached none, or whose report write failed, leaves no document, and either
-    way the pass measured nothing.
-    """
-    root = result(
-        'github.com/cplieger/thing/v2',
-        [
-            ('thing.go', [('KILLED', 'ARITHMETIC_BASE')]),
-        ],
-    )
-    proc, merged = run_merge(tmp, [('.', root), ('tools', None)], out_name='missing.json')
-    check(
-        'missing module output: a module whose pass wrote no report fails the attempt, naming it',
-        ok=proc.returncode != 0
-        and merged is None
-        and '[tools] pass 1' in proc.stderr
-        and 'unmeasured, not zero' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
     )
 
 
@@ -2026,7 +1824,7 @@ def test_prepare_clones_anonymously(tmp: Path) -> None:
 # ---------------------------------------------------------------------------
 # configs/gremlins.yaml: only keys gremlins reads
 # ---------------------------------------------------------------------------
-# The keys gremlins v0.10.1 lets a config file set: unknownkeys.go knownKeys, the key
+# The keys gremlins v0.10.2 lets a config file set: unknownkeys.go knownKeys, the key
 # constants less UnleashMutantKey (set only by its flag or environment variable),
 # plus MutantTypeEnabledKey per type.
 # deprecated.go's old names stay out: they work but print a deprecation warning. gremlins
@@ -2095,7 +1893,7 @@ def unread_keys(config: object, layout: dict, prefix: str = '') -> list[str]:
 def test_central_config_keys_are_read(tmp: Path) -> None:
     check(
         'central config: the key table matches the pinned gremlins',
-        ok=PINNED_VERSION == 'v0.10.1',
+        ok=PINNED_VERSION == 'v0.10.2',
         detail=f'install-tool.sh pins {PINNED_VERSION}: re-check GREMLINS_LAYOUT, '
         'gremlins-aggregate.GREMLINS_MUTATORS and UPSTREAM_REPORT against that release, '
         'then update the pin here',
@@ -3398,7 +3196,7 @@ def test_retired_patch_machinery_is_gone(tmp: Path) -> None:
     check(
         'retired timing: one coverage run, which gremlins times per package itself',
         ok=sum('--coverage-profile-out' in u for u in unleash) == 1
-        and sum('--coverage-profile "${passes[n]}"' in u for u in unleash) == 1,
+        and sum('--coverage-profile "${PROFILE}"' in u for u in unleash) == 1,
         detail=str(unleash),
     )
 
@@ -3449,7 +3247,7 @@ def test_merge_records_the_mode(tmp: Path) -> None:
         detail=proc.stderr[-300:],
     )
     proc, merged = merge_passes(
-        tmp, manifest(tmp, 'whole', [root], mode='integration'), out_name='m5.json'
+        tmp, manifest(tmp, 'whole', root, mode='integration'), out_name='m5.json'
     )
     check(
         'merge mode: a module run whole keeps the mode its manifest names',
@@ -4558,12 +4356,10 @@ def test_runner_stamps_each_output_line(tmp: Path) -> None:
     check('runner stamps: stamp_lines extracted from gremlins-run.sh', ok=bool(src))
     text = RUNNER.read_text()
     check(
-        'runner stamps: the record opens on the pass count the run undertook, every pass opens '
-        'with its own start row and closes with its end row, and every pass pipes both of '
-        "gremlins' streams through stamp_lines",
-        ok='printf \'#passes\\t%s\\n\' "${#passes[@]}" >"${OUT}.times"' in text
-        and re.search(
-            r'printf \'#start\\t%s\\n\' "\$\{EPOCHREALTIME/,/\.\}" >>"\$\{OUT\}\.times"',
+        'runner stamps: the pass opens the record with its start row, closes it with its end '
+        "row and pipes both of gremlins' streams through stamp_lines",
+        ok=re.search(
+            r'printf \'#start\\t%s\\n\' "\$\{EPOCHREALTIME/,/\.\}" >"\$\{OUT\}\.times"',
             text,
         )
         is not None
@@ -4672,7 +4468,7 @@ def test_runner_stamps_each_output_line(tmp: Path) -> None:
 def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
     """gremlins writes on both handles, and both carry the measured repository's text.
 
-    v0.10.1 runs the target's `go mod download` on its own stderr on every pass,
+    v0.10.2 runs the target's `go mod download` on its own stderr on every pass,
     profile reuse included (internal/coverage/coverage.go:236 Run and :365
     runFromProfile both call downloadModules at :432), and
     log.Init(color.Output, color.Error) (cmd/gremlins/main.go) gives the error logger
@@ -4711,7 +4507,7 @@ def test_runner_logs_both_of_gremlins_streams(tmp: Path) -> None:
                 f'set -euo pipefail\n{GHA_LOG}{deadline_src()}{"".join(srcs)}\n{RUN_PATHS}'
                 'workers=2 coefficient=3 mode=per-package MODULE_REL=.\n'
                 'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\nunleash_flags=(--coverpkg ./...)\n'
-                'mode_flags=()\npasses=(/tmp/1.profile)\n'
+                'mode_flags=()\nPROFILE=/tmp/1.profile\n'
                 'unleash_mutants'
             ),
         ],
@@ -4778,8 +4574,7 @@ def test_shard_replays_a_recorded_run_per_mutant(tmp: Path) -> None:
         )
         led.write_text(
             ledger_text(
-                1,
-                [(1, 'report', None)],
+                '0' * 64,
                 policy=shard.policy_of(
                     sizing['modules']['.']['mode'], int(sizing['modules']['.']['workers'])
                 ),
@@ -4917,14 +4712,10 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
     (bin_dir / 'gremlins').chmod(0o755)
     out = tmp / 'out.json'
 
-    def run(
-        deadline: str, sleep: str, passes: int = 1
-    ) -> tuple[subprocess.CompletedProcess, float]:
+    def run(deadline: str, sleep: str) -> tuple[subprocess.CompletedProcess, float]:
         out.with_name('out.json.times').unlink(missing_ok=True)
         out.with_name('manifest.json').unlink(missing_ok=True)
-        for stale in tmp.glob('out-pass-*.json'):
-            stale.unlink()
-        listed = ' '.join(f'/tmp/{n}.profile' for n in range(1, passes + 1))
+        out.with_name('out-report.json').unlink(missing_ok=True)
         started = time.monotonic()
         proc = subprocess.run(
             [
@@ -4937,7 +4728,7 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
                     'workers=2 coefficient=3 mode=per-package MODULE_REL=.\n'
                     'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\n'
                     'unleash_flags=(--coverpkg ./...)\n'
-                    f'mode_flags=()\npasses=({listed})\nunleash_mutants'
+                    'mode_flags=()\nPROFILE=/tmp/1.profile\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -4984,31 +4775,10 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
     )
     phase = out.with_name('out.phase')
     check(
-        'runner deadline: the first pass marks the module as mutating, so a module stopped here '
+        'runner deadline: the pass marks the module as mutating, so a module stopped here '
         'is not recorded as stopped in its coverage run',
         ok=phase.exists() and phase.read_text() == 'mutating\n',
         detail=phase.read_text() if phase.exists() else f'{phase} missing',
-    )
-    proc, _ = run('', '0', passes=3)
-    docs = sorted(p.name for p in tmp.glob('out-pass-*.json'))
-    recorded = json.loads(out.with_name('manifest.json').read_text())
-    check(
-        'runner deadline: every pass of the module writes its own result, and the manifest '
-        'records the three of them under the module, mode and timeout policy that ran them',
-        ok=proc.returncode == 0
-        and docs == ['out-pass-1.json', 'out-pass-2.json', 'out-pass-3.json']
-        and recorded
-        == {
-            'module': '.',
-            'mode': 'per-package',
-            'timeout_policy': 'pkgmin60-coef3',
-            'passes': [
-                {'id': f'pass {n}', 'report': f'out-pass-{n}.json', 'outcome': 'report'}
-                for n in (1, 2, 3)
-            ],
-        }
-        and proc.stdout.count('KILLED') == 3,
-        detail=f'rc={proc.returncode} {docs} {recorded} {proc.stdout[-200:]}',
     )
     bounds = [
         r.split('\t', 1)
@@ -5016,26 +4786,11 @@ def test_runner_stops_at_the_run_deadline_with_its_costs_on_record(tmp: Path) ->
         if r.startswith(('#start', '#end'))
     ]
     check(
-        'runner deadline: a fractional start and end row bound each pass, so a pass that '
+        'runner deadline: a fractional start and end row bound the pass, so one that '
         'reported no mutant still has a duration to charge',
-        ok=[k for k, _ in bounds] == ['#start', '#end'] * 3
+        ok=[k for k, _ in bounds] == ['#start', '#end']
         and all(re.fullmatch(r'\d{10}\.\d+', v) for _, v in bounds),
         detail=str(bounds),
-    )
-    # 65 s leaves the first pass a 5 s bound (the deadline less the kill grace)
-    # and nothing for the second, so the run stops between the two.
-    proc, took = run(str(int(time.time()) + 65), '4', passes=3)
-    rec = run_shard('costs', *cost_argv([('.', Path(f'{out}.times'))]), '--out', str(costs))
-    doc = json.loads(costs.read_text()) if rec.returncode == 0 else {}
-    measured = sorted(doc.get('modules', {}).get('.', {}).get('files', {}))
-    check(
-        'runner deadline: a deadline between two passes stops the run at 124, with the passes '
-        'it finished on record',
-        ok=proc.returncode == 124
-        and took < 30
-        and measured == ['a1.go']
-        and not (tmp / 'out-pass-3.json.mode').exists(),
-        detail=f'rc={proc.returncode} {took:.1f}s {measured} {proc.stdout[-200:]}',
     )
     container = CONTAINER.read_text()
     check(
@@ -5282,9 +5037,7 @@ def test_shard_costs_charge_each_pass_from_its_own_start(tmp: Path) -> None:
         '#end\t1062.0\n'
     )
     out = tmp / 'costs.json'
-    proc = run_shard(
-        'costs', *cost_argv([('.', rec)], launch='1000.0', passes=3), '--out', str(out)
-    )
+    proc = run_shard('costs', *cost_argv([('.', rec)], launch='1000.0'), '--out', str(out))
     doc = json.loads(out.read_text()) if proc.returncode == 0 else {}
     check(
         'shard costs: a pass charges from its first mutant line, so the 6 s it spent analysing '
@@ -6795,7 +6548,7 @@ def test_runner_names_a_plan_mode_that_overruns_its_cap(tmp: Path) -> None:
                     'workers=4 coefficient=12 mode=integration MODULE_REL=.\n'
                     'timeout_policy_base=suite\nPOLICY=suite-coef12\n'
                     'unleash_flags=(--coverpkg ./...)\nmode_flags=(--integration)\n'
-                    'passes=(/cov/1.profile)\nunleash_mutants'
+                    'PROFILE=/cov/1.profile\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -8779,37 +8532,24 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
     )
 
     host_report = result('example.com/m', [(f'{host_only}.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    for label, dir_, module, report, link, reason in (
+    for label, dir_, module, link, reason in (
         (
             'a manifest naming a module the run never gave it is refused',
             'elsewhere',
             '../..',
-            'gremlins-out-pass-1.json',
             False,
             'not the module this run gave it',
-        ),
-        (
-            'a report named outside the results directory is refused unopened',
-            'outside',
-            '.',
-            '../sentinel.json',
-            False,
-            'not its own gremlins-out-pass-1.json',
         ),
         (
             'a report replaced by a link to a host file is refused',
             'relinked',
             '.',
-            'gremlins-out-pass-1.json',
             True,
             'not a regular file this run wrote',
         ),
     ):
         where = tmp / 'boundary' / dir_
         (where / 'results' / '0').mkdir(parents=True)
-        (where / 'results' / '0' / 'gremlins-out.json.times').write_text(
-            '#passes\t1\n#start\t17.1\n#end\t18.1\n'
-        )
         (where / 'sentinel.json').write_text(json.dumps(host_report))
         # The host's own record of what the run undertook, outside the directory
         # the container writes, so each refusal below is the planted name's. The
@@ -8818,8 +8558,8 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
         host_ledger(
             where / 'results' / '0',
             where / 'supervisor.ledger',
-            [host_report],
-            reports={1: where / 'sentinel.json'},
+            host_report,
+            where / 'sentinel.json',
         )
         (where / 'results' / '0' / 'manifest.json').write_text(
             json.dumps(
@@ -8827,14 +8567,11 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
                     'module': module,
                     'mode': 'per-package',
                     'timeout_policy': 'pkgmin60-coef3',
-                    'passes': [{'id': 'pass 1', 'report': report, 'outcome': 'report'}],
                 }
             )
         )
         if link:
-            (where / 'results' / '0' / 'gremlins-out-pass-1.json').symlink_to(
-                where / 'sentinel.json'
-            )
+            (where / 'results' / '0' / REPORT_NAME).symlink_to(where / 'sentinel.json')
         out = where / 'merged.json'
         proc = subprocess.run(
             [
@@ -8883,7 +8620,6 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
         'suite_secs': '5',
         'mutants': '2',
     }
-    report_name = 'gremlins-out-pass-1.json'
 
     def plant(path: Path, how: str) -> None:
         """Leave at PATH what a measured suite can leave under a name the host reads."""
@@ -8952,8 +8688,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
         d = root / 'results' / '0'
         d.mkdir(parents=True)
         (d / 'gremlins-out.json.times').write_text(
-            '#passes\t1\n#start\t2\n'
-            f'0.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "1:1")}\n#end\t3\n'
+            f'#start\t2\n0.5\t{mutant_line("KILLED", "ARITHMETIC_BASE", "a.go", "1:1")}\n#end\t3\n'
         )
         (d / 'manifest.json').write_text(
             json.dumps(
@@ -8961,15 +8696,14 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
                     'module': '.',
                     'mode': 'per-package',
                     'timeout_policy': 'pkgmin60-coef3',
-                    'passes': [{'id': 'pass 1', 'report': report_name, 'outcome': 'report'}],
                 }
             )
         )
         doc = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-        (d / report_name).write_text(json.dumps(doc))
+        (d / REPORT_NAME).write_text(json.dumps(doc))
         # The host's own ledger of that run, outside the directory the container
         # wrote, which is what gremlins-merge.py holds the manifest to.
-        host_ledger(d, root / 'supervisor.ledger', [doc])
+        host_ledger(d, root / 'supervisor.ledger', doc, d / REPORT_NAME)
         return d
 
     _, out, argv = plan_case(tmp / 'reads' / 'plan-control')
@@ -9115,7 +8849,7 @@ def test_workflow_keeps_the_host_in_charge_of_its_own_paths(tmp: Path) -> None:
         detail=f'rc={status} {stderr[-300:]}',
     )
     for how in plants:
-        for basename in ('manifest.json', report_name):
+        for basename in ('manifest.json', REPORT_NAME):
             root = tmp / 'reads' / f'merge-{how.split()[1]}-{basename}'
             d = result_case(root)
             plant(d / basename, how)
@@ -9428,7 +9162,7 @@ def test_shard_prices_a_probe_under_its_tick_as_unknown(tmp: Path) -> None:
 def test_shard_leaves_a_module_with_no_dry_report_unsized(tmp: Path) -> None:
     """A module whose dry run left no report, or an empty one, is unsized.
 
-    gremlins v0.10.1's Do writes --output for every run that reaches a verdict, a dry
+    gremlins v0.10.2's Do writes --output for every run that reaches a verdict, a dry
     run included (internal/report/report.go:601-605); a dry run that reached none,
     or whose report write failed, leaves an absent or zero-byte dry-run.json. It
     prices nothing, so the module is unsized and assign runs it whole and
@@ -10310,11 +10044,10 @@ def tag_resolver() -> str:
 
 def run_cover(
     tmp: Path, mode: str, env: dict[str, str] | None = None
-) -> tuple[subprocess.CompletedProcess, list[str], list[str]]:
+) -> tuple[subprocess.CompletedProcess, list[str]]:
     """Run gremlins-run.sh's own cover_and_inventory in MODE under STUB_COVER.
 
-    Returns the process, the passes it set and the stub's log lines; ENV overrides
-    the stub's defaults, a covered profile and an inventory.
+    Returns the process and the stub's log lines; ENV overrides the stub's defaults, a covered profile and an inventory.
     """
     bin_dir = tmp / 'bin'
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -10324,11 +10057,12 @@ def run_cover(
     log.unlink(missing_ok=True)
     body = (
         f'set -euo pipefail\n{GHA_LOG}{deadline_src()}'
-        f'COVER_DIR={shlex.quote(str(tmp / "cov"))}\nmode={mode}\nMODULE_REL=.\n'
+        f'COVER_DIR={shlex.quote(str(tmp / "cov"))}\nPROFILE="${{COVER_DIR}}/all.profile"\n'
+        f'mode={mode}\nMODULE_REL=.\n'
         f'INVENTORY={shlex.quote(str(tmp / "gremlins-inventory.json"))}\n'
         f'{tag_resolver()}\n{mode_flag_block()}\n'
         + ''.join(shell_function(fn) for fn in COVER_FUNCS)
-        + 'cover_and_inventory\nprintf "pass=%s\\n" "${passes[@]}"\n'
+        + 'cover_and_inventory\n'
     )
     proc = subprocess.run(
         ['bash', '--norc', '--noprofile', '-c', body],
@@ -10347,8 +10081,7 @@ def run_cover(
             **(env or {}),
         },
     )
-    passes = [line[5:] for line in proc.stdout.splitlines() if line.startswith('pass=')]
-    return proc, passes, log.read_text().splitlines() if log.exists() else []
+    return proc, log.read_text().splitlines() if log.exists() else []
 
 
 def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
@@ -10366,15 +10099,13 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
         and bool(mode_flag_block()),
     )
     run = tmp / 'per-package'
-    proc, passes, calls = run_cover(run, 'per-package')
+    proc, calls = run_cover(run, 'per-package')
     profile = run / 'cov' / 'all.profile'
     inventory = run / 'gremlins-inventory.json'
     digest = hashlib.sha256(INVENTORY_DOC.encode()).hexdigest()
     check(
-        'per-package coverage: one gremlins dry run saves the profile and the inventory, and '
-        'its profile is the one pass',
+        'per-package coverage: one gremlins dry run saves the profile and the inventory',
         ok=proc.returncode == 0
-        and passes == [str(profile)]
         and calls
         == [
             (
@@ -10384,7 +10115,7 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
             ),
             'GOFLAGS=-mod=mod -p=1',
         ],
-        detail=f'rc={proc.returncode} {passes} {calls} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+        detail=f'rc={proc.returncode} {calls} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
     check(
         'per-package coverage: the supervisor channel seals the profile state and the '
@@ -10393,7 +10124,7 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
         and f'#inventory\t{digest}' in proc.stderr.splitlines(),
         detail=proc.stderr[-300:],
     )
-    proc, passes, _ = run_cover(
+    proc, _ = run_cover(
         tmp / 'red',
         'per-package',
         env={'COVER_SAY': 'FAIL\texample.com/m/red\t0.100s', 'COVER_EXIT': '1'},
@@ -10401,17 +10132,15 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
     check(
         'per-package coverage: a suite that does not pass stops the run, quoting what it said',
         ok=proc.returncode == 1
-        and passes == []
         and 'the test suite does not pass' in proc.stdout
         and '- FAIL\texample.com/m/red\t0.100s' in proc.stdout,
-        detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
     run = tmp / 'integration'
-    proc, passes, calls = run_cover(run, 'integration')
+    proc, calls = run_cover(run, 'integration')
     check(
         "integration coverage: the dry run covers the module whole at go's own parallelism",
         ok=proc.returncode == 0
-        and passes == [str(run / 'cov' / 'all.profile')]
         and calls
         == [
             '--'.join(
@@ -10428,7 +10157,7 @@ def test_runner_times_every_package_by_its_own_coverage(tmp: Path) -> None:
             ),
             'GOFLAGS=-mod=mod',
         ],
-        detail=f'rc={proc.returncode} {passes} {calls}',
+        detail=f'rc={proc.returncode} {calls}',
     )
 
 
@@ -10440,13 +10169,13 @@ def test_runner_covers_a_package_whose_tests_live_elsewhere(tmp: Path) -> None:
     to app's tests. That the pinned binary admits such a block is the smoke's
     assert_cross_package_admitted, run on a real module in CI.
     """
-    proc, _, calls = run_cover(tmp / 'default', 'per-package')
+    proc, calls = run_cover(tmp / 'default', 'per-package')
     check(
         'tests elsewhere: with no selection of its own the coverage run covers ./...',
         ok=proc.returncode == 0 and bool(calls) and ' --coverpkg ./... ' in calls[0],
         detail=f'rc={proc.returncode} {calls} {proc.stderr[-300:]}',
     )
-    proc, _, calls = run_cover(
+    proc, calls = run_cover(
         tmp / 'resolved', 'per-package', env={'GREMLINS_COVERPKG': './internal/...'}
     )
     check(
@@ -10468,7 +10197,7 @@ def test_runner_covers_the_tagged_build_it_mutates(tmp: Path) -> None:
     a file the mutation run never compiles, and leaves every block of the file it
     does compile NOT COVERED.
     """
-    proc, _, calls = run_cover(tmp / 'run', 'per-package', env={'GREMLINS_TAGS': 'enterprise'})
+    proc, calls = run_cover(tmp / 'run', 'per-package', env={'GREMLINS_TAGS': 'enterprise'})
     check(
         'tagged coverage: the coverage run carries the tags the module is mutated under',
         ok=proc.returncode == 0 and bool(calls) and ' --tags enterprise ' in calls[0],
@@ -10483,33 +10212,31 @@ def test_runner_quotes_a_failing_suites_output(tmp: Path) -> None:
     one would otherwise reach the runner as this job's annotation.
     """
     for mode in ('per-package', 'integration'):
-        proc, passes, _ = run_cover(
+        proc, _ = run_cover(
             tmp / mode, mode, env={'COVER_SAY': '::error::pwned\n##[warning]x', 'COVER_EXIT': '1'}
         )
         lines = (proc.stdout + proc.stderr).splitlines()
         check(
             f'quoted suite output ({mode}): the suite says nothing the runner reads as a command',
             ok=proc.returncode == 1
-            and passes == []
             and '- ::error::pwned' in lines
             and '- #%23[warning]x' in lines
             and not any(line.startswith('##[') or line == '::error::pwned' for line in lines)
             and any(line.startswith('::error::the coverage run failed (exit 1)') for line in lines),
-            detail=f'rc={proc.returncode} {passes} {lines}',
+            detail=f'rc={proc.returncode} {lines}',
         )
     # A passing run's log carries the download and the measured module's paths too.
-    proc, passes, _ = run_cover(
+    proc, _ = run_cover(
         tmp / 'green', 'per-package', env={'COVER_SAY': '::error::pwned\n##[warning]x'}
     )
     lines = (proc.stdout + proc.stderr).splitlines()
     check(
         'quoted coverage output: a passing run says nothing the runner reads as a command',
         ok=proc.returncode == 0
-        and len(passes) == 1
         and '- ::error::pwned' in lines
         and '- #%23[warning]x' in lines
         and not any(line.startswith('##[') or line == '::error::pwned' for line in lines),
-        detail=f'rc={proc.returncode} {passes} {lines}',
+        detail=f'rc={proc.returncode} {lines}',
     )
 
 
@@ -10767,7 +10494,7 @@ def test_runner_stops_covering_at_the_run_deadline(tmp: Path) -> None:
     """
     for name, mode in (('late', 'per-package'), ('integration-late', 'integration')):
         started = time.monotonic()
-        proc, passes, _ = run_cover(
+        proc, _ = run_cover(
             tmp / name,
             mode,
             env={'RUN_DEADLINE': str(int(time.time()) + 64), 'COVER_SLEEP': '20'},
@@ -10778,26 +10505,24 @@ def test_runner_stops_covering_at_the_run_deadline(tmp: Path) -> None:
             'the phase at 124',
             ok=proc.returncode == 124
             and took < 30
-            and 'run deadline passed during the coverage run' in proc.stdout
-            and passes == [],
-            detail=f'rc={proc.returncode} {took:.1f}s {passes} {proc.stdout[-300:]}',
+            and 'run deadline passed during the coverage run' in proc.stdout,
+            detail=f'rc={proc.returncode} {took:.1f}s {proc.stdout[-300:]}',
         )
-    proc, passes, calls = run_cover(
+    proc, calls = run_cover(
         tmp / 'passed', 'per-package', env={'RUN_DEADLINE': str(int(time.time()) - 1)}
     )
     check(
         'coverage deadline: a deadline already passed starts no coverage run and exits 124',
         ok=proc.returncode == 124
-        and passes == []
         and calls == []
         and 'run deadline passed before the coverage run' in proc.stdout,
-        detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
-    proc, passes, _ = run_cover(tmp / 'unbounded', 'per-package')
+    proc, _ = run_cover(tmp / 'unbounded', 'per-package')
     check(
         'coverage deadline: with no deadline the module is covered to its end',
-        ok=proc.returncode == 0 and passes == [str(tmp / 'unbounded' / 'cov' / 'all.profile')],
-        detail=f'rc={proc.returncode} {passes} {proc.stderr[-300:]}',
+        ok=proc.returncode == 0,
+        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
     )
     phase = tmp / 'late' / 'out.phase'
     check(
@@ -10835,9 +10560,6 @@ UNLEASH_FUNCS = (
     'stamp_lines',
     'limit_to_deadline',
     'mark_phase',
-    'pass_report',
-    'pass_outcome',
-    'write_manifest',
     'ledger',
     'sha256_of',
     'witness_shim',
@@ -10848,14 +10570,13 @@ UNLEASH_FUNCS = (
 
 
 def unleash_argv(
-    tmp: Path, mode: str, passes: str, env: dict[str, str] | None = None
+    tmp: Path, mode: str, env: dict[str, str] | None = None
 ) -> tuple[list[str], str, Path]:
-    """Run unleash_mutants over PASSES in MODE; returns the argv per pass, the run and OUT."""
+    """Run unleash_mutants in MODE; returns each gremlins argv, the run and OUT."""
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     bin_dir = tmp / 'bin'
     bin_dir.mkdir(parents=True)
     log = tmp / 'gremlins.log'
-    # Every pass leaves a report, so each one's flags reach gremlins.
     (bin_dir / 'gremlins').write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{log}"\n'
         'out=; prev=\nfor a in "$@"; do\n'
@@ -10870,8 +10591,7 @@ def unleash_argv(
         f'{tag_resolver()}\n'
         f'{mode_flag_block()}\n'
         'POLICY="${timeout_policy_base}-coef${coefficient}"\n'
-        f'passes=({passes})\n'
-        'unleash_mutants'
+        'PROFILE=/cov/all.profile\nunleash_mutants'
     )
     proc = subprocess.run(
         ['bash', '--norc', '--noprofile', '-c', body],
@@ -10889,17 +10609,17 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
 
     A --coverage-elapsed would replace the per-package test times the profile's
     fingerprint carries, and every mutant would then take the whole run's timeout
-    (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/coverage/coverage.go#L344-L358).
+    (https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/coverage/coverage.go#L344-L358).
     """
     srcs = [shell_function(fn) for fn in UNLEASH_FUNCS]
     check(
-        'pass flags: unleash_mutants, write_manifest, the deadline block, the selection read '
+        'pass flags: unleash_mutants, the deadline block, the selection read '
         'and the mode flags extracted from gremlins-run.sh',
         ok=all(srcs) and bool(mode_flag_block()) and bool(deadline_src()) and bool(tag_resolver()),
     )
     if not all(srcs) or not mode_flag_block() or not deadline_src() or not tag_resolver():
         return
-    calls, ran, out = unleash_argv(tmp / 'per-package', 'per-package', '/cov/all.profile')
+    calls, ran, out = unleash_argv(tmp / 'per-package', 'per-package')
     check(
         'pass flags: a per-package pass reuses the saved profile with no elapsed time, under '
         'the coefficient and the 60 s floor',
@@ -10908,33 +10628,25 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
             (
                 'unleash --workers 3 --timeout-coefficient 9 --timeout-min 60s --coverpkg ./... '
                 '--tags  --test-selection=false --coverage-profile /cov/all.profile '
-                f'--output {out.with_name("out-pass-1.json")} .'
+                f'--output {out.with_name("out-report.json")} .'
             )
         ],
         detail=f'{ran} {calls}',
     )
     rows = (out.with_name('out.json.times')).read_text().splitlines()
     check(
-        'pass flags: a start and an end row bound the pass in the record, after the pass count '
-        'undertaken',
-        ok=[r.split('\t')[0] for r in rows if r.startswith('#')] == ['#passes', '#start', '#end']
-        and rows[0].split('\t')[1] == '1',
+        'pass flags: a start and an end row bound the pass in the record',
+        ok=[r.split('\t')[0] for r in rows if r.startswith('#')] == ['#start', '#end'],
         detail=str(rows[:6]),
     )
     recorded = json.loads(out.with_name('manifest.json').read_text())
     check(
-        'pass flags: the manifest names the module, its mode, its timeout policy and the pass '
-        'with its own report',
+        'pass flags: the manifest names the module, its mode and its timeout policy',
         ok=recorded
-        == {
-            'module': 'tools',
-            'mode': 'per-package',
-            'timeout_policy': 'pkgmin60-coef9',
-            'passes': [{'id': 'pass 1', 'report': 'out-pass-1.json', 'outcome': 'report'}],
-        },
+        == {'module': 'tools', 'mode': 'per-package', 'timeout_policy': 'pkgmin60-coef9'},
         detail=str(recorded),
     )
-    calls, ran, out = unleash_argv(tmp / 'integration', 'integration', '/cov/all.profile')
+    calls, ran, out = unleash_argv(tmp / 'integration', 'integration')
     recorded = json.loads(out.with_name('manifest.json').read_text())
     check(
         "pass flags: an integration mutant keeps the whole suite's own product, with no floor",
@@ -10943,7 +10655,7 @@ def test_runner_hands_the_pass_its_profile_and_no_elapsed(tmp: Path) -> None:
             (
                 'unleash --workers 3 --timeout-coefficient 9 --coverpkg ./... --tags  '
                 '--test-selection=false --coverage-profile /cov/all.profile --integration '
-                f'--output {out.with_name("out-pass-1.json")} .'
+                f'--output {out.with_name("out-report.json")} .'
             )
         ]
         and recorded.get('timeout_policy') == 'suite-coef9',
@@ -10963,214 +10675,49 @@ def merge_passes(tmp: Path, args: list[str], out_name: str = 'folded.json'):
     return proc, merged
 
 
-def test_merge_folds_a_modules_passes(tmp: Path) -> None:
-    """A module's passes hold one verdict each; the fold must keep exactly that one.
-
-    Every pass analyses the whole module, so a mutant another pass executed comes
-    back NOT COVERED from this one. Keeping the NOT COVERED answer would publish a
-    module as uncovered that was measured package by package.
-    """
-    first = result(
-        'example.com/m',
-        [
-            ('a.go', [('KILLED', 'ARITHMETIC_BASE'), ('LIVED', 'CONDITIONALS_BOUNDARY')]),
-            ('b.go', [('NOT COVERED', 'INVERT_LOGICAL')]),
-        ],
-    )
-    second = result(
-        'example.com/m',
-        [
-            (
-                'a.go',
-                [('NOT COVERED', 'ARITHMETIC_BASE'), ('NOT COVERED', 'CONDITIONALS_BOUNDARY')],
-            ),
-            ('b.go', [('KILLED', 'INVERT_LOGICAL')]),
-        ],
-    )
-    proc, merged = merge_passes(tmp, manifest(tmp, '.', [first, second]))
-    counters = (
-        (merged['mutants_killed'], merged['mutants_lived'], merged['mutants_not_covered'])
-        if merged
-        else ()
-    )
-    check(
-        'fold passes: each mutant keeps the verdict of the pass that executed it',
-        ok=proc.returncode == 0
-        and merged is not None
-        and counters == (2, 1, 0)
-        and abs(merged['mutations_coverage'] - 100.0) < 0.001
-        and abs(merged['test_efficacy'] - 2 / 3 * 100) < 0.001,
-        detail=f'rc={proc.returncode} {counters} {proc.stderr[-300:]}',
-    )
-    check(
-        'fold passes: the module keeps one entry over its whole file list',
-        ok=merged is not None
-        and [m['dir'] for m in merged['modules']] == ['.']
-        and merged['modules'][0]['mutants_killed'] == 2
-        and merged['modules'][0]['mode'] == 'per-package'
-        and sorted(f['file_name'] for f in merged['files']) == ['a.go', 'b.go'],
-        detail=str(merged and merged['modules']),
-    )
-    skipped = result(
-        'example.com/m',
-        [
-            ('a.go', [('SKIPPED', 'ARITHMETIC_BASE'), ('LIVED', 'CONDITIONALS_BOUNDARY')]),
-            ('b.go', [('NOT COVERED', 'INVERT_LOGICAL')]),
-        ],
-    )
-    proc, merged = merge_passes(tmp, manifest(tmp, '.', [skipped, second]), out_name='skipped.json')
-    check(
-        'fold passes: a mutant no pass executed keeps SKIPPED over NOT COVERED, counting in '
-        'neither side of the score and in the total of every mutant',
-        ok=proc.returncode == 0
-        and merged is not None
-        and (merged['mutants_killed'], merged['mutants_not_covered']) == (1, 0)
-        and merged['mutants_total'] == 3,
-        detail=f'rc={proc.returncode} {merged and (merged["mutants_not_covered"], merged["mutants_total"])} {proc.stderr[-300:]}',
-    )
-    both = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    proc, _ = merge_passes(tmp, manifest(tmp, '.', [both, both]), out_name='overlap.json')
-    check(
-        'fold passes: a mutant two passes executed is refused, since one of the two timed it '
-        "by another package's suite",
-        ok=proc.returncode != 0
-        and 'coverage profiles overlap' in proc.stderr
-        and 'a.go 10:3 ARITHMETIC_BASE' in proc.stderr,
-        detail=proc.stderr[-400:],
-    )
-    proc, merged = merge_passes(
-        tmp,
-        [*manifest(tmp, '.', [first, second]), '--skip-module', 'tools'],
-        out_name='skip.json',
-    )
-    check(
-        'fold passes: a skipped module stays named beside a folded one',
-        ok=proc.returncode == 0
-        and merged is not None
-        and [m['dir'] for m in merged['modules']] == ['.'],
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    proc, _ = merge_passes(
-        tmp, [*manifest(tmp, '.', [first]), '--skip-module', '.'], out_name='clash.json'
-    )
-    check(
-        'fold passes: a module both run and skipped is refused',
-        ok=proc.returncode != 0 and 'either run or skipped' in proc.stderr,
-        detail=proc.stderr[-300:],
-    )
-
-
-def test_merge_takes_only_the_reports_the_run_recorded(tmp: Path) -> None:
-    """Only the passes the run recorded are merged, and each must have produced its report.
-
-    A glob of the directory merges whatever is lying in it, a report of another
-    attempt or of another shard included, and reads a pass whose report never
-    arrived as a pass with no mutants. The manifest is the run's own record of
-    what it produced, so each of those is an error naming the pass instead of a
-    number nobody measured.
-    """
+def test_merge_takes_only_the_report_the_run_recorded(tmp: Path) -> None:
+    """Only the report the run sealed is merged, and it must be the file the run wrote."""
     one = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    two = result('example.com/m', [('b.go', [('LIVED', 'INVERT_LOGICAL')])])
     stale = result('example.com/m', [('c.go', [('KILLED', 'INVERT_LOGICAL')] * 5)])
     where = tmp / 'stale'
-    args = manifest(where, '.', [one, two])
-    (where / 'results' / 'root' / 'gremlins-out-pass-99.json').write_text(json.dumps(stale))
-    proc, merged = merge_passes(where, args, out_name='stale.json')
+    args = manifest(where, '.', one)
+    (where / 'results' / 'root' / 'gremlins-out-other.json').write_text(json.dumps(stale))
+    proc, merged = merge_passes(where, args)
     check(
-        'recorded passes: a report no manifest names is merged by nothing, whichever attempt '
-        'left it in the directory',
+        'recorded report: any other file in the directory is merged by nothing, whichever '
+        'attempt left it there',
         ok=proc.returncode == 0
         and merged is not None
-        and (merged['mutants_killed'], merged['mutants_lived']) == (1, 1)
-        and sorted(f['file_name'] for f in merged['files']) == ['a.go', 'b.go'],
-        detail=f'rc={proc.returncode} {merged and merged["mutants_killed"]} {proc.stderr[-300:]}',
+        and [f['file_name'] for f in merged['files']] == ['a.go'],
+        detail=f'rc={proc.returncode} {merged and merged["files"]} {proc.stderr[-300:]}',
     )
-    where = tmp / 'gone'
-    args = manifest(where, '.', [one, two])
-    (where / 'results' / 'root' / 'gremlins-out-pass-2.json').unlink()
-    proc, _ = merge_passes(where, args, out_name='gone.json')
-    check(
-        'recorded passes: a recorded pass whose report is gone fails the attempt, naming it',
-        ok=proc.returncode != 0 and 'pass 2' in proc.stderr and 'not a regular file' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'empty'
-    args = manifest(where, '.', [one, two])
-    (where / 'results' / 'root' / 'gremlins-out-pass-2.json').write_text('')
-    proc, _ = merge_passes(where, args, out_name='empty.json')
-    check(
-        'recorded passes: a report truncated to nothing fails the attempt, naming the pass',
-        ok=proc.returncode != 0 and 'pass 2' in proc.stderr and 'empty' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'linked'
-    args = manifest(where, '.', [one, two])
-    report = where / 'results' / 'root' / 'gremlins-out-pass-2.json'
-    elsewhere = where / 'elsewhere.json'
-    elsewhere.write_text(json.dumps(stale))
-    report.unlink()
-    report.symlink_to(elsewhere)
-    proc, _ = merge_passes(where, args, out_name='linked.json')
-    check(
-        'recorded passes: a report replaced by a link to another file fails the attempt',
-        ok=proc.returncode != 0 and 'pass 2' in proc.stderr and 'not a regular file' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'claimed'
-    proc, _ = merge_passes(where, manifest(where, '.', [one, None]), out_name='claimed.json')
-    check(
-        'recorded passes: a pass that exited without a report beside a pass that reported some '
-        'fails the attempt as unmeasured',
-        ok=proc.returncode != 0 and 'pass 2' in proc.stderr and 'unmeasured' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'zeros'
-    proc, merged = merge_passes(where, manifest(where, '.', [None, None]), out_name='zeros.json')
-    check(
-        'recorded passes: a module whose every pass exited without a report fails the attempt '
-        'instead of merging as zeros',
-        ok=proc.returncode != 0 and merged is None and 'unmeasured, not zero' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    both = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    where = tmp / 'renumbered'
-    proc, _ = merge_passes(
-        where,
-        manifest(
-            where,
-            '.',
-            [both, both, two],
-            ids=['pass 1', 'pass 10', 'pass 2'],
+    (tmp / 'elsewhere.json').write_text(json.dumps(one))
+    for label, spoil, reason in (
+        ('gone', lambda p: p.unlink(), 'not a regular file'),
+        ('empty', lambda p: p.write_text(''), 'does not hash to'),
+        (
+            'replaced by a link to another file',
+            lambda p: (p.unlink(), p.symlink_to(tmp / 'elsewhere.json')),
+            'not a regular file',
         ),
-        out_name='renumbered.json',
-    )
-    check(
-        'recorded passes: a pass list that is not the `pass 1` .. `pass N` the run undertook to '
-        'produce is refused, naming the entry that is out of place',
-        ok=proc.returncode != 0 and 'is recorded as' in proc.stderr and 'pass 10' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
-    )
-    where = tmp / 'ten'
-    docs = [
-        both,
-        *(result('example.com/m', [(f'f{n}.go', [('LIVED', 'INVERT_LOGICAL')])]) for n in range(8)),
-        both,
-    ]
-    proc, _ = merge_passes(where, manifest(where, '.', docs), out_name='ten.json')
-    check(
-        'recorded passes: with ten or more passes the overlap names the pass that produced the '
-        'document, by the id its manifest gave it',
-        ok=proc.returncode != 0 and 'executed by pass 1 and pass 10' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
-    )
+    ):
+        where = tmp / label.split()[0]
+        args = manifest(where, '.', one)
+        spoil(where / 'results' / 'root' / REPORT_NAME)
+        proc, merged = merge_passes(where, args)
+        check(
+            f'recorded report: a report that is {label} fails the attempt',
+            ok=proc.returncode != 0 and merged is None and reason in proc.stderr,
+            detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
+        )
     (tmp / 'container' / 'docker-runs.log').unlink(missing_ok=True)
-    kept = tmp / 'container' / 'results' / '3' / 'gremlins-out-pass-7.json'
+    kept = tmp / 'container' / 'results' / '3' / 'gremlins-out-stale.json'
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_text(json.dumps(stale))
     proc, args = run_container(tmp, {}, slot='3')
     mounts = [a for a in args if a.endswith(':/out') or a.startswith('OUT=')]
     check(
-        'recorded passes: the container gives the run a results directory of its own, outside '
+        'recorded report: the container gives the run a results directory of its own, outside '
         'the checkout it measures, and empties it first',
         ok=proc.returncode == 0
         and mounts == [f'{tmp / "container" / "results" / "3"}:/out', 'OUT=/out/gremlins-out.json']
@@ -11299,7 +10846,6 @@ def test_scope_resolves_the_build_selection_with_a_yaml_parser(tmp: Path) -> Non
     calls, ran, _ = unleash_argv(
         tmp / 'argv',
         'per-package',
-        '/cov/all.profile',
         env={'GREMLINS_TAGS': 'enterprise', 'GREMLINS_COVERPKG': './internal/...'},
     )
     check(
@@ -11328,10 +10874,10 @@ def plan_block() -> str:
     return m.group(0) if m else ''
 
 
-def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
+def test_runner_measures_the_pass_by_the_report_it_left(tmp: Path) -> None:
     """A pass is measured by the document it wrote, not by its stream or its status.
 
-    gremlins v0.10.1 writes --output for every run that reaches a verdict
+    gremlins v0.10.2 writes --output for every run that reaches a verdict
     (internal/report/report.go:601-605). Its "No mutants in scope" (:278) and "No mutant
     was tested." (:284) lines share the measured suite's stream, so a child printing one
     certifies no zero for a missing report; a pass that wrote its report and exited 19
@@ -11342,13 +10888,13 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
     if not all(srcs) or not deadline_src():
         return
 
-    def run(where: Path, body: str) -> tuple[subprocess.CompletedProcess, dict | None]:
+    def run(where: Path, body: str) -> subprocess.CompletedProcess:
         bin_dir = where / 'bin'
         bin_dir.mkdir(parents=True)
         (bin_dir / 'gremlins').write_text(f'#!/bin/sh\n{body}\n')
         (bin_dir / 'gremlins').chmod(0o755)
         out = where / 'out.json'
-        proc = subprocess.run(
+        return subprocess.run(
             [
                 'bash',
                 '--norc',
@@ -11359,7 +10905,7 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
                     'workers=1 coefficient=3 mode=per-package MODULE_REL=.\n'
                     'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\n'
                     'unleash_flags=(--coverpkg ./...)\nmode_flags=()\n'
-                    'passes=(/cov/1.profile)\nunleash_mutants'
+                    'PROFILE=/cov/1.profile\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -11367,35 +10913,31 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
             check=False,
             env={**os.environ, 'PATH': f'{bin_dir}:/usr/bin:/bin', 'OUT': str(out)},
         )
-        doc = out.with_name('manifest.json')
-        return proc, json.loads(doc.read_text()) if doc.exists() else None
 
-    proc, recorded = run(tmp / 'lost', 'exit 0')
+    proc = run(tmp / 'lost', 'exit 0')
     check(
-        'zero evidence: a pass that exits 0 with no report fails the module, naming the pass and '
-        'the module, and is on record as unknown in the manifest',
+        'zero evidence: a pass that exits 0 with no report fails the module, naming it, and '
+        'seals no report',
         ok=proc.returncode == 1
-        and '::error::mutation pass 1 of module . exited 0 with no report' in proc.stdout
-        and recorded is not None
-        and [e['outcome'] for e in recorded['passes']] == ['unknown'],
-        detail=f'rc={proc.returncode} {recorded} {proc.stdout[-300:]}',
+        and '::error::the mutation pass of module . exited 0 with no report' in proc.stdout
+        and '#report' not in proc.stderr,
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
     # A test binary the measured suite runs shares gremlins' stream, so this is
     # the line any child can print.
-    proc, recorded = run(
+    proc = run(
         tmp / 'child',
         "printf '%s\\n' '--- FAIL: TestX' '    x_test.go:9: No results to report.' >&2",
     )
     check(
         "zero evidence: a child diagnostic carrying gremlins' zero phrase cannot certify a "
-        'missing report, so the module fails and the pass is unknown',
+        'missing report, so the module fails',
         ok=proc.returncode == 1
         and 'exited 0 with no report' in proc.stdout
-        and recorded is not None
-        and [e['outcome'] for e in recorded['passes']] == ['unknown'],
-        detail=f'rc={proc.returncode} {recorded} {proc.stdout[-300:]}',
+        and '#report' not in proc.stderr,
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
-    # v0.10.1's assess returns NoVerdict, exit 19, when nothing was killed or lived
+    # v0.10.2's assess returns NoVerdict, exit 19, when nothing was killed or lived
     # and a mutant timed out, errored, was not viable or flaky (report.go:492-494),
     # and Do writes --output before it returns (:601-605): a module whose one package
     # holds only such a mutant reported, so reading 19 as a failure costs it its
@@ -11412,7 +10954,7 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
         nv.write_text(
             json.dumps(result('example.com/m', [('a.go', [('ERRORED', 'ARITHMETIC_BASE')])]))
         )
-        proc, recorded = run(
+        proc = run(
             tmp / 'no-verdict',
             'for a in "$@"; do case "${last:-}" in --output) o="$a" ;; esac; last="$a"; done\n'
             f'cp \'{nv}\' "$o"\n'
@@ -11420,134 +10962,22 @@ def test_runner_records_each_pass_by_the_report_it_left(tmp: Path) -> None:
             f'exit {nvrc.group(1)}',
         )
         check(
-            'no verdict: a pass gremlins exits 19 on, having written its report, is on record as '
-            'reported and keeps the module measured',
+            'no verdict: a pass gremlins exits 19 on, having written its report, seals it and '
+            'keeps the module measured',
             ok=proc.returncode == 0
-            and recorded is not None
-            and [e['outcome'] for e in recorded['passes']] == ['report'],
-            detail=f'rc={proc.returncode} {recorded} {proc.stdout[-300:]}',
+            and f'#report\t{hashlib.sha256(nv.read_bytes()).hexdigest()}\n' in proc.stderr,
+            detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
         )
-
-    where = tmp / 'merged'
-    args = manifest(where, '.', [None])
-    proc, merged = merge_passes(where, args, out_name='zero.json')
-    check(
-        'zero evidence: the merge refuses an unknown pass as unmeasured, never a zero',
-        ok=proc.returncode != 0 and merged is None and 'unmeasured, not zero' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-200:]}',
-    )
-    where = tmp / 'pending'
-    args = manifest(where, '.', [None], outcomes=['pending'])
-    proc, merged = merge_passes(where, args, out_name='pending.json')
-    check(
-        'zero evidence: a pass the ledger recorded no terminal outcome for is unmeasured work, so '
-        'the attempt fails instead of publishing it as zero',
-        ok=proc.returncode != 0 and 'records no terminal outcome for pass 1' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    repass_ledger(where / 'supervisor' / '..ledger', '#pass\t1\tpending\n')
-    proc, _ = merge_passes(where, args, out_name='pending-row.json')
-    check(
-        'zero evidence: a pass whose one recorded outcome is pending never ran, so the attempt '
-        'fails instead of publishing it as zero',
-        ok=proc.returncode != 0 and 'has no outcome on record' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
 
 
 def test_merge_refuses_a_report_with_no_mutation(tmp: Path) -> None:
-    """gremlins writes no report for an empty mutant list (internal/report.newReport).
-
-    So `{"files":[]}` is never a document it wrote, whether or not a sibling pass
-    reported mutants.
-    """
-    some = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    other = result('example.com/m', [('b.go', [('LIVED', 'INVERT_LOGICAL')])])
-    empty = result('example.com/m', [])
-    where = tmp / 'hollow'
-    proc, _ = merge_passes(
-        where, manifest(where, '.', [some, empty, other]), out_name='hollow.json'
-    )
+    """gremlins writes no report for an empty mutant list (internal/report.newReport)."""
+    proc, merged = merge_passes(tmp, manifest(tmp, '.', result('example.com/m', [])))
     check(
-        'empty report: a middle report that parses with no mutation at all fails the attempt, '
-        'naming the pass',
-        ok=proc.returncode != 0 and 'pass 2 reported no mutation at all' in proc.stderr,
+        'empty report: a report of {"files":[]} is refused',
+        ok=proc.returncode != 0 and merged is None and 'its report holds 0 of the' in proc.stderr,
         detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
     )
-    where = tmp / 'all-empty'
-    proc, merged = merge_passes(
-        where, manifest(where, '.', [empty, empty]), out_name='all-empty.json'
-    )
-    check(
-        'empty report: a module whose every pass reported nothing fails the attempt instead of '
-        'publishing zero',
-        ok=proc.returncode != 0 and merged is None and 'reported no mutation at all' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'sole-empty'
-    proc, merged = merge_passes(where, manifest(where, '.', [empty]), out_name='sole-empty.json')
-    check(
-        'empty report: a sole report of {"files":[]} is refused',
-        ok=proc.returncode != 0 and merged is None and 'pass 1 reported no mutation' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-
-
-def test_merge_holds_the_pass_list_to_ordinals_and_the_launch_count(tmp: Path) -> None:
-    """The manifest is written inside the measured container, so neither its report
-    names nor its length decide what the run undertook."""
-    one = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    two = result('example.com/m', [('b.go', [('LIVED', 'INVERT_LOGICAL')])])
-    where = tmp / 'swapped'
-    args = manifest(
-        where,
-        '.',
-        [one, two],
-        names=['gremlins-out-pass-2.json', 'gremlins-out-pass-1.json'],
-    )
-    proc, merged = merge_passes(where, args, out_name='swapped.json')
-    check(
-        "ordinals: pass 1 may not name pass 2's document",
-        ok=proc.returncode != 0
-        and merged is None
-        and "pass 1 names 'gremlins-out-pass-2.json', not its own gremlins-out-pass-1.json"
-        in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'truncated'
-    args = manifest(where, '.', [one, two], launch=3)
-    proc, merged = merge_passes(where, args, out_name='truncated.json')
-    check(
-        'ordinals: a truncated pass list is refused against the launch count',
-        ok=proc.returncode != 0
-        and merged is None
-        and 'lists 2 passes, not the 3 the run undertook at launch' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    where = tmp / 'counted'
-    args = manifest(where, '.', [one, two])
-    proc, merged = merge_passes(where, args, out_name='counted.json')
-    check(
-        'ordinals: the same pass list merges when it matches the launch count',
-        ok=proc.returncode == 0 and merged is not None and merged['mutants_total'] == 2,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-    )
-    times = where / 'results' / 'root' / 'gremlins-out.json.times'
-    for label, body in (
-        ('no #passes row', '#workers\t2\n#launch\t1\n'),
-        ('a #passes row only after the first #start', '#start\t1\n#passes\t2\n'),
-        ('two #passes rows', '#passes\t2\n#passes\t2\n'),
-        ('a #passes row that is not a count', '#passes\t2.0\n'),
-    ):
-        times.write_text(body)
-        proc, merged = merge_passes(where, args, out_name='counted.json')
-        check(
-            f'ordinals: a times file with {label} gives no launch count, so the merge fails',
-            ok=proc.returncode != 0
-            and merged is None
-            and 'records no single launch pass count' in proc.stderr,
-            detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-        )
 
 
 def test_shard_prices_only_a_measure_under_the_same_timeout_policy(tmp: Path) -> None:
@@ -13531,7 +12961,7 @@ def test_module_names_keep_their_identity_across_the_boundary(tmp: Path) -> None
         detail=f'rc={proc.returncode} {doc} {proc.stderr[-300:]}',
     )
     report = result('example.com/r/h', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    args = manifest(tmp, '-h', [report])
+    args = manifest(tmp, '-h', report)
     attached = [f'{args[i]}={args[i + 1]}' for i in range(0, len(args), 2)]
     merged_out = tmp / 'merged.json'
     proc = subprocess.run(
@@ -14024,7 +13454,7 @@ def test_shard_blobmap_prices_no_symlink_and_refuses_a_failed_listing(tmp: Path)
     """A .go symlink is a blob whose id is its LINK TEXT, so the map names it unpriced.
 
     gremlins analyses the file the link names (internal/engine/engine.go:196-223 at
-    v0.10.1), while the link's id stays the same when that file changes, so a cost keyed
+    v0.10.2), while the link's id stays the same when that file changes, so a cost keyed
     to it would charge bytes nobody measured. No directory isSkippedDir skips (:230-244)
     covers this root-level symlink.
     """
@@ -14745,7 +14175,7 @@ def test_runner_classifies_a_phase_from_the_timer_that_fired(tmp: Path) -> None:
                     'workers=1 coefficient=3 mode=per-package MODULE_REL=.\n'
                     'timeout_policy_base=pkgmin60\nPOLICY=pkgmin60-coef3\n'
                     'unleash_flags=(--coverpkg ./...)\nmode_flags=()\n'
-                    'passes=(/cov/1.profile)\nunleash_mutants'
+                    'PROFILE=/cov/1.profile\nunleash_mutants'
                 ),
             ],
             capture_output=True,
@@ -14758,7 +14188,7 @@ def test_runner_classifies_a_phase_from_the_timer_that_fired(tmp: Path) -> None:
                 'RUN_DEADLINE': deadline,
             },
         )
-        stopped = 'the run deadline stopped mutation pass 1' in proc.stdout
+        stopped = 'the run deadline stopped the mutation pass' in proc.stdout
         check(
             f'timer: {label} reaches the host as {want}',
             ok=proc.returncode == want and stopped == (want == 124),
@@ -14915,7 +14345,7 @@ def test_runner_probe_gives_every_phase_a_pristine_copy(tmp: Path) -> None:
 
 
 def test_runner_probe_runs_both_pair_halves_in_one_copy(tmp: Path) -> None:
-    """The pair runs where v0.10.1 runs its workers: both halves inside ONE module copy.
+    """The pair runs where v0.10.2 runs its workers: both halves inside ONE module copy.
 
     Every worker's `go test` gets a cmd.Dir inside the module root
     (internal/engine/executor.go:484-485 and :666), and gremlins' own guardWorkers cannot fire on a
@@ -15018,21 +14448,20 @@ def test_runner_refuses_a_missing_coverage_profile(tmp: Path) -> None:
         ('integration', 'integration', '-', 'wrote no profile'),
     )
     for name, mode, text, said in cases:
-        proc, passes, _ = run_cover(tmp / name, mode, env={'COVER_PROFILE': text})
+        proc, _ = run_cover(tmp / name, mode, env={'COVER_PROFILE': text})
         check(
             f'coverage refusal: the {name} case refuses the module instead of scoring it zero',
-            ok=proc.returncode == 1 and passes == [] and said in proc.stdout,
-            detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]}',
+            ok=proc.returncode == 1 and said in proc.stdout,
+            detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
         )
-    proc, passes, _ = run_cover(tmp / 'no-inventory', 'per-package', env={'COVER_INVENTORY': '-'})
+    proc, _ = run_cover(tmp / 'no-inventory', 'per-package', env={'COVER_INVENTORY': '-'})
     check(
         'coverage refusal: a run that analysed no inventory refuses the module, its pass '
         'answering to nothing',
         ok=proc.returncode == 1
-        and passes == []
         and 'the mutant inventory of module . was not analysed' in proc.stdout
         and not any(line.startswith('#inventory') for line in proc.stderr.splitlines()),
-        detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+        detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
     )
     src = RUNNER.read_text()
     check(
@@ -15043,12 +14472,11 @@ def test_runner_refuses_a_missing_coverage_profile(tmp: Path) -> None:
 
 
 def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
-    """Every phase copies from the pinned seed, and the pass the run executes is the one covered.
+    """Every phase copies from the pinned seed.
 
     A coverage test that regenerates tracked source changes the live tree, so a
     phase copying that tree baselines, probes and prices bytes the pinned commit
-    never carried. The seed is mounted read-only, each copy is taken from it, and
-    the pass list is held in the runner's own memory, which no later phase writes.
+    never carried. The seed is mounted read-only and each copy is taken from it.
     """
     seed = tmp / 'pin'
     (seed / 'pkg').mkdir(parents=True)
@@ -15076,35 +14504,7 @@ def test_runner_copies_every_phase_from_the_immutable_seed(tmp: Path) -> None:
         == (seed / 'pkg' / 'gen.go').read_text(),
         detail=f'rc={first.returncode}/{second.returncode} {listing}',
     )
-    cover = tmp / 'cover'
-    cover.mkdir()
     runner = RUNNER.read_text()
-    start = runner.index('\ncover_and_inventory\n') + 1
-    sequence = runner[start : runner.index('\nunleash_mutants', start)]
-    body = (
-        f'set -euo pipefail\n{GHA_LOG}'
-        f'COVER_DIR={shlex.quote(str(cover))}\nmode=per-package\n'
-        'cover_and_inventory() { passes=(cover.profile); }\n'
-        f'test_witness() {{ printf "%s\\n" helper.profile >{shlex.quote(str(cover / "passes.tsv"))}; }}\n'
-        'unleash_mutants() { printf "ran=%s\\n" "${passes[*]}"; }\n'
-        f'{sequence}\nunleash_mutants\n'
-    )
-    proc = subprocess.run(
-        ['bash', '--norc', '--noprofile', '-c', body],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=tmp,
-    )
-    check(
-        'immutable seed: the mutation run executes the pass cover_and_inventory set, not what a '
-        'later phase left in a file',
-        ok=proc.returncode == 0
-        and 'ran=cover.profile\n' in proc.stdout
-        and 'helper.profile' not in proc.stdout
-        and 'mapfile' not in runner,
-        detail=f'rc={proc.returncode} {proc.stdout[-300:]!r} {proc.stderr[-200:]!r}',
-    )
     check(
         "immutable seed: the coverage inventory lives in this run's own scratch, not under the "
         '/tmp its workers and tests share',
@@ -15188,18 +14588,17 @@ def test_runner_refuses_a_malformed_coverage_profile(tmp: Path) -> None:
         ('bare-mode', f'mode: \n{block} 1 1\n'),
     )
     for name, text in cases:
-        proc, passes, _ = run_cover(tmp / name, 'per-package', env={'COVER_PROFILE': text})
+        proc, _ = run_cover(tmp / name, 'per-package', env={'COVER_PROFILE': text})
         check(
             f'coverage grammar: the {name} profile refuses the module rather than scoring what '
             'parsed of it',
             ok=proc.returncode == 1
-            and passes == []
             and 'cannot be read as one' in proc.stdout
             and not any(line.startswith('#cover') for line in proc.stderr.splitlines()),
-            detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]}',
+            detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
         )
     run = tmp / 'merged'
-    proc, passes, _ = run_cover(
+    proc, _ = run_cover(
         run, 'per-package', env={'COVER_PROFILE': f'mode: count\n{block} 1 0\n{block} 1 3\n'}
     )
     parsed = run / 'cov' / 'parsed.profile'
@@ -15207,10 +14606,9 @@ def test_runner_refuses_a_malformed_coverage_profile(tmp: Path) -> None:
         'coverage grammar: a repeated block whose NumStmt agrees merges its counts, and the '
         "ledger records the run's own coverage mode",
         ok=proc.returncode == 0
-        and passes == [str(run / 'cov' / 'all.profile')]
         and parsed.read_text() == f'mode: count\n{block} 1 3\n'
         and '#cover\tcovered\tcount' in proc.stderr.splitlines(),
-        detail=f'rc={proc.returncode} {passes} {parsed.exists() and parsed.read_text()!r}',
+        detail=f'rc={proc.returncode} {parsed.exists() and parsed.read_text()!r}',
     )
 
 
@@ -15226,16 +14624,15 @@ def test_runner_measures_a_genuinely_uncovered_module(tmp: Path) -> None:
         ('untested', 'mode: set\n'),
     ):
         run = tmp / name
-        proc, passes, _ = run_cover(run, 'per-package', env={'COVER_PROFILE': text})
+        proc, _ = run_cover(run, 'per-package', env={'COVER_PROFILE': text})
         check(
             f'uncovered module: {name} owns one pass over the saved profile, named NOT COVERED '
             'and sealed as uncovered',
             ok=proc.returncode == 0
-            and passes == [str(run / 'cov' / 'all.profile')]
             and 'counts no covered block' in proc.stdout
             and 'NOT COVERED' in proc.stdout
             and '#cover\tuncovered\tset' in proc.stderr.splitlines(),
-            detail=f'rc={proc.returncode} {passes} {proc.stdout[-300:]} {proc.stderr[-300:]}',
+            detail=f'rc={proc.returncode} {proc.stdout[-300:]} {proc.stderr[-300:]}',
         )
 
 
@@ -15342,7 +14739,7 @@ def replace_sibling_tree(root: Path) -> Path:
 def test_runner_decides_a_module_from_its_in_place_controls(tmp: Path) -> None:
     """The unmutated suite is judged where the mutation run runs it, and nowhere else.
 
-    v0.10.1 copies no module: `go test -overlay` lays a worker's mutant files over the
+    v0.10.2 copies no module: `go test -overlay` lays a worker's mutant files over the
     module, and every worker's cmd.Dir is in the module itself, the module root where
     this runner starts gremlins (internal/engine/executor.go:484-485).
     A layout of our own would refuse modules the release measures correctly, so
@@ -15431,7 +14828,7 @@ def cross_fixture(tmp: Path, smoke: str) -> tuple[Path, str]:
 def test_smoke_asserts_the_cross_package_verdict_of_the_pinned_binary(tmp: Path) -> None:
     """CI pins the verdict the release gives a mutant only another package's test covers.
 
-    Whole-module coverage admits it, but v0.10.1 adds a mutant's dependents only under
+    Whole-module coverage admits it, but v0.10.2 adds a mutant's dependents only under
     --cross-package (internal/engine/executor.go:790-798), off by default and never
     passed here, so the release reports LIVED where the module's suite kills it. The
     smoke asserts that verdict, so a release that changes it turns red at its bump;
@@ -15808,59 +15205,40 @@ def test_smoke_tells_an_unadmitted_mutant_from_a_moved_verdict(tmp: Path) -> Non
     )
 
 
-def test_merge_takes_only_the_passes_the_supervisor_ledger_records(tmp: Path) -> None:
-    """What the run undertook comes from the host's ledger, not from the slot's manifest.
-
-    The manifest and the times file both live in the results directory the measured
-    container writes, so a shortened pair of them passed the ordinal check and published
-    a module as having done less work than it ran.
-    """
+def test_merge_takes_only_the_report_the_supervisor_ledger_seals(tmp: Path) -> None:
+    """What the run reported comes from the host's ledger, held to one row per key."""
     one = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    two = result('example.com/m', [('a.go', [('LIVED', 'INVERT_LOGICAL')])])
-    proc, merged = merge_passes(tmp / 'agree', manifest(tmp / 'agree', '.', [one, two]))
-    check(
-        'supervisor ledger: a manifest the ledger agrees with merges every pass it lists',
-        ok=proc.returncode == 0
-        and merged is not None
-        and (merged['mutants_killed'], merged['mutants_lived']) == (1, 1),
-        detail=f'rc={proc.returncode} {merged} {proc.stderr[-300:]}',
-    )
-    for label, kwargs, reason in (
+    for label, spoil, reason in (
+        ('no report row', lambda text, row: text.replace(row, ''), 'records 0 #report row(s)'),
+        ('two report rows that agree', lambda text, row: text + row, 'records 2 #report row(s)'),
         (
-            'a manifest and times file shortened together',
-            {'ledger': 2},
-            'not the 2 the supervisor ledger recorded',
-        ),
-        (
-            'a pass the manifest calls a report and the ledger calls unmeasured',
-            {'ledger_outcomes': ['report', 'unknown']},
-            "not the 'unknown' the supervisor ledger recorded",
-        ),
-        (
-            'a pass the ledger never saw reach an outcome',
-            {'ledger_outcomes': ['report', 'pending']},
-            'records no terminal outcome for pass 2',
+            'a report row holding no digest',
+            lambda text, row: text.replace(row, '#report\tunknown\n'),
+            "seals the report with 'unknown'",
         ),
     ):
-        where = tmp / label.split()[1]
-        docs = [one] if 'ledger' in kwargs else [one, two]
-        proc, merged = merge_passes(where, manifest(where, '.', docs, **kwargs))
+        where = tmp / label.split()[0]
+        args = manifest(where, '.', one)
+        rec = where / 'supervisor' / '..ledger'
+        text = rec.read_text()
+        rec.write_text(spoil(text, text.splitlines(keepends=True)[-1]))
+        proc, merged = merge_passes(where, args)
         check(
             f'supervisor ledger: {label} is refused, not merged',
             ok=proc.returncode != 0 and merged is None and reason in proc.stderr,
             detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
         )
     proc, _ = merge_passes(
-        tmp / 'none', manifest(tmp / 'none', '.', [one], no_ledger=True), out_name='none.json'
+        tmp / 'none', manifest(tmp / 'none', '.', one, no_ledger=True), out_name='none.json'
     )
     check(
         'supervisor ledger: a module merged with no ledger of its own is refused',
         ok=proc.returncode != 0 and '--ledger' in proc.stderr,
         detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
     )
-    args = manifest(tmp / 'other', '.', [one], no_ledger=True)
+    args = manifest(tmp / 'other', '.', one, no_ledger=True)
     other = tmp / 'other' / 'other.ledger'
-    other.write_text('#passes\t1\n#pass\t1\treport\n')
+    other.write_text(ledger_text('0' * 64))
     proc, _ = merge_passes(
         tmp / 'other', [*args, '--ledger', f'tools={other}'], out_name='other.json'
     )
@@ -15871,50 +15249,10 @@ def test_merge_takes_only_the_passes_the_supervisor_ledger_records(tmp: Path) ->
     )
 
 
-def test_merge_refuses_two_terminal_outcomes_for_one_pass(tmp: Path) -> None:
-    """One pass ordinal reaches one terminal outcome, and the ledger is held to exactly that.
-
-    Taking the last row of several made the ledger's own record of a pass depend
-    on how many rows reached it, so a run that recorded `unknown` and then
-    `report` for one ordinal published the report. Two rows leave which outcome
-    the pass reached unknown, agreeing or not, and an ordinal with no row at all
-    leaves it unrecorded.
-    """
-    one = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    two = result('example.com/m', [('a.go', [('LIVED', 'INVERT_LOGICAL')])])
-    for label, passes, rows, reason in (
-        (
-            'a transition from unknown to report',
-            1,
-            '#pass\t1\tunknown\n#pass\t1\treport\n',
-            "records outcomes ['unknown', 'report'] for pass 1",
-        ),
-        (
-            'two rows that agree',
-            1,
-            '#pass\t1\treport\n#pass\t1\treport\n',
-            "records outcomes ['report', 'report'] for pass 1",
-        ),
-        (
-            'a second pass with no row of its own',
-            2,
-            '#pass\t1\treport\n',
-            'records no terminal outcome for pass 2',
-        ),
-    ):
-        where = tmp / label.split()[1]
-        docs = [one] if passes == 1 else [one, two]
-        args = manifest(where, '.', docs)
-        repass_ledger(where / 'supervisor' / '..ledger', rows)
-        proc, merged = merge_passes(where, args, out_name=f'{label.split()[1]}.json')
-        check(
-            f'one terminal outcome: {label} is refused, naming the pass it is unknown for',
-            ok=proc.returncode != 0 and merged is None and reason in proc.stderr,
-            detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-        )
+def test_runner_writes_each_ledger_row_once(tmp: Path) -> None:
     src = shell_function('ledger')
-    check('one terminal outcome: ledger extracted from gremlins-run.sh', ok=bool(src))
-    rows = 'ledger passes 2\nledger pass 1 report\nledger pass 2 report\nledger pass 1 unknown\n'
+    check('ledger rows: ledger extracted from gremlins-run.sh', ok=bool(src))
+    rows = 'ledger workers 2\nledger report a\nledger report b\n'
     proc = subprocess.run(
         ['bash', '--norc', '--noprofile', '-c', f'set -uo pipefail\n{GHA_LOG}{src}\n{rows}'],
         capture_output=True,
@@ -15922,47 +15260,18 @@ def test_merge_refuses_two_terminal_outcomes_for_one_pass(tmp: Path) -> None:
         check=False,
     )
     check(
-        'one terminal outcome: the runner writes each pass ordinal once and refuses a second row '
-        'for it',
+        'ledger rows: the runner writes each key once and refuses a second row for it',
         ok=proc.returncode == 1
-        and proc.stderr == '#passes\t2\n#pass\t1\treport\n#pass\t2\treport\n'
-        and 'already records pass 1' in proc.stdout,
+        and proc.stderr == '#workers\t2\n#report\ta\n'
+        and 'already records report' in proc.stdout,
         detail=f'rc={proc.returncode} {proc.stderr!r} {proc.stdout[-200:]!r}',
-    )
-
-
-def test_merge_refuses_a_times_header_with_no_start_row_per_pass(tmp: Path) -> None:
-    """A header claiming passes it opened none of is not the header of that run.
-
-    scripts/gremlins-run.sh writes one `#start` row as each pass launches, so a header
-    shortened to claim fewer passes than the run undertook carries more start rows than
-    it admits to, and one planted beside a shortened manifest carries fewer.
-    """
-    one = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
-    two = result('example.com/m', [('a.go', [('LIVED', 'INVERT_LOGICAL')])])
-    for label, starts in (('one start row for two passes', 1), ('no start row at all', 0)):
-        where = tmp / f'starts-{starts}'
-        proc, merged = merge_passes(where, manifest(where, '.', [one, two], starts=starts))
-        check(
-            f'times header: {label} is refused',
-            ok=proc.returncode != 0
-            and merged is None
-            and f'opens {starts} passes, not the 2' in proc.stderr,
-            detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
-        )
-    where = tmp / 'extra'
-    proc, merged = merge_passes(where, manifest(where, '.', [one], launch=1, starts=2))
-    check(
-        'times header: a header admitting one pass while opening two is refused',
-        ok=proc.returncode != 0 and merged is None and 'opens 2 passes, not the 1' in proc.stderr,
-        detail=f'rc={proc.returncode} {proc.stderr[-300:]}',
     )
 
 
 def test_container_keeps_the_supervisor_ledger_outside_every_mount(tmp: Path) -> None:
     """The measured container's stderr lands in a host file no container can reach.
 
-    The ledger is the one record of a module's passes the measured run cannot rewrite, so
+    The ledger is the one record of a module's run the measured code cannot rewrite, so
     it is named from the checked slot, is inside none of the mounts the run receives, and
     the log still carries every line of it.
     """
@@ -15981,8 +15290,8 @@ def test_container_keeps_the_supervisor_ledger_outside_every_mount(tmp: Path) ->
                     '      prev="$a"\n'
                     '    done\n'
                     '    [ -z "$cid" ] || printf "deadbeefcafe\\n" >"$cid"\n'
-                    '    printf "mode=per-package passes=2\\n"\n'
-                    '    printf "#passes\\t2\\n#pass\\t1\\treport\\n#pass\\t2\\treport\\n" >&2\n'
+                    '    printf "mode=per-package\\n"\n'
+                    '    printf "#workers\\t2\\n#report\\ta\\n" >&2\n'
                     '    ;;\n'
                     'esac\n'
                     'exit 0\n'
@@ -16011,10 +15320,10 @@ def test_container_keeps_the_supervisor_ledger_outside_every_mount(tmp: Path) ->
             "container's stderr in it and its stdout in the log",
             ok=proc.returncode == 0
             and ledger.is_file()
-            and ledger.read_text() == '#passes\t2\n#pass\t1\treport\n#pass\t2\treport\n'
+            and ledger.read_text() == '#workers\t2\n#report\ta\n'
             and not inside
-            and '- mode=per-package passes=2' in proc.stdout
-            and '- #passes' in proc.stdout,
+            and '- mode=per-package' in proc.stdout
+            and '- #workers' in proc.stdout,
             detail=(
                 f'rc={proc.returncode} ledger={"absent" if not ledger.is_file() else "present"} '
                 f'{mounts} {inside} {proc.stdout[-300:]}'
@@ -16024,10 +15333,8 @@ def test_container_keeps_the_supervisor_ledger_outside_every_mount(tmp: Path) ->
     rows = re.findall(r'^\s*ledger (\w+)', src, re.MULTILINE)
     check(
         'supervisor ledger: every row the record reads is written to fd 2 and nowhere else',
-        ok=sorted(set(rows))
-        == ['cover', 'inventory', 'launch', 'pass', 'passes', 'policy', 'workers']
-        and 'printf \'#%s\\n\' "$*" >&2' in src
-        and 'write_manifest' in src,
+        ok=sorted(set(rows)) == ['cover', 'inventory', 'launch', 'policy', 'report', 'workers']
+        and 'printf \'#%s\\n\' "$*" >&2' in src,
         detail=str(rows),
     )
 
@@ -16919,10 +16226,10 @@ def test_every_publisher_refuses_an_unmeasured_week(tmp: Path) -> None:
         )
 
 
-def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path) -> None:
-    """A pass answers to the inventory the run registered and to the processes it launched.
+def test_merge_reconciles_the_report_with_the_registered_inventory(tmp: Path) -> None:
+    """A report answers to the inventory the run registered and to the processes it launched.
 
-    gremlins v0.10.1 reports an Apply failure and a test command that ended with no
+    gremlins v0.10.2 reports an Apply failure and a test command that ended with no
     verdict (a signal, a start failure, exit 1 with no failing test) as ERRORED
     (internal/engine/executor.go:490-496, :708-746), never as a verdict. The
     inventory digest and the test-process count are the host's, so the
@@ -16931,7 +16238,7 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
     killed = result('example.com/m', [('a.go', [('KILLED', 'ARITHMETIC_BASE')])])
     lived = result('example.com/m', [('a.go', [('LIVED', 'ARITHMETIC_BASE')])])
     where = tmp / 'subset'
-    args = manifest(where, '.', [killed], extra_inventory=(('a.go', 42, 7, 'INVERT_LOGICAL'),))
+    args = manifest(where, '.', killed, extra_inventory=(('a.go', 42, 7, 'INVERT_LOGICAL'),))
     proc, merged = merge_passes(where, args, out_name='subset.json')
     check(
         'inventory: a report whose identities are a strict subset of the registered inventory '
@@ -16943,7 +16250,7 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
         detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
     )
     where = tmp / 'no-process'
-    args = manifest(where, '.', [lived], tests=0)
+    args = manifest(where, '.', lived, tests=0)
     proc, merged = merge_passes(where, args, out_name='no-process.json')
     check(
         'inventory: a LIVED the ledger counted no test process for is refused, not published '
@@ -16952,8 +16259,8 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
         detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
     )
     where = tmp / 'resealed'
-    args = manifest(where, '.', [killed])
-    report = where / 'results' / 'root' / 'gremlins-out-pass-1.json'
+    args = manifest(where, '.', killed)
+    report = where / 'results' / 'root' / REPORT_NAME
     report.write_text(json.dumps(lived))
     proc, merged = merge_passes(where, args, out_name='resealed.json')
     check(
@@ -16964,7 +16271,7 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
         detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
     )
     where = tmp / 'reinventoried'
-    args = manifest(where, '.', [killed], seal=False)
+    args = manifest(where, '.', killed, seal=False)
     proc, merged = merge_passes(where, args, out_name='reinventoried.json')
     check(
         'inventory: an inventory whose digest the ledger never sealed is refused before any '
@@ -16977,7 +16284,7 @@ def test_merge_reconciles_every_pass_against_the_registered_inventory(tmp: Path)
 
 
 def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
-    """gremlins v0.10.1's ERRORED is a mutant it tried to judge and could not.
+    """gremlins v0.10.2's ERRORED is a mutant it tried to judge and could not.
 
     It gives that status to an Apply failure and to a test command that reached no
     verdict (internal/engine/executor.go:490-496, :708-746) and counts it in
@@ -16990,7 +16297,7 @@ def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
     )
     where = tmp / 'errored'
     proc, merged = merge_passes(
-        where, manifest(where, '.', [mixed], tests=1), out_name='errored.json'
+        where, manifest(where, '.', mixed, tests=1), out_name='errored.json'
     )
     check(
         'errored: a pass carrying an ERRORED mutant merges, and the count is published beside '
@@ -17018,9 +16325,7 @@ def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
     )
     where = tmp / 'errored-alone'
     alone = result('example.com/m', [('a.go', [('ERRORED', 'ARITHMETIC_BASE')])])
-    proc, merged = merge_passes(
-        where, manifest(where, '.', [alone], tests=0), out_name='alone.json'
-    )
+    proc, merged = merge_passes(where, manifest(where, '.', alone, tests=0), out_name='alone.json')
     check(
         'errored: a mutant that reached no verdict is not an executed one, so a pass of nothing '
         'but ERRORED answers to the ledger that counted no test process',
@@ -17029,14 +16334,14 @@ def test_merge_takes_an_errored_mutant_as_no_verdict(tmp: Path) -> None:
     )
     where = tmp / 'errored-unwitnessed'
     proc, merged = merge_passes(
-        where, manifest(where, '.', [mixed], tests=0), out_name='unwitnessed.json'
+        where, manifest(where, '.', mixed, tests=0), out_name='unwitnessed.json'
     )
     check(
         'errored: the test-process reconciliation still refuses the one verdict beside it, and '
         'counts that verdict alone',
         ok=proc.returncode != 0
         and merged is None
-        and 'judge 1 executed mutant(s)' in proc.stderr
+        and 'judges 1 executed mutant(s)' in proc.stderr
         and 'rest on no test run at all' in proc.stderr,
         detail=f'rc={proc.returncode} {proc.stderr[-400:]}',
     )
@@ -17300,7 +16605,7 @@ def test_runner_leaves_the_worker_layout_to_the_release(tmp: Path) -> None:
     """The release builds its own worker layout, and the readers take its document as it comes.
 
     gremlins hands a worker an empty directory and lays the mutant's files over the
-    module with `go test -overlay` (internal/engine/executor.go:475-497 at v0.10.1), so
+    module with `go test -overlay` (internal/engine/executor.go:475-497 at v0.10.2), so
     exit 1 is a kill only where a test binary ran and failed (getTestFailedStatus
     :962-980). The readers rebuild the document instead of checking its key set.
     """
@@ -17321,7 +16626,7 @@ def test_runner_leaves_the_worker_layout_to_the_release(tmp: Path) -> None:
         mutation['id'] = f'mutant-{n}'
         mutation['end_line'] = mutation['line']
         mutation['end_column'] = mutation['column'] + 3
-    proc, merged = merge_passes(tmp, manifest(tmp, '.', [doc]))
+    proc, merged = merge_passes(tmp, manifest(tmp, '.', doc))
     counters = (merged['mutants_killed'], merged['mutants_lived']) if merged else ()
     check(
         'worker layout: a document carrying the fields the overlay added merges as it stands, '
@@ -17631,14 +16936,13 @@ def main() -> int:
         test_runner_refuses_a_malformed_coverage_profile,
         test_runner_copies_every_phase_from_the_immutable_seed,
         test_runner_measures_a_genuinely_uncovered_module,
-        test_merge_takes_only_the_passes_the_supervisor_ledger_records,
-        test_merge_refuses_two_terminal_outcomes_for_one_pass,
-        test_merge_refuses_a_times_header_with_no_start_row_per_pass,
+        test_merge_takes_only_the_report_the_supervisor_ledger_seals,
+        test_runner_writes_each_ledger_row_once,
         test_container_keeps_the_supervisor_ledger_outside_every_mount,
         test_aggregate_publishes_no_score_while_a_module_is_refused,
         test_aggregate_publishes_no_score_when_an_expected_module_never_reported,
         test_every_publisher_refuses_an_unmeasured_week,
-        test_merge_reconciles_every_pass_against_the_registered_inventory,
+        test_merge_reconciles_the_report_with_the_registered_inventory,
         test_costs_price_only_the_completions_the_host_observed,
         test_workflow_passes_the_expected_module_set_to_both_publishers,
         test_shard_marks_a_slot_its_container_failed_unsized,
@@ -17667,7 +16971,6 @@ def main() -> int:
         test_nested_module_is_measured_not_counted_uncovered,
         test_nested_verdict_in_root_run_is_fatal,
         test_inconsistent_input_is_fatal,
-        test_missing_module_output_is_unmeasured_not_zero,
         test_module_nested_in_nested,
         test_prepare_scopes_root_run_off_nested_module,
         test_prepare_refuses_a_module_entry_key_refuses_and_measures_the_rest,
@@ -17709,9 +17012,8 @@ def main() -> int:
         test_shard_costs_charge_each_pass_from_its_own_start,
         test_shard_costs_price_a_mutant_of_a_spaced_filename,
         test_scope_resolves_the_build_selection_with_a_yaml_parser,
-        test_runner_records_each_pass_by_the_report_it_left,
+        test_runner_measures_the_pass_by_the_report_it_left,
         test_merge_refuses_a_report_with_no_mutation,
-        test_merge_holds_the_pass_list_to_ordinals_and_the_launch_count,
         test_shard_prices_only_a_measure_under_the_same_timeout_policy,
         test_merge_shards_reads_an_older_shard_document,
         test_merge_names_a_policy_mixture_by_its_mapping,
@@ -17749,7 +17051,6 @@ def main() -> int:
         test_runner_times_every_package_by_its_own_coverage,
         test_runner_stops_covering_at_the_run_deadline,
         test_runner_hands_the_pass_its_profile_and_no_elapsed,
-        test_merge_folds_a_modules_passes,
         test_runner_marks_a_finished_plan,
         test_workflow_plans_then_shards_the_run,
         test_workflow_carries_costs_between_runs,
@@ -17778,7 +17079,7 @@ def main() -> int:
         test_workflow_stamps_each_deadline_at_job_entry,
         test_workflow_records_each_assigned_modules_state,
         test_workflow_keeps_the_host_in_charge_of_its_own_paths,
-        test_merge_takes_only_the_reports_the_run_recorded,
+        test_merge_takes_only_the_report_the_run_recorded,
         test_aggregate_starts_a_baseline_when_the_timeout_policy_changes,
         test_aggregate_counts_the_mutants_it_could_not_judge,
         test_self_ci_smokes_the_mounted_binary,

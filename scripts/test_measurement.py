@@ -75,7 +75,7 @@ def week(**over: object) -> dict:
         'grid': GRID,
         'artifacts': [artifact(n, i) for n in (1, 2) for i in (1, 2)],
         'observed': {'.': 'success'},
-        'ledgers': {'.': {'passes': 1, 'rows': [(1, 'report')], 'cover': ('covered', 'set')}},
+        'ledgers': {'.': {'cover': ('covered', 'set')}},
     } | over
 
 
@@ -240,7 +240,7 @@ class Invariants(unittest.TestCase):
             expected=['tools'],
             artifacts=arts,
             observed={'tools': 'success'},
-            ledgers={'tools': {'passes': 1, 'rows': [(1, 'report')], 'cover': ('covered', 'set')}},
+            ledgers={'tools': {'cover': ('covered', 'set')}},
         )
         self.assertIn(
             'attempt 1 shard 1 of 2 judged mutants of `a11.go`, which belongs to no module whose '
@@ -248,64 +248,16 @@ class Invariants(unittest.TestCase):
             reasons,
         )
 
-    def test_r7_refuses_two_outcomes_for_one_ordinal_and_an_ordinal_with_none(self):
-        self.assertIn(
-            "module `.` pass 1 reached 2 terminal outcome(s) ['report', 'unknown'], not the one a "
-            'pass has.',
-            self.refuse(
-                ledgers={
-                    '.': {
-                        'passes': 1,
-                        'rows': [(1, 'unknown'), (1, 'report')],
-                        'cover': ('covered', 'set'),
-                    }
-                }
-            ),
-        )
-        self.assertIn(
-            "module `.` pass 1 reached 2 terminal outcome(s) ['report', 'report'], not the one a "
-            'pass has.',
-            self.refuse(
-                ledgers={
-                    '.': {
-                        'passes': 1,
-                        'rows': [(1, 'report'), (1, 'report')],
-                        'cover': ('covered', 'set'),
-                    }
-                }
-            ),
-        )
-        self.assertIn(
-            'module `.` pass 2 reached 0 terminal outcome(s) [], not the one a pass has.',
-            self.refuse(
-                ledgers={'.': {'passes': 2, 'rows': [(1, 'report')], 'cover': ('covered', 'set')}}
-            ),
-        )
-
-    def test_r7_refuses_a_pass_that_reached_no_measurement(self):
-        self.assertIn(
-            'module `.` pass 1 ended unknown, so the mutants of that pass were never judged.',
-            self.refuse(
-                ledgers={'.': {'passes': 1, 'rows': [(1, 'unknown')], 'cover': ('covered', 'set')}}
-            ),
-        )
-
     def test_r8_refuses_coverage_from_a_profile_no_grammar_parsed_whole(self):
         self.assertIn(
             'module `.` scored against a profile its run read as unparsable in mode set, so its '
             "coverage did not come from one Go's grammar parsed whole.",
-            self.refuse(
-                ledgers={
-                    '.': {'passes': 1, 'rows': [(1, 'report')], 'cover': ('unparsable', 'set')}
-                }
-            ),
+            self.refuse(ledgers={'.': {'cover': ('unparsable', 'set')}}),
         )
         self.assertIn(
             'module `.` scored against a profile its run read as covered in mode paths, so its '
             "coverage did not come from one Go's grammar parsed whole.",
-            self.refuse(
-                ledgers={'.': {'passes': 1, 'rows': [(1, 'report')], 'cover': ('covered', 'paths')}}
-            ),
+            self.refuse(ledgers={'.': {'cover': ('covered', 'paths')}}),
         )
 
     def test_one_unmeasured_carries_every_violated_invariant_s_reason(self):

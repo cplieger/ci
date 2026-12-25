@@ -130,7 +130,7 @@ EOF
 # and the mutation run reuses it, deriving each mutant's budget from its package.
 # Both carry the one --coverpkg, which the saved profile's fingerprint records.
 # gremlins writes the profile 0600 as the container's root
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/coverage/fingerprint.go#L139),
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/coverage/fingerprint.go#L139),
 # and assert_cross_package_admitted reads it from the host as the runner's user.
 emit_pass() {
   cat <<'EOF'
@@ -145,7 +145,7 @@ EOF
 
 # assert_package_timed LOG: the mutation run must have read the per-package test
 # times the dry run saved, or every mutant fell back to the whole run's timeout
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/coverage/coverage.go#L346-L357).
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/coverage/coverage.go#L346-L357).
 assert_package_timed() {
   if grep -q 'brings no package test times' "$1"; then
     gha_annotate error 'gremlins %s read no per-package test times from the saved profile, so every mutant ran under the whole run timeout' \
@@ -237,7 +237,7 @@ add_position() {
 # nothing, because whole-module coverage admits it while the executor runs its own
 # package alone: packages() adds a mutant's dependents only under --cross-package,
 # which defaults to false while this script passes no such flag
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/engine/executor.go#L790-L798).
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/engine/executor.go#L790-L798).
 # Every weekly score of a repository whose tests live beside the code rests on it.
 assert_cross_package_lived() {
   local doc at counts lived listed in_lib killed

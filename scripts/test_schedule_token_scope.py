@@ -916,7 +916,7 @@ def gremlins_out(efficacy: float) -> dict:
                 'mutants_not_viable': 0,
                 'mutants_timed_out': 0,
                 'mutants_run_timed_out': 0,
-                'ledger': {'passes': 1, 'rows': [[1, 'report']], 'cover': ['covered', 'set']},
+                'ledger': {'cover': ['covered', 'set']},
             }
         ],
         'files': [],
