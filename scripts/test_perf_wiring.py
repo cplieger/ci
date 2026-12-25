@@ -838,9 +838,9 @@ class TrendCaller(unittest.TestCase):
 
     doc = yaml.safe_load((ROOT / '.github' / 'workflow-templates' / 'perf-trend.yml').read_text())
 
-    def test_it_runs_every_eight_hours_clear_of_the_weekly_runs_and_on_dispatch(self):
+    def test_it_runs_daily_clear_of_the_weekly_runs_and_on_dispatch(self):
         on = self.doc[True]
-        self.assertEqual(on['schedule'], [{'cron': '17 1,9,17 * * *'}])
+        self.assertEqual(on['schedule'], [{'cron': '17 1 * * *'}])
         inputs = on['workflow_dispatch']['inputs']
         self.assertEqual(set(inputs), {'ref', 'series', 'only', 'seed'})
         self.assertEqual((inputs['seed']['type'], inputs['seed']['default']), ('boolean', False))
