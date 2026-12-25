@@ -30,7 +30,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: cplieger/ci/.github/workflows/ci.yaml@8bb1c82bed3c485cd21817010984452262f193f3 # v3
+    uses: cplieger/ci/.github/workflows/ci.yaml@d356f480897bdd8067e29f986c806716184677d6 # v3
     with:
       runner: ${{ vars.CI_RUNNER }}
       go-test-timeout: ${{ vars.GO_TEST_TIMEOUT }}
