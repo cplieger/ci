@@ -65,7 +65,7 @@ class Plan(unittest.TestCase):
         api = owner_api()
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            r'\Anope not refreshed\. The repositories are access, arrapi, go, langtag\Z',
+            r'\Anope not refreshed\. The repositories are access, arrapi, go, langtag, seadex-scout\Z',
         ):
             cdr.plan(api, 'nope')
         self.assertEqual(api.paths, [])
@@ -77,7 +77,7 @@ class Plan(unittest.TestCase):
         api = owner_fixture.FakeApi(listing=listing)
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            r'\Asubflux not refreshed\. The repositories are access, arrapi, go, langtag\Z',
+            r'\Asubflux not refreshed\. The repositories are access, arrapi, go, langtag, seadex-scout\Z',
         ):
             cdr.plan(api, 'arrapi, subflux')
         self.assertEqual(api.paths, [])

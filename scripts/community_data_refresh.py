@@ -75,6 +75,13 @@ REPOS = {
             'names/testdata/names.golden',
         ),
     },
+    # Changes no file: it only reports that Sonarr changed what the title reader follows.
+    'seadex-scout': {
+        'branch': 'dev',
+        'paths': (),
+        'upstreams': {'sonarr': 'https://github.com/Sonarr/Sonarr'},
+        'labels': ('sonarr',),
+    },
 }
 # The events of a scheduled or hand-started run on the base branch; a pull
 # request's run of the same workflow uploads an artifact anyone can shape.
