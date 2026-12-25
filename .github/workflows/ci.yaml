@@ -1384,7 +1384,7 @@ jobs:
         # Not on a stable branch: it takes only repairs, never a clean-up of old comments.
         if: ${{ github.repository != 'cplieger/ci' && !(github.event.repository.default_branch == 'dev' && (github.base_ref || github.ref_name) == 'main') }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@a759328e9c0b9170b461de24b805260ebb656a10 # v3
+        uses: cplieger/ci/actions/comment-audit@547f4bb6136d9bb979eb82a6403a08dd7ee17445 # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1399,7 +1399,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@a759328e9c0b9170b461de24b805260ebb656a10 # v3
+        uses: cplieger/ci/actions/notice-audit@547f4bb6136d9bb979eb82a6403a08dd7ee17445 # v3
 
       # The migrating-tags and dashboard checks come from this workflow's own
       # commit, so they need no pin of their own.
