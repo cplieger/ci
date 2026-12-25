@@ -224,15 +224,8 @@ class Calls(unittest.TestCase):
                 rows.append(
                     {'dir': m}
                     | {f'mutants_{k}': v for k, v in row.items() if v is not None}
-                    # What gremlins-merge.py carried off the supervisor ledger
-                    # for that module: the record reads its passes from here.
-                    | {
-                        'ledger': {
-                            'passes': 1,
-                            'rows': [[1, 'report']],
-                            'cover': ['covered', 'set'],
-                        }
-                    }
+                    # What gremlins-merge.py carried off the supervisor ledger.
+                    | {'ledger': {'cover': ['covered', 'set']}}
                 )
             (d / 'gremlins-out.json').write_text(json.dumps({'files': [], 'modules': rows}))
 

@@ -2,9 +2,9 @@
 # One module's gremlins run, from the module root, inside the memory-capped container
 # scripts/gremlins-container.sh starts, which owns every variable read below. The
 # required pair picks the role: PLAN_DIR with PLAN_DEADLINE sizes the module for the
-# shard plan, OUT with an optional RUN_DEADLINE mutates it (unleash_mutants, the
-# phase marker and write_manifest own what lands in OUT's directory, which the
-# container gives this run alone). The run plan's GREMLINS_MODE and
+# shard plan, OUT with an optional RUN_DEADLINE mutates it (unleash_mutants and the
+# phase marker own what lands in OUT's directory, which the container gives this
+# run alone). The run plan's GREMLINS_MODE and
 # GREMLINS_WORKERS, set together, replace the probe and the mode choice; a
 # mutation run without them probes its workers and runs per-package.
 set -euo pipefail
@@ -58,7 +58,7 @@ KILL_GRACE=60
 # unknown rather than the deadline's doing, and the run loop records the module's
 # host-observed status as `infrastructure`, which the measurement record refuses.
 INFRA_RC=122
-# gremlins' status for a pass that judged nothing: v0.10.1's report.assess returns
+# gremlins' status for a pass that judged nothing: v0.10.2's report.assess returns
 # NoVerdict when killed+lived is 0 and a mutant timed out, errored, was not
 # viable or flaky (internal/report/report.go:488-494, mapped to 19 by
 # internal/execution/execution.go:109). report.Do writes --output before it
@@ -146,7 +146,7 @@ deadline_rc() {
 # gremlins budgets each mutant at its package's test time in the coverage run
 # (the whole run's time in integration mode, or for a package with no time of
 # its own), times this coefficient (default 5:
-# https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/engine/executor.go#L47-L49).
+# https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/engine/executor.go#L47-L49).
 # A mutant gets about 1/workers of the CPUs those tests had, so from two workers
 # up 3 x workers is above that default, which a CPU-bound survivor would time out
 # at and drop out of efficacy. At one worker the same formula is deliberately
@@ -160,7 +160,7 @@ timeout_coefficient() {
 # caps a package's budget, its own 60 s floor included, at the whole run's
 # timeout, the suite's time times the coefficient, which only this flag floors,
 # so on a fast suite a mutant would get seconds to fail a waiting test
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/engine/executor.go#L224,
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/engine/executor.go#L224,
 # #L268 and #L315).
 MUTANT_TIMEOUT_MIN=60s
 
@@ -174,7 +174,7 @@ BUILD_TAGS="${GREMLINS_TAGS:-}"
 COVER_PKG="${GREMLINS_COVERPKG:-}"
 # ./... credits a block only another package's tests reach, which would otherwise
 # stay NOT COVERED and never run
-# (https://github.com/go-gremlins/gremlins/blob/v0.10.1/internal/coverage/coverage.go#L440-L469).
+# (https://github.com/go-gremlins/gremlins/blob/v0.10.2/internal/coverage/coverage.go#L440-L469).
 : "${COVER_PKG:=./...}"
 tag_flags=()
 [ -z "${BUILD_TAGS}" ] || tag_flags=(-tags "${BUILD_TAGS}")
@@ -412,7 +412,7 @@ fresh_tree() {
 # on docker-rsync-scheduler (three tests on health.DefaultPath = /tmp/.healthy)
 # three attempts each named a different single survivor among three provably
 # equivalent mutants, so its 100.0% weeks (2026-07-20, 07-27, 08-10) measured
-# nothing. v0.10.1 runs every worker's `go test` in the module itself, in the
+# nothing. v0.10.2 runs every worker's `go test` in the module itself, in the
 # directory gremlins started in, the module root for every call here
 # (internal/engine/executor.go:484-485), so the tree is shared as well as /tmp.
 
@@ -459,7 +459,7 @@ choose_workers() {
 
   # Probe in COPIES: the probe leaves no debris in the tree the run mutates in
   # place, and each phase starts pristine, or a sibling's leftovers read as
-  # interference. The PAIR shares ONE copy, the module root v0.10.1 runs every
+  # interference. The PAIR shares ONE copy, the module root v0.10.2 runs every
   # worker's `go test` in (internal/engine/executor.go:484-485), so a collision
   # on a file the tests own shows up here. guardWorkers (cmd/unleash.go:415-428)
   # serialises only the process whose own coverage run wrote into the module,
@@ -642,7 +642,7 @@ mode_flags=()
 # Per-package only: an integration mutant is bounded by the whole suite's own
 # product, which no single package's fast test time shortens.
 timeout_flags=(--timeout-min "${MUTANT_TIMEOUT_MIN}")
-# The budget half of the word write_manifest publishes: the same suite scores
+# The budget half of the word the manifest publishes: the same suite scores
 # differently once a mutant's budget moves, so the tracker rebases on it.
 timeout_policy_base="pkgmin${MUTANT_TIMEOUT_MIN%s}"
 if [ "${mode}" = integration ]; then
@@ -666,6 +666,7 @@ stamp_lines() {
 }
 
 COVER_DIR="${SCRATCH}/cover"
+PROFILE="${COVER_DIR}/all.profile"
 # The mutants a run undertakes to judge, beside the reports: this directory is
 # the measured phases' to write, so the ledger seals the document's digest.
 INVENTORY="${OUT:+${OUT%/*}/gremlins-inventory.json}"
@@ -727,9 +728,9 @@ cover_state() {
 # that record beside it (internal/coverage/fingerprint.go:123-145): the mutation
 # pass reuses it, and so budgets each mutant by its own package. The same run
 # writes the inventory of the mutants the pass undertakes to judge, sealed on the
-# supervisor channel. It sets `passes` and returns 124 at RUN_DEADLINE.
+# supervisor channel. It returns 124 at RUN_DEADLINE.
 cover_and_inventory() {
-  local rc=0 prc=0 profile="${COVER_DIR}/all.profile" log="${COVER_DIR}/all.log" state blocks goflags="${GOFLAGS}"
+  local rc=0 prc=0 log="${COVER_DIR}/all.log" state blocks goflags="${GOFLAGS}"
   rm -rf "${COVER_DIR}"
   mkdir -p "${COVER_DIR}"
   # Which phase a module was in when it stopped, for the run step's record of
@@ -744,7 +745,7 @@ cover_and_inventory() {
   # parallelism, which is how that mode's one time is taken.
   [ "${mode}" = integration ] || goflags="${GOFLAGS} -p=1"
   GOFLAGS="${goflags}" "${limit[@]}" gremlins unleash --dry-run "${unleash_flags[@]}" "${mode_flags[@]}" \
-    --coverage-profile-out "${profile}" --output "${INVENTORY}" . >"${log}" 2>&1 || rc=$?
+    --coverage-profile-out "${PROFILE}" --output "${INVENTORY}" . >"${log}" 2>&1 || rc=$?
   if [ "${rc}" -ne 0 ]; then
     deadline_rc "${rc}" || prc=$?
     if [ "${prc}" -eq 124 ]; then
@@ -761,7 +762,7 @@ cover_and_inventory() {
   fi
   gha_say_lines <"${log}"
   blocks="${COVER_DIR}/parsed.profile"
-  state=$(cover_state "${profile}" "${blocks}")
+  state=$(cover_state "${PROFILE}" "${blocks}")
   case "${state}" in
     missing)
       gha_annotate error 'the coverage run exited 0 and wrote no profile, so this module is unmeasured rather than uncovered'
@@ -782,60 +783,21 @@ cover_and_inventory() {
     return 1
   fi
   ledger inventory "$(sha256_of "${INVENTORY}")"
-  passes=("${profile}")
-}
-
-# pass_report N prints the name of pass N's result document, the only name
-# gremlins-merge.py accepts in a manifest (its REPORT_NAME).
-pass_report() {
-  local doc="${OUT%.json}-pass-$1.json"
-  printf '%s\n' "${doc##*/}"
-}
-
-# write_manifest records every pass of this module and what became of each, as the
-# document gremlins-merge.py merges it by. The ids are the whole pass list and are
-# written before the first pass runs, so the merge compares what ran against what
-# this run undertook to run: `pending` is a pass that has not run, `report` one
-# whose document is on disk and `unknown` one that exited 0 without a document.
-# A lost report therefore cannot read as a pass that found nothing.
-write_manifest() {
-  local n entries='' sep=''
-  for ((n = 1; n <= ${#passes[@]}; n++)); do
-    entries+="${sep}{\"id\":\"pass ${n}\",\"report\":\"$(pass_report "${n}")\",\"outcome\":\"${outcomes[n]}\"}"
-    sep=,
-  done
-  printf '{"module":"%s","mode":"%s","timeout_policy":"%s","passes":[%s]}\n' \
-    "${MODULE_REL}" "${mode}" "${POLICY}" \
-    "${entries}" >"${OUT%/*}/manifest.json"
-}
-
-# pass_outcome DOC prints `report` when DOC is a non-empty regular file and
-# `unknown` otherwise: gremlins writes the document for every run that reaches a
-# verdict (internal/report/report.go:601-605), so a pass without one is
-# unmeasured, never zero.
-pass_outcome() {
-  if [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; then
-    printf 'report\n'
-  else
-    printf 'unknown\n'
-  fi
 }
 
 # ledger KEY VALUE...: one tab-separated supervisor row on fd 2, which
-# gremlins-container.sh captures into a host file outside every mount. A row is
-# written once per pass ordinal, which is what gremlins-merge.py reads as that
-# pass's one terminal outcome. The measured phases' streams are redirected away
-# from fd 2, so none reaches these rows through an inherited descriptor; the
-# manifest and the times file live in the results directory the container can
-# write, so merge holds both to them.
+# gremlins-container.sh captures into a host file outside every mount. A key is
+# written once, which is what gremlins-merge.py holds a run to. The measured
+# phases' streams are redirected away from fd 2, so none reaches these rows
+# through an inherited descriptor; the manifest and the report live in the results
+# directory the container can write, so merge holds both to them.
 ledger() {
-  local id="$1" IFS=$'\t'
-  [ "$1" != pass ] || id="pass $2"
-  if [[ "|${LEDGER_ROWS-}|" == *"|${id}|"* ]]; then
-    gha_annotate error 'the supervisor ledger already records %s, so this run writes it no second time' "${id}"
+  local IFS=$'\t'
+  if [[ "|${LEDGER_ROWS-}|" == *"|$1|"* ]]; then
+    gha_annotate error 'the supervisor ledger already records %s, so this run writes it no second time' "$1"
     return 1
   fi
-  LEDGER_ROWS="${LEDGER_ROWS-}|${id}"
+  LEDGER_ROWS="${LEDGER_ROWS-}|$1"
   printf '#%s\n' "$*" >&2
 }
 
@@ -856,7 +818,7 @@ EOF
 }
 
 # test_witness records every `go test` the mutation phases launch on the
-# supervisor channel: v0.10.1 reports a test command that ended with no verdict
+# supervisor channel: v0.10.2 reports a test command that ended with no verdict
 # (a signal, a start failure, exit 1 with no failing test) as ERRORED, not as a
 # survivor (internal/engine/executor.go:708-746), but the count
 # is the host's own. fd 9 survives their redirections of 1 and 2.
@@ -881,75 +843,51 @@ capacity_error() {
     "${GREMLINS_MODE}" "${JOB_TIMEOUT_MINUTES:-unmeasured}" "${finished}" "$((EPOCHSECONDS - ${mutating_since:-${EPOCHSECONDS}}))" "${workers}"
 }
 
-# unleash_mutants runs each pass of `passes` in turn, writing one result document
-# per pass beside OUT and recording them all in OUT.times, whose #start and #end
-# rows bound each pass: scripts/gremlins-shard.py costs charges a pass from its
-# first mutant line, so the analysis it opens with is setup. By RUN_DEADLINE it
-# stops before or inside a pass and returns 124, the mutants finished so far
-# still on record.
+# unleash_mutants mutates the module over the saved profile, writing the result
+# document beside OUT and the record of it in OUT.times, whose #start and #end rows
+# bound the pass: scripts/gremlins-shard.py costs charges it from its first mutant
+# line, so the analysis it opens with is setup. By RUN_DEADLINE it stops before or
+# inside the pass and returns 124, the mutants finished so far still on record.
 unleash_mutants() {
-  local n doc rc prc outcome mutating_since=
-  # Every pass is on record as `pending` before the first one runs.
-  outcomes=()
-  for ((n = 1; n <= ${#passes[@]}; n++)); do outcomes[n]=pending; done
-  write_manifest
-  ledger passes "${#passes[@]}"
+  local doc="${OUT%.json}-report.json" rc=0 prc=0 mutating_since=
+  printf '{"module":"%s","mode":"%s","timeout_policy":"%s"}\n' \
+    "${MODULE_REL}" "${mode}" "${POLICY}" >"${OUT%/*}/manifest.json"
   # The pool, the launch and the budget a measure is priced under: the times
   # file lives where a measured phase can write.
   ledger workers "${workers}"
   ledger launch "$((EPOCHSECONDS - SECONDS))"
   ledger policy "${POLICY}"
-  for n in "${!passes[@]}"; do
-    if ! limit_to_deadline; then
-      gha_annotate error 'the run deadline passed before the mutation pass, so the passes left are on record as pending'
+  if ! limit_to_deadline; then
+    gha_annotate error 'the run deadline passed before the mutation pass, so no mutant ran'
+    capacity_error
+    return 124
+  fi
+  mark_phase mutating
+  mutating_since=${EPOCHSECONDS}
+  printf '#start\t%s\n' "${EPOCHREALTIME/,/.}" >"${OUT}.times"
+  "${limit[@]}" gremlins unleash --workers "${workers}" --timeout-coefficient "${coefficient}" \
+    "${timeout_flags[@]}" "${unleash_flags[@]}" --coverage-profile "${PROFILE}" \
+    "${mode_flags[@]}" --output "${doc}" . 2>&1 | stamp_lines "${OUT}.times" || rc=$?
+  printf '#end\t%s\n' "${EPOCHREALTIME/,/.}" >>"${OUT}.times"
+  if [ "${rc}" -ne 0 ] && [ "${rc}" -ne "${NO_VERDICT_RC}" ]; then
+    # A kill at the deadline is the deadline's, while any other kill is the process's.
+    deadline_rc "${rc}" || prc=$?
+    if [ "${prc}" -eq 124 ]; then
+      gha_annotate error 'the run deadline stopped the mutation pass, with the mutants it finished on record'
       capacity_error
-      return 124
+    elif [ "${prc}" -eq "${INFRA_RC}" ]; then
+      gha_annotate error 'nothing recorded how the mutation pass ended, so this module is unmeasured rather than stopped'
     fi
-    if [ "${n}" -eq 0 ]; then
-      mark_phase mutating
-      mutating_since=${EPOCHSECONDS}
-      # The count the manifest's pass list and the ledger are both held to.
-      printf '#passes\t%s\n' "${#passes[@]}" >"${OUT}.times"
-    fi
-    # Each pass re-analyses the whole module and reports every mutant outside its
-    # profile: a start row per pass is where gremlins-shard.py costs restarts
-    # charging, so the gap between two passes is charged to neither
-    # (mutation_cost.attribute). The end row gives a pass that reported no mutant
-    # at all a duration, which is analysis like any other setup.
-    printf '#start\t%s\n' "${EPOCHREALTIME/,/.}" >>"${OUT}.times"
-    doc="${OUT%.json}-pass-$((n + 1)).json"
-    rc=0
-    "${limit[@]}" gremlins unleash --workers "${workers}" --timeout-coefficient "${coefficient}" \
-      "${timeout_flags[@]}" "${unleash_flags[@]}" --coverage-profile "${passes[n]}" \
-      "${mode_flags[@]}" --output "${doc}" . 2>&1 | stamp_lines "${OUT}.times" || rc=$?
-    printf '#end\t%s\n' "${EPOCHREALTIME/,/.}" >>"${OUT}.times"
-    if [ "${rc}" -ne 0 ] && [ "${rc}" -ne "${NO_VERDICT_RC}" ]; then
-      # A pass gremlins did not finish leaves its own id pending, and a kill at
-      # the deadline is the deadline's, while any other kill is the process's.
-      prc=0
-      deadline_rc "${rc}" || prc=$?
-      if [ "${prc}" -eq 124 ]; then
-        gha_annotate error 'the run deadline stopped mutation pass %s, with the mutants it finished on record' "$((n + 1))"
-        capacity_error
-      elif [ "${prc}" -eq "${INFRA_RC}" ]; then
-        gha_annotate error 'nothing recorded how mutation pass %s ended, so this module is unmeasured rather than stopped' "$((n + 1))"
-      fi
-      return "${prc}"
-    fi
-    outcome=$(pass_outcome "${doc}")
-    outcomes[n + 1]="${outcome}"
-    write_manifest
-    if [ "${outcome}" = report ]; then
-      ledger pass "$((n + 1))" "${outcome}" "$(sha256_of "${doc}")"
-    else
-      ledger pass "$((n + 1))" "${outcome}"
-    fi
-    if [ "${outcome}" = unknown ]; then
-      gha_annotate error 'mutation pass %s of module %s exited %s with no report, so it is unmeasured rather than empty' \
-        "$((n + 1))" "${MODULE_REL}" "${rc}"
-      return 1
-    fi
-  done
+    return "${prc}"
+  fi
+  # gremlins writes the document for every run that reaches a verdict
+  # (internal/report/report.go:601-605), so a pass without one is unmeasured.
+  if [ ! -f "${doc}" ] || [ -L "${doc}" ] || [ ! -s "${doc}" ]; then
+    gha_annotate error 'the mutation pass of module %s exited %s with no report, so it is unmeasured rather than empty' \
+      "${MODULE_REL}" "${rc}"
+    return 1
+  fi
+  ledger report "$(sha256_of "${doc}")"
 }
 
 coefficient=$(timeout_coefficient "${workers}")
@@ -964,7 +902,6 @@ gha_say 'workers=%s timeout-coefficient=%s timeout-flags=%s policy=%s tags=%s co
   "${workers}" "${coefficient}" "${timeout_flags[*]:-none}" "${POLICY}" "${BUILD_TAGS:-none}" "${COVER_PKG}" \
   "${GOMEMLIMIT}" "${GOFLAGS}" "$(pwd)"
 cover_and_inventory
-printf 'mode=%s passes=%s\n' "${mode}" "${#passes[@]}"
 # After the coverage run, whose own `go test` is no mutant's: the witness
 # counting the processes the pass's verdicts rest on.
 test_witness

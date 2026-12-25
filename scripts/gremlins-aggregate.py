@@ -36,7 +36,7 @@ REGRESSION_THRESHOLD_PCT = 5.0  # mean drops > 5% below rolling-mean → flag
 HISTORY_SENTINEL = 'gremlins-data'
 CENTRAL_CONFIG = Path(__file__).resolve().parent.parent / 'configs' / 'gremlins.yaml'
 
-# Every gremlins v0.10.1 mutator type and whether it runs when the config leaves
+# Every gremlins v0.10.2 mutator type and whether it runs when the config leaves
 # it out (internal/configuration/mutantenabled.go:23-35).
 GREMLINS_MUTATORS = {
     'arithmetic-base': True,
@@ -77,7 +77,7 @@ def load_config(text: str) -> object:
 
 
 def enabled_mutators(config: object) -> frozenset[str]:
-    """The mutator types gremlins v0.10.1 runs under a parsed .gremlins.yaml.
+    """The mutator types gremlins v0.10.2 runs under a parsed .gremlins.yaml.
 
     gremlins reads only the top-level `mutants.<type>.enabled` key
     (configuration.MutantTypeEnabledKey). A type with no enabled value (absent or null)
@@ -156,7 +156,7 @@ def badge_color(efficacy: float) -> str:
 
 
 def load_run(path: Path):
-    """Parse one gremlins v0.10.1 `--output` JSON into (mutants, summary).
+    """Parse one gremlins v0.10.2 `--output` JSON into (mutants, summary).
 
     None for anything that is not a real result: the {"gremlins_error": true} marker
     a failed run leaves, or a truncated or invalid file; only a real one has "files".

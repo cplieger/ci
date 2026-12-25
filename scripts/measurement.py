@@ -5,8 +5,8 @@ own writes (the plan job's sha, module set and refusals, the shard job's matrix
 grid, each module's host-observed container status and its supervisor ledger)
 against the artifacts a week left on disk, and either returns the record or raises
 one Unmeasured carrying every violated invariant's reason. The invariants are
-R1-R8 of plan-pass5.md section 1.3, R7's per-shard ordinal structure excepted:
-gremlins-merge.read_ledger owns that half (plan-pass5.md section 1.5).
+R1-R8 of plan-pass5.md section 1.3, R7 excepted: gremlins-merge.read_ledger owns
+that one (plan-pass5.md section 1.5).
 
 The record gates and sources nothing: it decides whether a week may publish, and
 each publisher folds its own figures from the artifacts the record reconciled, so
@@ -35,8 +35,6 @@ COVER_MODES = ('set', 'count', 'atomic')
 # What scripts/gremlins-run.sh's cover_state prints for a profile it parsed whole:
 # `missing` and `unparsable` are the states R8 refuses.
 COVER_PARSED = ('covered', 'uncovered')
-# The one outcome of scripts/gremlins-merge.py's OUTCOMES that is a measurement.
-MEASURED_OUTCOME = 'report'
 # The host-observed container status of a module whose run the host itself saw
 # end well; scripts/gremlins-shard.py host_sized owns the sizing role's wording.
 OBSERVED_SUCCESS = 'success'
@@ -282,51 +280,20 @@ def observed_ok(module: str, status: object, out: list[str]) -> bool:
 
 
 def ledger_ok(module: str, led: object, out: list[str]) -> bool:
-    """R7's outcomes and R8: every pass of MODULE was judged, against a profile Go's grammar parsed whole.
+    """R8: MODULE was judged against a profile Go's grammar parsed whole.
 
     LED is the supervisor ledger of that module as the host captured it, folded
-    across its shards: {passes: N, rows: [(ordinal, outcome)], cover: (state, mode)}.
-    One terminal row per ordinal of 1..N is gremlins-merge.read_ledger's to refuse
-    and fold_ledgers' to preserve, so the ordinal arms below only answer for a
-    ledger that reached here unfolded.
+    across its shards: {cover: (state, mode)}.
     """
-    before = len(out)
-    rows = led.get('rows') if isinstance(led, dict) else None
-    want = led.get('passes') if isinstance(led, dict) else None
-    if not isinstance(want, int) or want < 1 or not isinstance(rows, list):
-        out.append(
-            f'module `{said(module)}` records {said(led)} outside its container, not the pass '
-            'count and outcomes a supervisor ledger holds.'
-        )
-        return False
-    terminal: dict[int, list[str]] = {}
-    for row in rows:
-        if not (isinstance(row, (list, tuple)) and len(row) == 2 and isinstance(row[0], int)):
-            out.append(f'module `{said(module)}` records a ledger row {said(row)} naming no pass.')
-            continue
-        terminal.setdefault(row[0], []).append(str(row[1]))
-    for n in range(1, want + 1):
-        got = terminal.get(n, [])
-        if len(got) != 1:
-            out.append(
-                f'module `{said(module)}` pass {n} reached {len(got)} terminal outcome(s) '
-                f'{sorted(got)}, not the one a pass has.'
-            )
-        elif got[0] != MEASURED_OUTCOME:
-            out.append(
-                f'module `{said(module)}` pass {n} ended {said(got[0])}, so the mutants of that '
-                'pass were never judged.'
-            )
-    for n in sorted(n for n in terminal if not 1 <= n <= want):
-        out.append(f'module `{said(module)}` records pass {n} past the {want} its run undertook.')
-    cover = led.get('cover')
+    cover = led.get('cover') if isinstance(led, dict) else None
     state, mode = cover if isinstance(cover, (list, tuple)) and len(cover) == 2 else (None, None)
-    if state not in COVER_PARSED or mode not in COVER_MODES:
-        out.append(
-            f'module `{said(module)}` scored against a profile its run read as {said(state)} in '
-            f"mode {said(mode)}, so its coverage did not come from one Go's grammar parsed whole."
-        )
-    return len(out) == before
+    if state in COVER_PARSED and mode in COVER_MODES:
+        return True
+    out.append(
+        f'module `{said(module)}` scored against a profile its run read as {said(state)} in '
+        f"mode {said(mode)}, so its coverage did not come from one Go's grammar parsed whole."
+    )
+    return False
 
 
 def owning_module(name: str, modules: set[str]) -> str | None:
@@ -469,32 +436,8 @@ def fold_states(states: object, out: dict[str, str]) -> None:
 
 
 def fold_ledgers(legs: list[object]) -> object:
-    """One module's supervisor ledgers across its shards, as one pass sequence.
-
-    Each shard numbers its own passes from 1, so the fold renumbers them and
-    counts what it renumbered: which shard a pass belonged to is the merge's
-    business. Each leg's declared `#passes` is not carried, because
-    gremlins-merge.read_ledger already held that leg to it, so the folded ledger
-    holds one terminal row per ordinal of 1..len(rows) by construction and what
-    the record is left to decide is each pass's outcome and the cover state. A
-    leg that carries no ledger is returned as it stands, so the reason names what
-    the leg recorded instead.
-    """
-    for leg in legs:
-        if not (isinstance(leg, dict) and isinstance(leg.get('rows'), list)):
-            return leg
-    rows: list[tuple[int, str]] = []
-    covers = [leg.get('cover') for leg in legs]
-    for leg in legs:
-        for row in leg['rows']:
-            got = row[1] if isinstance(row, (list, tuple)) and len(row) == 2 else row
-            rows.append((len(rows) + 1, got))
-    bad = [
-        c
-        for c in covers
-        if not (isinstance(c, (list, tuple)) and len(c) == 2 and c[0] in COVER_PARSED)
-    ]
-    return {'passes': len(rows), 'rows': rows, 'cover': bad[0] if bad else covers[0]}
+    """One module's supervisor ledger across its shards: the first leg R8 refuses, or any leg."""
+    return next((leg for leg in legs if not ledger_ok('', leg, [])), legs[0])
 
 
 def ledgers_of(artifacts: list[dict]) -> dict[str, object]:

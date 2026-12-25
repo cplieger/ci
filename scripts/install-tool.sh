@@ -112,11 +112,11 @@ CUE_SHA256_LINUX_AMD64=94ea726212617b7bcfaca76d93f4750828c5f4998e52f787d04f14ac1
 CUE_SHA256_LINUX_ARM64=a1bf67ed18efb1d8ba1d76c15246bd8e948765860add6067b0bab383b1380be1 # v0.18.1
 
 # renovate: datasource=github-releases depName=go-gremlins/gremlins
-GREMLINS_VERSION=v0.10.1
+GREMLINS_VERSION=v0.10.2
 # renovate: datasource=github-release-attachments depName=go-gremlins/gremlins
-GREMLINS_SHA256_LINUX_AMD64=17072e014690bc9afd4bb249d1a3eca7ed1d8ea80fa85a81fc5e2b3b00f39b7c # v0.10.1
+GREMLINS_SHA256_LINUX_AMD64=b026d1e147253575f2b61c9a17f19e358dab0d74c194680c67fc6803702a5f69 # v0.10.2
 # renovate: datasource=github-release-attachments depName=go-gremlins/gremlins
-GREMLINS_SHA256_LINUX_ARM64=a2d4b59f3f6f1c4be3a8770c2b91f818408e57de33fdf75b5e6965332c7e0a0f # v0.10.1
+GREMLINS_SHA256_LINUX_ARM64=e6c0374cd0a627b3b48753cfc67d280de02c764920bdaf9c6704146f369d1924 # v0.10.2
 
 usage() {
   echo "usage: install-tool.sh <dest-dir> actionlint|shellcheck|shfmt|lychee|golangci-lint|promtool|lokitool|git-cliff|gitleaks|oras|cosign|cue|gremlins..." >&2

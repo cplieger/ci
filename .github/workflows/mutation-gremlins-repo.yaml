@@ -689,10 +689,9 @@ jobs:
             fi
             states[i]=completed
             record_states || states_lost=1
-            # gremlins-run.sh recorded, in results/<slot>/manifest.json, every
-            # mutation pass it ran and the report each wrote; gremlins-merge.py
-            # folds exactly those into the module's one result, under the module
-            # directory this loop assigned that slot.
+            # gremlins-run.sh recorded its run in results/<slot>/manifest.json,
+            # beside its report; gremlins-merge.py files that report under the
+            # module directory this loop assigned that slot.
             MERGE_ARGS+=("--module=${m}=results/${slots[i]}/manifest.json")
             # The supervisor ledger gremlins-container.sh captured off this
             # module's container stderr, outside every mount of its slot.

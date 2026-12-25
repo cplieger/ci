@@ -833,21 +833,17 @@ class PlainWriters(unittest.TestCase):
     def gremlins_merge(self) -> str:
         merge = load(SCRIPTS / 'gremlins-merge.py')
         mutation = {'type': 'ARITHMETIC_BASE', 'status': 'KILLED', 'line': 1, 'column': 1}
-        report = self.tmp / 'gremlins-out-pass-1.json'
+        report = self.tmp / 'gremlins-out-report.json'
         report.write_text(
             json.dumps(merge.gremlins_doc(INJECT, [{'file_name': 'a.go', 'mutations': [mutation]}]))
         )
-        digest = hashlib.sha256(report.read_bytes()).hexdigest()
-        passes = [('pass 1', report, 'report', digest)]
         mod = merge.Module(
             dir=INJECT,
             mode='per-package',
             policy='pkgmin60-coef3',
-            passes=passes,
+            report=report,
             led={
-                'passes': 1,
-                'outcomes': {1: 'report'},
-                'digests': {1: digest},
+                'report': hashlib.sha256(report.read_bytes()).hexdigest(),
                 'cover': ['covered', 'set'],
                 'workers': '2',
                 'launch': '1',
