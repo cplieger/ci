@@ -122,15 +122,15 @@ class GateContract(unittest.TestCase):
 class Aggregation(Harness):
     """The real aggregation step fails whenever any job validate needs failed."""
 
-    def aggregate(self, failed: str | None = None):
+    def aggregate(self, failed: str | None = None, stable: str = 'false'):
         job = workflow_yaml.load(META.read_text())['jobs']['validate']
         step = next(s for s in job['steps'] if s.get('name') == AGGREGATE)
         keys = gate_contract.results_read(step)
         # Every other input says which kind of repo the step runs in (ci, go, a
         # two-branch repo, a sync target), and each makes more jobs count: all
-        # true, so every job validate needs counts at once.
+        # true, so every job validate needs counts at once. STABLE alone makes fewer count.
         env = {k: 'true' for k in step['env'] if k not in keys.values() and k != 'CI_TOOLS'}
-        env.update(dict.fromkeys(keys.values(), 'success'))
+        env.update(dict.fromkeys(keys.values(), 'success'), STABLE=stable)
         if failed:
             env[keys[failed]] = 'failure'
         return self.run_body(step['run'], self.tmp, env), job['needs']
@@ -146,3 +146,8 @@ class Aggregation(Harness):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_only_rules_of_style_do_not_count_on_a_stable_branch(self):
+        _, needs = self.aggregate()
+        passes = {job for job in needs if self.aggregate(job, stable='true')[0].rc == 0}
+        self.assertEqual(passes, {'deadset', 'markdown', 'copy-of'})
