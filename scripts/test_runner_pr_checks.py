@@ -353,6 +353,7 @@ class Hadolint(unittest.TestCase):
                     'STUB_LOG': str(t / 'log'),
                     'HADOLINT_IGNORES': 'DL3018,DL3066',
                     'DOCKERFILE': './Dockerfile',
+                    'STABLE': 'false',
                     **env,
                 },
             )
@@ -379,6 +380,12 @@ class Hadolint(unittest.TestCase):
         self.assertEqual(
             self.lint(files, STUB_BAD='FROM base'),
             (1, ['FROM app', 'FROM base', 'FROM build'], True),
+        )
+
+    def test_a_finding_on_a_stable_branch_only_warns(self):
+        files = {'Dockerfile': 'FROM app\n'}
+        self.assertEqual(
+            self.lint(files, STUB_BAD='FROM app', STABLE='true'), (0, ['FROM app'], False)
         )
 
 

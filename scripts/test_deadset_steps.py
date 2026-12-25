@@ -643,6 +643,7 @@ class ResolveTarget(Harness):
         for go_mod, want in (
             (f'module x\n\nrequire {api} v1.0.0-dev.3\n', warns),
             (f'module x\n\nrequire (\n\t{api}/v2 v2.0.0\n)\n', warns),
+            (f'module x\n\nrequire {api}\tv1.0.0\n', warns),
             (f'module {api}\n', {'target': {'kind': 'library'}}),
         ):
             with self.subTest(go_mod=go_mod):
