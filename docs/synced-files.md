@@ -39,6 +39,12 @@ The synced `codeql.yml` skips CodeQL on a pull request that changes only depende
 
 The synced `eslint.config.base.mjs` adds `@cplieger/ui`'s recommended ESLint rules in a project whose `package.json` lists `@cplieger/ui` in `dependencies`, `devDependencies` or `peerDependencies`. The rules load from the project's own `node_modules`, so they follow its ui version, and a project that lists ui but cannot load `@cplieger/ui/eslint` fails its lint run. Each added block is named `cplieger/ui-recommended`. A repository the web UI rules do not cover drops them in its own `eslint.config.mjs` with `base.filter((c) => c.name !== "cplieger/ui-recommended")`. An app that needs a narrower scope maps those blocks to its own `files` and `ignores`, for example `base.map((c) => (c.name === "cplieger/ui-recommended" ? { ...c, ignores: ["**/*.test.ts"] } : c))`.
 
+The base lints each test file ESLint reaches (every `*.test.ts`, the `.fuzz.test.ts` and `.property.test.ts` ones included; the base's ignores, such as `fixtures/`, skip whole trees) with the program of the project's `tsconfig.test.json`. That file sits beside `package.json` and includes every test. Tests run two type-checked rules only: `@typescript-eslint/no-floating-promises`, which also reports a `void` promise and a thenable, and `@typescript-eslint/no-misused-promises`. The other type-checked rules stay off for tests.
+
+ESLint reports a promise in a test that nothing awaits or returns. A dropped async assertion can settle after its test has ended, and the test then passes whatever the code does. A rejection handler (`.catch`, or `.then` with two callbacks) still marks a promise as handled, so a test awaits or returns an assertion's promise and never gives it one.
+
+A project with tests and no `tsconfig.test.json` fails its lint run with TypeScript's error that it cannot read that file. A test the file leaves out fails with a parsing error that names the test.
+
 `LICENSE` is never synced. Each repository's license depends on what the repository is, so each one keeps its own.
 
 ## Renovate settings

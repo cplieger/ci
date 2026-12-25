@@ -91,12 +91,8 @@ export default [
       sourceType: "module",
       parserOptions: {
         projectService: {
-          // "*.mjs" covers THIS file, synced beside each consumer's
-          // eslint.config.mjs as `eslint.config.base.mjs`, which the
-          // "*.config.mjs" glob below does not match: without it the lint run
-          // fails with "was not found by the project service" on this file.
-          allowDefaultProject: ["*.mjs", "*.test.ts", "*.property.test.ts"],
-          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 20,
+          // The files outside every tsconfig, which a consumer's config appends.
+          allowDefaultProject: [],
         },
         tsconfigRootDir: import.meta.dirname,
       },
@@ -197,15 +193,9 @@ export default [
     },
   },
 
-  // 4. Tests: typed but with relaxed rules (tests deliberately break invariants).
+  // 4. Tests and their helpers: relaxed rules (tests deliberately break invariants).
   {
-    files: [
-      "**/*.test.ts",
-      "**/*.fuzz.test.ts",
-      "**/*.property.test.ts",
-      "**/test-helpers/**",
-      "**/__mocks__/**",
-    ],
+    files: ["**/*.test.ts", "**/test-helpers/**"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-explicit-any": "off",
@@ -223,7 +213,7 @@ export default [
     },
   },
 
-  // 5. Generated and config files + tests: drop type-checked rules.
+  // 5. Generated and config files: drop type-checked rules.
   {
     files: [
       "**/*.gen.ts",
@@ -231,17 +221,41 @@ export default [
       "vitest.config.ts",
       "*.config.ts",
       "*.config.mjs",
-      // This file; see the allowDefaultProject note above.
+      // This file, synced as eslint.config.base.mjs, which "*.config.mjs" misses.
       "*.mjs",
       "*.config.js",
-      "**/*.test.ts",
-      "**/*.fuzz.test.ts",
-      "**/*.property.test.ts",
       "test-stubs/**",
     ],
     ...tseslint.configs.disableTypeChecked,
   },
 
-  // 6. @cplieger/ui's design-language rules; see UI_PRESET above.
+  // 6. Tests: typed through the project's tsconfig.test.json, the program that
+  // type-checks them, for the two rules that fail a promise nothing awaits or
+  // returns (an assertion that can settle after its test), `void` and thenables
+  // included. A rejection handler still marks a promise handled. Every other
+  // type-checked rule stays off.
+  {
+    files: ["**/*.test.ts"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: "./tsconfig.test.json",
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      ...tseslint.configs.disableTypeChecked.rules,
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { ignoreVoid: false, checkThenables: true },
+      ],
+      "@typescript-eslint/no-misused-promises": [
+        "error",
+        { checksVoidReturn: { attributes: false } },
+      ],
+    },
+  },
+
+  // 7. @cplieger/ui's design-language rules; see UI_PRESET above.
   ...(await uiPreset()),
 ];
