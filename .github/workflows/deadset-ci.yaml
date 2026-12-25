@@ -134,8 +134,16 @@ jobs:
             if [ -f "$target/Dockerfile" ]; then kind=application; fi
             central_languages='[]'
             if [ "$target" != . ]; then central_languages='["go"]'; fi
-            jq -n --arg kind "$kind" --argjson languages "$central_languages" \
-              '{target: {kind: $kind}} + if $languages == [] then {} else {analysis: {languages: $languages}} end' \
+            # cplieger/go/api writes what a call returns as JSON, and deadset does not
+            # follow a function's result into another module (cplieger/deadset#709), so
+            # it takes each field of an answer for one that nothing reads.
+            severity='{}'
+            if grep -qE '^(require)?[[:space:]]*github\.com/cplieger/go/api(/v[0-9]+)? v' "$target/go.mod" 2> /dev/null; then
+              severity='{"DS1301":"warn"}'
+            fi
+            jq -n --arg kind "$kind" --argjson languages "$central_languages" --argjson severity "$severity" \
+              '{target: {kind: $kind}} + if $languages == [] then {} else {analysis: {languages: $languages}} end
+                + if $severity == {} then {} else {severity: $severity} end' \
               > "$work/$i/central.json"
             i=$((i + 1))
           done < <(jq -r '.[]' <<< "$TARGETS")
