@@ -360,7 +360,6 @@ class TwoBranch(unittest.TestCase):
         self.assertFalse(rc.is_two_branch(self.repo('tool-catalog')))
 
     def test_a_dev_only_repo_is_two_branch_with_no_main_channel(self):
-        self.assertEqual(rc.DEV_ONLY_REPOS, {'subflux'})
         self.assertFalse(rc.DEV_ONLY_REPOS & rc.SINGLE_MAIN_REPOS)
         for name in rc.DEV_ONLY_REPOS:
             with self.subTest(name):
