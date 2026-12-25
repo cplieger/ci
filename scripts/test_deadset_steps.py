@@ -637,6 +637,17 @@ class ResolveTarget(Harness):
         files = {'go.mod': 'module x\n', 'deadset.json': '{"analysis":{"languages":["ts"]}}'}
         self.assertEqual(self.central(self.resolve(files)), {'target': {'kind': 'library'}})
 
+    def test_unread_fields_only_warn_where_the_api_library_writes_them(self):
+        api = 'github.com/cplieger/go/api'
+        warns = {'target': {'kind': 'library'}, 'severity': {'DS1301': 'warn'}}
+        for go_mod, want in (
+            (f'module x\n\nrequire {api} v1.0.0-dev.3\n', warns),
+            (f'module x\n\nrequire (\n\t{api}/v2 v2.0.0\n)\n', warns),
+            (f'module {api}\n', {'target': {'kind': 'library'}}),
+        ):
+            with self.subTest(go_mod=go_mod):
+                self.assertEqual(self.central(self.resolve({'go.mod': go_mod})), want)
+
     def test_a_nested_target_hands_deadset_go_alone(self):
         files = {
             'go.mod': 'module x\n',
