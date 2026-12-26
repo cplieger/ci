@@ -383,7 +383,7 @@ jobs:
         run: |
           set -euo pipefail
           matrix=$(python3 scripts/gremlins-shard.py matrix --repo "${REPO}" --plan sizing/plan.json \
-            --sha "${SHA}" --attempts 1 --history history/costs.json \
+            --sha "${SHA}" --attempts 3 --history history/costs.json \
             --out-plan run-plans/plan.json)
           # The record, badge and aggregate jobs download exactly these names (a
           # brace list for several), so no other call's artifact reaches them.

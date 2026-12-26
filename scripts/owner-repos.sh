@@ -47,3 +47,18 @@ owner_repos() {
       error(\"repository row \\(\$i): its name is not the part of its full_name after the slash\")
     else @json end)" <<<"$rows"
 }
+
+# due_today prints the full names on stdin whose day of the month is the one this run
+# was triggered on, in UTC. The runner's clock would skip a day, or take one twice, when
+# the run waits in its queue past midnight. A repository's day, 1 to 28, is its name's
+# checksum, so a new repository moves no other one's day.
+due_today() {
+  local full sum today
+  today=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at) || return 1
+  today=$((10#${today:8:2}))
+  while IFS= read -r full; do
+    [ -n "$full" ] || continue
+    sum=$(printf '%s' "$full" | cksum)
+    if [ $((${sum%% *} % 28 + 1)) -eq "$today" ]; then printf '%s\n' "$full"; fi
+  done
+}

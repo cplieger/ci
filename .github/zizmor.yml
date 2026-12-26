@@ -32,7 +32,6 @@ rules:
       - backfill-release-sbom-sigs.yaml
       - community-data-refresh.yaml
       - daily-security.yaml
-      - monthly.yaml
       - move-major-tag.yaml
       - promote.yaml
       - rebuild-stale.yaml

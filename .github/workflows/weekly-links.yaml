@@ -1,5 +1,5 @@
 # EXTERNAL link check across every public repo of the owner this ci runs under,
-# started once a month by monthly.yaml. Report-only on purpose: a third party can rot
+# on the first of each month. Report-only on purpose: a third party can rot
 # a link overnight, and a check that can go red with nobody changing anything must not gate.
 # The meta ci.yaml `markdown` job's offline lychee run is the blocking half.
 # Reports to a per-repo `Broken external links` tracker issue (label
@@ -10,6 +10,8 @@ name: Monthly links
 run-name: ${{ github.workflow }}${{ inputs.only && format(' ({0})', inputs.only) }}
 
 on:
+  schedule:
+    - cron: "23 8 1 * *"
   workflow_dispatch:
     inputs:
       only:
@@ -220,5 +222,5 @@ jobs:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       scope: ${{ inputs.only }}
-      # A full run is started by monthly.yaml, and nobody watches it.
+      # Nobody watches the scheduled run.
       watched-minutes: ${{ inputs.only && 30 || 0 }}
