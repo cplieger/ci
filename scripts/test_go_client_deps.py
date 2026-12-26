@@ -65,9 +65,9 @@ def imports(owner: str, importer: str, imported: str, seen: str, decl: str = '.g
     """The step's whole sentence for one import."""
     return (
         f'{importer} imports {imported}, a package of another module of github.com/{owner}/, '
-        f'in {seen}; {decl} makes this module a client, which builds off Linux from the standard '
+        f'in {seen}. {decl} makes this module a client, which builds off Linux from the standard '
         'library, its own packages and third-party modules. Build that import for Linux only or '
-        f'drop it; a module that ships nothing for Windows or macOS drops {decl} instead'
+        f'drop it. A module that ships nothing for Windows or macOS drops {decl} instead'
     )
 
 
@@ -127,10 +127,6 @@ class ClientDepsStepTest(unittest.TestCase):
 
     def run_step(
         self,
-        default: str = 'dev',
-        event: str = 'pull_request',
-        base: str = 'dev',
-        ref: str = 'refs/pull/1/merge',
         module_dir: str = '.',
         owner: str = 'cplieger',
     ) -> subprocess.CompletedProcess[str]:
@@ -140,10 +136,6 @@ class ClientDepsStepTest(unittest.TestCase):
         env = {
             **os.environ,
             'CI_TOOLS': str(ROOT / 'scripts'),
-            'DEFAULT_BRANCH': default,
-            'GITHUB_EVENT_NAME': event,
-            'GITHUB_BASE_REF': base,
-            'GITHUB_REF': ref,
             'GITHUB_REPOSITORY_OWNER': owner,
             'MODULE_DIR': module_dir,
             'GOFLAGS': '-mod=mod',
@@ -201,7 +193,7 @@ class ClientDepsStepTest(unittest.TestCase):
     def test_a_declared_system_with_no_package_fails(self) -> None:
         self.write('.go-os', 'darwin,windows\n')
         self.write('main.go', '//go:build linux || darwin\n\npackage main\n\nfunc main() {}\n')
-        proc = self.run_step(event='push', base='', ref='refs/heads/main')
+        proc = self.run_step()
         self.assert_fails(
             proc,
             '::error file=.go-os::client dependencies: no package of this module builds for '
@@ -286,44 +278,6 @@ class ClientDepsStepTest(unittest.TestCase):
         )
         self.assertNotIn(LIB, proc.stdout)
 
-    def test_a_main_line_run_of_a_two_branch_repository_only_warns(self) -> None:
-        for event, base, ref in (
-            ('pull_request', 'main', 'refs/pull/7/merge'),
-            ('push', '', 'refs/heads/main'),
-            ('workflow_dispatch', '', 'refs/heads/main'),
-        ):
-            with self.subTest(event=event):
-                self.setUp()
-                self.write('.go-os', 'windows\n')
-                self.use('lib.go', LIB)
-                proc = self.run_step(event=event, base=base, ref=ref)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(
-                    f'::warning file=.go-os::{imports("cplieger", CLIENT, LIB, "every build (6)")}',
-                    proc.stdout,
-                )
-                self.assertFalse(self.marker.exists())
-
-    def test_every_other_run_fails(self) -> None:
-        for default, event, base, ref in (
-            ('dev', 'push', '', 'refs/heads/dev'),
-            ('main', 'pull_request', 'main', 'refs/pull/7/merge'),
-            ('main', 'push', '', 'refs/heads/main'),
-            ('dev', 'push', '', 'refs/tags/main'),
-            ('dev', 'pull_request_target', 'main', 'refs/heads/dev'),
-            ('dev', 'workflow_dispatch', '', 'refs/heads/dev'),
-            ('dev', 'schedule', '', 'refs/heads/dev'),
-            ('', '', '', ''),
-        ):
-            with self.subTest(default=default, event=event, ref=ref):
-                self.setUp()
-                self.write('.go-os', 'windows\n')
-                self.use('lib.go', LIB)
-                self.assert_fails(
-                    self.run_step(default=default, event=event, base=base, ref=ref),
-                    f'::error file=.go-os::{CLIENT} imports {LIB}',
-                )
-
     def test_a_nested_module_is_named_by_its_repository_path(self) -> None:
         self.write('.go-os', 'windows\n')
         self.use('lib.go', LIB)
@@ -391,9 +345,6 @@ class ClientDepsWiringTest(unittest.TestCase):
 
     def test_the_inputs_reach_the_shell_through_env_only(self) -> None:
         s = step()
-        self.assertEqual(
-            s['env']['DEFAULT_BRANCH'], '${{ github.event.repository.default_branch }}'
-        )
         self.assertEqual(s['env']['MODULE_DIR'], '${{ inputs.working-directory }}')
         self.assertNotIn('${{', s['run'])
 

@@ -1366,7 +1366,8 @@ class SyncedPathsJob(unittest.TestCase):
     def step(self, name: str) -> dict:
         return next(s for s in self.job['steps'] if s.get('name') == name)
 
-    def runs(self, ctx: dict) -> list[str]:
+    def runs(self, ctx: dict, stable: str = 'false') -> list[str]:
+        ctx['needs'] = {'detect': {'outputs': {'stable': stable}}}
         if not evaluate(self.job['if'], ctx):
             return []
         self.assertFalse([s for s in self.job['steps'] if 'if' in s])
@@ -1404,6 +1405,10 @@ class SyncedPathsJob(unittest.TestCase):
                                 repository=f'{owner}/demo',
                             )
                             self.assertEqual(self.runs(ctx), SYNCED_STEPS)
+
+    def test_a_stable_branch_skips_the_job(self):
+        ctx = context('pull_request', 'dev', 'main', repository='cplieger/demo')
+        self.assertEqual(self.runs(ctx, stable='true'), [])
 
     def test_the_check_judges_the_head_against_the_sync_source(self):
         head = self.job['steps'][0]

@@ -279,13 +279,15 @@ class Harness(unittest.TestCase):
         return self.run_body(analyze_step(name)['run'], cwd, {**WORKFLOW_ENV, **(env or {})}, **kw)
 
 
-def run_detect(harness: Harness, files: dict[str, str], event: str = '') -> dict[str, str]:
+def run_detect(
+    harness: Harness, files: dict[str, str], event: str = '', stable: str = 'false'
+) -> dict[str, str]:
     """Run the meta detect body in a fixture on its fail-safe full-battery path, as event."""
     body = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
     body = body.replace('${{ github.event_name }}', event)
     body = re.sub(r'\$\{\{[^}]*\}\}', '', body)
     repo = git_repo(harness.tmp / f'detect-{len(list(harness.tmp.glob("detect-*")))}', files)
-    run = harness.run_body(body, repo)
+    run = harness.run_body(body, repo, {'STABLE': stable})
     harness.assertEqual(run.rc, 0, run.out)
     return run.outputs
 
@@ -363,7 +365,7 @@ class Detect(Harness):
                 out = run_detect(self, files)
                 self.assertEqual(json.loads(out['deadset_targets']), want)
                 self.assertEqual(out['code_changed'], 'true')
-                self.assertNotIn('run_deadset', out)
+                self.assertEqual(out['run_deadset'], 'true')
 
     def test_no_workflow_keeps_a_copy_of_deadset_detection(self):
         detect = workflow_step(META, 'Detect repo surfaces', 'detect')['run']
@@ -382,7 +384,7 @@ class MetaJobs(unittest.TestCase):
         job = self.jobs['deadset']
         self.assertEqual(job['uses'], './.github/workflows/deadset-ci.yaml')
         self.assertEqual(job['needs'], 'detect')
-        self.assertEqual(job['if'], "${{ needs.detect.outputs.code_changed == 'true' }}")
+        self.assertEqual(job['if'], "${{ needs.detect.outputs.run_deadset == 'true' }}")
         self.assertNotIn('strategy', job)
         self.assertEqual(
             set(job['with']), {'targets', 'report-only', 'runner'}
@@ -393,7 +395,6 @@ class MetaJobs(unittest.TestCase):
             job['with']['report-only'],
             "${{ github.repository == 'cplieger/go' && '[\"envx\",\"measure\",\"scheduler\"]' || '[]' }}",
         )
-        self.assertNotIn('run_deadset', self.jobs['detect']['outputs'])
 
     def test_no_language_workflow_runs_deadset(self):
         for path in (GO_CI, TS_CI):
@@ -552,7 +553,10 @@ class Validate(Harness):
     def test_the_go_cycle_check_runs_and_counts_in_the_go_repository_only(self):
         jobs = load(META)['jobs']
         self.assertEqual(jobs['go-cycle']['needs'], 'detect')
-        self.assertEqual(jobs['go-cycle']['if'], "${{ github.event.repository.name == 'go' }}")
+        self.assertEqual(
+            jobs['go-cycle']['if'],
+            "${{ github.event.repository.name == 'go' && needs.detect.outputs.stable != 'true' }}",
+        )
         self.assertIn('go-cycle', jobs['validate']['needs'])
         env = workflow_step(META, 'Aggregate CI dispatch results', 'validate')['env']
         self.assertEqual(env['GO_CYCLE'], '${{ needs.go-cycle.result }}')

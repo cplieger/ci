@@ -59,7 +59,11 @@ class NouiStepTest(unittest.TestCase):
         path.write_text(textwrap.dedent(text))
 
     def run_step(
-        self, timeout: str = '', lint_rc: int = 0, tools: pathlib.Path = OPT_IN.parent
+        self,
+        timeout: str = '',
+        lint_rc: int = 0,
+        tools: pathlib.Path = OPT_IN.parent,
+        lint: str = 'true',
     ) -> subprocess.CompletedProcess[str]:
         body = step()['run'].replace(MARKER, str(self.marker))
         env = {
@@ -67,6 +71,7 @@ class NouiStepTest(unittest.TestCase):
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
             'CI_TOOLS': str(tools),
             'GO_TEST_TIMEOUT': timeout,
+            'LINT': lint,
             'LINT_RC': str(lint_rc),
             'GOFLAGS': '-mod=mod',
             'GOPROXY': 'off',
@@ -243,6 +248,17 @@ class NouiStepTest(unittest.TestCase):
         self.assertNotIn('noui:', proc.stdout)
         self.assertEqual(self.linted(), [])
         self.assertEqual(self.marker.read_text(), 'noui\n')
+
+    def test_without_lint_only_the_tests_run_under_the_tag(self) -> None:
+        self.write('noui.go', '//go:build noui\n\npackage app\n')
+        self.write(
+            'noui_test.go',
+            '//go:build noui\n\npackage app\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
+        )
+        proc = self.run_step(lint='false')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('ok  \texample.com/app', proc.stdout)
+        self.assertEqual(self.linted(), [])
 
     def test_a_vet_failure_under_the_tag_fails_before_lint(self) -> None:
         self.write(
