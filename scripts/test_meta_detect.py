@@ -93,7 +93,11 @@ class TsNested(Harness):
         self.assertFalse(job['strategy']['fail-fast'])
         self.assertEqual(
             job['with'],
-            {'working-directory': '${{ matrix.dir }}', 'runner': '${{ inputs.runner }}'},
+            {
+                'working-directory': '${{ matrix.dir }}',
+                'runner': '${{ inputs.runner }}',
+                'lint': "${{ needs.detect.outputs.stable != 'true' }}",
+            },
         )
 
     def test_validate_fails_on_a_failed_half(self):

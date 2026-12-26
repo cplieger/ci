@@ -61,6 +61,8 @@ jobs:
       renovate_configs: ${{ steps.detect.outputs.renovate_configs }}
       web_dir: ${{ steps.detect.outputs.web_dir }}
       code_changed: ${{ steps.detect.outputs.code_changed }}
+      run_deadset: ${{ steps.detect.outputs.run_deadset }}
+      stable: ${{ steps.detect.outputs.stable }}
       deadset_targets: ${{ steps.detect.outputs.deadset_targets }}
       pr_base: ${{ steps.detect.outputs.pr_base }}
     steps:
@@ -107,6 +109,8 @@ jobs:
         id: detect
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+          # main beside a dev branch: a push to it, or a pull request into it.
+          STABLE: ${{ github.event.repository.default_branch == 'dev' && (github.base_ref || github.ref_name) == 'main' }}
         run: |
           . "$CI_TOOLS/gha-log.sh"
           . "$CI_TOOLS/go-opt-in-files.sh"
@@ -490,6 +494,26 @@ jobs:
             fi
           fi
 
+          # A stable main takes only repairs, and its code is older than the rules, so it
+          # gets what a repair can break: the build, the tests, known vulnerabilities and
+          # secrets. The language jobs read `stable` as their lint input, and repo runs
+          # its secret scan alone. Every other check belongs to dev.
+          run_deadset=$code_changed
+          stable=false
+          if [ "$STABLE" = true ]; then
+            stable=true
+            run_go_work=false
+            run_python=false
+            # A repository of scripts keeps its shell tests, which the shell job runs too.
+            if [ "$run_scripts" = true ] && [ -f tests/shell/run.sh ]; then run_shell=true; fi
+            run_scripts=false
+            run_alerts=false
+            run_copy_of=false
+            run_perf=false
+            run_renovate=false
+            run_deadset=false
+          fi
+
           {
             echo "run_go=$run_go"
             echo "run_go_nested=$run_go_nested"
@@ -514,6 +538,8 @@ jobs:
             echo "renovate_configs=$renovate_configs"
             echo "web_dir=$web_dir"
             echo "code_changed=$code_changed"
+            echo "run_deadset=$run_deadset"
+            echo "stable=$stable"
             echo "deadset_targets=$deadset_targets"
             echo "pr_base=$pr_base"
           } >> "$GITHUB_OUTPUT"
@@ -538,10 +564,9 @@ jobs:
             echo "| copy-of  | $run_copy_of | . |"
             echo "| perf     | $run_perf | tests/perf/plan.json |"
             echo "| renovate | $run_renovate | $renovate_configs |"
-            echo "| deadset  | $code_changed | $deadset_targets |"
-            echo "| markdown | true (always) | . |"
+            echo "| deadset  | $run_deadset | $deadset_targets |"
             echo ""
-            echo "code_changed: $code_changed"
+            echo "code_changed: $code_changed, stable main: $stable"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The release publishes each images/<name>/Dockerfile beside a root
@@ -571,6 +596,7 @@ jobs:
       runner: ${{ inputs.runner }}
       go-test-timeout: ${{ inputs.go-test-timeout }}
       install-gitleaks: ${{ inputs.install-gitleaks }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   # Nested Go modules (independent release lanes — see release.yaml's
   # go-nested job): `go test ./...` at the root does not cross module
@@ -590,6 +616,7 @@ jobs:
       runner: ${{ inputs.runner }}
       go-test-timeout: ${{ inputs.go-test-timeout }}
       install-gitleaks: ${{ inputs.install-gitleaks }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   # Builds every module's head against the others' heads and reports each module
   # that fails, for its owner's next pin bump; the go.work exists only in this
@@ -668,7 +695,7 @@ jobs:
 
   go-cycle:
     needs: detect
-    if: ${{ github.event.repository.name == 'go' }}
+    if: ${{ github.event.repository.name == 'go' && needs.detect.outputs.stable != 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     # Sized at go-cycle-check.py's BUDGET.
     timeout-minutes: 12
@@ -731,6 +758,7 @@ jobs:
     uses: ./.github/workflows/ts-ci.yaml
     with:
       runner: ${{ inputs.runner }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   web:
     needs: detect
@@ -740,6 +768,7 @@ jobs:
       working-directory: ${{ needs.detect.outputs.web_dir }}
       web-lint: true
       runner: ${{ inputs.runner }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   ts-nested:
     needs: detect
@@ -752,6 +781,7 @@ jobs:
     with:
       working-directory: ${{ matrix.dir }}
       runner: ${{ inputs.runner }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   shell:
     needs: detect
@@ -760,6 +790,7 @@ jobs:
     with:
       dockerfile: ${{ needs.detect.outputs.run_docker == 'true' && './Dockerfile' || '' }}
       runner: ${{ inputs.runner }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   # deadset-ci.yaml's analyze job uploads SARIF, and a called job requesting a
   # permission its caller withholds fails the whole run at startup
@@ -767,7 +798,7 @@ jobs:
   # the chain grants both scopes.
   deadset:
     needs: detect
-    if: ${{ needs.detect.outputs.code_changed == 'true' }}
+    if: ${{ needs.detect.outputs.run_deadset == 'true' }}
     permissions:
       contents: read
       security-events: write
@@ -1294,6 +1325,7 @@ jobs:
           mv "$GITHUB_WORKSPACE/.cplieger-ci" "$RUNNER_TEMP/cplieger-ci"
 
       - name: Install actionlint
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
@@ -1304,6 +1336,7 @@ jobs:
       # actionlint checks run: blocks only through a shellcheck on PATH, and
       # skips them silently without one, as on a runner image that ships none.
       - name: Install shellcheck
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
@@ -1314,11 +1347,13 @@ jobs:
 
       # Not pipx: only GitHub's hosted image ships it.
       - name: Setup Python
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
       - name: Install zizmor
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         run: |
           # renovate: datasource=pypi depName=zizmor
           VERSION=1.33.1
@@ -1334,6 +1369,7 @@ jobs:
       # scoped to that key in a workflow or job; delete it once a release does.
       - name: Workflows (actionlint)
         id: workflows-actionlint
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
         run: |
           (
@@ -1349,6 +1385,7 @@ jobs:
       # scan of every consumer repo measured all clean at the default persona.
       - name: Audit workflows (zizmor)
         id: audit-workflows-zizmor
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
         run: |
           (
@@ -1381,8 +1418,7 @@ jobs:
 
       - name: Comment ratio
         id: comment-ratio-2
-        # Not on a stable branch: it takes only repairs, never a clean-up of old comments.
-        if: ${{ github.repository != 'cplieger/ci' && !(github.event.repository.default_branch == 'dev' && (github.base_ref || github.ref_name) == 'main') }}
+        if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
         uses: cplieger/ci/actions/comment-audit@1137decf54f368558a5aec673e07f6fb14ce07dd # v3
 
@@ -1397,7 +1433,7 @@ jobs:
       # this consumer arm must pin a tag that already contains the action.
       - name: NOTICE audit
         id: notice-audit-2
-        if: ${{ github.repository != 'cplieger/ci' }}
+        if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
         uses: cplieger/ci/actions/notice-audit@1137decf54f368558a5aec673e07f6fb14ce07dd # v3
 
@@ -1414,6 +1450,7 @@ jobs:
       # detect's pr_base is empty on a push or a dispatch, which the script passes.
       - name: Migrating tags
         id: migrating-tags
+        if: ${{ needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
@@ -1426,7 +1463,7 @@ jobs:
 
       - name: List the dashboards
         id: dashboards
-        if: ${{ hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}
+        if: ${{ needs.detect.outputs.stable != 'true' && hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
@@ -1483,6 +1520,7 @@ jobs:
   # disabling the rule).
   markdown:
     needs: detect
+    if: ${{ needs.detect.outputs.stable != 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 6
     steps:
@@ -2270,7 +2308,8 @@ jobs:
     # detect's pr_base is the check's base.
     needs: detect
     if: >-
-      ${{ github.event_name == 'pull_request' && !github.event.repository.fork
+      ${{ github.event_name == 'pull_request' && needs.detect.outputs.stable != 'true'
+      && !github.event.repository.fork
       && (github.repository_owner == 'cplieger' || github.repository_owner == 'escarcelle')
       && github.event.repository.name != 'ci' && github.event.repository.name != '.github' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
@@ -2357,7 +2396,6 @@ jobs:
           RENOVATE: ${{ needs.renovate.result }}
           PR_POLICY: ${{ needs.pr-policy.result }}
           SYNCED_PATHS: ${{ needs.synced-paths.result }}
-          STABLE: ${{ github.event.repository.default_branch == 'dev' && (github.base_ref || github.ref_name) == 'main' }}
           TWO_BRANCH: ${{ github.event.repository.default_branch == 'dev' && !github.event.repository.private && !github.event.repository.fork }}
           SYNC_TARGET: >-
             ${{ !github.event.repository.fork
@@ -2372,8 +2410,8 @@ jobs:
             gha_annotate error 'detect job did not succeed: %s' "$DETECT"
             exit 1
           fi
-          # Each dispatched job must succeed or be skipped by detection; repo and
-          # markdown always run. success and skipped pass alike, so the summary counts
+          # Each dispatched job must succeed or be skipped by detection; repo always
+          # runs. success and skipped pass alike, so the summary counts
           # them, which exposes a blind detection that skipped everything.
           ran=0
           skipped=0
@@ -2396,15 +2434,6 @@ jobs:
           for pair in "$@"; do
             name="${pair%%=*}"; result="${pair##*=}"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
-              # A stable branch takes only repairs, so a rule of style that is
-              # newer than its code holds none of them up.
-              case "$STABLE $name $result" in
-                "true deadset failure" | "true markdown failure" | "true copy-of failure")
-                  gha_annotate warning '%s job: %s, which does not count on a stable branch' "$name" "$result"
-                  ran=$((ran + 1))
-                  continue
-                  ;;
-              esac
               gha_annotate error '%s job: %s' "$name" "$result"
               exit 1
             fi
