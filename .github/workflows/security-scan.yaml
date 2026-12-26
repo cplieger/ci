@@ -552,8 +552,10 @@ jobs:
   # scans above (exit-code 0 + SARIF to the Security tab): a historical leak
   # needs rotation + history rewrite, not a blocked merge. GitHub's own secret
   # scanning also covers pushes on public repos; this adds the gitleaks
-  # ruleset and a scheduled full-history sweep (via daily-security).
+  # ruleset and a scheduled full-history sweep (via daily-security). A private
+  # repository's report is not uploaded below, so nobody would read it.
   gitleaks-history:
+    if: ${{ !github.event.repository.private }}
     cache-mode: none
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
