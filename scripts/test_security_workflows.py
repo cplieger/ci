@@ -273,6 +273,11 @@ class SecurityScanForMainDefaultRepos(unittest.TestCase):
             dict(self.head['gitleaks-history']),
         )
         self.assertEqual(history.pop('runs-on'), "${{ inputs.runner || 'ubuntu-26.04' }}")
+        condition = history.pop('if')
+        for private in (True, False):
+            with self.subTest(private=private):
+                sc = scope(github={'event': {'repository': {'private': private}}})
+                self.assertEqual(sc.condition(condition), not private)
         self.assertEqual(history.pop('cache-mode'), 'none')
         self.assertEqual(head.pop('runs-on'), 'ubuntu-26.04')
         self.assertEqual(history, head)
