@@ -2174,6 +2174,7 @@ class Wiring(unittest.TestCase):
             'GITHUB_WORKSPACE': str(tmp),
             'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
             'ONLY': '',
+            'EVENT': 'workflow_dispatch',
             'OWNER': 'cplieger',
             'LISTING': str(tmp / 'listing.json'),
             'READBACK_SLEEP': '0',

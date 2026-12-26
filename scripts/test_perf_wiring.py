@@ -850,8 +850,7 @@ class TrendCaller(unittest.TestCase):
             for s in (load(path.name)[True].get('schedule') or [])
         }
         self.assertTrue(weekly)
-        self.assertTrue(all(c.split()[1] == '22' for c in weekly))
-        self.assertNotIn('22', on['schedule'][0]['cron'].split()[1].split(','))
+        self.assertNotIn(on['schedule'][0]['cron'].split()[1], {c.split()[1] for c in weekly})
 
     def test_its_one_job_grants_what_the_called_jobs_narrow(self):
         self.assertEqual(self.doc['permissions'], READS)

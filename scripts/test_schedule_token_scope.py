@@ -56,7 +56,6 @@ TARGET_CODE_JOBS = {
 # Scheduled jobs that hold CI_SCHEDULE or the run's token and run no target code; a
 # `repo` job only passes CI_SCHEDULE to the per-repository workflow it calls.
 NO_TARGET_CODE = {
-    ('monthly.yaml', 'start'),
     ('weekly-stryker.yaml', 'fanout'),
     ('weekly-stryker.yaml', 'repo'),
     ('mutation-stryker-repo.yaml', 'shard'),
@@ -88,9 +87,9 @@ LISTING_WORKFLOWS = [
     'weekly-links.yaml',
     'weekly-stryker.yaml',
 ]
-# Every weekly workflow, the one that starts the monthly runs and every per-repository entry a repository can call for
+# Every weekly workflow and every per-repository entry a repository can call for
 # itself: the rule binds the jobs that run a repository's code wherever they run.
-SCHEDULED = ('monthly.yaml', 'weekly-*.yaml', '*-repo.yaml')
+SCHEDULED = ('weekly-*.yaml', '*-repo.yaml')
 TOOLCHAIN = ('actions/setup-go@', 'actions/setup-node@')
 
 
@@ -202,6 +201,7 @@ case "$*" in
   'api --paginate user/repos?affiliation=owner' | 'api --paginate orgs/escarcelle/repos')
     cat "$LISTING" ;;
   */git/trees/*) echo 20000 ;;
+  api\\ repos/*/ci/actions/runs/7\\ --jq\\ .created_at) echo "$CREATED" ;;
   *) exit 1 ;;
 esac
 """
@@ -275,9 +275,11 @@ class FanoutReplay:
         rc: int = 0,
         owner: str = 'cplieger',
         listing: list[dict] | None = None,
+        today: int | None = None,
     ) -> dict:
         """Replays a fanout as `owner`'s ci; `extra` adds public live repositories of
-        cplieger to the listing, `listing` replaces it."""
+        cplieger to the listing, `listing` replaces it, `today` starts it by its schedule
+        on that day of the month."""
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         bindir, trees = tmp / 'bin', tmp / 'trees'
         bindir.mkdir()
@@ -285,6 +287,8 @@ class FanoutReplay:
         gh_stub.install(bindir, FANOUT_GH_STUB)
         (bindir / 'git').write_text(FANOUT_GIT_STUB)
         (bindir / 'git').chmod(0o755)
+        if today is not None:
+            github = {'event_name': 'schedule', 'event': {}}
         if listing is None:
             listing = LISTING + [owner_fixture.repo_row('cplieger', r) for r in extra]
         (tmp / 'listing.json').write_text(json.dumps(listing))
@@ -310,13 +314,17 @@ class FanoutReplay:
                 **WEEKLY_GITHUB,
                 'repository': f'{owner}/ci',
                 'repository_owner': owner,
-                **(github or {'event_name': 'schedule', 'event': {'inputs': {'only': ''}}}),
+                **(
+                    github or {'event_name': 'workflow_dispatch', 'event': {'inputs': {'only': ''}}}
+                ),
             },
             job_context={'workflow_repository': f'{owner}/ci'},
             PATH=f'{bindir}:{os.environ["PATH"]}',
             LISTING=str(tmp / 'listing.json'),
             TREES=str(trees),
             SHA=SHA,
+            CREATED=f'2027-03-{today or 1:02}T06:07:00Z',
+            GITHUB_RUN_ID='7',
         )
         self.assertEqual(got, rc, result.get('failed'))
         self.failed = result.get('failed', '')
@@ -368,6 +376,19 @@ class PublicOnly(FanoutReplay, unittest.TestCase):
                     )
                     with self.subTest(name, step=s.get('name')):
                         self.assertNotRegex(code, r'gh repo list|users/[^/]+/repos|orgs/')
+
+    def test_a_scheduled_mutation_run_takes_the_repositories_whose_day_it_is(self):
+        for name in ('weekly-gremlins.yaml', 'weekly-stryker.yaml'):
+            every = json.loads(self.fanout(name)['repos'])
+            days = {}
+            for repo in every:
+                full = f'cplieger/{repo}'.encode()
+                out = subprocess.run(['cksum'], input=full, capture_output=True, check=True).stdout
+                days.setdefault(int(out.split()[0]) % 28 + 1, []).append(repo)
+            for day in {*days, 29}:
+                with self.subTest(name, day=day):
+                    due = self.fanout(name, today=day)
+                    self.assertEqual(json.loads(due['repos']), days.get(day, []))
 
     def test_the_stryker_fanout_emits_public_repositories(self):
         outputs = self.fanout('weekly-stryker.yaml')
@@ -1017,7 +1038,7 @@ class ArtifactBinding(FanoutReplay, unittest.TestCase):
             log,
             [
                 (
-                    f'shard matrix --repo a --plan sizing/plan.json --sha {sha} --attempts 1 '
+                    f'shard matrix --repo a --plan sizing/plan.json --sha {sha} --attempts 3 '
                     '--history history/costs.json --out-plan run-plans/plan.json'
                 )
             ],

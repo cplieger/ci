@@ -511,7 +511,7 @@ LEGEND = """## How to read
   week measured before this column existed, not a week without them.
 
 The "Current live mutants" section is bucketed by **how many of the N runs the
-mutant LIVED in** (N = attempts of that run, normally 1):
+mutant LIVED in** (N = attempts of that run, normally 3):
 
 - **Rare flake (1/N)**: a mutant your tests KILLED in every other run and let
   through in one. **Most actionable** — almost always means a flaky test that's

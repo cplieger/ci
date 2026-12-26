@@ -9730,6 +9730,7 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
                 'PATH': f'{tmp / "bin"}:{os.environ["PATH"]}',
                 'OWNER': 'cplieger',
                 'ONLY': '',
+                'EVENT': 'workflow_dispatch',
                 'TREES': str(trees),
                 'GITHUB_WORKSPACE': str(tmp),
                 'GITHUB_OUTPUT': str(out),
@@ -9842,7 +9843,9 @@ def test_workflow_runs_a_repo_it_cannot_read_in_its_own_call(tmp: Path) -> None:
     down = next((s for s in summ.get('steps', []) if 'download-artifact' in s.get('uses', '')), {})
     check(
         "workflow fan-out: the summary reads every call's result, whatever any call's result",
-        ok=summ.get('if') == "${{ !cancelled() && needs.fanout.result == 'success' }}"
+        ok=summ.get('if')
+        == "${{ !cancelled() && needs.fanout.result == 'success'"
+        " && needs.fanout.outputs.repos != '[]' }}"
         and down.get('with')
         == {'path': 'results', 'pattern': 'gremlinsresult-*', 'merge-multiple': True}
         and 'CI_SCHEDULE' not in json.dumps(summ),
@@ -9867,10 +9870,10 @@ def test_workflow_shard_step_plans_the_call(tmp: Path) -> None:
     out = work / 'output'
     for label, sizing, want_rows, want_names in (
         (
-            'with no sizing the one attempt runs in one job',
+            'with no sizing each of the three attempts runs in one job',
             None,
-            [{'repo': 'a', 'attempt': 1, 'sha': FIXTURE_SHA}],
-            'gremlins-a~-1',
+            [{'repo': 'a', 'attempt': n, 'sha': FIXTURE_SHA} for n in (1, 2, 3)],
+            '{gremlins-a~-1,gremlins-a~-2,gremlins-a~-3}',
         ),
     ):
         out.unlink(missing_ok=True)

@@ -1,12 +1,14 @@
 # Stryker mutation testing of every TS package dir that commits a stryker config, in
-# the public repositories of the owner this ci runs under, started once a month by
-# monthly.yaml; the Go twin is weekly-gremlins.yaml. Each repo is one call of
+# the public repositories of the owner this ci runs under, each once a month on a day
+# of its own (scripts/owner-repos.sh due_today); the Go twin is weekly-gremlins.yaml. Each repo is one call of
 # mutation-stryker-repo.yaml, so one repo's failure ends only its own call. The opt-in contract, the opt-out,
 # the badge and the tracker are documented in docs/workflows.md "The scheduled runs".
 name: Monthly stryker
 run-name: ${{ github.workflow }}${{ inputs.only && format(' ({0})', inputs.only) }}
 
 on:
+  schedule:
+    - cron: "7 6 * * *"
   workflow_dispatch:
     inputs:
       only:
@@ -66,6 +68,7 @@ jobs:
           # Injected via env (not inline ${{ }} in the script) so a crafted
           # dispatch input can't expand into shell code (template injection).
           ONLY: ${{ github.event.inputs.only }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
@@ -81,6 +84,12 @@ jobs:
           # artifacts are world-readable (CONTRIBUTING.md).
           listing=$(owner_repos "$OWNER")
           repos=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing")
+
+          # The scheduled run takes the repositories whose day of the month it is.
+          if [ "$EVENT" = schedule ]; then
+            repos=$(due_today <<<"$repos")
+            gha_say 'due today: %s' "${repos:-<none>}"
+          fi
 
           if [ -n "${ONLY:-}" ]; then
             wanted=" $(echo "$ONLY" | tr ',' ' ') "
@@ -125,7 +134,7 @@ jobs:
             echo "matrix=${matrix}"
           } >> "$GITHUB_OUTPUT"
           echo "Total repos: $(jq 'length' <<<"$repos_json")"
-          if [ "${#found[@]}" -eq 0 ]; then
+          if [ "${#found[@]}" -eq 0 ] && [ "$EVENT" != schedule ]; then
             echo "::error::no repo with a stryker config was found to run, so this run tests nothing"
             echo "### no repo with a stryker config was found to run, so this run tests nothing" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             exit 1
@@ -134,6 +143,7 @@ jobs:
   repo:
     name: stryker (${{ matrix.repo }})
     needs: fanout
+    if: ${{ needs.fanout.outputs.repos != '[]' }}
     strategy:
       fail-fast: false
       # Each call runs up to 3 Stryker jobs at once; 2 calls keep the account's
@@ -158,7 +168,7 @@ jobs:
   # Each call names its file by its key, so the merged download keeps them apart.
   summary:
     needs: [fanout, repo]
-    if: ${{ !cancelled() && needs.fanout.result == 'success' }}
+    if: ${{ !cancelled() && needs.fanout.result == 'success' && needs.fanout.outputs.repos != '[]' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -199,6 +209,8 @@ jobs:
     with:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      scope: ${{ inputs.only }}
-      # A full run is started by monthly.yaml, and nobody watches it.
+      # A day's run covers its own repositories only, so a green one closes no failure
+      # issue another day's run opened.
+      scope: ${{ inputs.only || (github.event_name == 'schedule' && needs.fanout.outputs.repos) || '' }}
+      # Nobody watches the scheduled run.
       watched-minutes: ${{ inputs.only && 30 || 0 }}

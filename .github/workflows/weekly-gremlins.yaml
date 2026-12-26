@@ -1,11 +1,14 @@
 # Mutation testing across the Go-having public repositories of the owner this ci
-# runs under, started once a month by monthly.yaml. Runs happen here rather than by cross-repo
+# runs under, each once a month on a day of its own (scripts/owner-repos.sh
+# due_today). Runs happen here rather than by cross-repo
 # workflow_dispatch, so one place bounds concurrency. Each repo is one call of
 # mutation-gremlins-repo.yaml, so one repo's failure ends only its own call.
 name: Monthly gremlins
 run-name: ${{ github.workflow }}${{ inputs.only && format(' ({0})', inputs.only) }}
 
 on:
+  schedule:
+    - cron: "37 6 * * *"
   workflow_dispatch:
     inputs:
       only:
@@ -66,6 +69,7 @@ jobs:
           # Injected via env (not inline ${{ }} in the script) so a crafted
           # dispatch input can't expand into shell code (template injection).
           ONLY: ${{ github.event.inputs.only }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           . "$GITHUB_WORKSPACE/_ci/scripts/gha-log.sh"
@@ -79,6 +83,12 @@ jobs:
           # an empty `repository` and measure this ci instead.
           listing=$(owner_repos "$OWNER")
           repos=$(jq -r 'select(.archived == false and .fork == false and .visibility == "public") | .full_name' <<<"$listing")
+
+          # The scheduled run takes the repositories whose day of the month it is.
+          if [ "$EVENT" = schedule ]; then
+            repos=$(due_today <<<"$repos")
+            gha_say 'due today: %s' "${repos:-<none>}"
+          fi
 
           # Optional manual filter: the workflow_dispatch 'only' input limits the
           # matrix to named repos (fast iteration when validating a fix). The
@@ -151,7 +161,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo ""
           echo "Total repos: $(echo "$repos_json" | jq 'length')"
-          if [ "${#GO_REPOS[@]}" -eq 0 ]; then
+          if [ "${#GO_REPOS[@]}" -eq 0 ] && [ "$EVENT" != schedule ]; then
             echo "::error::no Go repo was found to run, so this run tests nothing"
             echo "### no Go repo was found to run, so this run tests nothing" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
             exit 1
@@ -160,10 +170,10 @@ jobs:
   repo:
     name: gremlins (${{ matrix.repo }})
     needs: fanout
+    if: ${{ needs.fanout.outputs.repos != '[]' }}
     strategy:
       fail-fast: false
-      # Each call runs up to 5 jobs at once: 10 of the account's 40. With 8 the run
-      # could last until Sunday night, and monthly.yaml counts on it being over.
+      # Each call runs up to 5 jobs at once: 10 of the account's 40.
       max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.fanout.outputs.matrix) }}
@@ -182,7 +192,7 @@ jobs:
   # Each call names its file by its key, so the merged download keeps them apart.
   summary:
     needs: [fanout, repo]
-    if: ${{ !cancelled() && needs.fanout.result == 'success' }}
+    if: ${{ !cancelled() && needs.fanout.result == 'success' && needs.fanout.outputs.repos != '[]' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -223,6 +233,8 @@ jobs:
     with:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      scope: ${{ inputs.only }}
-      # A full run is started by monthly.yaml, and nobody watches it.
+      # A day's run covers its own repositories only, so a green one closes no failure
+      # issue another day's run opened.
+      scope: ${{ inputs.only || (github.event_name == 'schedule' && needs.fanout.outputs.repos) || '' }}
+      # Nobody watches the scheduled run.
       watched-minutes: ${{ inputs.only && 30 || 0 }}
