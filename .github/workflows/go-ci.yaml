@@ -32,6 +32,12 @@ on:
           adds no step to the job.
         type: boolean
         default: false
+      lint:
+        description: >-
+          Whether the linters and the other checks of form run. False leaves the build,
+          the tests and the search for known vulnerabilities, for a stable main.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -83,6 +89,7 @@ jobs:
         run: go mod verify
 
       - name: Install golangci-lint
+        if: ${{ inputs.lint }}
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
@@ -119,6 +126,7 @@ jobs:
       # to name the failure in the log.
       - name: Vet
         id: vet
+        if: ${{ inputs.lint }}
         continue-on-error: true
         run: ( go vet ./... ) || { echo "vet" >> /tmp/_ci_failures; exit 1; }
 
@@ -126,16 +134,15 @@ jobs:
       # packages and third-party modules only, so no library of the owner needs a
       # Windows or macOS leg. go list reads each such build (amd64 and arm64, cgo
       # off and on, the race tag with cgo, tests included) without compiling it;
-      # files built for Linux only may import anything. In a dev-default repo an
-      # import on main only warns, since main is fixed through dev. The GITHUB_*
-      # variables are the caller's in a reusable call; errexit is off left of the
-      # `||`. scripts/test_go_client_deps.py runs this body.
+      # files built for Linux only may import anything. GITHUB_REPOSITORY_OWNER is
+      # the caller's in a reusable call; errexit is off left of the `||`.
+      # scripts/test_go_client_deps.py runs this body.
       - name: Client dependencies
         id: client-deps
+        if: ${{ inputs.lint }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MODULE_DIR: ${{ inputs.working-directory }}
         run: |
           (
@@ -196,21 +203,14 @@ jobs:
               echo "client dependencies: no ${goos//$'\n'/,} build imports a package of another module of $owner"
               exit 0
             fi
-            kind=error
-            if [ "$DEFAULT_BRANCH" = dev ] && {
-              { [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ]; } \
-                || [ "$GITHUB_REF" = refs/heads/main ]
-            }; then
-              kind=warning
-            fi
             grouped=$(awk -F'\t' -v all="$builds" '
               NF == 3 && !dup[$0]++ { k = $1 FS $2; if (!n[k]++) keys[++m] = k; b[k] = n[k] > 1 ? b[k] ", " $3 : $3 }
               END { for (i = 1; i <= m; i++) { k = keys[i]; print k FS (n[k] == all ? "every build (" all ")" : "the builds " b[k]) } }' <<<"$edges") || exit 1
             while IFS=$'\t' read -r from to seen; do
-              gha_annotate "$kind" -p file="$f" '%s imports %s, a package of another module of %s, in %s; %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only or drop it; a module that ships nothing for Windows or macOS drops %s instead' \
+              gha_annotate error -p file="$f" '%s imports %s, a package of another module of %s, in %s. %s makes this module a client, which builds off Linux from the standard library, its own packages and third-party modules. Build that import for Linux only or drop it. A module that ships nothing for Windows or macOS drops %s instead' \
                 "$from" "$to" "$owner" "$seen" "$f" "$f"
             done <<<"$grouped"
-            [ "$kind" = warning ]
+            exit 1
           ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
 
       # Fails a use of envx's K or KeyOf other than a direct call with a constant
@@ -221,6 +221,7 @@ jobs:
       # errexit is off left of the `||`. scripts/test_envx_keycheck.py runs this body.
       - name: Envx keys
         id: envx-keys
+        if: ${{ inputs.lint }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
@@ -251,6 +252,7 @@ jobs:
 
       - name: Lint (golangci-lint)
         id: lint-golangci-lint
+        if: ${{ inputs.lint }}
         continue-on-error: true
         run: ( golangci-lint run --allow-parallel-runners --timeout=5m ./... ) || { echo "golangci-lint" >> /tmp/_ci_failures; exit 1; }
 
@@ -272,6 +274,7 @@ jobs:
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
+          LINT: ${{ inputs.lint }}
         run: |
           (
             . "$CI_TOOLS/go-opt-in-files.sh" || exit 1
@@ -285,8 +288,8 @@ jobs:
             esac
             echo "noui: the noui build tag changes the files these packages leave out (< without it, > with it):"
             printf '%s\n' "$change"
-            go vet -tags noui ./... \
-              && golangci-lint run --allow-parallel-runners --timeout=5m --build-tags=noui ./... \
+            { [ "$LINT" = false ] || { go vet -tags noui ./... \
+              && golangci-lint run --allow-parallel-runners --timeout=5m --build-tags=noui ./...; }; } \
               && go test -count=1 -tags noui ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./...
           ) || { echo "noui" >> /tmp/_ci_failures; exit 1; }
 
@@ -314,6 +317,7 @@ jobs:
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           GO_TEST_TIMEOUT: ${{ inputs.go-test-timeout }}
+          LINT: ${{ inputs.lint }}
           MODULE_DIR: ${{ inputs.working-directory }}
         run: |
           (
@@ -342,8 +346,8 @@ jobs:
             esac
             echo "tags: $tags changes the files these packages leave out (< without it, > with it):"
             printf '%s\n' "$change"
-            go vet -tags "$tags" ./... \
-              && golangci-lint run --allow-parallel-runners --timeout=5m --build-tags="$tags" ./... \
+            { [ "$LINT" = false ] || { go vet -tags "$tags" ./... \
+              && golangci-lint run --allow-parallel-runners --timeout=5m --build-tags="$tags" ./...; }; } \
               && go test -count=1 -tags "$tags" ${GO_TEST_TIMEOUT:+"-timeout=$GO_TEST_TIMEOUT"} ./...
           ) || { echo "tags" >> /tmp/_ci_failures; exit 1; }
 
@@ -363,6 +367,7 @@ jobs:
       # scripts/test-wiregen-drift.sh runs this body.
       - name: Wiregen drift
         id: wiregen-drift
+        if: ${{ inputs.lint }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts

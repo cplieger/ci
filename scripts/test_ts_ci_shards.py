@@ -438,7 +438,7 @@ def running_steps(shard: int) -> list[str]:
     contexts = {
         'matrix': {'shard': shard},
         'needs': counted(2),
-        'inputs': {'web-lint': True, 'working-directory': '.'},
+        'inputs': {'lint': True, 'web-lint': True, 'working-directory': '.'},
         'github': {'event_name': 'pull_request', 'event': {'repository': {'private': False}}},
         'runner': {'environment': 'github-hosted'},
         'env': {'CPLIEGER_BROWSERS': 'chromium,webkit'},

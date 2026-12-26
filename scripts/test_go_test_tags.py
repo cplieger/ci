@@ -75,7 +75,11 @@ class TagsStepTest(unittest.TestCase):
         self.write('integration_test.go', TAGGED_TEST.replace('WANT', str(want)))
 
     def run_step(
-        self, timeout: str = '', module_dir: str = '.', tools: pathlib.Path = OPT_IN.parent
+        self,
+        timeout: str = '',
+        module_dir: str = '.',
+        tools: pathlib.Path = OPT_IN.parent,
+        lint: str = 'true',
     ) -> subprocess.CompletedProcess[str]:
         body = step()['run'].replace(MARKER, str(self.marker))
         env = {
@@ -83,6 +87,7 @@ class TagsStepTest(unittest.TestCase):
             'PATH': f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
             'CI_TOOLS': str(tools),
             'GO_TEST_TIMEOUT': timeout,
+            'LINT': lint,
             'MODULE_DIR': module_dir,
             'GOFLAGS': '-mod=mod',
             'GOPROXY': 'off',
@@ -125,6 +130,14 @@ class TagsStepTest(unittest.TestCase):
             ['run --allow-parallel-runners --timeout=5m --build-tags=integration ./...'],
         )
         self.assertFalse(self.marker.exists())
+
+    def test_without_lint_only_the_tagged_tests_run(self) -> None:
+        self.tagged_test()
+        self.write('.go-test-tags', 'integration\n')
+        proc = self.run_step(lint='false')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('ok  \texample.com/app', proc.stdout)
+        self.assertEqual(self.linted(), [])
 
     def test_a_failing_tagged_test_fails_the_step(self) -> None:
         self.tagged_test(want=41)

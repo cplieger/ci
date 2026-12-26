@@ -29,6 +29,12 @@ on:
           browsers there without apt.
         type: string
         default: ''
+      lint:
+        description: >-
+          Whether the linters and the other checks of form run. False leaves the build,
+          the tests and the search for known vulnerabilities, for a stable main.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -427,7 +433,7 @@ jobs:
       # Every check but the tests runs once, in shard 1.
       - name: Lint (eslint)
         id: lint-eslint
-        if: ${{ matrix.shard == 1 }}
+        if: ${{ inputs.lint && matrix.shard == 1 }}
         continue-on-error: true
         run: ( npx eslint . ) || { echo "eslint" >> /tmp/_ci_failures; exit 1; }
 
@@ -447,7 +453,7 @@ jobs:
       # A cycle fails only where the config sets `rules: { cycles: error }`.
       - name: Import cycles and undeclared dependencies (knip)
         id: import-cycles-and-undeclared-dependencies
-        if: ${{ matrix.shard == 1 }}
+        if: ${{ inputs.lint && matrix.shard == 1 }}
         continue-on-error: true
         run: |
           (
@@ -541,7 +547,7 @@ jobs:
 
       - name: Format (prettier)
         id: format-prettier
-        if: ${{ matrix.shard == 1 }}
+        if: ${{ inputs.lint && matrix.shard == 1 }}
         continue-on-error: true
         run: ( npx prettier --check . ) || { echo "prettier" >> /tmp/_ci_failures; exit 1; }
 
@@ -551,7 +557,7 @@ jobs:
       # root library and a subpackage (web/) are both covered; no jsr.json no-ops.
       - name: Version parity (package.json == jsr.json)
         id: version-parity-package-json-jsr-json
-        if: ${{ matrix.shard == 1 }}
+        if: ${{ inputs.lint && matrix.shard == 1 }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
@@ -582,7 +588,7 @@ jobs:
       # action's jsr pin, so a package JSR would refuse fails here.
       - name: Publish surface (registries ship exactly the public API)
         id: publish_surface
-        if: ${{ matrix.shard == 1 }}
+        if: ${{ inputs.lint && matrix.shard == 1 }}
         continue-on-error: true
         uses: cplieger/ci/actions/publish-surface@1137decf54f368558a5aec673e07f6fb14ce07dd # v3
         with:
@@ -595,7 +601,7 @@ jobs:
       # importmap is a dev scaffold, not a shipped page contract.
       - name: Import map coverage
         id: import-map-coverage
-        if: ${{ inputs.web-lint && matrix.shard == 1 }}
+        if: ${{ inputs.lint && inputs.web-lint && matrix.shard == 1 }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
@@ -696,7 +702,7 @@ jobs:
 
       - name: Lint web (CSS/HTML)
         id: lint-web-css-html
-        if: ${{ inputs.web-lint && matrix.shard == 1 }}
+        if: ${{ inputs.lint && inputs.web-lint && matrix.shard == 1 }}
         continue-on-error: true
         run: |
           (

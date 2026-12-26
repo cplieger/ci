@@ -44,18 +44,10 @@ def shell_job(outputs: dict[str, str]) -> tuple[bool, str]:
     return runs, dockerfile
 
 
-DEV_PUSH = {
-    'event': {'repository': {'default_branch': 'dev'}},
-    'base_ref': '',
-    'ref_name': 'dev',
-}
-
-
 def hadolint_runs(dockerfile: str) -> bool:
     step = workflow_step(SHELL_CI, 'Validate Dockerfile')
-    return wr.Scope({'inputs': {'dockerfile': dockerfile}, 'github': DEV_PUSH}, {}, []).condition(
-        step.get('if')
-    )
+    inputs = {'lint': True, 'dockerfile': dockerfile}
+    return wr.Scope({'inputs': inputs}, {}, []).condition(step.get('if'))
 
 
 def flag(value: bool) -> str:
