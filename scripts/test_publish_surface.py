@@ -149,6 +149,31 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
             self.assertEqual(shipped, {pathlib.Path('src/index.ts')})
             self.assertIn('^6.6.0-dev.1 -> jsr:@cplieger/e@^6.5.0', log.getvalue())
 
+    def test_the_file_is_restored_where_no_import_was_swapped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = pathlib.Path(tmp)
+            original = '{"name": "@o/p"}'
+            (pkg / 'jsr.json').write_text(original)
+            done = subprocess.CompletedProcess([], 0, f'file://{pkg.resolve()}/src/a.ts (1KB)', '')
+            with unittest.mock.patch.object(publish_surface, 'run', return_value=done):
+                publish_surface.jsr_shipped(pkg)
+            self.assertEqual((pkg / 'jsr.json').read_text(), original)
+
+
+class BothReleasesWriteTheSameJsrJson(unittest.TestCase):
+    def test_the_root_step_and_the_subpackage_script_run_one_line(self):
+        root = pathlib.Path(__file__).parents[1]
+        lines = [
+            [
+                line.strip()
+                for line in (root / path).read_text().splitlines()
+                if "f='jsr.json'" in line
+            ]
+            for path in ('.github/workflows/release.yaml', 'scripts/publish-subpackage.sh')
+        ]
+        self.assertEqual(len(lines[0]), 1)
+        self.assertEqual(lines[0], lines[1])
+
 
 @unittest.mock.patch.dict(os.environ, {'JSR_VERSION': '9.9.9'})
 class JsrShippedFailsOnARefusedDryRun(unittest.TestCase):
