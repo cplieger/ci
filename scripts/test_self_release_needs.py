@@ -64,8 +64,7 @@ class ReleaseWaitsTest(unittest.TestCase):
         # Discovery finds only test_*.py; a probe named test-* runs where a step names it.
         runs = '\n'.join(
             step.get('run', '')
-            for name in ('self-tests.yaml', 'ci.yaml')
-            for job in load(name)['jobs'].values()
+            for job in load('self-tests.yaml')['jobs'].values()
             for step in job.get('steps', [])
         )
         probes = [p.name for p in Path(__file__).parent.glob('test-*')]
