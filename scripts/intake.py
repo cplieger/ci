@@ -6,7 +6,8 @@
           surfaces with no breaking record, plus regular files of a tree its
           moved pin regenerates; the sync head only sync-owned paths; a rebuild
           head exactly one commit that changes no file; a hotfix head only
-          added lines that dev's copy of the same file already holds
+          added lines that dev's copy of the same file already holds, or
+          a repair that names dev's own in a Fixed-On-Dev footer
   title   whether the title (env PR_TITLE) is a conventional-commit header
   synced  whether a head other than the sync's own leaves alone every path the
           sync writes into this repository, which the next sync overwrites
@@ -300,13 +301,32 @@ def check_rebuild(repo: inventory.Repo, base: str, head: str) -> list[str]:
 DEV_REF = 'refs/remotes/origin/dev'
 
 
-def check_hotfix(repo: inventory.Repo, base: str, head: str) -> list[str]:
+def check_hotfix(repo: inventory.Repo, main: str, base: str, head: str) -> list[str]:
     dev = repo.commit(DEV_REF)
-    return [
-        f'{path}: {problem}'
-        for path in repo.changed(base, head)
-        if (problem := inventory.uncarried(repo, base, head, path, dev, 'dev'))
-    ]
+    named = inventory.fixed_on_dev(repo, f'{base}..{head}')
+    problems, apart = [], []
+    for sha in named:
+        if problem := inventory.unheld_fix(repo, sha, dev, 'dev'):
+            problems.append(problem)
+        elif not inventory.unheld_fix(repo, sha, main, 'main'):
+            problems.append(f'Fixed-On-Dev: {sha} is in main already')
+    for path in repo.changed(base, head):
+        problem = inventory.uncarried(repo, base, head, path, dev, 'dev')
+        if problem and named:
+            problem = inventory.uncarried_surface(repo, base, head, path, dev)
+            if not problem:
+                apart.append(path)
+        if problem:
+            problems.append(f'{path}: {problem}')
+    if not problems:
+        for path in apart:
+            shown = workflow_commands.shown(path)
+            workflow_commands.say(
+                t'intake: {shown} differs from dev, compare it with the named repair'
+            )
+        for sha in named:
+            workflow_commands.say(t'intake: the squash message has to keep Fixed-On-Dev: {sha}')
+    return problems
 
 
 def check_intake(args) -> list[str]:
@@ -328,7 +348,7 @@ def check_intake(args) -> list[str]:
     if kind == 'sync':
         return check_sync(repo, base, head, load_sync_owned(args.sync_owned))
     if kind == 'hotfix':
-        return check_hotfix(repo, base, head)
+        return check_hotfix(repo, base_tip, base, head)
     return check_rebuild(repo, base, head)
 
 
