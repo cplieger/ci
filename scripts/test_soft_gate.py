@@ -72,7 +72,12 @@ def run_check(step, outcomes, marker_lines=()):
         rendered = ''.join(f'{sid} {outcomes.get(sid, "skipped")}\n' for sid in listed(step))
         # The runner gives every step a GITHUB_OUTPUT file; a check may write its result there.
         output = pathlib.Path(tmp) / 'output'
-        env = {**os.environ, 'STEP_OUTCOMES': rendered, 'GITHUB_OUTPUT': str(output)}
+        env = {
+            **os.environ,
+            'CI_TOOLS': str(ROOT / 'scripts'),
+            'STEP_OUTCOMES': rendered,
+            'GITHUB_OUTPUT': str(output),
+        }
         return subprocess.run(
             ['bash', '-c', body], env=env, capture_output=True, text=True, check=False
         )
@@ -168,6 +173,8 @@ class CheckResults(unittest.TestCase):
                 r = run_check(check, dict.fromkeys(listed(check), 'success'), ['vet'])
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn('vet', r.stderr)
+                # GitHub shows the annotation alone, so it carries the names itself.
+                self.assertRegex(r.stdout, r'(?m)^::error::Failed validation steps: .*\bvet\b')
 
     def test_passing_and_skipped_steps_pass(self):
         for f, job, check in self.checks():

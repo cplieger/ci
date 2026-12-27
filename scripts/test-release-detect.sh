@@ -572,10 +572,10 @@ chk "C9 the pending step reads the channel step's dev-only flag" "$(fact '."pend
   '${{ steps.channel.outputs.dev_only }}'
 
 # ── Select version: the release decision ─────────────────────────────────────
-select_out() { # <channel> <mode> <root_changed> <subs> <anchor> <base> [repo type] -> outputs on one line
+select_out() { # <channel> <mode> <root_changed> <subs> <anchor> <base> [repo type] [cliff's release] -> outputs on one line
   : >"$WORK/out"
   CHANNEL="$1" MODE="$2" ROOT_CHANGED="$3" SUBPACKAGES_TO_PUBLISH="$4" ANCHOR_SHA="$5" GITHUB_SHA=head \
-    BASE="$6" DEV_VERSION="${6:+$6-dev.1}" LATEST=v1.2.0 REPO_TYPE="${7:-go}" \
+    BASE="$6" DEV_VERSION="${6:+$6-dev.1}" LATEST=v1.2.0 REPO_TYPE="${7:-go}" CLIFF_RELEASE="${8:-true}" \
     GITHUB_OUTPUT="$WORK/out" bash "$WORK/select.sh" >/dev/null 2>&1 || echo "EXIT=$?" >>"$WORK/out"
   tr '\n' ' ' <"$WORK/out"
 }
@@ -587,6 +587,9 @@ chk "C5 a changed subpackage alone releases" "$(select_out stable normal false '
 chk "C5 nothing shipped releases nothing" "$(select_out stable normal false '[]' older v1.3.0 | cut -d' ' -f2)" "release=false"
 chk "C5 a commit already tagged on its channel releases nothing" "$(select_out stable normal true '["web"]' head v1.3.0 | cut -d' ' -f2)" "release=false"
 chk "C5 an empty base is refused" "$(select_out stable normal true '[]' older "")" "EXIT=1 "
+chk "C5 main before its first promotion releases nothing" "$(select_out stable normal true '[]' "" "" go false)" \
+  "version= release=false base= dev_version= "
+chk "C5 on the compute step's word" "$(fact '."select-env".CLIFF_RELEASE')" '${{ steps.cliff.outputs.release }}'
 chk "C6 renumber publishes nothing" "$(select_out dev renumber true '[]' older v1.3.0 | cut -d' ' -f2)" "release=false"
 chk "C6 renumber still names the dev version" "$(select_out dev renumber true '[]' older v1.3.0 | cut -d' ' -f1)" "version=v1.3.0-dev.1"
 chk_has "C6 Select version reads the mode" "$(cat "$WORK/select-env.txt")" "MODE"

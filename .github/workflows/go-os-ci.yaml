@@ -259,6 +259,7 @@ jobs:
         id: check
         if: always()
         env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           HAND_OFF: 'true'
           # One `<id> <outcome>` line per soft step: never toJSON(steps), whose
           # step outputs can pass the kernel's 128 KiB limit for one variable.
@@ -286,8 +287,9 @@ jobs:
             fi
             echo "::error::INCOMPLETE golang/go#81238: the Go runtime crash failed the race tests on a fresh runner too"
           fi
-          echo "::error::Failed validation steps:"
           grep -vx test-race-crash <<<"$found" >&2
+          . "$CI_TOOLS/gha-log.sh"
+          gha_annotate error 'Failed validation steps: %s' "$(grep -vx test-race-crash <<<"$found" | paste -sd , -)"
           exit 1
 
   # first-run's race tests again, on a new runner: golang/go#81238's crash follows the host and

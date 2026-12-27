@@ -315,7 +315,7 @@ compute_tb() { # <repo> <channel> <pending-version> <pending-in-range> <pending-
       LANE="${6:-}" GO_LANES_JSON="${7:-[]}" bash "$ACTION" >"$WORK/compute.log" 2>&1
   ) || fail "compute.sh failed in $repo (channel=$channel pending=${3:-<none>} in-range=$4 pending-commit=${5:-<none>} lane=${6:-<none>}): $(cat "$WORK/compute.log")"
   read_outputs "$outfile"
-  [ -n "$OUT_BASE" ] || fail "compute.sh wrote no base output in $repo"
+  [ -n "$OUT_BASE" ] || [ "${WANT_BASE-set}" = "" ] || fail "compute.sh wrote no base output in $repo"
 }
 compute() { # <repo> <channel> [lane] [go-lanes]: nothing pending
   compute_tb "$1" "$2" "" false "" "${3:-}" "${4:-}"
@@ -398,6 +398,34 @@ assert_output_has() { # <expected output line> <label>: the last computed run's 
     || fail "$2: the run's outputs carry no '$1': $(cat "$OUT_FILE")"
   echo "ok: $2 -> $1"
 }
+
+# ── State NV: main has no version before its first promotion ──────────────────
+NV=$(mkfixture chan-nv)
+printf 'module github.com/cplieger/new\n\ngo 1.27\n' >"$NV/go.mod"
+fc "$NV" README.md "chore: scaffold"
+publish_main "$NV"
+WANT_BASE="" compute "$NV" stable
+assert_eq "$OUT_RELEASE" "false" "NV1: a scaffold on main releases nothing"
+assert_output_has "base=" "NV2: and names no version"
+fc "$NV" go.mod "fix(deps): update go to v1.27.5"
+publish_main "$NV"
+WANT_BASE="" compute "$NV" stable
+assert_eq "$OUT_RELEASE" "false" "NV3: nor does a dependency update there"
+git -C "$NV" checkout -q -b dev
+fc "$NV" a.go "feat: first version"
+compute "$NV" dev
+assert_eq "$OUT_DEV" "v1.0.0-dev.1" "NV4: the first feature on dev is v1.0.0-dev.1"
+git -C "$NV" tag v1.0.0-dev.1
+R=$(promote "$NV" "$(git -C "$NV" rev-parse dev)")
+compute_tb "$NV" stable "" true ""
+assert_eq "$OUT_BASE $OUT_RELEASE" "v1.0.0 true" "NV5: the first promotion gives main v1.0.0"
+NV_PENDING=$(cd "$NV" && GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$CLIFF" bash "$ACTION" pending-version "$R")
+assert_eq "$NV_PENDING" "v1.0.0" "NV6: and is numbered so while it is pending"
+NVC=$(mkfixture chan-nv-chore)
+fc "$NVC" go.mod "chore: scaffold"
+publish_main "$NVC"
+refused "NV7: a promotion that releases nothing is refused, not taken as no version" "git-cliff returned 0 releases" \
+  "$NVC" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
 
 # ── State ZM: the major the module path declares decides the version's major ─
 # A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so
@@ -974,8 +1002,8 @@ git -C "$N13" checkout -q --detach "$N13R"
 assert_eq "$N13_AHEAD" "$(pending_of "$N13" "$N13R")" "S13b: the version does not depend on how far the checkout is past R"
 compute_tb "$N13" stable "" true ""
 assert_eq "$OUT_BASE|$OUT_H_TAG|$OUT_RELEASE" "v1.0.0||true" "S13c: the tagless stable run at R publishes the initial tag"
-compute_tb "$N13" stable "" false ""
-assert_eq "$OUT_BASE|$OUT_H_TAG|$OUT_RELEASE|$OUT_FROM" "v1.0.0||true|" "S13d: a tagless stable run with nothing in range reads the whole history"
+WANT_BASE="" compute_tb "$N13" stable "" false ""
+assert_eq "$OUT_BASE|$OUT_RELEASE" "|false" "S13d: a tagless stable run with nothing in range has no version"
 
 # ── State S14: below 1.0.0 on cliff-alpha a breaking range reserves a minor ──
 CFG_STABLE="$CFG"
