@@ -391,15 +391,14 @@ jobs:
                 ;;
             esac
             # `package main // comment` is legal, so the clause match takes a
-            # trailing token; `package mainly` and `main_test` still do not match.
-            # Both import paths: main branches keep the standalone module until
-            # their promotion, dev branches import it from cplieger/go. A test
-            # file's import never makes its package a generator: a root
-            # `package main` that imports wiregen only from a _test.go is the
-            # app, and running it starts the app.
+            # trailing token. Both import paths: main branches keep the standalone
+            # module until their promotion. No generator is a package that imports
+            # wiregen only from a _test.go (running a root one starts the app), or
+            # only a package below it (wiregen/v3/apiversion). A comment counts: a
+            # generator may reach wiregen through another package and only name it.
             gens=$(find . \( -name .git -o -name node_modules -o -name vendor -o -name testdata -o -name fixtures \) -prune \
                 -o -type f -name '*.go' ! -name '*_test.go' -print0 2>/dev/null \
-              | xargs -0 -r grep -lZE 'cplieger/(go/)?wiregen' 2>/dev/null \
+              | xargs -0 -r grep -lZE 'cplieger/(go/)?wiregen(/v[0-9]+)?([^/[:alnum:]]|$)' 2>/dev/null \
               | xargs -0 -r -n1 dirname | sort -u \
               | while IFS= read -r d; do
                   grep -qE '^package main([[:space:]]|$)' "$d"/*.go 2>/dev/null && echo "$d" || true
