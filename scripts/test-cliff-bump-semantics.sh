@@ -399,36 +399,33 @@ assert_output_has() { # <expected output line> <label>: the last computed run's 
   echo "ok: $2 -> $1"
 }
 
-# ── State NV: a line whose commits release nothing yet has no version ──────────
-# A new repository's main holds its scaffold and the synced files until the first promotion.
+# ── State NV: main has no version before its first promotion ──────────────────
 NV=$(mkfixture chan-nv)
 printf 'module github.com/cplieger/new\n\ngo 1.27\n' >"$NV/go.mod"
 fc "$NV" README.md "chore: scaffold"
-fc "$NV" .github/workflows/release.yaml "chore(sync): synced file(s) with cplieger/ci"
 publish_main "$NV"
-for channel in stable dev; do
-  WANT_BASE="" compute "$NV" "$channel"
-  assert_eq "$OUT_RELEASE" "false" "NV1: with nothing to release, the $channel channel releases nothing"
-  assert_output_has "base=" "NV2: and names no version ($channel)"
-done
+WANT_BASE="" compute "$NV" stable
+assert_eq "$OUT_RELEASE" "false" "NV1: a scaffold on main releases nothing"
+assert_output_has "base=" "NV2: and names no version"
+fc "$NV" go.mod "fix(deps): update go to v1.27.5"
+publish_main "$NV"
+WANT_BASE="" compute "$NV" stable
+assert_eq "$OUT_RELEASE" "false" "NV3: nor does a dependency update there"
 git -C "$NV" checkout -q -b dev
 fc "$NV" a.go "feat: first version"
 compute "$NV" dev
-assert_eq "$OUT_DEV" "v1.0.0-dev.1" "NV3: the first feature on dev is v1.0.0-dev.1"
-assert_eq "$OUT_RELEASE" "true" "NV4: and it is released"
+assert_eq "$OUT_DEV" "v1.0.0-dev.1" "NV4: the first feature on dev is v1.0.0-dev.1"
 git -C "$NV" tag v1.0.0-dev.1
-promote "$NV" "$(git -C "$NV" rev-parse dev)" >/dev/null
-compute "$NV" stable
-assert_eq "$OUT_BASE" "v1.0.0" "NV5: the first promotion gives main v1.0.0"
-assert_eq "$OUT_RELEASE" "true" "NV6: and it is released"
-# Over a tag, an empty answer of git-cliff stays an error: the count is then always one.
-printf '#!/bin/sh\ncase "$*" in *--bump*) echo "[]" ;; *) exec "%s" "$@" ;; esac\n' "$CLIFF" >"$WORK/cliff-empty"
-chmod +x "$WORK/cliff-empty"
-fc "$NV" b.go "fix: a repair"
-publish_main "$NV"
-git -C "$NV" tag v1.0.0 HEAD~1
-refused "NV7: git-cliff finding no release over a tagged line" "git-cliff returned no release over" "$NV" \
-  CHANNEL=stable CLIFF_BIN="$WORK/cliff-empty" bash "$ACTION"
+R=$(promote "$NV" "$(git -C "$NV" rev-parse dev)")
+compute_tb "$NV" stable "" true ""
+assert_eq "$OUT_BASE $OUT_RELEASE" "v1.0.0 true" "NV5: the first promotion gives main v1.0.0"
+NV_PENDING=$(cd "$NV" && GIT_CLIFF_CONFIG="$CFG" CLIFF_BIN="$CLIFF" bash "$ACTION" pending-version "$R")
+assert_eq "$NV_PENDING" "v1.0.0" "NV6: and is numbered so while it is pending"
+NVC=$(mkfixture chan-nv-chore)
+fc "$NVC" go.mod "chore: scaffold"
+publish_main "$NVC"
+refused "NV7: a promotion that releases nothing is refused, not taken as no version" "git-cliff returned 0 releases" \
+  "$NVC" CHANNEL=stable PENDING_IN_RANGE=true bash "$ACTION"
 
 # ── State ZM: the major the module path declares decides the version's major ─
 # A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so
@@ -1005,8 +1002,8 @@ git -C "$N13" checkout -q --detach "$N13R"
 assert_eq "$N13_AHEAD" "$(pending_of "$N13" "$N13R")" "S13b: the version does not depend on how far the checkout is past R"
 compute_tb "$N13" stable "" true ""
 assert_eq "$OUT_BASE|$OUT_H_TAG|$OUT_RELEASE" "v1.0.0||true" "S13c: the tagless stable run at R publishes the initial tag"
-compute_tb "$N13" stable "" false ""
-assert_eq "$OUT_BASE|$OUT_H_TAG|$OUT_RELEASE|$OUT_FROM" "v1.0.0||true|" "S13d: a tagless stable run with nothing in range reads the whole history"
+WANT_BASE="" compute_tb "$N13" stable "" false ""
+assert_eq "$OUT_BASE|$OUT_RELEASE" "|false" "S13d: a tagless stable run with nothing in range has no version"
 
 # ── State S14: below 1.0.0 on cliff-alpha a breaking range reserves a minor ──
 CFG_STABLE="$CFG"

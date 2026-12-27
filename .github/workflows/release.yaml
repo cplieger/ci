@@ -479,7 +479,7 @@ jobs:
               echo "base="
               echo "dev_version="
             } >> "$GITHUB_OUTPUT"
-            echo "Selected: no root release (nothing on this branch releases a version yet)"
+            echo "Selected: no root release (main has no version before its first promotion)"
             exit 0
           fi
           if [ -z "$BASE" ]; then
@@ -2438,17 +2438,8 @@ jobs:
           DEV_VERSION: ${{ steps.lanecliff.outputs.dev_version }}
           LATEST: ${{ steps.lanecliff.outputs.latest }}
           ANCHOR_SHA: ${{ steps.lanecliff.outputs.anchor_sha }}
-          CLIFF_RELEASE: ${{ steps.lanecliff.outputs.release }}
         run: |
           set -euo pipefail
-          if [ -z "$BASE" ] && [ "$CLIFF_RELEASE" = false ]; then
-            {
-              echo "release=false"
-              echo "version="
-            } >> "$GITHUB_OUTPUT"
-            echo "Lane ${DIR}: no release (nothing in it releases a version yet)"
-            exit 0
-          fi
           if [ -z "$BASE" ]; then
             echo "::error::git-cliff-version returned no base"
             exit 1

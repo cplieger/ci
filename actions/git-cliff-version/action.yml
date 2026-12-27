@@ -85,7 +85,7 @@ outputs:
     description: Same as `base`.
     value: ${{ steps.compute.outputs.version }}
   release:
-    description: "'true' when `base` differs from `latest`. 'false' with an empty `base` when there is no tag and no commit releases anything yet."
+    description: "'true' when `base` differs from `latest`. 'false' with an empty `base` on stable before the root's first promotion."
     value: ${{ steps.compute.outputs.release }}
   h_tag:
     description: The highest existing stable tag of the lane.
