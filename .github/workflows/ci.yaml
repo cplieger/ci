@@ -1269,7 +1269,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.49.12
+          VERSION=45.50.1
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -1423,7 +1423,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@1e47a6b2ca7c267b51819960433c1eb6dfb000a0 # v3
+        uses: cplieger/ci/actions/comment-audit@3486eeb3e0aba3e279397fc398d9b881b91352bf # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1438,7 +1438,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@1e47a6b2ca7c267b51819960433c1eb6dfb000a0 # v3
+        uses: cplieger/ci/actions/notice-audit@3486eeb3e0aba3e279397fc398d9b881b91352bf # v3
 
       # The migrating-tags and dashboard checks come from this workflow's own
       # commit, so they need no pin of their own.
