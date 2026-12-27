@@ -357,10 +357,9 @@ jobs:
   # models) and the strict-mode scan of the release-channel workflows' run blocks.
   release-channel-scripts:
     runs-on: ubuntu-26.04
-    # A hang detector, not a budget: its suite measures 11 minutes of wall time on four cores
-    # (2824 tests), and a cap set just above a job's normal runtime fails healthy runs on
-    # variance alone.
-    timeout-minutes: 45
+    # A hang detector, not a budget: a cap set just above a job's normal runtime
+    # fails healthy runs on variance alone.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -425,7 +424,82 @@ jobs:
           GOTOOLCHAIN: auto
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          # test_https_fake.py is a helper with no test of its own.
+          grep -l 'def test_' scripts/test_*.py | xargs -d '\n' bash scripts/run-tests.sh
+
+  # The probes of what this repository's workflows, actions and synced files do
+  # elsewhere: each extracts the shipped shell or runs the shipped script against
+  # fixtures, so what is tested is what ships.
+  probes:
+    runs-on: ubuntu-26.04
+    # A hang detector, as above.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The port registry's probe reads YAML; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      # The license, wiregen and go cycle probes run Go; ubuntu-26.04
+      # keeps Go only in the tool cache, off PATH. Any Go will do, so the version
+      # is the one Renovate keeps current in promql-check's go.mod.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: actions/dashboard-check/promql-check/go.mod
+          cache: false
+
+      - name: Install the dashboard checker
+        run: |
+          set -euo pipefail
+          bash actions/dashboard-check/install.sh "$RUNNER_TEMP/dashboard-check"
+
+      - name: Run the probes
+        run: |
+          set -euo pipefail
+          export DASHBOARD_CHECK_CUE="$RUNNER_TEMP/dashboard-check/cue"
+          export DASHBOARD_CHECK_SCHEMAS="$RUNNER_TEMP/dashboard-check"
+          export DASHBOARD_CHECK_PROMQL="$RUNNER_TEMP/dashboard-check/promql-check"
+          bash scripts/run-tests.sh \
+            configs/shell/harness_test.sh \
+            scripts/test-cliff-bump-semantics.sh \
+            scripts/test-collect-licenses.sh \
+            scripts/test-comment-audit.py \
+            scripts/test-docker-release.sh \
+            scripts/test-expected-owners-check.py \
+            scripts/test-go-cycle-check.py \
+            scripts/test-image-smoke-license-tree.sh \
+            scripts/test-image-test-slot.sh \
+            scripts/test-lane-semantics.sh \
+            scripts/test-notice-audit.py \
+            scripts/test-path-significance.sh \
+            scripts/test-ports-check.py \
+            scripts/test-reconciliation.sh \
+            scripts/test-release-detect.sh \
+            scripts/test-release-model.sh \
+            scripts/test-render-notes.sh \
+            scripts/test-self-release-tools.sh \
+            scripts/test-verify-publish.sh \
+            scripts/test-wiregen-drift.sh \
+            scripts/test_dashboard_check.py \
+            scripts/test_dashboard_check_cli.py \
+            scripts/test_dashboard_publish_gate.py
 
   # A called workflow succeeds although a job in it was skipped, so this one fails
   # unless each test above ran and passed.
@@ -441,6 +515,7 @@ jobs:
       - eslint-base
       - copy-of-check
       - release-channel-scripts
+      - probes
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5

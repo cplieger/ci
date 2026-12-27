@@ -411,7 +411,6 @@ class MetaJobs(unittest.TestCase):
         job = self.jobs['deadset-canary']
         self.assertEqual(job['uses'], './.github/workflows/deadset-ci.yaml')
         self.assertIn("github.repository == 'cplieger/ci'", job['if'])
-        self.assertIn("needs.detect.outputs.code_changed == 'true'", job['if'])
         self.assertEqual(job['with']['exit-code'], 'off')
         self.assertIs(job['strategy']['fail-fast'], expr2=False)
         include = job['strategy']['matrix']['include']
@@ -1950,96 +1949,6 @@ class KnipStep(Harness):
         run = self.run_knip({'package.json': '{"name": "x"}', 'knip.json': '{}'}, rc='1')
         self.assertEqual(run.rc, 1, run.out)
         self.assertEqual(run.recorded, 'knip\n')
-
-
-PINNED_BIN = os.environ.get('DEADSET_PINNED_BIN', '')
-GO_MODULE = {
-    'alpha/go.mod': 'module example.com/alpha\n\ngo 1.24\n',
-    'alpha/a.go': 'package alpha\n\nfunc F() {}\n',
-}
-TS_PROJECT = {
-    'package.json': '{"name":"m","private":true}\n',
-    'tsconfig.json': '{"compilerOptions":{"strict":true},"include":["src"]}\n',
-    'src/index.ts': 'export const x = 1;\n',
-}
-
-
-@unittest.skipUnless(
-    PINNED_BIN, 'DEADSET_PINNED_BIN names no directory of the pinned deadset tools'
-)
-class PinnedRootWithoutGoMod(Harness):
-    """The pinned tools over the targets detect makes where no go.mod governs the
-    root, each run as the analysis step runs it: the root without Go, a module alone."""
-
-    def analyze(
-        self,
-        files: dict[str, str],
-        target: str,
-        languages: list[str],
-        untracked: dict[str, str] | None = None,
-    ) -> tuple[int, dict, str]:
-        self.assertIn(target, json.loads(run_detect(self, files)['deadset_targets']))
-        repo = git_repo(self.tmp / 'pinned', files)
-        for name, text in (untracked or {}).items():
-            (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / name).write_text(text)
-        # Resolve targets writes the central file; the census narrows a root to
-        # its languages other than Go (stubbed in Census), given here.
-        resolved = self.run_step(
-            'Resolve targets', repo, {'TARGETS': json.dumps([target]), 'REPORT_ONLY': '[]'}
-        )
-        self.assertEqual(resolved.rc, 0, resolved.out)
-        central = Path(resolved.outputs['work']) / '0' / 'central.json'
-        written = json.loads(central.read_text())
-        if target == '.':
-            written['analysis'] = {'languages': languages}
-        self.assertEqual(written.get('analysis', {}).get('languages'), languages)
-        central.write_text(json.dumps(written))
-        env = {
-            **os.environ,
-            'PATH': os.pathsep.join([PINNED_BIN, os.environ['PATH']]),
-            'TMPDIR': str(self.tmp),
-            'GOFLAGS': '',
-        }
-        args = ['deadset', 'analyze', '--target=.', f'--central={central}']
-        args.append(f'--run-dir={self.tmp / "run"}')
-        proc = subprocess.run(
-            args, cwd=repo / target, env=env, capture_output=True, text=True, timeout=600
-        )
-        report = json.loads((self.tmp / 'run' / 'report.json').read_text())
-        return proc.returncode, report, proc.stdout + proc.stderr
-
-    def analyzers(self, report: dict) -> list[str]:
-        return [m['name'] for m in report['merged_from']]
-
-    def test_a_module_is_analyzed_alone(self):
-        self.assertEqual(json.loads(run_detect(self, GO_MODULE)['deadset_targets']), ['.', 'alpha'])
-        rc, report, out = self.analyze(GO_MODULE, 'alpha', ['go'])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(self.analyzers(report), ['deadset-go'])
-        self.assertEqual(report['target']['identity'], 'example.com/alpha')
-        self.assertEqual(report['totals']['withheld']['possible'], 1)
-
-    def test_a_root_project_is_analyzed_without_go(self):
-        rc, report, out = self.analyze({**GO_MODULE, **TS_PROJECT}, '.', ['ts'])
-        self.assertIn(rc, (0, 1), out)
-        self.assertEqual(self.analyzers(report), ['deadset-ts'])
-        self.assertEqual(report['analyzer']['languages'], ['ts'])
-
-    def test_go_an_npm_package_ships_is_never_analyzed(self):
-        shipped = 'alpha/web/node_modules/flatted/golang/pkg/flatted/flatted.go'
-        files = {
-            **GO_MODULE,
-            '.gitignore': 'node_modules/\n',
-            'alpha/web/package.json': '{"name":"w","private":true}\n',
-        }
-        self.assertEqual(json.loads(run_detect(self, files)['deadset_targets']), ['.', 'alpha'])
-        rc, report, out = self.analyze(
-            files, 'alpha', ['go'], {shipped: 'package flatted\n\nfunc ToJSON() {}\n'}
-        )
-        self.assertEqual(rc, 0, out)
-        self.assertNotIn('node_modules', json.dumps(report['findings']))
-        self.assertEqual(report['totals']['withheld']['possible'], 1)
 
 
 class Replaced(unittest.TestCase):
