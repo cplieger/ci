@@ -121,7 +121,7 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = pathlib.Path(tmp)
             jsr = pkg / 'jsr.json'
-            original = '{"imports": {"e": "jsr:@cplieger/e@^6.6.0-dev.1"}}'
+            original = '{"name": "@o/p", "imports": {"e": "jsr:@cplieger/e@^6.6.0-dev.1"}}'
             jsr.write_text(original)
             seen = {}
 
@@ -140,7 +140,11 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
             ):
                 shipped = publish_surface.jsr_shipped(pkg)
             self.assertEqual(seen['cmd'][:3], ['npx', '--yes', 'jsr@9.9.9'])
-            self.assertEqual(seen['jsr'], {'imports': {'e': 'jsr:@cplieger/e@^6.5.0'}})
+            self.assertEqual(seen['jsr']['imports'], {'e': 'jsr:@cplieger/e@^6.5.0'})
+            # A sibling's version of today is no reason to refuse the package.
+            self.assertEqual(
+                seen['jsr']['minimumDependencyAge'], {'age': 'P1D', 'exclude': ['jsr:@o/*']}
+            )
             self.assertEqual(jsr.read_text(), original)
             self.assertEqual(shipped, {pathlib.Path('src/index.ts')})
             self.assertIn('^6.6.0-dev.1 -> jsr:@cplieger/e@^6.5.0', log.getvalue())

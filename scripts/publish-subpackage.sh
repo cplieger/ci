@@ -15,7 +15,10 @@ ver="${VERSION##*/}"
 ver="${ver#v}"
 pkg="$(npm pkg get name | tr -d '\"')"
 npm pkg set version="$ver"
-node -e "const fs=require('fs'),f='jsr.json',j=JSON.parse(fs.readFileSync(f));j.version='${ver}';fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
+# jsr takes no dependency younger than a day (deno's minimumDependencyAge), which would
+# hold back each package for a day after a stable version of a sibling it imports. The
+# packages of its own scope are excepted.
+node -e "const fs=require('fs'),f='jsr.json',j=JSON.parse(fs.readFileSync(f));j.version='${ver}';j.minimumDependencyAge??={age:'P1D',exclude:['jsr:'+j.name.split('/')[0]+'/*']};fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
 NPM_TAG_ARGS=()
 if [ "$CHANNEL" != "stable" ]; then
   NPM_TAG_ARGS=(--tag dev)

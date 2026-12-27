@@ -413,8 +413,9 @@ def jsr_shipped(pkg_dir: Path) -> set[Path]:
     `--dry-run` needs no credentials and no network beyond fetching the CLI at
     $JSR_VERSION, which must be set. `--allow-dirty` is required because CI
     checks out a working tree the CLI considers dirty; it does not relax any
-    file selection. A dev-build import is swapped for the dry run only
-    (dev_import_swaps), and jsr.json's bytes are restored afterwards.
+    file selection. For the dry run only, a dev-build import is swapped
+    (dev_import_swaps) and the package's own scope is excepted from jsr's minimum
+    dependency age, as the release does. jsr.json's bytes are restored afterwards.
     """
     version = os.environ.get('JSR_VERSION', '')
     if not version:
@@ -425,8 +426,9 @@ def jsr_shipped(pkg_dir: Path) -> set[Path]:
     swaps = dev_import_swaps(config, jsr_stable_versions)
     for key, (old, new) in swaps.items():
         wc.say(t'jsr dry run:  {key} {old} -> {new} (dev builds are not on JSR)')
-    if swaps:
-        jsr_path.write_text(json.dumps(config, indent=2) + '\n')
+    scope = str(config.get('name')).split('/', maxsplit=1)[0]
+    config.setdefault('minimumDependencyAge', {'age': 'P1D', 'exclude': [f'jsr:{scope}/*']})
+    jsr_path.write_text(json.dumps(config, indent=2) + '\n')
     try:
         proc = run(
             ['npx', '--yes', f'jsr@{version}', 'publish', '--dry-run', '--allow-dirty'],
@@ -434,8 +436,7 @@ def jsr_shipped(pkg_dir: Path) -> set[Path]:
             check=False,
         )
     finally:
-        if swaps:
-            jsr_path.write_bytes(original)
+        jsr_path.write_bytes(original)
     combined = proc.stdout + '\n' + proc.stderr
     if proc.returncode != 0:
         # jsr runs its own publish checks (slow types, exports) in the dry run;

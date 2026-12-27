@@ -2101,6 +2101,7 @@ sp_run() { # <channel> <npm has it: y|n> <jsr has it: y|n> [version] -> the npm 
 }
 chk_has "R20 a stable publish reaches npm" "$(sp_run stable n n)" "npm publish --access public @web"
 chk_has "R20 and JSR" "$(sp_run stable n n)" "npx -y jsr@$(fact '."jsr-pins"[0]') publish --allow-dirty @web"
+chk_has "R20 which takes a sibling's version of today" "$(sp_run stable n n)" '"jsr:@o/*"'
 chk_lacks "R20 a version both registries hold is published to neither" "$(sp_run stable y y)" "publish"
 chk_lacks "R20 and the shared script runs to the end" "$(sp_run stable n n)$(sp_run dev n n)" "EXIT="
 chk_has "R20 a root version publishes as itself" "$(sp_run stable n n v2.0.0)|$(cat "$SP_LOG.version")" '"version": "2.0.0"
