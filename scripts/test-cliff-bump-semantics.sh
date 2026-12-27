@@ -315,7 +315,7 @@ compute_tb() { # <repo> <channel> <pending-version> <pending-in-range> <pending-
       LANE="${6:-}" GO_LANES_JSON="${7:-[]}" bash "$ACTION" >"$WORK/compute.log" 2>&1
   ) || fail "compute.sh failed in $repo (channel=$channel pending=${3:-<none>} in-range=$4 pending-commit=${5:-<none>} lane=${6:-<none>}): $(cat "$WORK/compute.log")"
   read_outputs "$outfile"
-  [ -n "$OUT_BASE" ] || fail "compute.sh wrote no base output in $repo"
+  [ -n "$OUT_BASE" ] || [ "${WANT_BASE-set}" = "" ] || fail "compute.sh wrote no base output in $repo"
 }
 compute() { # <repo> <channel> [lane] [go-lanes]: nothing pending
   compute_tb "$1" "$2" "" false "" "${3:-}" "${4:-}"
@@ -398,6 +398,37 @@ assert_output_has() { # <expected output line> <label>: the last computed run's 
     || fail "$2: the run's outputs carry no '$1': $(cat "$OUT_FILE")"
   echo "ok: $2 -> $1"
 }
+
+# ── State NV: a line whose commits release nothing yet has no version ──────────
+# A new repository's main holds its scaffold and the synced files until the first promotion.
+NV=$(mkfixture chan-nv)
+printf 'module github.com/cplieger/new\n\ngo 1.27\n' >"$NV/go.mod"
+fc "$NV" README.md "chore: scaffold"
+fc "$NV" .github/workflows/release.yaml "chore(sync): synced file(s) with cplieger/ci"
+publish_main "$NV"
+for channel in stable dev; do
+  WANT_BASE="" compute "$NV" "$channel"
+  assert_eq "$OUT_RELEASE" "false" "NV1: with nothing to release, the $channel channel releases nothing"
+  assert_output_has "base=" "NV2: and names no version ($channel)"
+done
+git -C "$NV" checkout -q -b dev
+fc "$NV" a.go "feat: first version"
+compute "$NV" dev
+assert_eq "$OUT_DEV" "v1.0.0-dev.1" "NV3: the first feature on dev is v1.0.0-dev.1"
+assert_eq "$OUT_RELEASE" "true" "NV4: and it is released"
+git -C "$NV" tag v1.0.0-dev.1
+promote "$NV" "$(git -C "$NV" rev-parse dev)" >/dev/null
+compute "$NV" stable
+assert_eq "$OUT_BASE" "v1.0.0" "NV5: the first promotion gives main v1.0.0"
+assert_eq "$OUT_RELEASE" "true" "NV6: and it is released"
+# Over a tag, an empty answer of git-cliff stays an error: the count is then always one.
+printf '#!/bin/sh\ncase "$*" in *--bump*) echo "[]" ;; *) exec "%s" "$@" ;; esac\n' "$CLIFF" >"$WORK/cliff-empty"
+chmod +x "$WORK/cliff-empty"
+fc "$NV" b.go "fix: a repair"
+publish_main "$NV"
+git -C "$NV" tag v1.0.0 HEAD~1
+refused "NV7: git-cliff finding no release over a tagged line" "git-cliff returned no release over" "$NV" \
+  CHANNEL=stable CLIFF_BIN="$WORK/cliff-empty" bash "$ACTION"
 
 # ── State ZM: the major the module path declares decides the version's major ─
 # A lane whose go.mod declares /vN publishes inside vN: Go resolves that path at vN tags alone, so

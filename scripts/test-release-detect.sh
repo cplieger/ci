@@ -572,10 +572,10 @@ chk "C9 the pending step reads the channel step's dev-only flag" "$(fact '."pend
   '${{ steps.channel.outputs.dev_only }}'
 
 # ── Select version: the release decision ─────────────────────────────────────
-select_out() { # <channel> <mode> <root_changed> <subs> <anchor> <base> [repo type] -> outputs on one line
+select_out() { # <channel> <mode> <root_changed> <subs> <anchor> <base> [repo type] [cliff's release] -> outputs on one line
   : >"$WORK/out"
   CHANNEL="$1" MODE="$2" ROOT_CHANGED="$3" SUBPACKAGES_TO_PUBLISH="$4" ANCHOR_SHA="$5" GITHUB_SHA=head \
-    BASE="$6" DEV_VERSION="${6:+$6-dev.1}" LATEST=v1.2.0 REPO_TYPE="${7:-go}" \
+    BASE="$6" DEV_VERSION="${6:+$6-dev.1}" LATEST=v1.2.0 REPO_TYPE="${7:-go}" CLIFF_RELEASE="${8:-true}" \
     GITHUB_OUTPUT="$WORK/out" bash "$WORK/select.sh" >/dev/null 2>&1 || echo "EXIT=$?" >>"$WORK/out"
   tr '\n' ' ' <"$WORK/out"
 }
@@ -587,6 +587,9 @@ chk "C5 a changed subpackage alone releases" "$(select_out stable normal false '
 chk "C5 nothing shipped releases nothing" "$(select_out stable normal false '[]' older v1.3.0 | cut -d' ' -f2)" "release=false"
 chk "C5 a commit already tagged on its channel releases nothing" "$(select_out stable normal true '["web"]' head v1.3.0 | cut -d' ' -f2)" "release=false"
 chk "C5 an empty base is refused" "$(select_out stable normal true '[]' older "")" "EXIT=1 "
+chk "C5 a branch that releases no version yet releases nothing" "$(select_out stable normal true '[]' "" "" go false)" \
+  "version= release=false base= dev_version= "
+chk "C5 whose word is the compute step's" "$(fact '."select-env".CLIFF_RELEASE')" '${{ steps.cliff.outputs.release }}'
 chk "C6 renumber publishes nothing" "$(select_out dev renumber true '[]' older v1.3.0 | cut -d' ' -f2)" "release=false"
 chk "C6 renumber still names the dev version" "$(select_out dev renumber true '[]' older v1.3.0 | cut -d' ' -f1)" "version=v1.3.0-dev.1"
 chk_has "C6 Select version reads the mode" "$(cat "$WORK/select-env.txt")" "MODE"
@@ -4655,16 +4658,19 @@ chk "W28 renumber's compute reads the lane's pending version and commit from one
 chk "W28 and so does renumber-ts's" \
   "$(fact '."renumber-ts-cliff-with" | ."pending-version" + " " + ."pending-commit"')" \
   "\${{ fromJSON(needs.detect.outputs.lane_state)['.'].version }} \${{ fromJSON(needs.detect.outputs.lane_state)['.'].commit }}"
-lane_select() { # <anchor> -> release|version|gh calls of a stable lane run
+lane_select() { # <anchor> [base] [cliff's release] -> release|version|gh calls of a stable lane run
   : >"$WORK/out"
   : >"$GH_LOG"
-  DIR=yamlenv CHANNEL=stable BASE=yamlenv/v9.9.9 DEV_VERSION=yamlenv/v9.9.9-dev.1 \
-    LATEST=yamlenv/v9.9.8 ANCHOR_SHA="$1" GITHUB_SHA=head GITHUB_OUTPUT="$WORK/out" \
+  DIR=yamlenv CHANNEL=stable BASE="${2-yamlenv/v9.9.9}" DEV_VERSION=yamlenv/v9.9.9-dev.1 \
+    LATEST=yamlenv/v9.9.8 ANCHOR_SHA="$1" CLIFF_RELEASE="${3:-true}" GITHUB_SHA=head GITHUB_OUTPUT="$WORK/out" \
     bash "$WORK/lane-select.sh" >/dev/null 2>&1 || echo "EXIT=$?"
   printf '%s|%s|%s' "$(outkey release)" "$(outkey version)" "$(wc -l <"$GH_LOG")"
 }
 chk "W4 a stable lane run past its tag releases the lane's base" "$(lane_select older)" "true|yamlenv/v9.9.9|0"
 chk "W4 at a tagged HEAD it releases nothing and leaves the Release to the repair job" "$(lane_select head)" "false|yamlenv/v9.9.9|0"
+chk "W4 a lane that releases no version yet releases nothing" "$(lane_select "" "" false)" "false||0"
+chk "W4 an empty base of any other run is refused" "$(lane_select "" "")" "EXIT=1
+||0"
 chk "W4 and holds no token" "$(fact '."lane-select-env" | has("GH_TOKEN")')" "false"
 chk_has "W5 the barrier runs on stable runs with a promotion in range" "$(fact '."jobif:barrier"')" \
   "needs.detect.outputs.channel == 'stable' && needs.detect.outputs.in_range_any == 'true'"

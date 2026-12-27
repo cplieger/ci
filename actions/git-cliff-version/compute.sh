@@ -315,6 +315,15 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   # '|' rather than a tab: read strips a leading empty field at a whitespace IFS.
   fields="$(jq -r 'if length == 1 then [(.[0].previous.version // ""), (.[0].version // "")] | join("|") else "releases \(length)" end' <<<"$ctx")"
   case "$fields" in
+    "releases 0")
+      # No release over the whole history means no commit in it releases anything:
+      # the line has no version yet. With a tag the count is always one.
+      if [ -z "$PENDING_OF" ] && [ -z "$1" ] && [ -z "$H" ]; then
+        no_version_yet
+      fi
+      gha_annotate error 'git-cliff returned no release over %s, expected one' "${range[*]}"
+      exit 1
+      ;;
     releases*)
       gha_annotate error 'git-cliff returned %s releases over %s, expected one' "${fields#releases }" "${range[*]}"
       exit 1
@@ -330,6 +339,26 @@ cliff_level() { # <from> <to> -> sets LEVEL and CLIFF_VERSION (its proposal)
   if [ -n "$prev" ]; then
     LEVEL="$(level_between "$prev" "$ver")"
   fi
+}
+# The answer for a line whose commits release nothing yet, such as a new repository's main
+# before its first promotion: no version, and release=false tells its caller that this is an
+# answer. It ends the run.
+no_version_yet() {
+  {
+    echo "base="
+    echo "dev_version="
+    echo "latest="
+    echo "anchor_sha="
+    echo "version="
+    echo "release=false"
+    echo "h_tag="
+    echo "range_from="
+    echo "change_level=none"
+    echo "declared_refusal="
+    echo "declared_refusal_code="
+  } >>"$GITHUB_OUTPUT"
+  echo "Computed version: none yet (no tag, and no commit that releases anything; channel: ${CHANNEL})"
+  exit 0
 }
 # Which versions a module path can publish: scripts/go-module-path.sh owns the rule and its
 # parser. A path with no suffix declares v0 or v1.
