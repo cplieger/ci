@@ -23,7 +23,7 @@ INCOMPLETE = (
     '::error::INCOMPLETE golang/go#81238: the Go runtime crash failed the race tests on a fresh'
     ' runner too'
 )
-FAILED_LINE = '::error::Failed validation steps:'
+FAILED_LINE = '::error::Failed validation steps: '
 SHELL = ('bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c')
 SHARED = (
     'Check out the ci source',
@@ -256,16 +256,23 @@ class CheckResults(unittest.TestCase):
         rc, out, err, output = self.run_check(
             'first-run', ['test-race-crash', 'test', 'vet'], ('vet', 'test-race')
         )
-        self.assertEqual((rc, out, output), (1, [FAILED_LINE], ''))
+        self.assertEqual(
+            (rc, out, output), (1, [FAILED_LINE + 'step test-race,step vet,test,vet'], '')
+        )
         self.assertEqual(err, ['step test-race', 'step vet', 'test', 'vet'])
 
     def test_first_run_fails_a_plain_race_failure(self):
         rc, out, err, output = self.run_check('first-run', ['test'], ('test-race',))
-        self.assertEqual((rc, out, err, output), (1, [FAILED_LINE], ['step test-race', 'test'], ''))
+        self.assertEqual(
+            (rc, out, err, output),
+            (1, [FAILED_LINE + 'step test-race,test'], ['step test-race', 'test'], ''),
+        )
 
     def test_a_race_step_killed_whole_fails_on_its_outcome(self):
         rc, out, err, output = self.run_check('first-run', [], ('test-race',))
-        self.assertEqual((rc, out, err, output), (1, [FAILED_LINE], ['step test-race'], ''))
+        self.assertEqual(
+            (rc, out, err, output), (1, [FAILED_LINE + 'step test-race'], ['step test-race'], '')
+        )
 
     def test_first_run_passes_with_nothing_failed(self):
         rc, out, _, output = self.run_check('first-run', [], ())
@@ -275,12 +282,16 @@ class CheckResults(unittest.TestCase):
         rc, out, err, output = self.run_check(
             'fresh-runner', ['test-race-crash', 'test'], ('test-race',)
         )
-        self.assertEqual((rc, out, output), (1, [INCOMPLETE, FAILED_LINE], ''))
+        self.assertEqual(
+            (rc, out, output), (1, [INCOMPLETE, FAILED_LINE + 'step test-race,test'], '')
+        )
         self.assertEqual(err, ['step test-race', 'test'])
 
     def test_fresh_runner_fails_a_plain_failure_without_the_crash_line(self):
         rc, out, err, _ = self.run_check('fresh-runner', ['test'], ('test-race',))
-        self.assertEqual((rc, out, err), (1, [FAILED_LINE], ['step test-race', 'test']))
+        self.assertEqual(
+            (rc, out, err), (1, [FAILED_LINE + 'step test-race,test'], ['step test-race', 'test'])
+        )
 
     def test_fresh_runner_passes_a_complete_run(self):
         self.assertEqual(

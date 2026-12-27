@@ -280,7 +280,7 @@ jobs:
           failures="/tmp/_ci_failures"
           awk '$2 == "failure" { print "step " $1 }' <<<"$STEP_OUTCOMES" >> "$failures"
           if [ -s "$failures" ]; then
-            echo "::error::Failed validation steps:"
+            echo "::error::Failed validation steps: $(sort -u "$failures" | paste -sd , -)"
             sort -u "$failures" >&2
             exit 1
           fi

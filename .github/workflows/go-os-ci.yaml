@@ -286,7 +286,7 @@ jobs:
             fi
             echo "::error::INCOMPLETE golang/go#81238: the Go runtime crash failed the race tests on a fresh runner too"
           fi
-          echo "::error::Failed validation steps:"
+          echo "::error::Failed validation steps: $(grep -vx test-race-crash <<<"$found" | paste -sd , -)"
           grep -vx test-race-crash <<<"$found" >&2
           exit 1
 
