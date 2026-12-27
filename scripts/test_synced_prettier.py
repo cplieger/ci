@@ -5,7 +5,7 @@ files included, with the `.prettierrc.json` the sync writes. A synced file that
 Prettier would reformat turns every such consumer's CI red on the sync's own
 pull request, which no consumer may fix, so it is refused here instead.
 
-The Prettier run needs PRETTIER_VERSION, which self-ci.yaml's synced-prettier job
+The Prettier run needs PRETTIER_VERSION, which self-tests.yaml's synced-prettier job
 sets (node, npx and the npm registry too); without it only the static cases run.
 """
 
@@ -58,8 +58,8 @@ class SyncedPrettier(unittest.TestCase):
         ):
             self.assertIn(expected, sources)
 
-    def test_self_ci_runs_this_probe_on_one_release(self):
-        job = yaml.safe_load((ROOT / '.github/workflows/self-ci.yaml').read_text())['jobs'][
+    def test_self_tests_runs_this_probe_on_one_release(self):
+        job = yaml.safe_load((ROOT / '.github/workflows/self-tests.yaml').read_text())['jobs'][
             'synced-prettier'
         ]
         step = next(s for s in job['steps'] if 'test_synced_prettier' in s.get('run', ''))

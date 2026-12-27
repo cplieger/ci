@@ -23,6 +23,7 @@ META = WORKFLOWS / 'ci.yaml'
 GO_CI = WORKFLOWS / 'go-ci.yaml'
 TS_CI = WORKFLOWS / 'ts-ci.yaml'
 SELF_CI = WORKFLOWS / 'self-ci.yaml'
+SELF_TESTS = WORKFLOWS / 'self-tests.yaml'
 TEMPLATE = ROOT / '.github' / 'workflow-templates' / 'ci.yml'
 STEP = 'Dead code (deadset)'
 KNIP_STEP = 'Import cycles and undeclared dependencies (knip)'
@@ -510,6 +511,7 @@ VALIDATE_JOBS = [
     'COPY_OF',
     'RENOVATE',
     'PR_POLICY',
+    'SELF_TESTS',
 ]
 VALIDATE_ENV = dict.fromkeys(VALIDATE_JOBS, 'success')
 
@@ -572,6 +574,24 @@ class Validate(Harness):
         run = self.run_validate(GO_OS_CANARY='failure', CI_REPO='true')
         self.assertEqual(run.rc, 1, run.out)
         self.assertIn('::error::go-os-canary job: failure', run.out)
+
+    def test_ci_s_own_tests_run_and_count_in_cplieger_ci_only(self):
+        jobs = load(META)['jobs']
+        self.assertEqual(jobs['self-tests']['if'], "${{ github.repository == 'cplieger/ci' }}")
+        self.assertEqual(jobs['self-tests']['uses'], './.github/workflows/self-tests.yaml')
+        self.assertNotIn('needs', jobs['self-tests'])
+        self.assertIn('self-tests', jobs['validate']['needs'])
+        env = workflow_step(META, 'Aggregate CI dispatch results', 'validate')['env']
+        self.assertEqual(env['SELF_TESTS'], '${{ needs.self-tests.result }}')
+        elsewhere = self.run_validate(SELF_TESTS='skipped')
+        self.assertEqual(elsewhere.rc, 0, elsewhere.out)
+        self.assertNotIn('self-tests', elsewhere.out)
+        for result in ('failure', 'skipped', 'cancelled', ''):
+            with self.subTest(result=result):
+                run = self.run_validate(SELF_TESTS=result, CI_REPO='true')
+                self.assertEqual(run.rc, 1, run.out)
+                self.assertIn(f'::error::self-tests job: {result}', run.out)
+        self.assertEqual(self.run_validate(CI_REPO='true').rc, 0)
 
     def test_a_failed_os_leg_fails_validate_everywhere(self):
         run = self.run_validate(GO_OS='failure')

@@ -1,6 +1,6 @@
 """The synced ESLint base loads @cplieger/ui's preset exactly where a project lists ui.
 
-The runs need the *_VERSION pins self-ci.yaml's eslint-base job sets, plus node
+The runs need the *_VERSION pins self-tests.yaml's eslint-base job sets, plus node
 and the npm registry. Without them the suite skips, unless ESLINT_BASE_REQUIRE=1
 (that job) makes a missing pin fail.
 """

@@ -333,8 +333,8 @@ def install_steps(tool: str):
                     yield path.name, job, s
 
 
-# The self-ci step whose cosign verifies install-tool.sh's pinned cosign.
-VERIFIER = ('self-ci.yaml', 'release-channel-scripts')
+# The self-tests step whose cosign verifies install-tool.sh's pinned cosign.
+VERIFIER = ('self-tests.yaml', 'release-channel-scripts')
 
 
 class CosignInstall(unittest.TestCase):
@@ -348,8 +348,8 @@ class CosignInstall(unittest.TestCase):
                 self.assertNotIn('uses', s)
                 self.assertRegex(s['run'], r'install-tool\.sh"? "\$RUNNER_TEMP/bin" cosign\n')
 
-    def test_self_ci_installs_the_independent_verifier_before_the_signature_test_runs(self):
-        steps = jobs('self-ci.yaml')['release-channel-scripts']['steps']
+    def test_self_tests_installs_the_independent_verifier_before_the_signature_test_runs(self):
+        steps = jobs('self-tests.yaml')['release-channel-scripts']['steps']
         names = [s.get('name') for s in steps]
         install = steps[names.index('Install cosign')]
         self.assertTrue(install['uses'].startswith('sigstore/cosign-installer@'))
@@ -370,7 +370,7 @@ class CosignInstall(unittest.TestCase):
     def test_the_pinned_digest_is_the_published_asset_s_and_its_signature_verifies(self):
         # The digest cannot catch a swapped release asset, since Renovate reads
         # it from the same release; the keyless signature can, checked by a
-        # cosign that does not come from this pin. self-ci installs it first.
+        # cosign that does not come from this pin. self-tests installs it first.
         version, digest = pin('cosign', 'VERSION'), pin('cosign', 'SHA256_LINUX_AMD64')
         url = f'https://github.com/sigstore/cosign/releases/download/{version}/cosign-linux-amd64'
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='cosign-pin-')))

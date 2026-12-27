@@ -1332,9 +1332,8 @@ class Workflow(unittest.TestCase):
                 env[name] = scope.render(expr)
                 continue
             job = re.fullmatch(r'\$\{\{ needs\.([\w-]+)\.result \}\}', expr)[1]
-            env[name] = results.get(
-                job, 'skipped' if job not in ('detect', 'repo', 'markdown') else 'success'
-            )
+            ran = ('detect', 'repo', 'markdown', *(['self-tests'] if repository == 'cplieger/ci' else []))
+            env[name] = results.get(job, 'success' if job in ran else 'skipped')
         env['CI_TOOLS'] = str(HERE)
         with tempfile.NamedTemporaryFile(mode='r') as summary:
             env['GITHUB_STEP_SUMMARY'] = summary.name

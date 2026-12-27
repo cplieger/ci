@@ -1,0 +1,455 @@
+# The tests of this repository's own scripts and configs. ci.yaml calls this in
+# cplieger/ci alone, so `ci / validate` waits for every job here and one red job
+# blocks the merge.
+name: Self tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # Probes for the scripts behind each repo's mutation number, which
+  # nothing else executes until their own cron fires.
+  measurement-scripts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The gremlins probes and gremlins-aggregate.py read YAML; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      # The gremlins probes time `go test` on a scratch module; ubuntu-26.04
+      # keeps Go only in the tool cache, off PATH.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Probe gremlins measurement scripts
+        env:
+          # setup-go exports GOTOOLCHAIN=local and lags each Go patch release.
+          GOTOOLCHAIN: auto
+        run: python3 scripts/test-gremlins-scripts.py
+
+      - name: Probe stryker aggregate artifact discovery
+        run: python3 scripts/test-stryker-aggregate.py
+
+      - name: Probe shared artifact-repo discovery
+        run: bash scripts/test-discover-artifact-repos.sh
+
+  # The pairing the mutation run depends on and no probe can reach
+  # without a Docker daemon: the pinned gremlins release asset mounted read-only
+  # into an older consumer image, where it must still start and kill a mutant.
+  gremlins-smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      # gremlins-smoke.sh reads the pinned release's per-mutant line through
+      # scripts/gremlins-shard.py, which the repository's own interpreter runs.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      - name: Smoke the downloaded and mounted gremlins binary
+        run: bash scripts/gremlins-smoke.sh
+
+  # The issue transport every scheduled writer calls (scripts/tracker_issue.py)
+  # and the body skeleton the three aggregators share (scripts/trackerlib.py).
+  tracker-scripts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # test-tracker-body.py runs gremlins-aggregate.py, which reads YAML; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Probe the tracker transport
+        run: python3 scripts/test-tracker-issue.py
+
+      - name: Probe the tracker bodies
+        run: python3 scripts/test-tracker-body.py
+
+  # actions/alert-rules over the fixture repositories in
+  # scripts/testdata/alert-rules, with the promtool and lokitool
+  # scripts/install-tool.sh pins: a test expecting an alert its rule never fires, rules that do not
+  # parse and an alert table that disagrees with the rules must fail, a
+  # correct set must pass and a repository with no alerts/ folder must skip.
+  alert-rules:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The test and alert-table.py read YAML; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Probe the alert-rules check
+        run: |
+          set -euo pipefail
+          ALERT_RULES_TOOLS="$RUNNER_TEMP/alert-rules" python3 -m unittest -v scripts.test_alert_rules
+
+  # publish-surface's JSR dry run with the jsr CLI its action pins, which
+  # nothing else runs here: this repository publishes no TypeScript package.
+  jsr-dry-run:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The probe reads the pin from action.yml; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Probe the JSR dry run
+        run: python3 scripts/test-publish-surface-jsr.py
+
+  # The meta workflow's renovate job steps, with the Renovate and Node.js versions
+  # that job pins: each broken config scripts/test_renovate_config.py writes must
+  # fail, and this repository's synced Renovate config must pass.
+  renovate-config:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # The test reads the workflows; the set-up interpreter has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Probe the Renovate config check
+        run: |
+          set -euo pipefail
+          RENOVATE_TOOLS="$RUNNER_TEMP/renovate" python3 -m unittest -v scripts.test_renovate_config
+
+  # A TypeScript consumer runs `prettier --check .` over its synced files with the
+  # synced config, so a synced file Prettier would reformat reddens every sync PR.
+  synced-prettier:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # classify-repos.py, which names the synced files, imports PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Probe the synced files with Prettier
+        env:
+          # renovate: datasource=npm depName=prettier
+          PRETTIER_VERSION: 3.10.3
+        run: python3 -m unittest -v scripts.test_synced_prettier
+
+  # The synced ESLint base against a stub @cplieger/ui: the preset loads only
+  # where a project lists ui, fails when it cannot load, and its named blocks
+  # can be dropped or re-scoped; knip finds no ui dependency in a project
+  # without ui. The pins follow a consumer's own.
+  eslint-base:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Lint stub projects with the synced base
+        env:
+          # renovate: datasource=npm depName=eslint
+          ESLINT_VERSION: 10.17.0
+          # renovate: datasource=npm depName=@eslint/js
+          ESLINT_JS_VERSION: 10.0.1
+          # renovate: datasource=npm depName=typescript-eslint
+          TYPESCRIPT_ESLINT_VERSION: 8.77.0
+          # renovate: datasource=npm depName=@typescript/typescript6
+          TYPESCRIPT6_VERSION: 6.0.2
+          # renovate: datasource=npm depName=knip
+          KNIP_VERSION: 6.58.0
+          ESLINT_BASE_REQUIRE: "1"
+        run: python3 -m unittest -v scripts.test_eslint_base
+
+  # The copy-of checker's whole suite. The go-nested job runs it with no
+  # TypeScript compiler and no network, so those tests skip there;
+  # COPY_OF_REQUIRE=1 makes a missing prerequisite fail here instead.
+  copy-of-check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: scripts/copy-of-check/go.mod
+          cache: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      # The version ci.yaml's copy-of job installs.
+      - name: Install TypeScript
+        run: |
+          set -euo pipefail
+          # renovate: datasource=npm depName=@typescript/typescript6
+          VERSION=6.0.2
+          npm install --global --prefix "$RUNNER_TEMP" --ignore-scripts "@typescript/typescript6@${VERSION}"
+
+      - name: Test the copy-of checker
+        working-directory: scripts/copy-of-check
+        env:
+          GOWORK: 'off'
+          COPY_OF_NETWORK: '1'
+          COPY_OF_REQUIRE: '1'
+        run: |
+          set -euo pipefail
+          COPY_OF_TYPESCRIPT="$RUNNER_TEMP/lib/node_modules/@typescript/typescript6" go test -race -count=1 ./...
+
+  # The two-channel release scripts:
+  # release_channels.py (tag shapes and repo tables), promote.py (the
+  # promotion checks), audit.py (the ruleset and webhook grading of both branch
+  # models) and the strict-mode scan of the release-channel workflows' run blocks.
+  release-channel-scripts:
+    runs-on: ubuntu-26.04
+    # A hang detector, not a budget: its suite measures 11 minutes of wall time on four cores
+    # (2824 tests), and a cap set just above a job's normal runtime fails healthy runs on
+    # variance alone.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No step in this job pushes with checkout-persisted credentials;
+          # do not leave the token in .git/config (zizmor: artipacked).
+          persist-credentials: false
+
+      # test_runner_input.py reads each caller template's callee at the commit
+      # the template pins, which this depth-1 checkout lacks.
+      - name: Fetch the commits the caller templates pin
+        run: |
+          set -euo pipefail
+          source scripts/retry.sh
+          mapfile -t pins < <(grep -ohE 'cplieger/ci/\.github/workflows/[A-Za-z0-9_.-]+@[0-9a-f]{40}' \
+            .github/workflow-templates/*.yml | cut -d@ -f2 | sort -u)
+          [ "${#pins[@]}" -gt 0 ] || { echo "::error::no pinned call in the caller templates"; exit 1; }
+          retry git fetch --quiet --no-tags --depth 1 origin "${pins[@]}"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # test_workflow_shell.py parses the workflows, and the set-up interpreter
+      # has no PyYAML.
+      - name: Install PyYAML
+        run: |
+          set -euo pipefail
+          # renovate: datasource=pypi depName=PyYAML
+          VERSION=6.0.5
+          pip install -q --break-system-packages "PyYAML==${VERSION}"
+
+      # The go.work and pinned-install tests run real go builds; ubuntu-26.04
+      # keeps Go only in the tool cache, off PATH.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      # test_root_free_installs.py verifies the signature of the cosign
+      # install-tool.sh pins, and fails in CI when cosign is missing. The
+      # verifier is the installer's own default release, checked against a
+      # digest inside the action, so a swapped asset cannot vouch for itself.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # test_promote.py's preview and check cases run the real version
+      # arithmetic, which shells out to git-cliff; without it they would skip
+      # and report green without running.
+      - name: Install git-cliff
+        run: |
+          set -euo pipefail
+          bash scripts/install-tool.sh "$RUNNER_TEMP/bin" git-cliff
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Probe the release-channel scripts
+        env:
+          # setup-go exports GOTOOLCHAIN=local and lags each Go patch release.
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+  # A called workflow succeeds although a job in it was skipped, so this one fails
+  # unless each test above ran and passed.
+  all-passed:
+    needs:
+      - measurement-scripts
+      - gremlins-smoke
+      - tracker-scripts
+      - alert-rules
+      - jsr-dry-run
+      - renovate-config
+      - synced-prettier
+      - eslint-base
+      - copy-of-check
+      - release-channel-scripts
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check that every test ran and passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" > /dev/null
