@@ -2140,7 +2140,8 @@ jobs:
           ver="${VERSION#v}"
           pkg="$(npm pkg get name | tr -d '\"')"
           npm pkg set version="$ver"
-          node -e "const fs=require('fs'),f='jsr.json',j=JSON.parse(fs.readFileSync(f));j.version='${ver}';fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
+          # scripts/publish-subpackage.sh owns why the package's own scope is excepted.
+          node -e "const fs=require('fs'),f='jsr.json',j=JSON.parse(fs.readFileSync(f));j.version='${ver}';j.minimumDependencyAge??={age:'P1D',exclude:['jsr:${pkg%%/*}/*']};fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
           # A dev build publishes under the `dev` dist-tag so `latest` stays
           # on the stable channel; JSR carries stable versions only.
           NPM_TAG_ARGS=()

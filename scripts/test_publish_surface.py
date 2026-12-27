@@ -121,7 +121,7 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = pathlib.Path(tmp)
             jsr = pkg / 'jsr.json'
-            original = '{"imports": {"e": "jsr:@cplieger/e@^6.6.0-dev.1"}}'
+            original = '{"name": "@o/p", "imports": {"e": "jsr:@cplieger/e@^6.6.0-dev.1"}}'
             jsr.write_text(original)
             seen = {}
 
@@ -140,10 +140,39 @@ class JsrShippedRestoresJsrJson(unittest.TestCase):
             ):
                 shipped = publish_surface.jsr_shipped(pkg)
             self.assertEqual(seen['cmd'][:3], ['npx', '--yes', 'jsr@9.9.9'])
-            self.assertEqual(seen['jsr'], {'imports': {'e': 'jsr:@cplieger/e@^6.5.0'}})
+            self.assertEqual(seen['jsr']['imports'], {'e': 'jsr:@cplieger/e@^6.5.0'})
+            # A sibling's version of today is no reason to refuse the package.
+            self.assertEqual(
+                seen['jsr']['minimumDependencyAge'], {'age': 'P1D', 'exclude': ['jsr:@o/*']}
+            )
             self.assertEqual(jsr.read_text(), original)
             self.assertEqual(shipped, {pathlib.Path('src/index.ts')})
             self.assertIn('^6.6.0-dev.1 -> jsr:@cplieger/e@^6.5.0', log.getvalue())
+
+    def test_the_file_is_restored_where_no_import_was_swapped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = pathlib.Path(tmp)
+            original = '{"name": "@o/p"}'
+            (pkg / 'jsr.json').write_text(original)
+            done = subprocess.CompletedProcess([], 0, f'file://{pkg.resolve()}/src/a.ts (1KB)', '')
+            with unittest.mock.patch.object(publish_surface, 'run', return_value=done):
+                publish_surface.jsr_shipped(pkg)
+            self.assertEqual((pkg / 'jsr.json').read_text(), original)
+
+
+class BothReleasesWriteTheSameJsrJson(unittest.TestCase):
+    def test_the_root_step_and_the_subpackage_script_run_one_line(self):
+        root = pathlib.Path(__file__).parents[1]
+        lines = [
+            [
+                line.strip()
+                for line in (root / path).read_text().splitlines()
+                if "f='jsr.json'" in line
+            ]
+            for path in ('.github/workflows/release.yaml', 'scripts/publish-subpackage.sh')
+        ]
+        self.assertEqual(len(lines[0]), 1)
+        self.assertEqual(lines[0], lines[1])
 
 
 @unittest.mock.patch.dict(os.environ, {'JSR_VERSION': '9.9.9'})
