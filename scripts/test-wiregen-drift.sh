@@ -246,6 +246,20 @@ expect_rc 'test import: passes' 0
 expect_runs 'test import: only the real generator runs' 'wiregen: go -C . run ./cmd/gen'
 expect_absent 'test import: the root package never runs' "$t/RAN-server"
 
+echo 'a command that uses only a package below wiregen'
+t="$WORK/below"
+root_app "$t"
+mkdir -p "$t/cmd/apiversion" "$t/cmd/through"
+printf 'package main\n\nimport (\n\t"os"\n\n\t_ "github.com/cplieger/go/wiregen/v3/apiversion"\n)\n\nfunc main() { _ = os.WriteFile("RAN-apiversion", nil, 0o644); os.Exit(2) }\n' \
+  >"$t/cmd/apiversion/main.go"
+printf '// Command through generates with github.com/cplieger/wiregen/v3.\npackage main\n\nfunc main() {}\n' >"$t/cmd/through/main.go"
+commit "$t"
+run_step "$t"
+expect_rc 'below: passes' 0
+expect_runs 'below: the generators run, one that only names wiregen included' \
+  "$(printf '%s\n' 'wiregen: go -C . run ./cmd/gen' 'wiregen: go -C . run ./cmd/through')"
+expect_absent 'below: the command never runs' "$t/RAN-apiversion"
+
 echo 'generators in fixture directories'
 t="$WORK/fixtures"
 root_app "$t"
