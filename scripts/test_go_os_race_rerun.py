@@ -232,6 +232,7 @@ class CheckResults(unittest.TestCase):
             env = {
                 **os.environ,
                 'RUNNER_TEMP': tmp,
+                'CI_TOOLS': str(ROOT / 'scripts'),
                 'STEP_OUTCOMES': outcomes,
                 'HAND_OFF': check['env']['HAND_OFF'],
                 'GITHUB_OUTPUT': str(output),

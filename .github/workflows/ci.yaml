@@ -1160,10 +1160,13 @@ jobs:
 
       - name: Check results
         if: always()
+        env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
         run: |
           if [ -f /tmp/_ci_failures ]; then
-            echo "::error::Failed validation steps: $(sort -u /tmp/_ci_failures | paste -sd , -)"
             sort -u /tmp/_ci_failures >&2
+            . "$CI_TOOLS/gha-log.sh"
+            gha_annotate error 'Failed validation steps: %s' "$(sort -u /tmp/_ci_failures | paste -sd , -)"
             exit 1
           fi
           echo "All validation steps passed"
@@ -1488,6 +1491,7 @@ jobs:
       - name: Check results
         if: always()
         env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           # One `<id> <outcome>` line per soft step: never toJSON(steps), whose
           # step outputs can pass the kernel's 128 KiB limit for one variable.
           STEP_OUTCOMES: |
@@ -1506,8 +1510,9 @@ jobs:
           failures="/tmp/_ci_failures"
           awk '$2 == "failure" { print "step " $1 }' <<<"$STEP_OUTCOMES" >> "$failures"
           if [ -s "$failures" ]; then
-            echo "::error::Failed validation steps: $(sort -u "$failures" | paste -sd , -)"
             sort -u "$failures" >&2
+            . "$CI_TOOLS/gha-log.sh"
+            gha_annotate error 'Failed validation steps: %s' "$(sort -u "$failures" | paste -sd , -)"
             exit 1
           fi
           echo "All validation steps passed"
@@ -2185,6 +2190,7 @@ jobs:
       - name: Check results
         if: always()
         env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
           # One `<id> <outcome>` line per soft step: never toJSON(steps), whose
           # step outputs can pass the kernel's 128 KiB limit for one variable.
           STEP_OUTCOMES: |
@@ -2221,8 +2227,9 @@ jobs:
           failures="/tmp/_ci_failures"
           awk '$2 == "failure" { print "step " $1 }' <<<"$STEP_OUTCOMES" >> "$failures"
           if [ -s "$failures" ]; then
-            echo "::error::Failed validation steps: $(sort -u "$failures" | paste -sd , -)"
             sort -u "$failures" >&2
+            . "$CI_TOOLS/gha-log.sh"
+            gha_annotate error 'Failed validation steps: %s' "$(sort -u "$failures" | paste -sd , -)"
             exit 1
           fi
           echo "All validation steps passed"
@@ -2283,6 +2290,7 @@ jobs:
       - name: Check results
         if: always()
         env:
+          CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts
           TITLE_OUTCOME: ${{ steps.title.outcome }}
           INTAKE_OUTCOME: ${{ steps.intake.outcome }}
           BASE_REF: ${{ github.base_ref }}
@@ -2295,8 +2303,9 @@ jobs:
             echo "Pull request intake" >> /tmp/_ci_failures
           fi
           if [ -f /tmp/_ci_failures ]; then
-            echo "::error::Failed validation steps: $(sort -u /tmp/_ci_failures | paste -sd , -)"
             sort -u /tmp/_ci_failures >&2
+            . "$CI_TOOLS/gha-log.sh"
+            gha_annotate error 'Failed validation steps: %s' "$(sort -u /tmp/_ci_failures | paste -sd , -)"
             exit 1
           fi
           echo "All validation steps passed"
