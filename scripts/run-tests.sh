@@ -11,8 +11,8 @@ here=$(dirname -- "${BASH_SOURCE[0]}")
 run_one() {
   local file=$1 log rc=0 start=$SECONDS
   log=$(mktemp)
-  case $file in
-    */test_*.py) python3 -m unittest discover -s "${file%/*}" -p "${file##*/}" -v ;;
+  case ${file##*/} in
+    test_*.py) python3 -m unittest discover -s "$(dirname -- "$file")" -p "${file##*/}" -v ;;
     *.py) python3 "$file" ;;
     *) bash "$file" ;;
   esac >"$log" 2>&1 </dev/null || rc=$?
@@ -32,8 +32,9 @@ run_one() {
 }
 
 if [ "${1:-}" = --one ]; then
-  run_one "$2" || exit 1
-  exit 0
+  # A plain call: errexit does not reach inside a function left of `||`.
+  run_one "$2"
+  exit
 fi
 
 [ "$#" -gt 0 ] || {

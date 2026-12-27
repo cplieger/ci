@@ -424,8 +424,9 @@ jobs:
           GOTOOLCHAIN: auto
         run: |
           set -euo pipefail
-          # test_https_fake.py is a helper with no test of its own.
-          grep -l 'def test_' scripts/test_*.py | xargs -d '\n' bash scripts/run-tests.sh
+          # test_https_fake.py is a helper with no test of its own, which discovery fails.
+          printf '%s\n' scripts/test_*.py | grep -vxF scripts/test_https_fake.py \
+            | xargs -d '\n' bash scripts/run-tests.sh
 
   # The probes of what this repository's workflows, actions and synced files do
   # elsewhere: each extracts the shipped shell or runs the shipped script against

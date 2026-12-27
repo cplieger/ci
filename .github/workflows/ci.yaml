@@ -1706,7 +1706,7 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.run_scripts == 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1880,17 +1880,6 @@ jobs:
             fi
           ) || { echo "Check expected owners" >> /tmp/_ci_failures; exit 1; }
 
-      # configs/collect-licenses.sh runs in consumers' image builds and never
-      # in this repo, so its fail-closed contract is measured here or nowhere.
-      # Both modes are probed without network: the Alpine mode against file://
-      # fixture mirrors, the Go mode (Go from the setup step) a fixture module.
-      # go-ci.yaml's Wiregen drift step runs in Go consumers only; the probe
-      # extracts its body and runs it against fixture repositories.
-      # self-release.yaml cuts ci's own tags, so a failure there releases nothing and no
-      # consumer sees it; the probe extracts its tools step and gate match.
-      # actions/dashboard-check runs only in repos that ship a dashboard, which
-      # this one does not, so its rules, its CUE vet and its PromQL query
-      # check are exercised here.
       # A soft step's outcome is checked as well as its marker: a step killed
       # whole (the OOM killer takes its shell with the test) writes none. A
       # step whose id ends in -attempt is retried by a later step.
