@@ -184,7 +184,7 @@ jobs:
           package-manager-cache: false
 
       - name: Probe the JSR dry run
-        run: python3 scripts/test-publish-surface-jsr.py
+        run: exit 1
 
   # The meta workflow's renovate job steps, with the Renovate and Node.js versions
   # that job pins: each broken config scripts/test_renovate_config.py writes must
