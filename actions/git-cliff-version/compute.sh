@@ -576,10 +576,9 @@ fi
 # main has no version, whatever its own commits are (a new repository's scaffold, a dependency
 # update). A nested module keeps its own rule (release.yaml selects it).
 if [ "$CHANNEL" = stable ] && [ -z "$LANE$H_TAG" ] && [ "$PENDING_IN_RANGE" = false ]; then
-  {
-    echo "base="
-    echo "release=false"
-  } >>"$GITHUB_OUTPUT"
+  printf '%s=\n' base dev_version latest anchor_sha version h_tag range_from declared_refusal \
+    declared_refusal_code >>"$GITHUB_OUTPUT"
+  printf '%s\n' release=false change_level=none >>"$GITHUB_OUTPUT"
   echo "::notice::main has no version yet: its first one comes with its first promotion, so this run publishes nothing"
   exit 0
 fi
