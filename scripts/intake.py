@@ -300,11 +300,16 @@ def check_rebuild(repo: inventory.Repo, base: str, head: str) -> list[str]:
 DEV_REF = 'refs/remotes/origin/dev'
 
 
-def check_hotfix(repo: inventory.Repo, base: str, head: str) -> list[str]:
+def check_hotfix(repo: inventory.Repo, main: str, base: str, head: str) -> list[str]:
     dev = repo.commit(DEV_REF)
-    if named := inventory.fixed_on_dev(repo, base, head):
-        problems = (inventory.unheld_fix(repo, sha, base, dev, 'dev') for sha in named)
-        return [problem for problem in problems if problem]
+    if named := inventory.fixed_on_dev(repo, f'{base}..{head}'):
+        problems = []
+        for sha in named:
+            if problem := inventory.unheld_fix(repo, sha, dev, 'dev'):
+                problems.append(problem)
+            elif not inventory.unheld_fix(repo, sha, main, 'main'):
+                problems.append(f'Fixed-On-Dev: {sha} is in main already')
+        return problems
     return [
         f'{path}: {problem}'
         for path in repo.changed(base, head)
@@ -331,7 +336,7 @@ def check_intake(args) -> list[str]:
     if kind == 'sync':
         return check_sync(repo, base, head, load_sync_owned(args.sync_owned))
     if kind == 'hotfix':
-        return check_hotfix(repo, base, head)
+        return check_hotfix(repo, base_tip, base, head)
     return check_rebuild(repo, base, head)
 
 

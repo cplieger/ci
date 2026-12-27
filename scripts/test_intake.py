@@ -912,13 +912,22 @@ class Hotfix(IntakeCase):
             (dev[:12], f"Fixed-On-Dev: '{dev[:12]}' is not a full commit SHA"),
             ('', "Fixed-On-Dev: '' is not a full commit SHA"),
             ('f' * 40, f'Fixed-On-Dev: {"f" * 40} is not a commit of this repository'),
-            (self.fx.base, f'Fixed-On-Dev: {self.fx.base} was in main before this change'),
+            (self.fx.base, f'Fixed-On-Dev: {self.fx.base} is in main already'),
         ):
             with self.subTest(sha=sha):
                 git(self.fx.dir, 'reset', '-q', '--hard', self.fx.base)
                 self.assert_refused(self.apart(sha), why)
                 git(self.fx.dir, 'reset', '-q', '--hard', self.fx.base)
                 self.assert_refused(self.apart(dev, sha), why)
+
+    def test_a_repair_main_took_after_the_hotfix_branched_is_refused(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.fx.write({'main.go': 'package main\n\nfunc repaired() {}\n'})
+        head = self.fx.commit(f'fix: refuse it\n\nFixed-On-Dev: {dev}')
+        self.assert_allowed(self.fx.run('hotfix/login', head))
+        self.assert_refused(
+            self.fx.run('hotfix/login', head, base=dev), f'Fixed-On-Dev: {dev} is in main already'
+        )
 
     def test_a_named_commit_only_the_hotfix_holds_is_refused(self):
         first = self.fx.change({'go.sum': 'y\n'})

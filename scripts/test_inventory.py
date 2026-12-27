@@ -2270,24 +2270,52 @@ class RepairedApart(unittest.TestCase):
         self.git('commit', '-q', '-m', message)
         return self.git('rev-parse', 'HEAD')
 
-    def judged(self, target: str) -> tuple[str, str]:
+    def dominance(self, target: str) -> dict:
         main = self.git('rev-parse', 'main')
         repo = inventory.Repo(str(self.dir))
-        result = inventory.dominance(repo, self.base, main, target, [], self.dir)
+        return inventory.dominance(repo, self.base, main, target, [], self.dir)
+
+    def judged(self, target: str) -> tuple[str, str]:
+        result = self.dominance(target)
         return result['verdict'], result['paths'][0]['reason']
+
+    def reasons(self, target: str) -> list[str]:
+        return [path['reason'] for path in self.dominance(target)['paths']]
 
     def test_a_target_holding_the_named_repair_passes(self):
         self.commit(self.BASE + '// main repairs\n', f'fix: it\n\nFixed-On-Dev: {self.repair}')
         self.assertEqual(
             self.judged(self.repair),
-            ('pass', 'the target holds the commit its Fixed-On-Dev footer names'),
+            ('pass', 'main repairs it in other lines than dev, as its Fixed-On-Dev footer says'),
         )
 
     def test_a_target_from_before_the_named_repair_is_refused(self):
         self.commit(self.BASE + '// main repairs\n', f'fix: it\n\nFixed-On-Dev: {self.repair}')
-        verdict, reason = self.judged(self.before)
-        self.assertEqual(verdict, 'fail')
-        self.assertIn("'// main repairs' is not a line of the target's copy", reason)
+        self.assertEqual(self.judged(self.before)[0], 'fail')
+        self.assertEqual(
+            self.reasons(self.before)[-1], f'Fixed-On-Dev: {self.repair} is not in the target'
+        )
+
+    def test_a_repair_that_only_removes_a_line_is_held_to_its_named_commit_too(self):
+        self.commit('', f'fix: it\n\nFixed-On-Dev: {self.repair}')
+        self.assertEqual(self.judged(self.before)[0], 'fail')
+        self.assertEqual(self.judged(self.repair)[0], 'pass')
+
+    def test_after_a_promotion_a_hotfix_is_judged_from_the_promoted_commit(self):
+        self.commit(self.BASE + '// main repairs\n', f'fix: it\n\nFixed-On-Dev: {self.repair}')
+        tree = self.git('rev-parse', f'{self.repair}^{{tree}}')
+        main = self.git('rev-parse', 'main')
+        merge = self.git('commit-tree', tree, '-p', main, '-p', self.repair, '-m', 'release: it')
+        self.git('reset', '-q', '--hard', merge)
+        self.git('switch', '-q', 'dev')
+        text = self.BASE + '// more\n// dev repairs\n// dev again\n'
+        again = self.commit(text, 'fix: again')
+        self.git('switch', '-q', 'main')
+        text = self.BASE + '// more\n// dev repairs\n// main again\n'
+        self.commit(text, f'fix: again\n\nFixed-On-Dev: {again}')
+        self.base = self.git('merge-base', 'main', 'dev')
+        self.assertEqual(self.base, self.repair)
+        self.assertEqual(self.judged(again)[0], 'pass')
 
     def test_a_footer_excuses_its_own_commit_alone(self):
         named = f'fix: it\n\nFixed-On-Dev: {self.repair}'

@@ -1481,6 +1481,9 @@ def dominance(
     results = []
     for path in changed:
         results.append(_judge_path(repo, base, main, target, path, owned, canonical, pins))
+    for sha in dict.fromkeys(fixed_on_dev(repo, '--first-parent', f'{base}..{main}')):
+        if problem := unheld_fix(repo, sha, target, 'the target'):
+            results.append({'path': 'main', 'status': 'fail', 'reason': problem, 'records': []})
     verdict = 'pass'
     if any(r['status'] == 'uncomparable' for r in results):
         verdict = 'uncomparable'
@@ -1599,15 +1602,15 @@ def uncarried(
 _FIXED_ON_DEV = re.compile(r'^Fixed-On-Dev:[ \t]*(.*?)[ \t]*$', re.MULTILINE)
 
 
-def fixed_on_dev(repo: Repo, base: str, head: str) -> list[str]:
-    """The values of every `Fixed-On-Dev:` footer in base..head: each the full SHA of the
-    dev commit that repairs the same fault in dev's own code."""
-    return _FIXED_ON_DEV.findall(repo.output('log', '--format=%B', f'{base}..{head}'))
+def fixed_on_dev(repo: Repo, *revs: str) -> list[str]:
+    """The value of every `Fixed-On-Dev:` footer in the messages `git log revs` reads:
+    each the full SHA of the dev commit that repairs the same fault in dev's own code."""
+    return _FIXED_ON_DEV.findall(repo.output('log', '--format=%B', *revs))
 
 
-def unheld_fix(repo: Repo, sha: str, base: str, rev: str, name: str) -> str | None:
-    """Why the commit a `Fixed-On-Dev:` footer names is no repair `rev` holds, None when
-    it is one: a full SHA, contained in `rev` and not in `base`. `name` names `rev`."""
+def unheld_fix(repo: Repo, sha: str, rev: str, name: str) -> str | None:
+    """Why `rev` does not hold the commit a `Fixed-On-Dev:` footer names, None when it
+    does. `name` names `rev`."""
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         return f"Fixed-On-Dev: '{sha}' is not a full commit SHA"
     try:
@@ -1616,23 +1619,20 @@ def unheld_fix(repo: Repo, sha: str, base: str, rev: str, name: str) -> str | No
         return f'Fixed-On-Dev: {sha} is not a commit of this repository'
     if repo.git('rev-list', '--max-count=1', sha, f'^{rev}'):
         return f'Fixed-On-Dev: {sha} is not in {name}'
-    if not repo.git('rev-list', '--max-count=1', sha, f'^{base}'):
-        return f'Fixed-On-Dev: {sha} was in main before this change'
     return None
 
 
 def _repaired_apart(repo: Repo, base: str, main: str, target: str, path: str, earlier) -> bool:
     """Whether every main commit whose change to `path` the target does not carry names
-    the dev commits that repair the same fault, and the target holds them all."""
+    a repair on dev. dominance refuses a target that lacks one of those."""
     apart = False
-    for sha in repo.git('log', '--format=%H', f'{base}..{main}', '--', f':(literal){path}').split():
-        parent = repo.first_parent(sha)
-        if not uncarried(repo, parent, sha, path, target, 'the target', earlier):
-            continue
-        named = fixed_on_dev(repo, parent, sha)
-        if not named or any(unheld_fix(repo, n, parent, target, 'the target') for n in named):
-            return False
-        apart = True
+    for sha in repo.git(
+        'log', '--first-parent', '--format=%H', f'{base}..{main}', '--', f':(literal){path}'
+    ).split():
+        if uncarried(repo, repo.first_parent(sha), sha, path, target, 'the target', earlier):
+            if not fixed_on_dev(repo, '--max-count=1', sha):
+                return False
+            apart = True
     return apart
 
 
@@ -1674,7 +1674,9 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         earlier = _dev_shas(repo, base, target, path)
         if problem := uncarried(repo, base, main, path, target, 'the target', earlier):
             if _repaired_apart(repo, base, main, target, path, earlier):
-                entry['reason'] = 'the target holds the commit its Fixed-On-Dev footer names'
+                entry['reason'] = (
+                    'main repairs it in other lines than dev, as its Fixed-On-Dev footer says'
+                )
             else:
                 entry.update(status='fail', reason=problem)
         elif repo.has(main, path):
