@@ -83,7 +83,7 @@ jobs:
             # An image repo is one with a root Dockerfile. Checking via the API
             # avoids cloning the ~30 library repos to discover they have none.
             rc=0
-            gh_api "repos/$full/contents/Dockerfile" >/dev/null 2>"$RUNNER_TEMP/dockerfile.err" || rc=$?
+            gh_api "repos/$full/contents/Dockerfile?ref=main" >/dev/null 2>"$RUNNER_TEMP/dockerfile.err" || rc=$?
             case "$rc" in
               0) ;;
               4) continue ;;
@@ -92,7 +92,8 @@ jobs:
                 exit 1
                 ;;
             esac
-            git clone --quiet --depth 1 --single-branch \
+            # main, not the default branch: the page describes the stable image.
+            git clone --quiet --depth 1 --branch main \
               "https://github.com/$full.git" "$RUNNER_TEMP/hubsync/$r"
             count=$((count + 1))
           done

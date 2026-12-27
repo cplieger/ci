@@ -287,6 +287,60 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(len(run.paths('POST')), 1)
 
 
+HOUR = 3600
+
+
+def scans(*rows: tuple[float, str | None]) -> dict:
+    """A run list, newest first: each run's age in hours, and how it ended or None."""
+    listing = runs(*(hours * HOUR for hours, _ in rows))
+    for i, (run, (_, end)) in enumerate(zip(listing['workflow_runs'], rows, strict=True), 1):
+        run |= {
+            'status': 'completed' if end else 'in_progress',
+            'conclusion': end,
+            'html_url': f'https://github.com/cplieger/ui/actions/runs/{i}',
+        }
+    return listing
+
+
+class Unscanned(unittest.TestCase):
+    def unscanned(self, *replies) -> ds.Row | None:
+        client, _, _ = api(*replies)
+        return ds.unscanned(client, TARGET, NOW)
+
+    def test_a_branch_without_a_good_scan_for_two_nights_is_a_failed_row(self):
+        for rows in (
+            ((24, 'failure'), (48, 'failure'), (72, 'success')),
+            ((24, None), (48, 'cancelled'), (72, 'failure')),
+            ((72, 'success'),),
+        ):
+            with self.subTest(rows):
+                row = self.unscanned(reply(200, scans(*rows)))
+                self.assertTrue(row.failed)
+                self.assertEqual(
+                    row.note,
+                    'no scan has succeeded for 60 hours, the newest:'
+                    ' https://github.com/cplieger/ui/actions/runs/1',
+                )
+
+    def test_one_bad_night_a_running_scan_or_a_new_branch_is_quiet(self):
+        for rows in (
+            ((24, 'success'), (48, 'failure')),
+            ((24, 'failure'), (48, 'success'), (72, 'failure')),
+            ((1, None), (24, 'failure'), (48, 'success')),
+            ((24, 'failure'), (48, 'failure')),
+            (),
+        ):
+            with self.subTest(rows):
+                self.assertIsNone(self.unscanned(reply(200, scans(*rows))))
+
+    def test_scans_that_cannot_be_read_are_a_failed_row(self):
+        for answer in (reply(403, {'message': 'no'}), reply(200, {'workflow_runs': [{}]})):
+            with self.subTest(answer.returncode):
+                row = self.unscanned(answer)
+                self.assertTrue(row.failed)
+                self.assertIn('could not be read', row.note)
+
+
 class All(unittest.TestCase):
     def test_one_row_s_refusal_leaves_the_others_dispatched_and_the_writes_paced(self):
         client, run, _ = api(reply(204), reply(404, {'message': 'Not Found'}), reply(204))
@@ -307,18 +361,24 @@ class Report(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             summary = pathlib.Path(tmp) / 'summary.md'
             summary.write_text('')
+            output = pathlib.Path(tmp) / 'output'
             out = io.StringIO()
             with (
-                unittest.mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary)}),
+                unittest.mock.patch.dict(
+                    os.environ, {'GITHUB_STEP_SUMMARY': str(summary), 'GITHUB_OUTPUT': str(output)}
+                ),
                 unittest.mock.patch('sys.stdout', out),
                 unittest.mock.patch('sys.stderr', out),
             ):
                 ds.report(rows)
             written = summary.read_text()
+            details = output.read_text().splitlines()
         self.assertIn('| cplieger/ui | main | dispatched |  |', written)
         self.assertIn('| cplieger/go | dev | failed | HTTP 500 |', written)
         self.assertIn('::error::cplieger/go at dev: HTTP 500', out.getvalue())
-        self.assertIn('rows: 2, undispatched: 1', out.getvalue())
+        self.assertIn('rows: 2, failed: 1', out.getvalue())
+        self.assertEqual(details[1:-1], ['- cplieger/go at dev: HTTP 500'])
+        self.assertEqual(details[0], f'failed<<{details[-1]}')
 
 
 class Main(unittest.TestCase):
@@ -342,6 +402,7 @@ class Main(unittest.TestCase):
         with (
             unittest.mock.patch.object(ds, 'client', return_value=client),
             unittest.mock.patch.object(ds.time, 'sleep', lambda _: None),
+            unittest.mock.patch.object(ds.time, 'time', lambda: NOW),
             unittest.mock.patch('sys.stdout', out),
             unittest.mock.patch('sys.stderr', out),
         ):
@@ -354,6 +415,7 @@ class Main(unittest.TestCase):
             reply(200, REPOS),
             reply(200, {'id': 1}),
             reply(200, {'id': 2}),
+            *[reply(200, scans((24, 'success')))] * 3,
             reply(204),
             reply(204),
             reply(204),
@@ -367,13 +429,26 @@ class Main(unittest.TestCase):
                 'repos/cplieger/knell/actions/workflows/security.yml/dispatches',
             ],
         )
-        self.assertIn('rows: 3, undispatched: 0', out)
+        self.assertIn('rows: 3, failed: 0', out)
+
+    def test_a_branch_whose_scans_keep_failing_is_dispatched_and_fails_the_run(self):
+        rc, out, run = self.main(
+            reply(200, USER),
+            reply(200, [repo('docker-age', 'main')]),
+            reply(200, {'id': 1}),
+            reply(200, scans((24, 'failure'), (48, 'failure'), (72, 'success'))),
+            reply(204),
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(run.paths('POST')), 1)
+        self.assertIn('::error::cplieger/docker-age at main: no scan has succeeded', out)
 
     def test_a_row_that_never_landed_fails_the_run(self):
         rc, out, _ = self.main(
             reply(200, USER),
             reply(200, [repo('docker-age', 'main')]),
             reply(200, {'id': 1}),
+            reply(200, scans()),
             reply(404, {'message': 'Not Found'}),
         )
         self.assertEqual(rc, 1)
@@ -384,6 +459,7 @@ class Main(unittest.TestCase):
             reply(200, USER),
             reply(200, REPOS),
             reply(200, {'id': 1}),
+            reply(200, scans((24, 'success'))),
             reply(204),
             argv=('--only', 'docker-age'),
         )
@@ -425,6 +501,7 @@ class Main(unittest.TestCase):
                     reply(200, {'login': name, 'type': kind}),
                     reply(200, owner_fixture.TWO_OWNER_LISTING),
                     reply(200, {'id': 1}),
+                    reply(200, scans((24, 'success'))),
                     reply(204),
                 )
                 self.assertEqual(rc, 0, out)
@@ -434,6 +511,10 @@ class Main(unittest.TestCase):
                         f'users/{name}',
                         LISTING_URL[name],
                         f'repos/{full}/actions/workflows/security.yml',
+                        (
+                            f'https://api.github.com/repos/{full}/actions/workflows/security.yml/runs'
+                            '?event=workflow_dispatch&branch=main&per_page=20&page=1'
+                        ),
                     ],
                 )
                 self.assertEqual(

@@ -19,8 +19,12 @@ it is never repeated blindly: after a settle, the workflow's runs for that branc
 read, and the call is sent again only when no run of this attempt's window is there.
 A duplicate scan would cost minutes; a lost one leaves a repository unscanned for the
 day, which is what happened to cplieger/ui on 2026-11-30 (ci #1259). Every row is
-reported whatever its neighbours did, and the job fails only for a row that ended
+reported whatever its neighbours did, and the job fails for a row that ended
 undispatched.
+
+A dispatched scan runs in its own repository, which tells nobody when it fails. So each
+run first reads the earlier ones, and fails for a branch where none has succeeded within
+OVERDUE. One failure alone is not reported, since the next scan repeats it.
 
 Stdlib only.
 """
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 import time
 from datetime import datetime
@@ -55,6 +60,8 @@ SETTLE = 10
 # attempt's own clock, less the skew between the runner and GitHub.
 SLACK = 120
 ATTEMPTS = 4
+# Two nights without a good scan, and the hours a night's scan may start late.
+OVERDUE = 60 * 3600
 
 
 class Target(NamedTuple):
@@ -73,7 +80,7 @@ class Row(NamedTuple):
 
     @property
     def failed(self) -> bool:
-        return self.state == 'failed'
+        return self.state in ('failed', 'not scanned')
 
 
 def client(pacer: ghrest.Pacer) -> ghrest.Client:
@@ -136,16 +143,40 @@ def created_at(run: dict) -> float:
     raise ghrest.ApiError(None, f'a run carries no creation time {run!r:.200}')
 
 
+def runs_path(target: Target) -> str:
+    """The listing of the `workflow_dispatch` runs of `target`, newest first."""
+    return (
+        f'repos/{target.full_name}/actions/workflows/{WORKFLOW}/runs'
+        f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}'
+    )
+
+
+def unscanned(api: ghrest.Client, target: Target, now: float) -> Row | None:
+    """A failed row when no scan of `target` has succeeded within OVERDUE, or when its
+    scans cannot be read. A branch whose first scan is younger than that is new."""
+
+    def settles(run: dict) -> bool:
+        return run.get('conclusion') == 'success' or now - created_at(run) > OVERDUE
+
+    try:
+        runs = api.runs(runs_path(target), stop=settles, per_page=20)
+        overdue = bool(runs) and now - created_at(runs[-1]) > OVERDUE
+    except ghrest.ApiError as err:
+        return Row(target, 'not scanned', f'its scans could not be read: {err}')
+    if not overdue:
+        return None
+    note = (
+        f'no scan has succeeded for {OVERDUE // 3600} hours, the newest: {runs[0].get("html_url")}'
+    )
+    return Row(target, 'not scanned', note)
+
+
 def dispatched_since(api: ghrest.Client, target: Target, since: float) -> bool:
     """Whether a `workflow_dispatch` run of `target` was created at or after `since`.
     The listing is newest first, so its first run answers: an empty page before
     it is not the end, and no run listed at all is the only `False` it gives
     without one."""
-    path = (
-        f'repos/{target.full_name}/actions/workflows/{WORKFLOW}/runs'
-        f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}'
-    )
-    newest = api.runs(path, stop=lambda _run: True, per_page=20)
+    newest = api.runs(runs_path(target), stop=lambda _run: True, per_page=20)
     return bool(newest) and created_at(newest[0]) >= since
 
 
@@ -207,8 +238,25 @@ def table(rows: list[Row]) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def publish_failed(rows: list[Row]) -> None:
+    """Hand the failed rows to the step's `failed` output, which daily-security.yaml
+    passes to its notify job, so the issue names them."""
+    path = os.environ.get('GITHUB_OUTPUT')
+    if not path:
+        return
+    body = ''.join(
+        f'- {r.target.full_name} at {r.target.ref}: {workflow_commands.shown(r.note)}\n'
+        for r in rows
+        if r.failed
+    )
+    delimiter = secrets.token_hex(16)
+    with open(path, 'a') as fh:
+        fh.write(f'failed<<{delimiter}\n{body}{delimiter}\n')
+
+
 def report(rows: list[Row]) -> None:
     """Log the table, append it to the step summary, and annotate every failed row."""
+    publish_failed(rows)
     text = table(rows)
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
@@ -223,7 +271,7 @@ def report(rows: list[Row]) -> None:
                 ),
                 file=sys.stderr,
             )
-    workflow_commands.say(t'rows: {len(rows)}, undispatched: {sum(r.failed for r in rows)}')
+    workflow_commands.say(t'rows: {len(rows)}, failed: {sum(r.failed for r in rows)}')
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,7 +313,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         report([Row(t, 'would dispatch', '') for t in rows] + refused)
         return 1 if refused else 0
-    results = dispatch_all(api, rows) + refused
+    earlier = [
+        row
+        for _, row in fanout.ordered(rows, lambda t: unscanned(api, t, time.time()), WORKERS)
+        if row
+    ]
+    results = dispatch_all(api, rows) + refused + earlier
     report(results)
     return 1 if any(r.failed for r in results) else 0
 

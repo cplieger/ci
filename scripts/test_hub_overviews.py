@@ -418,7 +418,8 @@ LISTING_READS = {
     'cplieger': 'api --paginate user/repos?affiliation=owner',
     'escarcelle': 'api --paginate orgs/escarcelle/repos',
 }
-CLONE = 'git clone --quiet --depth 1 --single-branch'
+# The Hub page describes the stable image, which main holds; the default branch is dev.
+CLONE = 'git clone --quiet --depth 1 --branch main'
 WORKFLOW_GIT_STUB = """#!/usr/bin/env bash
 printf 'git %s\\n' "$*" >>"$STUB_LOG"
 """
@@ -477,7 +478,7 @@ class SyncWorkflow(unittest.TestCase):
                     [
                         f'gh api users/{owner_} --jq .type',
                         f'gh {LISTING_READS[owner_]}',
-                        f'gh api repos/{own}/contents/Dockerfile',
+                        f'gh api repos/{own}/contents/Dockerfile?ref=main',
                         f'{CLONE} https://github.com/{own}.git {result["runner_temp"]}/hubsync/{name}',
                     ],
                 )
