@@ -895,6 +895,35 @@ class Hotfix(IntakeCase):
             f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
         )
 
+    def apart(self, *named: str, files: dict[str, str | None] | None = None) -> tuple[int, str]:
+        """A hotfix written in lines dev lacks, whose message names `named`."""
+        self.fx.write(files or {'main.go': 'package main\n\nfunc repaired() {}\n'})
+        footers = '\n'.join(f'Fixed-On-Dev: {sha}' for sha in named)
+        return self.fx.run('hotfix/login', self.fx.commit(f'fix: refuse it\n\n{footers}'))
+
+    def test_a_repair_in_other_lines_is_allowed_when_it_names_devs_repair(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.assert_refused(self.apart(), "'func repaired() {}' is not a line of dev's copy")
+        self.assert_allowed(self.apart(dev, files={'main.go': 'package main\n\nfunc other() {}\n'}))
+
+    def test_a_named_repair_dev_does_not_hold_is_refused(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        for sha, why in (
+            (dev[:12], f"Fixed-On-Dev: '{dev[:12]}' is not a full commit SHA"),
+            ('', "Fixed-On-Dev: '' is not a full commit SHA"),
+            ('f' * 40, f'Fixed-On-Dev: {"f" * 40} is not a commit of this repository'),
+            (self.fx.base, f'Fixed-On-Dev: {self.fx.base} was in main before this change'),
+        ):
+            with self.subTest(sha=sha):
+                git(self.fx.dir, 'reset', '-q', '--hard', self.fx.base)
+                self.assert_refused(self.apart(sha), why)
+                git(self.fx.dir, 'reset', '-q', '--hard', self.fx.base)
+                self.assert_refused(self.apart(dev, sha), why)
+
+    def test_a_named_commit_only_the_hotfix_holds_is_refused(self):
+        first = self.fx.change({'go.sum': 'y\n'})
+        self.assert_refused(self.apart(first), f'Fixed-On-Dev: {first} is not in dev')
+
     def test_a_hotfix_head_from_a_fork_is_refused(self):
         self.assert_refused(
             self.hotfix({'main.go': self.FIXED}, head_repo='someone/demo'),

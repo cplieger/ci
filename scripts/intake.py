@@ -302,6 +302,9 @@ DEV_REF = 'refs/remotes/origin/dev'
 
 def check_hotfix(repo: inventory.Repo, base: str, head: str) -> list[str]:
     dev = repo.commit(DEV_REF)
+    if named := inventory.fixed_on_dev(repo, base, head):
+        problems = (inventory.unheld_fix(repo, sha, base, dev, 'dev') for sha in named)
+        return [problem for problem in problems if problem]
     return [
         f'{path}: {problem}'
         for path in repo.changed(base, head)

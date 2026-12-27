@@ -2236,6 +2236,72 @@ class WholeSurfaceAddedOrDeleted(FixtureCase):
                 )
 
 
+class RepairedApart(unittest.TestCase):
+    """A hotfix main took in its own lines, naming the commit that repairs dev."""
+
+    BASE = 'package main\n'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.git('init', '-q', '-b', 'main')
+        self.base = self.commit(self.BASE, 'chore: base')
+        self.git('switch', '-q', '-c', 'dev')
+        self.before = self.commit(self.BASE + '// more\n', 'feat: more')
+        self.repair = self.commit(self.BASE + '// more\n// dev repairs\n', 'fix: refuse it')
+        self.git('switch', '-q', 'main')
+
+    def git(self, *args: str) -> str:
+        env = {
+            **os.environ,
+            'GIT_CONFIG_GLOBAL': os.devnull,
+            'GIT_CONFIG_NOSYSTEM': '1',
+            **{f'GIT_{who}_NAME': 't' for who in ('AUTHOR', 'COMMITTER')},
+            **{f'GIT_{who}_EMAIL': 't@example.invalid' for who in ('AUTHOR', 'COMMITTER')},
+        }
+        return subprocess.run(
+            ['git', '-C', str(self.dir), *args], check=True, capture_output=True, text=True, env=env
+        ).stdout.strip()
+
+    def commit(self, text: str, message: str) -> str:
+        (self.dir / 'main.go').write_text(text)
+        self.git('add', 'main.go')
+        self.git('commit', '-q', '-m', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def judged(self, target: str) -> tuple[str, str]:
+        main = self.git('rev-parse', 'main')
+        repo = inventory.Repo(str(self.dir))
+        result = inventory.dominance(repo, self.base, main, target, [], self.dir)
+        return result['verdict'], result['paths'][0]['reason']
+
+    def test_a_target_holding_the_named_repair_passes(self):
+        self.commit(self.BASE + '// main repairs\n', f'fix: it\n\nFixed-On-Dev: {self.repair}')
+        self.assertEqual(
+            self.judged(self.repair),
+            ('pass', 'the target holds the commit its Fixed-On-Dev footer names'),
+        )
+
+    def test_a_target_from_before_the_named_repair_is_refused(self):
+        self.commit(self.BASE + '// main repairs\n', f'fix: it\n\nFixed-On-Dev: {self.repair}')
+        verdict, reason = self.judged(self.before)
+        self.assertEqual(verdict, 'fail')
+        self.assertIn("'// main repairs' is not a line of the target's copy", reason)
+
+    def test_a_footer_excuses_its_own_commit_alone(self):
+        named = f'fix: it\n\nFixed-On-Dev: {self.repair}'
+        self.commit(self.BASE + '// main repairs\n', named)
+        self.commit(self.BASE + '// main repairs\n// and more\n', 'fix: another')
+        self.assertEqual(self.judged(self.repair)[0], 'fail')
+
+    def test_a_carried_commit_beside_it_needs_no_footer(self):
+        self.commit(self.BASE + '// more\n', 'fix: more')
+        named = f'fix: it\n\nFixed-On-Dev: {self.repair}'
+        self.commit(self.BASE + '// more\n// main repairs\n', named)
+        self.assertEqual(self.judged(self.repair)[0], 'pass')
+
+
 class NonMachinePath(FixtureCase):
     fixture = 'non-machine-path'
 

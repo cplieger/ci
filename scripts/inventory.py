@@ -1596,6 +1596,46 @@ def uncarried(
     return None
 
 
+_FIXED_ON_DEV = re.compile(r'^Fixed-On-Dev:[ \t]*(.*?)[ \t]*$', re.MULTILINE)
+
+
+def fixed_on_dev(repo: Repo, base: str, head: str) -> list[str]:
+    """The values of every `Fixed-On-Dev:` footer in base..head: each the full SHA of the
+    dev commit that repairs the same fault in dev's own code."""
+    return _FIXED_ON_DEV.findall(repo.output('log', '--format=%B', f'{base}..{head}'))
+
+
+def unheld_fix(repo: Repo, sha: str, base: str, rev: str, name: str) -> str | None:
+    """Why the commit a `Fixed-On-Dev:` footer names is no repair `rev` holds, None when
+    it is one: a full SHA, contained in `rev` and not in `base`. `name` names `rev`."""
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        return f"Fixed-On-Dev: '{sha}' is not a full commit SHA"
+    try:
+        repo.commit(sha)
+    except InventoryError:
+        return f'Fixed-On-Dev: {sha} is not a commit of this repository'
+    if repo.git('rev-list', '--max-count=1', sha, f'^{rev}'):
+        return f'Fixed-On-Dev: {sha} is not in {name}'
+    if not repo.git('rev-list', '--max-count=1', sha, f'^{base}'):
+        return f'Fixed-On-Dev: {sha} was in main before this change'
+    return None
+
+
+def _repaired_apart(repo: Repo, base: str, main: str, target: str, path: str, earlier) -> bool:
+    """Whether every main commit whose change to `path` the target does not carry names
+    the dev commits that repair the same fault, and the target holds them all."""
+    apart = False
+    for sha in repo.git('log', '--format=%H', f'{base}..{main}', '--', f':(literal){path}').split():
+        parent = repo.first_parent(sha)
+        if not uncarried(repo, parent, sha, path, target, 'the target', earlier):
+            continue
+        named = fixed_on_dev(repo, parent, sha)
+        if not named or any(unheld_fix(repo, n, parent, target, 'the target') for n in named):
+            return False
+        apart = True
+    return apart
+
+
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
@@ -1633,7 +1673,10 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         # or a deletion.
         earlier = _dev_shas(repo, base, target, path)
         if problem := uncarried(repo, base, main, path, target, 'the target', earlier):
-            entry.update(status='fail', reason=problem)
+            if _repaired_apart(repo, base, main, target, path, earlier):
+                entry['reason'] = 'the target holds the commit its Fixed-On-Dev footer names'
+            else:
+                entry.update(status='fail', reason=problem)
         elif repo.has(main, path):
             entry['reason'] = (
                 "every line main added is a line of the target's or an earlier dev copy"
