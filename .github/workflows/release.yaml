@@ -454,6 +454,7 @@ jobs:
           DEV_VERSION: ${{ steps.cliff.outputs.dev_version }}
           LATEST: ${{ steps.cliff.outputs.latest }}
           ANCHOR_SHA: ${{ steps.cliff.outputs.anchor_sha }}
+          CLIFF_RELEASE: ${{ steps.cliff.outputs.release }}
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
@@ -469,6 +470,16 @@ jobs:
               echo "dev_version="
             } >> "$GITHUB_OUTPUT"
             echo "Selected: no root release (the root has no Dockerfile, jsr.json or go.mod); nested lanes release on their own"
+            exit 0
+          fi
+          if [ -z "$BASE" ] && [ "$CLIFF_RELEASE" = false ]; then
+            {
+              echo "version="
+              echo "release=false"
+              echo "base="
+              echo "dev_version="
+            } >> "$GITHUB_OUTPUT"
+            echo "Selected: no root release (main has no version before its first promotion)"
             exit 0
           fi
           if [ -z "$BASE" ]; then
