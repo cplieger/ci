@@ -428,8 +428,8 @@ def jsr_shipped(pkg_dir: Path) -> set[Path]:
         wc.say(t'jsr dry run:  {key} {old} -> {new} (dev builds are not on JSR)')
     scope = str(config.get('name')).split('/', maxsplit=1)[0]
     config.setdefault('minimumDependencyAge', {'age': 'P1D', 'exclude': [f'jsr:{scope}/*']})
-    jsr_path.write_text(json.dumps(config, indent=2) + '\n')
     try:
+        jsr_path.write_text(json.dumps(config, indent=2) + '\n')
         proc = run(
             ['npx', '--yes', f'jsr@{version}', 'publish', '--dry-run', '--allow-dirty'],
             cwd=pkg_dir,
