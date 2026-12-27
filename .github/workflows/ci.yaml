@@ -2496,6 +2496,7 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/.cplieger-ci/scripts/merge_order.py"

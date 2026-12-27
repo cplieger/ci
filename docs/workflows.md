@@ -34,7 +34,7 @@ A push or a manual run selects its jobs from the whole checkout, each under its 
 
 The `shell` and `scripts` jobs never both run, so no shell script is checked twice.
 
-`validate`, the last job, also protects an order to merge. GitHub's auto-merge stays on when somebody with write access pushes another commit, and would merge that commit unreviewed. So on a pull request into `dev`, `validate` fails while auto-merge was switched on before the newest push. Have the new commit reviewed, switch auto-merge off and on again, and rerun the failed job. Switching it on a second time without switching it off keeps the old time and the old commit message. A pull request that an App both ordered and pushed, such as Renovate's, passes.
+`validate`, the last job, also protects an order to merge. GitHub's auto-merge stays on when somebody with write access pushes another commit, and would merge that commit unreviewed. So on a pull request into `dev`, `validate` fails while auto-merge was switched on before the newest push. Have the new commit reviewed, switch auto-merge off and on again, and rerun the failed job. Switching it on a second time without switching it off keeps the old time and the old commit message. Auto-merge that an App switched on, such as Renovate's, holds while only Apps push.
 
 The Ports table is the table in the cplieger docs repository's `docs/hardening.md` whose first two columns are headed `App` and `Port`, outside code blocks. `scripts/ports-check.py --table` reads it against `ports.yaml`. Each row names a live entry by its repository's name, once, and every live entry that lists a port has a row.
 

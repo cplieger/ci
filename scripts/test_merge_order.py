@@ -18,33 +18,39 @@ ENV = {
     'NUMBER': '7',
     'HEAD_REPO': 'cplieger/demo',
     'HEAD_REF': 'feat/a+b',
+    'HEAD_SHA': 'b' * 40,
 }
 
 
 class Api:
-    """GitHub's two answers; `lost` calls of the first are lost."""
+    """GitHub's two answers; before each, the `first` ones, an exception raised."""
 
-    def __init__(self, order=None, push=None, lost=0):
-        self.order, self.push, self.lost, self.calls = order, push, lost, []
+    def __init__(self, order=None, *pushes, first=()):
+        self.order, self.pushes, self.first, self.calls = order, list(pushes), list(first), []
+
+    def answer(self, usual):
+        got = self.first.pop(0) if self.first else usual
+        if isinstance(got, Exception):
+            raise got
+        return got
 
     def send(self, method, path, body):
         self.calls.append((method, path, body['variables']))
-        if self.lost:
-            self.lost -= 1
-            raise ghrest.ApiError(None, 'lost')
-        return {'data': {'repository': {'pullRequest': {'autoMergeRequest': self.order}}}}
+        return self.answer(
+            {'data': {'repository': {'pullRequest': {'autoMergeRequest': self.order}}}}
+        )
 
     def get(self, path):
         self.calls.append(('GET', path))
-        return [self.push]
+        return self.answer(self.pushes)
 
 
 def ordered(at, by='User'):
     return {'enabledAt': at, 'enabledBy': {'__typename': by}}
 
 
-def pushed(at, by='User'):
-    return {'timestamp': at, 'actor': {'type': by}}
+def pushed(at, by='User', after='b' * 40):
+    return {'timestamp': at, 'actor': {'type': by}, 'after': after}
 
 
 class MergeOrder(unittest.TestCase):
@@ -71,7 +77,11 @@ class MergeOrder(unittest.TestCase):
             # The App's next version on a request a person ordered.
             (ordered(EARLY), pushed(LATE, 'Bot'), 1),
             # Accounts that are gone.
-            ({'enabledAt': EARLY, 'enabledBy': None}, {'timestamp': LATE, 'actor': None}, 1),
+            (
+                {'enabledAt': EARLY, 'enabledBy': None},
+                {'timestamp': LATE, 'actor': None, 'after': 'b' * 40},
+                1,
+            ),
         ):
             with self.subTest(order=order, push=push):
                 got, out = self.run_main(Api(order, push))
@@ -85,7 +95,7 @@ class MergeOrder(unittest.TestCase):
             api.calls,
             [
                 ('POST', 'graphql', {'owner': 'cplieger', 'name': 'demo', 'number': 7}),
-                ('GET', 'repos/someone/demo/activity?ref=refs%2Fheads%2Ffeat%2Fa%2Bb&per_page=1'),
+                ('GET', 'repos/someone/demo/activity?ref=refs%2Fheads%2Ffeat%2Fa%2Bb&per_page=100'),
             ],
         )
 
@@ -96,11 +106,29 @@ class MergeOrder(unittest.TestCase):
                 self.assertEqual(self.run_main(api, **env)[0], 0)
                 self.assertEqual(api.calls, [])
 
-    def test_a_lost_answer_is_asked_again_and_silence_never_passes(self):
-        api = Api(ordered(EARLY), pushed(LATE), lost=3)
+    def test_an_app_s_push_does_not_cover_a_person_s_before_it(self):
+        app, person = pushed(LATE, 'Bot'), pushed('2027-01-02T09:30:00Z', after='a' * 40)
+        first = pushed('2027-01-02T08:00:00Z', after='c' * 40)
+        self.assertEqual(self.run_main(Api(ordered(EARLY, 'Bot'), app, person, first))[0], 1)
+        self.assertEqual(self.run_main(Api(ordered(EARLY, 'Bot'), app, first))[0], 0)
+
+    def test_an_unusable_answer_is_asked_again(self):
+        broken = {'data': {'repository': None}, 'errors': [{'message': 'timeout'}]}
+        lost = ghrest.ApiError(None, 'lost')
+        good = {'data': {'repository': {'pullRequest': {'autoMergeRequest': ordered(EARLY)}}}}
+        stale = [pushed('2027-01-02T08:00:00Z', after='a' * 40)]
+        api = Api(ordered(EARLY), pushed(LATE), first=[lost, broken, good, [], stale])
         self.assertEqual(self.run_main(api)[0], 1)
-        with self.assertRaises(ghrest.ApiError):
-            self.run_main(Api(lost=4))
+        self.assertEqual(len(api.calls), 6)
+
+    def test_silence_never_passes_for_no_order(self):
+        for first in (
+            [ghrest.ApiError(None, 'lost')] * 4,
+            [{'data': {'repository': {'pullRequest': {'autoMergeRequest': None}}}, 'errors': ['x']}]
+            * 4,
+        ):
+            with self.subTest(first=first), self.assertRaises((ghrest.ApiError, ValueError)):
+                self.run_main(Api(first=first))
 
     def test_the_last_job_runs_it_for_every_event(self):
         job = load(META)['jobs']['validate']
