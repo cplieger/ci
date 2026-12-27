@@ -1481,7 +1481,7 @@ def dominance(
     results = []
     for path in changed:
         results.append(_judge_path(repo, base, main, target, path, owned, canonical, pins))
-    for sha in dict.fromkeys(fixed_on_dev(repo, '--first-parent', f'{base}..{main}')):
+    for sha in repairs_on_main(repo, '--first-parent', f'{base}..{main}'):
         if problem := unheld_fix(repo, sha, target, 'the target'):
             results.append({'path': 'main', 'status': 'fail', 'reason': problem, 'records': []})
     verdict = 'pass'
@@ -1599,6 +1599,7 @@ def uncarried(
     return None
 
 
+_SHA = re.compile('[0-9a-f]{40}')
 _FIXED_ON_DEV = re.compile(r'^Fixed-On-Dev:[ \t]*(.*?)[ \t\r]*$', re.MULTILINE)
 
 
@@ -1611,7 +1612,7 @@ def fixed_on_dev(repo: Repo, *revs: str) -> list[str]:
 def unheld_fix(repo: Repo, sha: str, rev: str, name: str) -> str | None:
     """Why `rev` does not hold the commit a `Fixed-On-Dev:` footer names, None when it
     does. `name` names `rev`."""
-    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+    if not _SHA.fullmatch(sha):
         return f"Fixed-On-Dev: '{sha}' is not a full commit SHA"
     try:
         repo.commit(sha)
@@ -1622,6 +1623,12 @@ def unheld_fix(repo: Repo, sha: str, rev: str, name: str) -> str | None:
     return None
 
 
+def repairs_on_main(repo: Repo, *revs: str) -> list[str]:
+    """The SHAs the footers on main name. Intake refused any other value from a hotfix, so
+    one here is prose in another commit's message, which must not block a promotion."""
+    return [sha for sha in dict.fromkeys(fixed_on_dev(repo, *revs)) if _SHA.fullmatch(sha)]
+
+
 def _repaired_apart(repo: Repo, base: str, main: str, target: str, path: str, earlier) -> bool:
     """Whether every main commit whose change to `path` the target does not carry names
     a repair on dev. dominance refuses a target that lacks one of those."""
@@ -1630,7 +1637,7 @@ def _repaired_apart(repo: Repo, base: str, main: str, target: str, path: str, ea
         'log', '--first-parent', '--format=%H', f'{base}..{main}', '--', f':(literal){path}'
     ).split():
         if uncarried(repo, repo.first_parent(sha), sha, path, target, 'the target', earlier):
-            if not fixed_on_dev(repo, '--max-count=1', sha):
+            if not repairs_on_main(repo, '--max-count=1', sha):
                 return False
             apart = True
     return apart

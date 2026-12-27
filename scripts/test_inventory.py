@@ -2317,6 +2317,12 @@ class RepairedApart(unittest.TestCase):
         self.assertEqual(self.base, self.repair)
         self.assertEqual(self.judged(again)[0], 'pass')
 
+    def test_an_example_in_another_message_blocks_no_promotion(self):
+        self.commit(self.BASE + '// more\n', 'fix: more\n\nWrite:\n\nFixed-On-Dev: <sha>')
+        self.assertEqual(self.judged(self.repair)[0], 'pass')
+        self.commit(self.BASE + '// more\n// apart\n', 'fix: it\n\nFixed-On-Dev: <sha>')
+        self.assertEqual(self.judged(self.repair)[0], 'fail')
+
     def test_a_footer_excuses_its_own_commit_alone(self):
         named = f'fix: it\n\nFixed-On-Dev: {self.repair}'
         self.commit(self.BASE + '// main repairs\n', named)

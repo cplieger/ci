@@ -915,6 +915,12 @@ class Hotfix(IntakeCase):
             ],
         )
 
+    def test_a_repair_that_only_removes_a_line_is_reminded_of_its_footer_too(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        code, out = self.apart(dev, files={'go.sum': ''})
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'the squash message has to keep Fixed-On-Dev: {dev}', out)
+
     def test_a_footer_does_not_excuse_a_dependency_a_promotion_would_refuse(self):
         dev = git(self.fx.dir, 'rev-parse', 'dev')
         newer = GO_MOD.replace('lib v1.4.0', 'lib v1.4.3')

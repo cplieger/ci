@@ -318,7 +318,7 @@ def check_hotfix(repo: inventory.Repo, main: str, base: str, head: str) -> list[
                 apart.append(path)
         if problem:
             problems.append(f'{path}: {problem}')
-    if apart and not problems:
+    if not problems:
         for path in apart:
             shown = workflow_commands.shown(path)
             workflow_commands.say(
