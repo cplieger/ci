@@ -294,6 +294,7 @@ FUNCTIONS = {
     'join': lambda v, sep=',': (
         to_str(sep).join(to_str(x) for x in v) if isinstance(v, list) else to_str(v)
     ),
+    'startsWith': lambda s, start: to_str(s).casefold().startswith(to_str(start).casefold()),
     'contains': lambda h, n: (
         any(equal(x, n) for x in h)
         if isinstance(h, list)

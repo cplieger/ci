@@ -145,6 +145,10 @@ RELEASE = Group(
     'Release (unified auto-detect)',
     (('.github/workflow-templates/release.yml', '.github/workflows/release.yaml'),),
 )
+READ = Group(
+    "The mark that lets the App's updates into dev (dev-default repos)",
+    (('.github/workflow-templates/read.yml', '.github/workflows/read.yml'),),
+)
 CLIFF = {
     'stable': Group(
         'Cliff config (stable — v1.x+)', (('configs/cliff-stable.toml', 'cliff.toml'),)
@@ -168,6 +172,7 @@ GROUPS = (
     ('python', PYTHON),
     ('ts_config', TS_CONFIG),
     ('release', RELEASE),
+    ('read', READ),
     ('cliff_stable', CLIFF['stable']),
     ('cliff_alpha', CLIFF['alpha']),
     ('two_branch_renovate', TWO_BRANCH_RENOVATE),
@@ -555,6 +560,7 @@ def assign(repo_names, profiles, releasing):
         if profile['has_dockerfile']:
             groups['repin'].append(repo)
         if releasing:
+            groups['read'].append(repo)
             groups['cliff_stable' if profile['cliff_tier'] == 'stable' else 'cliff_alpha'].append(
                 repo
             )

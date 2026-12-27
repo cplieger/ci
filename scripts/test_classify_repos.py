@@ -814,6 +814,7 @@ class RootLessGo(unittest.TestCase):
     GOLANGCI = 'Go-tooling configs (Go-having repos)'
     TS = 'TypeScript lint/format configs'
     RELEASE = 'Release (unified auto-detect)'
+    READ = "The mark that lets the App's updates into dev (dev-default repos)"
     CLIFF = 'Cliff config (stable — v1.x+)'
     RENOVATE = 'Two-branch Renovate delta (dev-default repos outside DEV_ONLY_REPOS)'
 
@@ -825,7 +826,9 @@ class RootLessGo(unittest.TestCase):
     def test_two_branch_nested_modules_with_a_web_half_release_as_go(self):
         groups, err = self.classify(rootless_fixture(ROOTLESS_LANES + WEB_HALF))
         ts = f'{self.TS} (npm project in alpha/web)'
-        want = sorted([self.CI, self.GOLANGCI, ts, self.RELEASE, self.CLIFF, self.RENOVATE])
+        want = sorted(
+            [self.CI, self.GOLANGCI, ts, self.RELEASE, self.READ, self.CLIFF, self.RENOVATE]
+        )
         self.assertEqual(groups, {'dev': want, 'main': want})
         for base in ('dev', 'main'):
             self.assertRegex(
@@ -835,7 +838,7 @@ class RootLessGo(unittest.TestCase):
 
     def test_without_a_web_half_no_ts_configs_sync(self):
         groups, _err = self.classify(rootless_fixture(ROOTLESS_LANES))
-        want = sorted([self.CI, self.GOLANGCI, self.RELEASE, self.CLIFF, self.RENOVATE])
+        want = sorted([self.CI, self.GOLANGCI, self.RELEASE, self.READ, self.CLIFF, self.RENOVATE])
         self.assertEqual(groups, {'dev': want, 'main': want})
 
     def test_vendored_testdata_and_sentinel_modules_do_not_count(self):
@@ -863,7 +866,7 @@ class RootLessGo(unittest.TestCase):
     def test_a_root_module_repo_is_classified_as_before(self):
         trees = ['go.mod', 'main.go', 'sub/go.mod', 'sub/sub.go']
         groups, _err = self.classify(rootless_fixture(trees))
-        want = sorted([self.CI, self.GOLANGCI, self.RELEASE, self.CLIFF, self.RENOVATE])
+        want = sorted([self.CI, self.GOLANGCI, self.RELEASE, self.READ, self.CLIFF, self.RENOVATE])
         self.assertEqual(groups, {'dev': want, 'main': want})
 
 
@@ -922,6 +925,7 @@ class SyncOwnedSet(unittest.TestCase):
                 '.github/workflows/ci.yaml',
                 '.github/workflows/codeql.yml',
                 '.github/workflows/perf-trend.yaml',
+                '.github/workflows/read.yml',
                 '.github/workflows/release.yaml',
                 '.github/workflows/security.yml',
                 '.golangci.yaml',

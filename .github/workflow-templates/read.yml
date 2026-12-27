@@ -1,0 +1,41 @@
+# Synced from cplieger/ci/.github/workflow-templates/read.yml — DO NOT EDIT.
+# `dev` takes a pull request only when its newest commit carries the status
+# `read`, which says that its reviewers approved that commit. An update the
+# owner's App opened has no reviewer, so this sets the status there, as long as
+# the App pushed the newest commit too.
+name: Read
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions: {}
+
+jobs:
+  update:
+    if: >-
+      github.event.pull_request.user.id == 338123824
+      && github.actor_id == '338123824'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (startsWith(github.head_ref, 'renovate/')
+      || startsWith(github.head_ref, 'repo-sync/')
+      || startsWith(github.head_ref, 'rebuild/'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Mark the commit as read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          for wait in 2 8 30 0; do
+            if gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=read \
+              -f description='An update the App opened and pushed' --silent; then
+              exit 0
+            fi
+            sleep "$wait"
+          done
+          exit 1
