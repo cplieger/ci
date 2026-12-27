@@ -1481,6 +1481,9 @@ def dominance(
     results = []
     for path in changed:
         results.append(_judge_path(repo, base, main, target, path, owned, canonical, pins))
+    for sha in repairs_on_main(repo, '--first-parent', f'{base}..{main}'):
+        if problem := unheld_fix(repo, sha, target, 'the target'):
+            results.append({'path': 'main', 'status': 'fail', 'reason': problem, 'records': []})
     verdict = 'pass'
     if any(r['status'] == 'uncomparable' for r in results):
         verdict = 'uncomparable'
@@ -1596,6 +1599,65 @@ def uncarried(
     return None
 
 
+_SHA = re.compile('[0-9a-f]{40}')
+_FIXED_ON_DEV = re.compile(r'^Fixed-On-Dev:[ \t]*(.*?)[ \t\r]*$', re.MULTILINE)
+
+
+def fixed_on_dev(repo: Repo, *revs: str) -> list[str]:
+    """The value of every `Fixed-On-Dev:` footer in the messages `git log revs` reads:
+    each the full SHA of the dev commit that repairs the same fault in dev's own code."""
+    return _FIXED_ON_DEV.findall(repo.output('log', '--format=%B', *revs))
+
+
+def unheld_fix(repo: Repo, sha: str, rev: str, name: str) -> str | None:
+    """Why `rev` does not hold the commit a `Fixed-On-Dev:` footer names, None when it
+    does. `name` names `rev`."""
+    if not _SHA.fullmatch(sha):
+        return f"Fixed-On-Dev: '{sha}' is not a full commit SHA"
+    try:
+        repo.commit(sha)
+    except InventoryError:
+        return f'Fixed-On-Dev: {sha} is not a commit of this repository'
+    if repo.git('rev-list', '--max-count=1', sha, f'^{rev}'):
+        return f'Fixed-On-Dev: {sha} is not in {name}'
+    return None
+
+
+def repairs_on_main(repo: Repo, *revs: str) -> list[str]:
+    """The SHAs the footers on main name. Intake refused any other value from a hotfix, so
+    one here is prose in another commit's message, which must not block a promotion."""
+    return [sha for sha in dict.fromkeys(fixed_on_dev(repo, *revs)) if _SHA.fullmatch(sha)]
+
+
+def _repaired_apart(repo: Repo, base: str, main: str, target: str, path: str, earlier) -> bool:
+    """Whether every main commit whose change to `path` the target does not carry names
+    a repair on dev. dominance refuses a target that lacks one of those."""
+    apart = False
+    for sha in repo.git(
+        'log', '--first-parent', '--format=%H', f'{base}..{main}', '--', f':(literal){path}'
+    ).split():
+        if uncarried(repo, repo.first_parent(sha), sha, path, target, 'the target', earlier):
+            if not repairs_on_main(repo, '--max-count=1', sha):
+                return False
+            apart = True
+    return apart
+
+
+def uncarried_surface(repo: Repo, base: str, head: str, path: str, dev: str) -> str | None:
+    """Why a promotion of `dev` would refuse what base..head did to the dependency file
+    `path`, None when it would not, or when `path` holds no dependencies."""
+    if surface_kind(path) is None:
+        return None
+    pins = moved_pins(repo, base, head, repo.changed(base, head))
+    entry = _judge_path(repo, base, head, dev, path, [], Path(), pins)
+    if entry['status'] == 'ok':
+        return None
+    refused = [r for r in entry['records'] if r['status'] != 'ok']
+    return (
+        '; '.join(f'{r["identity"]} {r["main"]}: {r["reason"]}' for r in refused) or entry['reason']
+    )
+
+
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
@@ -1633,7 +1695,12 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
         # or a deletion.
         earlier = _dev_shas(repo, base, target, path)
         if problem := uncarried(repo, base, main, path, target, 'the target', earlier):
-            entry.update(status='fail', reason=problem)
+            if _repaired_apart(repo, base, main, target, path, earlier):
+                entry['reason'] = (
+                    'main repairs it in other lines than dev, as its Fixed-On-Dev footer says'
+                )
+            else:
+                entry.update(status='fail', reason=problem)
         elif repo.has(main, path):
             entry['reason'] = (
                 "every line main added is a line of the target's or an earlier dev copy"

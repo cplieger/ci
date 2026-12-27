@@ -895,6 +895,78 @@ class Hotfix(IntakeCase):
             f"vendor/lib: line 1 'Subproject commit {other}' is not a line of dev's copy",
         )
 
+    def apart(self, *named: str, files: dict[str, str | None] | None = None) -> tuple[int, str]:
+        """A hotfix written in lines dev lacks, whose message names `named`."""
+        self.fx.write(files or {'main.go': 'package main\n\nfunc repaired() {}\n'})
+        footers = '\n'.join(f'Fixed-On-Dev: {sha}' for sha in named)
+        return self.fx.run('hotfix/login', self.fx.commit(f'fix: refuse it\n\n{footers}'))
+
+    def test_a_repair_in_other_lines_is_allowed_when_it_names_devs_repair(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.assert_refused(self.apart(), "'func repaired() {}' is not a line of dev's copy")
+        code, out = self.apart(dev, files={'main.go': 'package main\n\nfunc other() {}\n'})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                '- intake: main.go differs from dev, compare it with the named repair',
+                f'- intake: the squash message has to keep Fixed-On-Dev: {dev}',
+                'intake: allowed',
+            ],
+        )
+
+    def test_a_repair_that_only_removes_a_line_is_reminded_of_its_footer_too(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        code, out = self.apart(dev, files={'go.sum': ''})
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'the squash message has to keep Fixed-On-Dev: {dev}', out)
+
+    def test_a_footer_does_not_excuse_a_dependency_a_promotion_would_refuse(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        newer = GO_MOD.replace('lib v1.4.0', 'lib v1.4.3')
+        self.assert_refused(self.apart(dev, files={'go.mod': newer}), 'go.mod: ', 'v1.4.3')
+        older = GO_MOD.replace('lib v1.4.0', 'lib v1.4.1')
+        self.assertEqual(self.apart(dev, files={'go.mod': older})[0], 0)
+
+    def test_a_footer_does_not_excuse_a_dockerfile_step_a_promotion_would_refuse(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.assert_refused(self.apart(dev, files={'Dockerfile': DOCKERFILE}), 'Dockerfile: added')
+
+    def test_a_footer_reads_the_same_with_crlf_and_above_another_footer(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.fx.write({'main.go': 'package main\n\nfunc repaired() {}\n'})
+        breaking = 'BREAKING CHANGE: list the names first,\nthen update'
+        message = f'sec!: refuse it\n\nFixed-On-Dev: {dev}\r\n{breaking}'
+        code, out = self.fx.run('hotfix/login', self.fx.commit(message))
+        self.assertEqual(code, 0, out)
+
+    def test_a_named_repair_dev_does_not_hold_is_refused(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        for sha, why in (
+            (dev[:12], f"Fixed-On-Dev: '{dev[:12]}' is not a full commit SHA"),
+            ('', "Fixed-On-Dev: '' is not a full commit SHA"),
+            ('f' * 40, f'Fixed-On-Dev: {"f" * 40} is not a commit of this repository'),
+            (self.fx.base, f'Fixed-On-Dev: {self.fx.base} is in main already'),
+        ):
+            with self.subTest(sha=sha):
+                git(self.fx.dir, 'reset', '-q', '--hard', self.fx.base)
+                self.assert_refused(self.apart(sha), why)
+                git(self.fx.dir, 'reset', '-q', '--hard', self.fx.base)
+                self.assert_refused(self.apart(dev, sha), why)
+
+    def test_a_repair_main_took_after_the_hotfix_branched_is_refused(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.fx.write({'main.go': 'package main\n\nfunc repaired() {}\n'})
+        head = self.fx.commit(f'fix: refuse it\n\nFixed-On-Dev: {dev}')
+        self.assertEqual(self.fx.run('hotfix/login', head)[0], 0)
+        self.assert_refused(
+            self.fx.run('hotfix/login', head, base=dev), f'Fixed-On-Dev: {dev} is in main already'
+        )
+
+    def test_a_named_commit_only_the_hotfix_holds_is_refused(self):
+        first = self.fx.change({'go.sum': 'y\n'})
+        self.assert_refused(self.apart(first), f'Fixed-On-Dev: {first} is not in dev')
+
     def test_a_hotfix_head_from_a_fork_is_refused(self):
         self.assert_refused(
             self.hotfix({'main.go': self.FIXED}, head_repo='someone/demo'),
