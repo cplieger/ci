@@ -1191,6 +1191,10 @@ class Workflow(unittest.TestCase):
                 if expr == '${{ github.base_ref }}':
                     env[name] = base_ref
                     continue
+                if name == 'CI_TOOLS':
+                    self.assertEqual(expr, '${{ github.workspace }}/.cplieger-ci/scripts')
+                    env[name] = str(HERE)
+                    continue
                 step_id = re.fullmatch(r'\$\{\{ steps\.(\w+)\.outcome \}\}', expr)[1]
                 env[name] = outcomes[step_id]
             run = step['run'].replace('/tmp/_ci_failures', str(failures))
