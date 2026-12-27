@@ -904,7 +904,35 @@ class Hotfix(IntakeCase):
     def test_a_repair_in_other_lines_is_allowed_when_it_names_devs_repair(self):
         dev = git(self.fx.dir, 'rev-parse', 'dev')
         self.assert_refused(self.apart(), "'func repaired() {}' is not a line of dev's copy")
-        self.assert_allowed(self.apart(dev, files={'main.go': 'package main\n\nfunc other() {}\n'}))
+        code, out = self.apart(dev, files={'main.go': 'package main\n\nfunc other() {}\n'})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                '- intake: main.go differs from dev, compare it with the named repair',
+                f'- intake: the squash message has to keep Fixed-On-Dev: {dev}',
+                'intake: allowed',
+            ],
+        )
+
+    def test_a_footer_does_not_excuse_a_dependency_a_promotion_would_refuse(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        newer = GO_MOD.replace('lib v1.4.0', 'lib v1.4.3')
+        self.assert_refused(self.apart(dev, files={'go.mod': newer}), 'go.mod: ', 'v1.4.3')
+        older = GO_MOD.replace('lib v1.4.0', 'lib v1.4.1')
+        self.assertEqual(self.apart(dev, files={'go.mod': older})[0], 0)
+
+    def test_a_footer_does_not_excuse_a_dockerfile_step_a_promotion_would_refuse(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.assert_refused(self.apart(dev, files={'Dockerfile': DOCKERFILE}), 'Dockerfile: added')
+
+    def test_a_footer_reads_the_same_with_crlf_and_above_another_footer(self):
+        dev = git(self.fx.dir, 'rev-parse', 'dev')
+        self.fx.write({'main.go': 'package main\n\nfunc repaired() {}\n'})
+        breaking = 'BREAKING CHANGE: list the names first,\nthen update'
+        message = f'sec!: refuse it\n\nFixed-On-Dev: {dev}\r\n{breaking}'
+        code, out = self.fx.run('hotfix/login', self.fx.commit(message))
+        self.assertEqual(code, 0, out)
 
     def test_a_named_repair_dev_does_not_hold_is_refused(self):
         dev = git(self.fx.dir, 'rev-parse', 'dev')
@@ -924,7 +952,7 @@ class Hotfix(IntakeCase):
         dev = git(self.fx.dir, 'rev-parse', 'dev')
         self.fx.write({'main.go': 'package main\n\nfunc repaired() {}\n'})
         head = self.fx.commit(f'fix: refuse it\n\nFixed-On-Dev: {dev}')
-        self.assert_allowed(self.fx.run('hotfix/login', head))
+        self.assertEqual(self.fx.run('hotfix/login', head)[0], 0)
         self.assert_refused(
             self.fx.run('hotfix/login', head, base=dev), f'Fixed-On-Dev: {dev} is in main already'
         )

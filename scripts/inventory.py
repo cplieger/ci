@@ -1599,7 +1599,7 @@ def uncarried(
     return None
 
 
-_FIXED_ON_DEV = re.compile(r'^Fixed-On-Dev:[ \t]*(.*?)[ \t]*$', re.MULTILINE)
+_FIXED_ON_DEV = re.compile(r'^Fixed-On-Dev:[ \t]*(.*?)[ \t\r]*$', re.MULTILINE)
 
 
 def fixed_on_dev(repo: Repo, *revs: str) -> list[str]:
@@ -1634,6 +1634,21 @@ def _repaired_apart(repo: Repo, base: str, main: str, target: str, path: str, ea
                 return False
             apart = True
     return apart
+
+
+def uncarried_surface(repo: Repo, base: str, head: str, path: str, dev: str) -> str | None:
+    """Why a promotion of `dev` would refuse what base..head did to the dependency file
+    `path`, None when it would not, or when `path` holds no dependencies."""
+    if surface_kind(path) is None:
+        return None
+    pins = moved_pins(repo, base, head, repo.changed(base, head))
+    entry = _judge_path(repo, base, head, dev, path, [], Path(), pins)
+    if entry['status'] == 'ok':
+        return None
+    refused = [r for r in entry['records'] if r['status'] != 'ok']
+    return (
+        '; '.join(f'{r["identity"]} {r["main"]}: {r["reason"]}' for r in refused) or entry['reason']
+    )
 
 
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
