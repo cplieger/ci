@@ -23,9 +23,8 @@ reported whatever its neighbours did, and the job fails for a row that ended
 undispatched.
 
 A dispatched scan runs in its own repository, which tells nobody when it fails. So each
-run first reads how the earlier ones ended, and fails for a branch whose newest two
-scans both ended without success. One failure alone is not reported, since the next
-scan repeats it.
+run first reads the earlier ones, and fails for a branch where none has succeeded within
+OVERDUE. One failure alone is not reported, since the next scan repeats it.
 
 Stdlib only.
 """
@@ -33,8 +32,8 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
-import itertools
 import os
+import secrets
 import sys
 import time
 from datetime import datetime
@@ -61,6 +60,8 @@ SETTLE = 10
 # attempt's own clock, less the skew between the runner and GitHub.
 SLACK = 120
 ATTEMPTS = 4
+# Two nights without a good scan, and the hours a night's scan may start late.
+OVERDUE = 60 * 3600
 
 
 class Target(NamedTuple):
@@ -150,22 +151,24 @@ def runs_path(target: Target) -> str:
     )
 
 
-def unscanned(api: ghrest.Client, target: Target) -> Row | None:
-    """A failed row when the newest two scans of `target` both ended without success or
-    never ended, or when they cannot be read. A branch with fewer scans is new."""
-    count = itertools.count(1)
+def unscanned(api: ghrest.Client, target: Target, now: float) -> Row | None:
+    """A failed row when no scan of `target` has succeeded within OVERDUE, or when its
+    scans cannot be read. A branch whose first scan is younger than that is new."""
+
+    def settles(run: dict) -> bool:
+        return run.get('conclusion') == 'success' or now - created_at(run) > OVERDUE
+
     try:
-        newest = api.runs(runs_path(target), stop=lambda _run: next(count) == 2, per_page=20)
+        runs = api.runs(runs_path(target), stop=settles, per_page=20)
+        overdue = bool(runs) and now - created_at(runs[-1]) > OVERDUE
     except ghrest.ApiError as err:
-        return Row(target, 'not scanned', f'the earlier scans could not be read: {err}')
-    ends = [run.get('conclusion') or run.get('status') for run in newest]
-    if len(ends) < 2 or 'success' in ends:
+        return Row(target, 'not scanned', f'its scans could not be read: {err}')
+    if not overdue:
         return None
-    return Row(
-        target,
-        'not scanned',
-        f'the last two scans ended {ends[1]}, {ends[0]}: {newest[0].get("html_url")}',
+    note = (
+        f'no scan has succeeded for {OVERDUE // 3600} hours, the newest: {runs[0].get("html_url")}'
     )
+    return Row(target, 'not scanned', note)
 
 
 def dispatched_since(api: ghrest.Client, target: Target, since: float) -> bool:
@@ -235,8 +238,25 @@ def table(rows: list[Row]) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def publish_failed(rows: list[Row]) -> None:
+    """Hand the failed rows to the step's `failed` output, which daily-security.yaml
+    passes to its notify job, so the issue names them."""
+    path = os.environ.get('GITHUB_OUTPUT')
+    if not path:
+        return
+    body = ''.join(
+        f'- {r.target.full_name} at {r.target.ref}: {workflow_commands.shown(r.note)}\n'
+        for r in rows
+        if r.failed
+    )
+    delimiter = secrets.token_hex(16)
+    with open(path, 'a') as fh:
+        fh.write(f'failed<<{delimiter}\n{body}{delimiter}\n')
+
+
 def report(rows: list[Row]) -> None:
     """Log the table, append it to the step summary, and annotate every failed row."""
+    publish_failed(rows)
     text = table(rows)
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
@@ -293,7 +313,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         report([Row(t, 'would dispatch', '') for t in rows] + refused)
         return 1 if refused else 0
-    earlier = [row for _, row in fanout.ordered(rows, lambda t: unscanned(api, t), WORKERS) if row]
+    earlier = [
+        row
+        for _, row in fanout.ordered(rows, lambda t: unscanned(api, t, time.time()), WORKERS)
+        if row
+    ]
     results = dispatch_all(api, rows) + refused + earlier
     report(results)
     return 1 if any(r.failed for r in results) else 0
