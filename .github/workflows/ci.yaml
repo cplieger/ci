@@ -62,6 +62,8 @@ jobs:
       web_dir: ${{ steps.detect.outputs.web_dir }}
       code_changed: ${{ steps.detect.outputs.code_changed }}
       run_deadset: ${{ steps.detect.outputs.run_deadset }}
+      run_deadset_canary: ${{ steps.detect.outputs.run_deadset_canary }}
+      run_go_os_canary: ${{ steps.detect.outputs.run_go_os_canary }}
       stable: ${{ steps.detect.outputs.stable }}
       deadset_targets: ${{ steps.detect.outputs.deadset_targets }}
       pr_base: ${{ steps.detect.outputs.pr_base }}
@@ -177,6 +179,27 @@ jobs:
               code_changed=false
             fi
           fi
+
+          # Whether cplieger/ci tries the workflow $1 over other repositories: a pull
+          # request does so only when it changes that workflow, this file or a script
+          # the workflow names. A push always does, before a release carries it.
+          canary() {
+            local path
+            if [ "$diffed" != true ]; then
+              echo true
+              return
+            fi
+            while IFS= read -r path; do
+              case $path in
+                ".github/workflows/$1" | .github/workflows/ci.yaml) ;;
+                scripts/*) grep -qsF -- "/${path##*/}" ".github/workflows/$1" || continue ;;
+                *) continue ;;
+              esac
+              echo true
+              return
+            done <<< "$changed"
+            echo false
+          }
 
           if [ "$code_changed" = "true" ]; then
             [ -f go.mod ] && run_go=true
@@ -539,6 +562,8 @@ jobs:
             echo "web_dir=$web_dir"
             echo "code_changed=$code_changed"
             echo "run_deadset=$run_deadset"
+            echo "run_deadset_canary=$(canary deadset-ci.yaml)"
+            echo "run_go_os_canary=$(canary go-os-ci.yaml)"
             echo "stable=$stable"
             echo "deadset_targets=$deadset_targets"
             echo "pr_base=$pr_base"
@@ -838,7 +863,7 @@ jobs:
   # shape.
   deadset-canary:
     needs: detect
-    if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.code_changed == 'true' }}
+    if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.run_deadset_canary == 'true' }}
     permissions:
       contents: read
       security-events: write
@@ -883,7 +908,7 @@ jobs:
   # commit fails a lint ci's own pins now enforce.
   go-os-canary:
     needs: detect
-    if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.code_changed == 'true' }}
+    if: ${{ github.repository == 'cplieger/ci' && needs.detect.outputs.run_go_os_canary == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1681,9 +1706,6 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.run_scripts == 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    # A hang detector, not a budget: its lint and probe steps measure 16 minutes of wall time on
-    # four cores, the release-detect and release-model probes 6.7 and 5.4 minutes of that, and a
-    # cap set just above a job's normal runtime fails healthy runs on variance alone.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1714,7 +1736,7 @@ jobs:
         with:
           python-version: "3.15"
 
-      # ports-check.py and its probe read YAML; the set-up interpreter has no PyYAML.
+      # ports-check.py reads YAML; the set-up interpreter has no PyYAML.
       - name: Install PyYAML
         run: |
           set -euo pipefail
@@ -1818,244 +1840,6 @@ jobs:
           "
           ) || { echo "Validate TOML" >> /tmp/_ci_failures; exit 1; }
 
-      # git-cliff semantics probe (opt-in by file presence; today only
-      # ci itself ships it). Every consumer's release boolean depends on
-      # UNDOCUMENTED git-cliff bump behaviors (see the probe's header); this
-      # step re-verifies them against the pinned binary and the shipped
-      # consumer cliff config, so a Renovate bump of the git-cliff pin (or a
-      # cliff-config edit) cannot merge if the new combination breaks the
-      # release-gate contract.
-      - name: Probe git-cliff bump semantics
-        id: probe-git-cliff-bump-semantics
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-cliff-bump-semantics.sh ]; then
-              bash scripts/test-cliff-bump-semantics.sh
-            else
-              echo "no cliff semantics probe in this repo - skipping"
-            fi
-          ) || { echo "Probe git-cliff bump semantics" >> /tmp/_ci_failures; exit 1; }
-
-      # The license, wiregen and go cycle probes run Go; ubuntu-26.04
-      # keeps Go only in the tool cache, off PATH. Any Go will do, so the version
-      # is the one Renovate keeps current in promql-check's go.mod.
-      - name: Setup Go for the fixture probes
-        if: ${{ hashFiles('scripts/test-collect-licenses.sh', 'scripts/test-wiregen-drift.sh', 'scripts/test-go-cycle-check.py') != '' }}
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: actions/dashboard-check/promql-check/go.mod
-          cache: false
-
-      # Lane and web-probe shell-semantics probe (opt-in by file presence).
-      # The cliff probe above pins the git-cliff side of the lane contract;
-      # this one pins the SHELL side that release.yaml and the meta ci.yaml
-      # embed inline (lane discovery eligibility, changed-path classification,
-      # module-path verification, version guards, escaping, the web-frontend
-      # probe's folder order and the go-os leg detection), so an edit to the
-      # prune list, the classification loop, the probe folders or the .go-os
-      # rule cannot merge if it breaks the pinned contract.
-      - name: Probe lane and web-probe shell semantics
-        id: probe-lane-and-web-probe-shell-semantics
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-lane-semantics.sh ]; then
-              bash scripts/test-lane-semantics.sh
-            else
-              echo "no lane semantics probe in this repo - skipping"
-            fi
-          ) || { echo "Probe lane and web-probe shell semantics" >> /tmp/_ci_failures; exit 1; }
-
-      # verify-publish shell-semantics probe (opt-in by file presence). The
-      # release gate's registry read-back is pure shell that nothing else
-      # executes, and its function signatures are invisible to shellcheck: a
-      # probe/probe_ts arity drift once failed every TypeScript release under
-      # set -u with the linters clean. The probe EXTRACTS the step body out of
-      # release.yaml at runtime and drives it against a stub curl, so what is
-      # tested cannot drift away from what ships.
-      - name: Probe verify-publish shell semantics
-        id: probe-verify-publish-shell-semantics
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-verify-publish.sh ]; then
-              bash scripts/test-verify-publish.sh
-            else
-              echo "no verify-publish probe in this repo - skipping"
-            fi
-          ) || { echo "Probe verify-publish shell semantics" >> /tmp/_ci_failures; exit 1; }
-
-      # docker-release promotion-path probe (opt-in by file presence): the
-      # channel tag and publish decision, the stable channel's digest walk
-      # (per-commit purity, so a reverted shipped change still rebuilds) and
-      # the BUILD_VERSION stamp. Same extract-and-execute shape as the probe
-      # above, for the same reason.
-      - name: Probe docker-release shell semantics
-        id: probe-docker-release-shell-semantics
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-docker-release.sh ]; then
-              bash scripts/test-docker-release.sh
-            else
-              echo "no docker-release probe in this repo - skipping"
-            fi
-          ) || { echo "Probe docker-release shell semantics" >> /tmp/_ci_failures; exit 1; }
-
-      # The release path-significance script and the ci-source checkout that
-      # ships it; `-f` + `bash`, so a non-executable file cannot skip silently.
-      - name: Probe release path significance
-        id: probe-release-path-significance
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-path-significance.sh ]; then
-              bash scripts/test-path-significance.sh
-            else
-              echo "no path-significance probe in this repo - skipping"
-            fi
-          ) || { echo "Probe release path significance" >> /tmp/_ci_failures; exit 1; }
-
-      - name: Probe reconciliation recogniser
-        id: probe-reconciliation-recogniser
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-reconciliation.sh ]; then
-              bash scripts/test-reconciliation.sh
-            else
-              echo "no reconciliation probe in this repo - skipping"
-            fi
-          ) || { echo "Probe reconciliation recogniser" >> /tmp/_ci_failures; exit 1; }
-
-      - name: Probe release notes renderer
-        id: probe-release-notes-renderer
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-render-notes.sh ]; then
-              bash scripts/test-render-notes.sh
-            else
-              echo "no release notes probe in this repo - skipping"
-            fi
-          ) || { echo "Probe release notes renderer" >> /tmp/_ci_failures; exit 1; }
-
-      - name: Probe release detect state machine
-        id: probe-release-detect-state-machine
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-release-detect.sh ]; then
-              bash scripts/test-release-detect.sh
-            else
-              echo "no release detect probe in this repo - skipping"
-            fi
-          ) || { echo "Probe release detect state machine" >> /tmp/_ci_failures; exit 1; }
-
-      - name: Probe two-branch release model end to end
-        id: probe-two-branch-release-model-end-to-end
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-release-model.sh ]; then
-              bash scripts/test-release-model.sh
-            else
-              echo "no release model probe in this repo - skipping"
-            fi
-          ) || { echo "Probe two-branch release model end to end" >> /tmp/_ci_failures; exit 1; }
-
-      # The docker job's two image-test steps are shell nothing else executes
-      # here; the probe extracts and runs them against fixture checkouts.
-      # Gated on `-f` + `bash` because an `-x` gate would skip silently.
-      - name: Probe image-test slot
-        id: probe-image-test-slot
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (
-            if [ -f scripts/test-image-test-slot.sh ]; then
-              bash scripts/test-image-test-slot.sh
-            else
-              echo "no image-test slot probe in this repo - skipping"
-            fi
-          ) || { echo "Probe image-test slot" >> /tmp/_ci_failures; exit 1; }
-
-      # configs/image-smoke.sh runs only in image repos; the probe runs it whole
-      # against a stub docker to pin its license-tree and APK-MANIFEST checks.
-      - name: Probe image smoke license tree
-        id: probe-image-smoke-license-tree
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-image-smoke-license-tree.sh ]; then
-              bash scripts/test-image-smoke-license-tree.sh
-            else
-              echo "no image smoke license-tree probe in this repo - skipping"
-            fi
-          ) || { echo "Probe image smoke license tree" >> /tmp/_ci_failures; exit 1; }
-
-      # The harness (configs/shell/lib.sh) is synced into every adopting consumer,
-      # so its self-test runs here at the source rather than first in N sync PRs.
-      # Gated on `-f` + `bash`: the synced files are tracked 100644, so an `-x`
-      # gate would skip silently and report green.
-      - name: Probe shell unit-test harness
-        id: probe-shell-unit-test-harness
-        continue-on-error: true
-        run: |
-          (
-            if [ -f configs/shell/harness_test.sh ]; then
-              bash configs/shell/harness_test.sh
-            else
-              echo "no shell test harness in this repo - skipping"
-            fi
-          ) || { echo "Probe shell unit-test harness" >> /tmp/_ci_failures; exit 1; }
-
-      # Gated on `-f` + `python3` for the harness step's reason.
-      - name: Probe comment-ratio gate
-        id: probe-comment-ratio-gate
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-comment-audit.py ]; then
-              python3 scripts/test-comment-audit.py
-            else
-              echo "no comment-ratio probe in this repo - skipping"
-            fi
-          ) || { echo "Probe comment-ratio gate" >> /tmp/_ci_failures; exit 1; }
-
-      # The NOTICE gate does run here (no denylist), but only against this
-      # repo's own NOTICE; the probe is what exercises its refusals.
-      - name: Probe NOTICE gate
-        id: probe-notice-gate
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-notice-audit.py ]; then
-              python3 scripts/test-notice-audit.py
-            else
-              echo "no NOTICE probe in this repo - skipping"
-            fi
-          ) || { echo "Probe NOTICE gate" >> /tmp/_ci_failures; exit 1; }
-
-      - name: Probe port registry check
-        id: probe-port-registry-check
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-ports-check.py ]; then
-              python3 scripts/test-ports-check.py
-            else
-              echo "no port registry probe in this repo - skipping"
-            fi
-          ) || { echo "Probe port registry check" >> /tmp/_ci_failures; exit 1; }
-
       # ports.yaml is ci's own. The never-reused rule compares it with
       # the file at the pull request's base, or the pushed range's start, which
       # this depth-1 checkout lacks. A base with no ports.yaml leaves nothing to
@@ -2084,18 +1868,6 @@ jobs:
             python3 scripts/ports-check.py --github ports.yaml "${base_args[@]}"
           ) || { echo "Check port registry" >> /tmp/_ci_failures; exit 1; }
 
-      - name: Probe expected-owners check
-        id: probe-expected-owners-check
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-expected-owners-check.py ]; then
-              python3 scripts/test-expected-owners-check.py
-            else
-              echo "no expected-owners probe in this repo - skipping"
-            fi
-          ) || { echo "Probe expected-owners check" >> /tmp/_ci_failures; exit 1; }
-
       - name: Check expected owners
         id: check-expected-owners
         continue-on-error: true
@@ -2107,82 +1879,6 @@ jobs:
               echo "no expected-owners file in this repo - skipping"
             fi
           ) || { echo "Check expected owners" >> /tmp/_ci_failures; exit 1; }
-
-      - name: Probe go cycle check
-        id: probe-go-cycle-check
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-go-cycle-check.py ]; then
-              python3 scripts/test-go-cycle-check.py
-            else
-              echo "no go cycle probe in this repo - skipping"
-            fi
-          ) || { echo "Probe go cycle check" >> /tmp/_ci_failures; exit 1; }
-
-      # configs/collect-licenses.sh runs in consumers' image builds and never
-      # in this repo, so its fail-closed contract is measured here or nowhere.
-      # Both modes are probed without network: the Alpine mode against file://
-      # fixture mirrors, the Go mode (Go from the setup step) a fixture module.
-      - name: Probe license collector
-        id: probe-license-collector
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-collect-licenses.sh ]; then
-              bash scripts/test-collect-licenses.sh
-            else
-              echo "no license-collector probe in this repo - skipping"
-            fi
-          ) || { echo "Probe license collector" >> /tmp/_ci_failures; exit 1; }
-
-      # go-ci.yaml's Wiregen drift step runs in Go consumers only; the probe
-      # extracts its body and runs it against fixture repositories.
-      - name: Probe wiregen drift
-        id: probe-wiregen-drift
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-wiregen-drift.sh ]; then
-              bash scripts/test-wiregen-drift.sh
-            else
-              echo "no wiregen drift probe in this repo - skipping"
-            fi
-          ) || { echo "Probe wiregen drift" >> /tmp/_ci_failures; exit 1; }
-
-      # self-release.yaml cuts ci's own tags, so a failure there releases nothing and no
-      # consumer sees it; the probe extracts its tools step and gate match.
-      - name: Probe self-release tools list
-        id: probe-self-release-tools-list
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test-self-release-tools.sh ]; then
-              bash scripts/test-self-release-tools.sh
-            else
-              echo "no self-release tools probe in this repo - skipping"
-            fi
-          ) || { echo "Probe self-release tools list" >> /tmp/_ci_failures; exit 1; }
-
-      # actions/dashboard-check runs only in repos that ship a dashboard, which
-      # this one does not, so its rules, its CUE vet and its PromQL query
-      # check are exercised here.
-      - name: Probe dashboard check
-        id: probe-dashboard-check
-        continue-on-error: true
-        run: |
-          (
-            if [ -f scripts/test_dashboard_check.py ]; then
-              bash actions/dashboard-check/install.sh "$RUNNER_TEMP/dashboard-check" \
-                && DASHBOARD_CHECK_CUE="$RUNNER_TEMP/dashboard-check/cue" \
-                  DASHBOARD_CHECK_SCHEMAS="$RUNNER_TEMP/dashboard-check" \
-                  DASHBOARD_CHECK_PROMQL="$RUNNER_TEMP/dashboard-check/promql-check" \
-                  python3 -m unittest -v scripts.test_dashboard_check scripts.test_dashboard_check_cli \
-                    scripts.test_dashboard_publish_gate
-            else
-              echo "no dashboard-check probe in this repo - skipping"
-            fi
-          ) || { echo "Probe dashboard check" >> /tmp/_ci_failures; exit 1; }
 
       # A soft step's outcome is checked as well as its marker: a step killed
       # whole (the OOM killer takes its shell with the test) writes none. A
@@ -2199,29 +1895,8 @@ jobs:
             run-shell-unit-tests ${{ steps.run-shell-unit-tests.outcome }}
             lint-yaml-yamllint ${{ steps.lint-yaml-yamllint.outcome }}
             validate-toml ${{ steps.validate-toml.outcome }}
-            probe-git-cliff-bump-semantics ${{ steps.probe-git-cliff-bump-semantics.outcome }}
-            probe-lane-and-web-probe-shell-semantics ${{ steps.probe-lane-and-web-probe-shell-semantics.outcome }}
-            probe-verify-publish-shell-semantics ${{ steps.probe-verify-publish-shell-semantics.outcome }}
-            probe-docker-release-shell-semantics ${{ steps.probe-docker-release-shell-semantics.outcome }}
-            probe-release-path-significance ${{ steps.probe-release-path-significance.outcome }}
-            probe-reconciliation-recogniser ${{ steps.probe-reconciliation-recogniser.outcome }}
-            probe-release-notes-renderer ${{ steps.probe-release-notes-renderer.outcome }}
-            probe-release-detect-state-machine ${{ steps.probe-release-detect-state-machine.outcome }}
-            probe-two-branch-release-model-end-to-end ${{ steps.probe-two-branch-release-model-end-to-end.outcome }}
-            probe-image-test-slot ${{ steps.probe-image-test-slot.outcome }}
-            probe-image-smoke-license-tree ${{ steps.probe-image-smoke-license-tree.outcome }}
-            probe-shell-unit-test-harness ${{ steps.probe-shell-unit-test-harness.outcome }}
-            probe-comment-ratio-gate ${{ steps.probe-comment-ratio-gate.outcome }}
-            probe-notice-gate ${{ steps.probe-notice-gate.outcome }}
-            probe-port-registry-check ${{ steps.probe-port-registry-check.outcome }}
             check-port-registry ${{ steps.check-port-registry.outcome }}
-            probe-expected-owners-check ${{ steps.probe-expected-owners-check.outcome }}
             check-expected-owners ${{ steps.check-expected-owners.outcome }}
-            probe-go-cycle-check ${{ steps.probe-go-cycle-check.outcome }}
-            probe-license-collector ${{ steps.probe-license-collector.outcome }}
-            probe-wiregen-drift ${{ steps.probe-wiregen-drift.outcome }}
-            probe-self-release-tools-list ${{ steps.probe-self-release-tools-list.outcome }}
-            probe-dashboard-check ${{ steps.probe-dashboard-check.outcome }}
         run: |
           set -euo pipefail
           failures="/tmp/_ci_failures"

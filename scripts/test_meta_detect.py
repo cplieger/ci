@@ -264,6 +264,59 @@ def pull_request(
     return opened
 
 
+CANARY_FILES = {
+    'README.md': 'x\n',
+    '.github/workflows/ci.yaml': 'a\n',
+    '.github/workflows/go-os-ci.yaml': 'run: bash "$CI_TOOLS/install-tool.sh"\n',
+    '.github/workflows/deadset-ci.yaml': 'run: bash "$CI_TOOLS/go-modules.sh"\n',
+    'scripts/install-tool.sh': 'a\n',
+    'scripts/go-modules.sh': 'a\n',
+    'scripts/tool.sh': 'a\n',
+}
+
+
+class Canaries(Harness):
+    """When a pull request of cplieger/ci tries its workflows over other repositories."""
+
+    def test_a_pull_request_runs_only_the_trials_its_files_can_break(self):
+        for path, deadset, go_os in (
+            ('.github/workflows/ci.yaml', 'true', 'true'),
+            ('.github/workflows/go-os-ci.yaml', 'false', 'true'),
+            ('.github/workflows/deadset-ci.yaml', 'true', 'false'),
+            ('scripts/install-tool.sh', 'false', 'true'),
+            ('scripts/go-modules.sh', 'true', 'false'),
+            ('scripts/tool.sh', 'false', 'false'),
+            ('README.md', 'false', 'false'),
+        ):
+            with self.subTest(path=path):
+                repo = self.tmp / path.replace('/', '-')
+                out = pr_detect(self, repo, pull_request(repo, CANARY_FILES, {path: 'changed\n'}))
+                # The changed workflow no longer names its scripts, so only its own path counts.
+                self.assertEqual(
+                    (out['run_deadset_canary'], out['run_go_os_canary']), (deadset, go_os)
+                )
+
+    def test_a_push_runs_both(self):
+        out = run_detect(self, CANARY_FILES)
+        self.assertEqual((out['run_deadset_canary'], out['run_go_os_canary']), ('true', 'true'))
+
+    def test_each_job_waits_for_its_own_answer(self):
+        jobs = workflow()['jobs']
+        for job, output in (
+            ('deadset-canary', 'run_deadset_canary'),
+            ('go-os-canary', 'run_go_os_canary'),
+        ):
+            with self.subTest(job=job):
+                self.assertEqual(
+                    jobs[job]['if'],
+                    "${{ github.repository == 'cplieger/ci' "
+                    f"&& needs.detect.outputs.{output} == 'true' }}}}",
+                )
+                self.assertEqual(
+                    jobs['detect']['outputs'][output], f'${{{{ steps.detect.outputs.{output} }}}}'
+                )
+
+
 class PullRequestBase(Harness):
     """A pull request's diff starts at its merge ref's first parent, not at the
     event's base SHA, which GitHub leaves at the base branch's tip when the
