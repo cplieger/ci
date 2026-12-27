@@ -590,7 +590,7 @@ jobs:
         id: publish_surface
         if: ${{ inputs.lint && matrix.shard == 1 }}
         continue-on-error: true
-        uses: cplieger/ci/actions/publish-surface@385595021624b5b2842ef94966e1596d21913c84 # v3
+        uses: cplieger/ci/actions/publish-surface@1e47a6b2ca7c267b51819960433c1eb6dfb000a0 # v3
         with:
           package-dir: ${{ inputs.working-directory }}
 
