@@ -19,8 +19,13 @@ it is never repeated blindly: after a settle, the workflow's runs for that branc
 read, and the call is sent again only when no run of this attempt's window is there.
 A duplicate scan would cost minutes; a lost one leaves a repository unscanned for the
 day, which is what happened to cplieger/ui on 2026-11-30 (ci #1259). Every row is
-reported whatever its neighbours did, and the job fails only for a row that ended
+reported whatever its neighbours did, and the job fails for a row that ended
 undispatched.
+
+A dispatched scan runs in its own repository, which tells nobody when it fails. So each
+run first reads how the earlier ones ended, and fails for a branch whose newest two
+scans both ended without success. One failure alone is not reported, since the next
+scan repeats it.
 
 Stdlib only.
 """
@@ -28,6 +33,7 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import sys
 import time
@@ -73,7 +79,7 @@ class Row(NamedTuple):
 
     @property
     def failed(self) -> bool:
-        return self.state == 'failed'
+        return self.state in ('failed', 'not scanned')
 
 
 def client(pacer: ghrest.Pacer) -> ghrest.Client:
@@ -136,16 +142,38 @@ def created_at(run: dict) -> float:
     raise ghrest.ApiError(None, f'a run carries no creation time {run!r:.200}')
 
 
+def runs_path(target: Target) -> str:
+    """The listing of the `workflow_dispatch` runs of `target`, newest first."""
+    return (
+        f'repos/{target.full_name}/actions/workflows/{WORKFLOW}/runs'
+        f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}'
+    )
+
+
+def unscanned(api: ghrest.Client, target: Target) -> Row | None:
+    """A failed row when the newest two scans of `target` both ended without success or
+    never ended, or when they cannot be read. A branch with fewer scans is new."""
+    count = itertools.count(1)
+    try:
+        newest = api.runs(runs_path(target), stop=lambda _run: next(count) == 2, per_page=20)
+    except ghrest.ApiError as err:
+        return Row(target, 'not scanned', f'the earlier scans could not be read: {err}')
+    ends = [run.get('conclusion') or run.get('status') for run in newest]
+    if len(ends) < 2 or 'success' in ends:
+        return None
+    return Row(
+        target,
+        'not scanned',
+        f'the last two scans ended {ends[1]}, {ends[0]}: {newest[0].get("html_url")}',
+    )
+
+
 def dispatched_since(api: ghrest.Client, target: Target, since: float) -> bool:
     """Whether a `workflow_dispatch` run of `target` was created at or after `since`.
     The listing is newest first, so its first run answers: an empty page before
     it is not the end, and no run listed at all is the only `False` it gives
     without one."""
-    path = (
-        f'repos/{target.full_name}/actions/workflows/{WORKFLOW}/runs'
-        f'?event=workflow_dispatch&branch={quote(target.ref, safe="")}'
-    )
-    newest = api.runs(path, stop=lambda _run: True, per_page=20)
+    newest = api.runs(runs_path(target), stop=lambda _run: True, per_page=20)
     return bool(newest) and created_at(newest[0]) >= since
 
 
@@ -223,7 +251,7 @@ def report(rows: list[Row]) -> None:
                 ),
                 file=sys.stderr,
             )
-    workflow_commands.say(t'rows: {len(rows)}, undispatched: {sum(r.failed for r in rows)}')
+    workflow_commands.say(t'rows: {len(rows)}, failed: {sum(r.failed for r in rows)}')
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,7 +293,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         report([Row(t, 'would dispatch', '') for t in rows] + refused)
         return 1 if refused else 0
-    results = dispatch_all(api, rows) + refused
+    earlier = [row for _, row in fanout.ordered(rows, lambda t: unscanned(api, t), WORKERS) if row]
+    results = dispatch_all(api, rows) + refused + earlier
     report(results)
     return 1 if any(r.failed for r in results) else 0
 
