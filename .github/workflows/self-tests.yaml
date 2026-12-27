@@ -426,3 +426,30 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+  # A called workflow succeeds although a job in it was skipped, so this one fails
+  # unless each test above ran and passed.
+  all-passed:
+    needs:
+      - measurement-scripts
+      - gremlins-smoke
+      - tracker-scripts
+      - alert-rules
+      - jsr-dry-run
+      - renovate-config
+      - synced-prettier
+      - eslint-base
+      - copy-of-check
+      - release-channel-scripts
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check that every test ran and passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" > /dev/null
