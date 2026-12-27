@@ -1,5 +1,5 @@
 """The copy-of check's wiring: detect's routing through copy-of-files.sh, the
-copy-of job's steps, its place in validate, and self-ci.yaml's test job. The
+copy-of job's steps, its place in validate, and self-tests.yaml's test job. The
 checker itself is tested by its own Go suite in scripts/copy-of-check."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from test_deadset_steps import META, Harness, git_repo, load, run_detect, workfl
 
 ROOT = Path(__file__).resolve().parent.parent
 LISTER = ROOT / 'scripts' / 'copy-of-files.sh'
-SELF_CI = ROOT / '.github' / 'workflows' / 'self-ci.yaml'
+SELF_TESTS = ROOT / '.github' / 'workflows' / 'self-tests.yaml'
 GIT_ENV = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
 TS_PIN = re.compile(
     r'# renovate: datasource=npm depName=@typescript/typescript6\n\s*VERSION=(\S+)\n'
@@ -202,11 +202,11 @@ class Wiring(unittest.TestCase):
         self.assertEqual(step['env']['COPY_OF'], '${{ needs.copy-of.result }}')
         self.assertIn('"copy-of=$COPY_OF"', step['run'])
 
-    def test_self_ci_tests_the_checker_with_the_job_s_compiler(self):
-        pins = [TS_PIN.findall(p.read_text()) for p in (META, SELF_CI)]
+    def test_the_self_test_uses_the_job_s_compiler(self):
+        pins = [TS_PIN.findall(p.read_text()) for p in (META, SELF_TESTS)]
         self.assertEqual(len(pins[0]), 1)
         self.assertEqual(pins[0], pins[1])
-        job = load(SELF_CI)['jobs']['copy-of-check']
+        job = load(SELF_TESTS)['jobs']['copy-of-check']
         test = next(s for s in job['steps'] if s.get('name') == 'Test the copy-of checker')
         self.assertEqual(test['working-directory'], 'scripts/copy-of-check')
         self.assertEqual(test['env']['COPY_OF_REQUIRE'], '1')

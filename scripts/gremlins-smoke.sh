@@ -3,7 +3,7 @@
 # mounted read-only into an OLDER consumer image against a module that image can
 # build, where it must report a killed mutant and print it in the line shape the
 # cost model prices mutants from. Nothing else runs that pairing until a weekly
-# cron fires (.github/workflows/self-ci.yaml gremlins-smoke).
+# cron fires (.github/workflows/self-tests.yaml gremlins-smoke).
 #
 # Usage (from the ci checkout root): gremlins-smoke.sh
 set -euo pipefail
@@ -14,7 +14,7 @@ set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/gremlins-cid.sh"
 
 # The status a container this run could not be shown to have stopped gives, and
-# the longest one of them may take: the self-ci job's own cap would otherwise end
+# the longest one of them may take: the gremlins-smoke job's own cap would otherwise end
 # the step with a measured pass still running behind its killed client.
 CID_UNREAPED=123
 SMOKE_TIMEOUT=1800

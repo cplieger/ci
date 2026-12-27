@@ -3136,12 +3136,12 @@ def test_retired_patch_machinery_is_gone(tmp: Path) -> None:
     """
     runner = RUNNER.read_text()
     container = CONTAINER.read_text()
-    self_ci = (HERE.parent / '.github' / 'workflows' / 'self-ci.yaml').read_text()
+    self_tests = (HERE.parent / '.github' / 'workflows' / 'self-tests.yaml').read_text()
     check(
         'retired patches: no patch, no patch probe and no patch job are left',
         ok=not list(HERE.glob('gremlins-*.patch'))
         and not (HERE / 'test-gremlins-patches.sh').exists()
-        and 'gremlins-patches' not in self_ci,
+        and 'gremlins-patches' not in self_tests,
         detail=str([p.name for p in HERE.glob('gremlins-*.patch')]),
     )
     scanned = {
@@ -3150,7 +3150,7 @@ def test_retired_patch_machinery_is_gone(tmp: Path) -> None:
             *HERE.glob('gremlins-*.sh'),
             *HERE.glob('gremlins-*.py'),
             *(HERE.parent / '.github' / 'workflows').glob('*gremlins*.yaml'),
-            HERE.parent / '.github' / 'workflows' / 'self-ci.yaml',
+            HERE.parent / '.github' / 'workflows' / 'self-tests.yaml',
         ]
     }
     words = (
@@ -7369,21 +7369,21 @@ def stamped_deadline(job: str, minutes: str, path: Path = REPO_WORKFLOW) -> dict
     return dict(line.split('=', 1) for line in lines if '=' in line)
 
 
-def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
+def test_a_self_test_smokes_the_mounted_binary(tmp: Path) -> None:
     """The download-and-mount pairing has no probe without a Docker daemon, so CI owns it.
 
     scripts/gremlins-container.sh installs the release asset on the host and mounts
     the binary into the module's image, which may be several Go releases older than
     the one the release was built with. Nothing in this suite can start a
-    container, so the self-ci job is the check, and the assertions here are on its
+    container, so the gremlins-smoke job is the check, and the assertions here are on its
     shape and the script's.
     """
-    self_ci = HERE.parent / '.github' / 'workflows' / 'self-ci.yaml'
+    self_tests = HERE.parent / '.github' / 'workflows' / 'self-tests.yaml'
     smoke = HERE / 'gremlins-smoke.sh'
-    jobs = workflow_jobs(self_ci)
+    jobs = workflow_jobs(self_tests)
     job = jobs.get('gremlins-smoke') or {}
     check(
-        'smoke job: self-ci runs the mounted binary beside the measurement probes',
+        'smoke job: self-tests.yaml runs the mounted binary beside the measurement probes',
         ok=bool(job) and bool(smoke.exists()),
         detail=f'jobs={sorted(jobs)} script={smoke.exists()}',
     )
@@ -7391,7 +7391,9 @@ def test_self_ci_smokes_the_mounted_binary(tmp: Path) -> None:
         return
     steps = job.get('steps') or []
     checkout = [st for st in steps if str(st.get('uses') or '').startswith('actions/checkout@')]
-    block = re.search(r'^  gremlins-smoke:\n(?:(?:    .*)?\n)+', self_ci.read_text(), re.MULTILINE)
+    block = re.search(
+        r'^  gremlins-smoke:\n(?:(?:    .*)?\n)+', self_tests.read_text(), re.MULTILINE
+    )
     pinned = block and re.search(r'uses: actions/checkout@[0-9a-f]{40} # v[0-9]', block.group(0))
     check(
         'smoke job: it checks out with a pinned action and leaves no token behind',
@@ -11432,7 +11434,7 @@ def test_smoke_pins_the_releases_per_mutant_line_against_the_shard_pattern(tmp: 
             and (want or 'do not match scripts/gremlins-shard.py COMPLETION' in proc.stdout),
             detail=f'rc={proc.returncode} {proc.stdout[-300:]}',
         )
-    job = (workflow_jobs(HERE.parent / '.github' / 'workflows' / 'self-ci.yaml') or {}).get(
+    job = (workflow_jobs(HERE.parent / '.github' / 'workflows' / 'self-tests.yaml') or {}).get(
         'gremlins-smoke'
     ) or {}
     pythons = [
@@ -17085,7 +17087,7 @@ def main() -> int:
         test_merge_takes_only_the_report_the_run_recorded,
         test_aggregate_starts_a_baseline_when_the_timeout_policy_changes,
         test_aggregate_counts_the_mutants_it_could_not_judge,
-        test_self_ci_smokes_the_mounted_binary,
+        test_a_self_test_smokes_the_mounted_binary,
         test_shard_pins_a_one_shard_attempt_to_the_planned_commit,
         test_shard_pins_a_fallback_row_to_the_prepared_commit,
         test_shard_history_refuses_an_attempt_that_measured_another_commit,

@@ -38,9 +38,9 @@ COVERED_STEPS = (
     ('.github/workflows/ci.yaml', 'repo', 'Migrating tags'),
     ('.github/workflows/ci.yaml', 'docker', 'Image smoke test'),
     ('.github/workflows/ci.yaml', 'docker', 'Image test suite'),
-    ('.github/workflows/self-ci.yaml', 'release-channel-scripts', 'Install PyYAML'),
+    ('.github/workflows/self-tests.yaml', 'release-channel-scripts', 'Install PyYAML'),
     (
-        '.github/workflows/self-ci.yaml',
+        '.github/workflows/self-tests.yaml',
         'release-channel-scripts',
         'Probe the release-channel scripts',
     ),

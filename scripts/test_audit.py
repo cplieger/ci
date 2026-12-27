@@ -6456,6 +6456,7 @@ class GateByConstruction(unittest.TestCase):
             '    uses: ./.github/workflows/ci.yaml\n    with:\n      runner: x\n',
         )
         self.assertNotEqual(own_with, own)
+        beside = own.replace('jobs:\n', 'jobs:\n  probe:\n    uses: ./x.yaml\n', 1)
         for answers, want in (
             (base, []),
             (
@@ -6466,6 +6467,15 @@ class GateByConstruction(unittest.TestCase):
                     ),
                 },
                 [],
+            ),
+            (
+                {
+                    **base,
+                    f'{api}/contents/.github/workflows/self-ci.yaml?ref={GATE_SHA}': contents(
+                        beside
+                    ),
+                },
+                ['jobs beside ci: 1 (their failure blocks no merge)'],
             ),
             ({k: v for k, v in base.items() if k != here}, ['ci.yaml at this commit is absent']),
         ):

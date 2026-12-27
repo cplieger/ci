@@ -2,7 +2,7 @@
 actions/alert-rules over the fixture repositories in testdata/alert-rules.
 
 The promtool and lokitool cases run only when ALERT_RULES_TOOLS names a
-directory scripts/install-tool.sh may fill, as self-ci.yaml's alert-rules job
+directory scripts/install-tool.sh may fill, as self-tests.yaml's alert-rules job
 sets it.
 """
 
@@ -32,7 +32,7 @@ from test_deadset_steps import (
 ROOT = Path(__file__).resolve().parent.parent
 ACTION = ROOT / 'actions' / 'alert-rules'
 FIXTURES = Path(__file__).resolve().parent / 'testdata' / 'alert-rules'
-SELF_CI = ROOT / '.github' / 'workflows' / 'self-ci.yaml'
+SELF_TESTS = ROOT / '.github' / 'workflows' / 'self-tests.yaml'
 TOOLS = os.environ.get('ALERT_RULES_TOOLS', '')
 PROMQL = {'alerts/promql.yaml': 'groups: []\n'}
 GIT_ENV = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
@@ -127,8 +127,8 @@ class Wiring(unittest.TestCase):
             self.assertRegex(pins[var][1], r'^v\d+\.\d+\.\d+$', var)
         self.assertNotIn('TOOL_VERSION', (ACTION / 'action.yml').read_text())
 
-    def test_self_ci_runs_the_tool_cases(self):
-        job = load(SELF_CI)['jobs']['alert-rules']
+    def test_self_tests_runs_the_tool_cases(self):
+        job = load(SELF_TESTS)['jobs']['alert-rules']
         run = '\n'.join(s.get('run', '') for s in job['steps'])
         self.assertIn('scripts.test_alert_rules', run)
         self.assertIn('ALERT_RULES_TOOLS', run + str([s.get('env') for s in job['steps']]))

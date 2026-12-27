@@ -3,7 +3,7 @@ configs, when the `renovate` job runs, its wiring into validate, and its two ste
 run as the job runs them.
 
 The cases that install and run the pinned Renovate run only when RENOVATE_TOOLS
-names a directory the job's install step may fill, as self-ci.yaml's
+names a directory the job's install step may fill, as self-tests.yaml's
 renovate-config job sets it.
 """
 
@@ -25,7 +25,7 @@ from test_deadset_steps import (
     META,
     RENOVATE_PIN,
     ROOT,
-    SELF_CI,
+    SELF_TESTS,
     Harness,
     load,
     run_detect,
@@ -212,8 +212,8 @@ class Wiring(unittest.TestCase):
         self.assertRegex(pins[0]['ver'], r'^\d+\.\d+\.\d+$')
         self.assertIn('"renovate@${VERSION}"', step(INSTALL)['run'])
 
-    def test_self_ci_runs_the_tool_cases_on_the_job_s_node(self):
-        probe = load(SELF_CI)['jobs']['renovate-config']
+    def test_self_tests_runs_the_tool_cases_on_the_job_s_node(self):
+        probe = load(SELF_TESTS)['jobs']['renovate-config']
         run = '\n'.join(s.get('run', '') for s in probe['steps'])
         self.assertIn('RENOVATE_TOOLS=', run)
         self.assertIn('scripts.test_renovate_config', run)

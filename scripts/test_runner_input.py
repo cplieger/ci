@@ -173,7 +173,9 @@ class RunnerInput(unittest.TestCase):
 
         if git('cat-file', '-e', f'{sha}^{{commit}}').returncode != 0:
             if os.environ.get('GITHUB_ACTIONS') == 'true':
-                self.fail(f'{sha} is missing: self-ci fetches the pinned commits before the suite')
+                self.fail(
+                    f'{sha} is missing: self-tests fetches the pinned commits before the suite'
+                )
             self.skipTest(f'{sha} is not in this clone; fetch it to check the templates')
         shown = git('show', f'{sha}:.github/workflows/{name}')
         self.assertEqual(shown.returncode, 0, f'{name} does not exist at its pin {sha}')

@@ -25,6 +25,18 @@ class ReleaseWaitsTest(unittest.TestCase):
         self.assertNotRegex(self.jobs['release']['if'], r'(success|always|failure|cancelled)\(')
         self.assertEqual([n for n, j in self.jobs.items() if 'continue-on-error' in j], [])
 
+    def test_every_own_test_is_part_of_the_required_check(self):
+        # A job beside `ci` fails without failing `ci / validate`, so it would not block the merge.
+        self.assertEqual(set(self.jobs), {'ci', 'release', 'notify'})
+        tests = load('self-tests.yaml')['jobs']
+        self.assertGreaterEqual(len(tests), 10)
+        for name, job in tests.items():
+            with self.subTest(job=name):
+                self.assertFalse({'if', 'continue-on-error', 'needs'} & set(job))
+                self.assertEqual(job['permissions'], {'contents': 'read'})
+                for step in job['steps']:
+                    self.assertFalse({'if', 'continue-on-error'} & set(step))
+
     def test_nothing_else_starts_a_release(self):
         # YAML 1.1 reads the key `on` as true.
         self.assertEqual(set(load('self-release.yaml')[True]), {'workflow_call'})

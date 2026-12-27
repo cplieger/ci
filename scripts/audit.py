@@ -987,6 +987,11 @@ def with_problems(given, inputs, at):
     return problems
 
 
+def needs_ci(job):
+    needs = job.get('needs') if isinstance(job, dict) else None
+    return needs == 'ci' or (isinstance(needs, list) and 'ci' in needs)
+
+
 def ci_job_problems(name, doc, callee):
     """Why jobs.ci in the parsed caller `doc` is not the standard call, or
     API_ERROR when a read it needs failed. `callee(pin)` gives the inputs of the
@@ -997,10 +1002,11 @@ def ci_job_problems(name, doc, callee):
     if not isinstance(job, dict):
         return ['no jobs.ci mapping']
     problems = []
-    # ci's self-ci.yaml also runs ci's own probes as jobs beside ci; ci's CI
-    # lints them. A synced caller has jobs.ci alone.
-    if name != 'ci' and len(jobs) > 1:
-        problems.append(f'jobs beside ci: {len(jobs) - 1} (the synced caller has jobs.ci alone)')
+    # A job beside ci is outside the required check, so it could fail and still
+    # merge. In ci the release and its failure notice wait for ci.
+    beside = [j for j in jobs if j != 'ci' and not (name == 'ci' and needs_ci(jobs[j]))]
+    if beside:
+        problems.append(f'jobs beside ci: {len(beside)} (their failure blocks no merge)')
     template = caller_template_job()
     extra = set(job) - set(template)
     problems += [
