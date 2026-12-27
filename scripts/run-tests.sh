@@ -11,6 +11,8 @@ here=$(dirname -- "${BASH_SOURCE[0]}")
 run_one() {
   local file=$1 log rc=0 start=$SECONDS
   log=$(mktemp)
+  # So a file that hangs until the job is stopped has left its name.
+  gha_say '%s started' "$file"
   case ${file##*/} in
     test_*.py) python3 -m unittest discover -s "$(dirname -- "$file")" -p "${file##*/}" -v ;;
     *.py) python3 "$file" ;;
