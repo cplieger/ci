@@ -213,6 +213,14 @@ jobs:
             exit 1
           ) || { echo "client-deps" >> /tmp/_ci_failures; exit 1; }
 
+      # On a stable main too: a wrong pair is a fault in the shipped program.
+      - name: SQLite and its libc
+        id: sqlite-libc
+        continue-on-error: true
+        env:
+          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
+        run: ( bash "$CI_TOOLS/sqlite-libc.sh" ) || { echo "sqlite-libc" >> /tmp/_ci_failures; exit 1; }
+
       # Fails a use of envx's K or KeyOf other than a direct call with a constant
       # first argument (envx's Key doc), in each build this job vets: the default
       # one, -race, noui when Test (noui) runs, and the .go-test-tags tags.
@@ -485,6 +493,7 @@ jobs:
           STEP_OUTCOMES: |
             vet ${{ steps.vet.outcome }}
             client-deps ${{ steps.client-deps.outcome }}
+            sqlite-libc ${{ steps.sqlite-libc.outcome }}
             envx-keys ${{ steps.envx-keys.outcome }}
             lint-golangci-lint ${{ steps.lint-golangci-lint.outcome }}
             test-race ${{ steps.test-race.outcome }}
