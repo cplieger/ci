@@ -2376,7 +2376,7 @@ jobs:
     needs: [detect, repo, go, go-nested, go-cycle, go-os, go-os-canary, ts, web, ts-nested, shell, deadset, deadset-canary, perf, docker, docker-arm64, markdown, python, scripts, alerts, copy-of, renovate, pr-policy, synced-paths, self-tests]
     if: always()
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    timeout-minutes: 1
+    timeout-minutes: 5
     steps:
       - name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2479,3 +2479,23 @@ jobs:
               echo "| ${pair%%=*} | ${pair##*=} |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      # In this last job, so an order renewed while the other jobs ran counts, and a
+      # rerun after a later one takes seconds.
+      - name: Check the merge order
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/.cplieger-ci/scripts/merge_order.py"
