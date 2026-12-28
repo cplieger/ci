@@ -254,7 +254,10 @@ HUB_MARKER_END = '<!-- hub-overview END -->'
 
 # {repo: {warning-prefix: reason}}: matching warnings are counted, not listed.
 # Every entry needs a reason; remove it once the deviation is fixed.
-ACCEPTED: dict[str, dict[str, str]] = {}
+ACCEPTED: dict[str, dict[str, str]] = {
+    # Set by hand in GitHub's settings only, and the library is being retired.
+    'bolttable': {'used-by counter shows': 'the library is being retired'},
+}
 
 # Expected spdx_id per repo; a repo not listed is Apache-2.0.
 # Values are what GitHub's licensee reports: it cannot tell -only from
