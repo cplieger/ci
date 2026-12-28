@@ -78,6 +78,9 @@ MAIN_INTAKE_PREFIXES = {
     'hotfix/': 'hotfix',
 }
 MAIN_SYNC_HEAD = f'{SYNC_HEAD_PREFIX}ci/main'
+# Who the sync's commits name, and how their subject begins.
+SYNC_AUTHOR = 'tribble-trouble[bot]'
+SYNC_SUBJECT = 'chore(sync): synced file(s) with '
 
 # The two-branch preset's single `main` group (the owner's .github two-branch.json
 # `groupName`) and the branch Renovate names it in multi-base mode: the base

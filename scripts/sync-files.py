@@ -37,7 +37,7 @@ OWNER = owner.module_owner()
 CI = f'{OWNER}/ci'
 BRANCH = f'{release_channels.SYNC_HEAD_PREFIX}ci/default'
 BASES = frozenset({'dev', 'main'})
-COMMIT_SUBJECT = f'chore(sync): synced file(s) with {CI}'
+COMMIT_SUBJECT = f'{release_channels.SYNC_SUBJECT}{CI}'
 PR_TITLE = COMMIT_SUBJECT
 PR_LABEL = 'dependencies'
 CLOSE_COMMENT = "Closing: the target branch already contains this sync's content."
@@ -50,7 +50,7 @@ STALE_AFTER = dt.timedelta(hours=48)
 # started yet from one that will never come.
 CI_WORKFLOW = 'ci.yaml'
 # The App whose installation token sync.yaml pushes with, so commit and push name one actor.
-GIT_USER = 'tribble-trouble[bot]'
+GIT_USER = release_channels.SYNC_AUTHOR
 GIT_EMAIL = '338123824+tribble-trouble[bot]@users.noreply.github.com'
 # Repo-local credential helper: git asks gh, gh uses GH_TOKEN/keyring. The
 # leading ! marks a shell-out helper; scoped to each clone, never global.

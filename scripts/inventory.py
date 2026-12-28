@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import release_channels
 import workflow_commands
 
 if TYPE_CHECKING:
@@ -1658,6 +1659,19 @@ def uncarried_surface(repo: Repo, base: str, head: str, path: str, dev: str) -> 
     )
 
 
+def synced_last(repo: Repo, rev: str, path: str) -> bool:
+    """Whether the file sync made the last change to `path` on `rev`'s first-parent line.
+    dev takes only squash merges, whose author GitHub writes, so nobody else's change
+    reads as the sync's."""
+    last = repo.git(
+        *('log', '--max-count=1', '--first-parent', '--format=%an%n%s', rev),
+        *('--', f':(literal){path}'),
+    ).split('\n')
+    return last[0] == release_channels.SYNC_AUTHOR and last[1].startswith(
+        release_channels.SYNC_SUBJECT
+    )
+
+
 def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
@@ -1670,10 +1684,13 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
             and repo.blob(target, path) == canonical_copy(canonical, path)
         ):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
+        elif at_t is not None and synced_last(repo, target, path):
+            # The sync writes main less often than dev, so the two can hold two of its copies.
+            entry['reason'] = 'sync-owned, the sync wrote the target copy'
         else:
             entry.update(
                 status='fail',
-                reason='sync-owned, target equals neither main nor the canonical copy',
+                reason='sync-owned, target equals neither main nor a copy of the sync',
             )
         return entry
     deps = regenerated_by(path)

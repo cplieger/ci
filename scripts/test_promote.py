@@ -1102,7 +1102,28 @@ class Checks(unittest.TestCase):
             rc, _, summary = self.run_check(fx, m, t2, classify=classify)
         self.assertNotEqual(t0, t2)
         self.assertEqual(rc, 1)
-        self.assertIn('sync-owned, target equals neither main nor the canonical copy', summary)
+        self.assertIn('sync-owned, target equals neither main nor a copy of the sync', summary)
+
+    def test_dominance_accepts_an_older_copy_only_from_the_sync(self):
+        bot = 'tribble-trouble[bot]'
+        sync = 'chore(sync): synced file(s) with cplieger/ci (#7)'
+        for author, subject, want in (
+            (bot, sync, 0),
+            ('someone', sync, 1),
+            (bot, 'chore(deps): update an action (#7)', 1),
+        ):
+            with self.subTest(author=author, subject=subject), tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                go_repo(fx)
+                fx.commit('chore: older', {'.editorconfig': 'root = true\n# older\n'})
+                fx.g('commit', '-q', '--amend', f'--author={author} <a@b.c>', '-m', subject)
+                t = fx.g('rev-parse', 'HEAD').strip()
+                fx.g('checkout', '-q', 'main')
+                m = fx.commit(sync, {'.editorconfig': 'root = true\n'})
+                fx.publish()
+                classify = fake_classify(sources={'.editorconfig': '.editorconfig'})
+                rc, _, summary = self.run_check(fx, m, t, classify=classify)
+                self.assertEqual(rc, want, summary)
 
     def test_a_dominance_refusal_is_one_literal_summary_item_and_annotation(self):
         with tempfile.TemporaryDirectory() as tmp:

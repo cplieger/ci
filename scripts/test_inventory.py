@@ -2498,7 +2498,7 @@ class NonMachinePath(FixtureCase):
             self.fx.dominance('G', 'G_M', 'G_T', **owned)['paths'][0]['reason'],
             'sync-owned, target equals main',
         )
-        neither = [('deps/lib', 'sync-owned, target equals neither main nor the canonical copy')]
+        neither = [('deps/lib', 'sync-owned, target equals neither main nor a copy of the sync')]
         self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_other', **owned)), neither)
         self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_file', **owned)), neither)
         line = {'deps/lib': f'Subproject commit {moved}\n'}
