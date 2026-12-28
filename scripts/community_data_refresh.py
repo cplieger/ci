@@ -40,21 +40,6 @@ REPOS = {
             'webauthn/testdata/aaguid.json',
         ),
     },
-    'arrapi': {
-        'branch': 'dev',
-        'paths': (
-            'releasename/upstream/patterns_gen.go',
-            'releasename/upstream/testdata/upstream.json',
-            'releasename/upstream/testdata/golden/fixtures.json',
-            'releasename/upstream/testdata/golden/labels.json',
-        ),
-        'upstreams': {
-            'trash-guides': 'https://github.com/TRaSH-Guides/Guides',
-            'sonarr': 'https://github.com/Sonarr/Sonarr',
-            'radarr': 'https://github.com/Radarr/Radarr',
-        },
-        'labels': ('candidate', 'out-of-model'),
-    },
     'go': {
         'branch': 'dev',
         'paths': (
@@ -75,12 +60,20 @@ REPOS = {
             'names/testdata/names.golden',
         ),
     },
-    # Changes no file: it only reports that Sonarr changed what the title reader follows.
-    'seadex-scout': {
+    'releasename': {
         'branch': 'dev',
-        'paths': (),
-        'upstreams': {'sonarr': 'https://github.com/Sonarr/Sonarr'},
-        'labels': ('sonarr',),
+        'paths': (
+            'upstream/patterns_gen.go',
+            'upstream/testdata/upstream.json',
+            'upstream/testdata/golden/fixtures.json',
+            'upstream/testdata/golden/labels.json',
+        ),
+        'upstreams': {
+            'trash-guides': 'https://github.com/TRaSH-Guides/Guides',
+            'sonarr': 'https://github.com/Sonarr/Sonarr',
+            'radarr': 'https://github.com/Radarr/Radarr',
+        },
+        'labels': ('candidate', 'out-of-model'),
     },
 }
 # The events of a scheduled or hand-started run on the base branch; a pull
