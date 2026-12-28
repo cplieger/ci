@@ -36,7 +36,7 @@
           "env": {
             "CI_TOOLS": "${{ runner.temp }}/cplieger-ci/scripts"
           },
-          "run": "set -euo pipefail\ngitleaks=$(bash \"$CI_TOOLS/install-tool.sh\" \"$RUNNER_TEMP/bin\" gitleaks)\n\"$gitleaks\" git . --no-banner --redact --exit-code 0 \\\n  --report-format sarif --report-path gitleaks-history.sarif\n"
+          "run": "set -euo pipefail\n[ -f .gitleaks.toml ] || export GITLEAKS_CONFIG=\"$CI_TOOLS/../configs/gitleaks.toml\"\ngitleaks=$(bash \"$CI_TOOLS/install-tool.sh\" \"$RUNNER_TEMP/bin\" gitleaks)\n\"$gitleaks\" git . --no-banner --redact --exit-code 0 \\\n  --report-format sarif --report-path gitleaks-history.sarif\n"
         },
         {
           "name": "Upload SARIF \u2014 gitleaks history",

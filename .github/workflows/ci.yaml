@@ -35,7 +35,7 @@ permissions:
 jobs:
   detect:
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 10
     outputs:
       run_go: ${{ steps.detect.outputs.run_go }}
       run_go_nested: ${{ steps.detect.outputs.run_go_nested }}
@@ -1294,7 +1294,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.51.3
+          VERSION=45.52.0
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -1431,6 +1431,7 @@ jobs:
         run: |
           (
             # errexit is off inside a `||` list, so each command gates the next.
+            [ -f .gitleaks.toml ] || export GITLEAKS_CONFIG="$CI_TOOLS/../configs/gitleaks.toml"
             gitleaks=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" gitleaks) \
               && "$gitleaks" dir . --no-banner --redact --exit-code 1
           ) || { echo "Scan for secrets (gitleaks)" >> /tmp/_ci_failures; exit 1; }
