@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import json
 import os
@@ -1102,7 +1103,52 @@ class Checks(unittest.TestCase):
             rc, _, summary = self.run_check(fx, m, t2, classify=classify)
         self.assertNotEqual(t0, t2)
         self.assertEqual(rc, 1)
-        self.assertIn('sync-owned, target equals neither main nor the canonical copy', summary)
+        self.assertIn('sync-owned, target equals neither main nor a recent canonical copy', summary)
+
+    def test_dominance_accepts_only_a_copy_the_sync_wrote_lately(self):
+        old, new = 'root = true\n# v2\n', 'root = true\n# v3\n'
+        root = 'root = true\n'
+        for name, dev, main, days, want in (
+            ('replaced yesterday', old, root, 1, 0),
+            ('replaced two weeks ago', old, root, 14, 1),
+            ('older than what main has', old, new, 1, 1),
+            ('never the sync', old + '# mine\n', root, 1, 1),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                ci = Path(tmp) / 'ci'
+                ci.mkdir()
+                at = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+                git = functools.partial(
+                    subprocess.run,
+                    cwd=ci,
+                    check=True,
+                    env={**os.environ, **GIT_ENV, 'GIT_COMMITTER_DATE': at},
+                )
+                git(['git', 'init', '-q'])
+                for text in (old, new):
+                    (ci / 'editorconfig').write_text(text)
+                    git(['git', 'add', 'editorconfig'])
+                    git(['git', 'commit', '-q', '-m', 'x'])
+                fx = Fixture(tmp)
+                go_repo(fx)
+                t = fx.commit('chore(sync): files', {'.editorconfig': dev})
+                fx.g('checkout', '-q', 'main')
+                m = fx.commit('chore(sync): files', {'.editorconfig': main})
+                fx.publish()
+                classify = fake_classify(sources={'.editorconfig': 'editorconfig'})
+                with unittest.mock.patch.object(promote, 'CI_ROOT', ci):
+                    rc, _, summary = self.run_check(fx, m, t, classify=classify)
+                self.assertEqual(rc, want, summary)
+
+    def test_the_job_that_checks_has_the_whole_history(self):
+        doc = yaml.safe_load((ROOT / '.github' / 'workflows' / 'promote.yaml').read_text())
+        checking = [
+            job['steps']
+            for job in doc['jobs'].values()
+            if any('promote" check ' in str(step.get('run')) for step in job.get('steps', ()))
+        ]
+        self.assertEqual(len(checking), 1)
+        self.assertEqual(checking[0][0]['with']['fetch-depth'], 0)
 
     def test_a_dominance_refusal_is_one_literal_summary_item_and_annotation(self):
         with tempfile.TemporaryDirectory() as tmp:

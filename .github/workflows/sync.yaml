@@ -14,14 +14,17 @@ name: Sync shared files
 # and each one starts that repository's CI on the account's shared runners, so one
 # run a day collects the day's merges into one wave. It runs at 03:17 UTC, 04:17
 # Paris time in winter, after the first hours of the night that cplieger/go's
-# Renovate keeps for its module batch. An open sync pull request whose merge
+# Renovate keeps for its module batch. A stable `main` gets its files on Sundays
+# only: half of a wave, and nothing on it waits for them but an urgent repair,
+# which a dispatch brings at once. An open sync pull request whose merge
 # already gives the files keeps its head unless its ci / validate is red and
 # the base commit GitHub lists for it is not the branch's tip (sync-files.py
 # sync_repo). A fix that cannot wait is dispatched by hand, and a dispatch
 # naming repositories syncs only those, so a wave can go in batches.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1-6"
+    - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
       only:
@@ -107,6 +110,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SYNC_ONLY: ${{ inputs.only }}
+          SYNC_WITHOUT_MAIN: ${{ github.event.schedule == '17 3 * * 1-6' }}
         run: python3 scripts/sync-files.py --manifest .github/sync.yml
         timeout-minutes: 15
 

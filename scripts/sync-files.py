@@ -709,6 +709,12 @@ def main():
         help='comma/space-separated repo names to limit the run (default: $SYNC_ONLY)',
     )
     ap.add_argument(
+        '--without-main',
+        action='store_true',
+        default=os.environ.get('SYNC_WITHOUT_MAIN') == 'true',
+        help="leave out the stable `main` of a dev-default repo ($SYNC_WITHOUT_MAIN is 'true')",
+    )
+    ap.add_argument(
         '--allow-forks', action='store_true', help='sync forks too (default: forks are skipped)'
     )
     ap.add_argument(
@@ -747,6 +753,8 @@ def main():
     if args.arm_open_prs:
         sys.exit(arm_open_prs(mapping, args.workers))
 
+    if args.without_main:
+        mapping = {t: f for t, f in mapping.items() if t[1] != 'main'}
     if not mapping:
         print('nothing to sync (empty mapping after filters)')
         return

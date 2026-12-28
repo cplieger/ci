@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 import workflow_commands
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
 
 class InventoryError(Exception):
@@ -1474,13 +1474,22 @@ def moved_pins(repo: Repo, a: str, b: str, paths: list[str]) -> set[str]:
 
 
 def dominance(
-    repo: Repo, base: str, main: str, target: str, owned: list[re.Pattern], canonical: Path
+    repo: Repo,
+    base: str,
+    main: str,
+    target: str,
+    owned: list[re.Pattern],
+    canonical: Path,
+    replaced: Mapping[str, Sequence[str]] | None = None,
 ) -> dict:
+    """`replaced` holds, for a path, the canonical copies replaced lately, newest first."""
     changed = repo.changed(base, main)
     pins = moved_pins(repo, base, main, changed)
     results = []
     for path in changed:
-        results.append(_judge_path(repo, base, main, target, path, owned, canonical, pins))
+        results.append(
+            _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced)
+        )
     for sha in repairs_on_main(repo, '--first-parent', f'{base}..{main}'):
         if problem := unheld_fix(repo, sha, target, 'the target'):
             results.append({'path': 'main', 'status': 'fail', 'reason': problem, 'records': []})
@@ -1658,22 +1667,30 @@ def uncarried_surface(repo: Repo, base: str, head: str, path: str, dev: str) -> 
     )
 
 
-def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
+def _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced=None) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
         at_t = repo.entry(target, path)
-        if at_t == repo.entry(main, path):
+        at_m = repo.entry(main, path)
+        regular = at_t is not None and at_t[0] in ('100644', '100755')
+        older = (replaced or {}).get(path, ())
+        if at_t == at_m:
             entry['reason'] = 'sync-owned, target equals main'
-        elif (
-            at_t is not None
-            and at_t[0] in ('100644', '100755')
-            and repo.blob(target, path) == canonical_copy(canonical, path)
-        ):
+        elif regular and repo.blob(target, path) == canonical_copy(canonical, path):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
+        elif (
+            regular
+            and at_t[1] in older
+            and repo.blob(main, path) != canonical_copy(canonical, path)
+            and not (at_m and at_m[1] in older[: older.index(at_t[1])])
+        ):
+            # dev takes a new copy each night and main once a week, so dev's can be neither.
+            # One that is older than main's would undo a repair main has.
+            entry['reason'] = 'sync-owned, target equals a copy replaced here lately'
         else:
             entry.update(
                 status='fail',
-                reason='sync-owned, target equals neither main nor the canonical copy',
+                reason='sync-owned, target equals neither main nor a recent canonical copy',
             )
         return entry
     deps = regenerated_by(path)
