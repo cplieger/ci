@@ -1304,7 +1304,7 @@
         "visibility": "public",
         "private": false
       },
-      "name": "a stale used-by selection and a rebase-off single-main repo"
+      "name": "a rebase-off single-main repo"
     }
   ]
 }
