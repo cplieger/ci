@@ -8,5 +8,5 @@ import (
 
 func TestAnalyzer(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), analyzer,
-		"a", "b", "github.com/cplieger/go/envx", "github.com/cplieger/go/envx/v3")
+		"a", "b", "c", "github.com/cplieger/go/envx", "github.com/cplieger/go/envx/v3")
 }
