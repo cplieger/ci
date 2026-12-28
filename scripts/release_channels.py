@@ -61,7 +61,7 @@ SINGLE_MAIN_REPOS = frozenset(
 
 # Two-branch repos that publish `dev` pre-releases only. Any merge into their
 # `main` publishes a stable release, so no ci job or promotion targets it.
-DEV_ONLY_REPOS = frozenset({'access', 'jellyapi', 'manade', 'subflux'})
+DEV_ONLY_REPOS = frozenset({'access', 'jellyapi', 'manade', 'releasename', 'subflux'})
 
 # Repos something else replaced, kept writable for hotfixes until they are archived: the
 # sync gives them nothing, and cplieger/.github's Renovate preset lists the same names.
