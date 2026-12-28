@@ -590,6 +590,7 @@ jobs:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
           set -euo pipefail
+          [ -f .gitleaks.toml ] || export GITLEAKS_CONFIG="$CI_TOOLS/../configs/gitleaks.toml"
           gitleaks=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" gitleaks)
           "$gitleaks" git . --no-banner --redact --exit-code 0 \
             --report-format sarif --report-path gitleaks-history.sarif
