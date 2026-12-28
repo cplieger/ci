@@ -436,7 +436,14 @@ class Plan(unittest.TestCase):
             'no seconds': ({'sets': {'pr': {'shards': 1, 'cells': [unit('a', 0)]}}}, 'pr'),
             'twice': ({'sets': {'pr': {'shards': 1, 'cells': [unit('a', 1)] * 2}}}, 'pr'),
             'no shards': ({'sets': {'pr': {'shards': 0, 'cells': [unit('a', 1)]}}}, 'pr'),
-            'no node': ({'sets': {'pr': {'shards': 1, 'cells': [unit('a', 1)]}}}, 'pr'),
+            'empty node': (
+                {'node': '', 'sets': {'pr': {'shards': 1, 'cells': [unit('a', 1)]}}},
+                'pr',
+            ),
+            'node not text': (
+                {'node': False, 'sets': {'pr': {'shards': 1, 'cells': [unit('a', 1)]}}},
+                'pr',
+            ),
         }
         for name, (doc, set_name) in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
@@ -995,6 +1002,17 @@ class Cli(unittest.TestCase):
         written = github_outputs(outputs.read_text())
         self.assertEqual(written['matrix'], json.dumps(matrix))
         self.assertEqual((written['node'], written['scenarios']), ('static-src', 'docs tabs'))
+
+    def test_a_plan_without_node_measures_without_a_browser(self):
+        sets = {'pr': {'shards': 1, 'cells': [unit('a', 1)]}}
+        for name, doc in {'absent': {'sets': sets}, 'null': {'node': None, 'sets': sets}}.items():
+            with self.subTest(name):
+                outputs = self.dir / f'github-output-{name}'
+                argv = ('--plan', self.put(f'{name}.json', doc), '--set', 'pr')
+                argv += ('--out', str(self.dir / 'm.json'), '--outputs', str(outputs))
+                self.assertEqual(self.main(*argv), 0)
+                written = github_outputs(outputs.read_text())
+                self.assertEqual((written['node'], written['scenarios']), ('', 'a'))
 
     def test_plan_writes_no_output_line_from_a_line_break_in_plan_json(self):
         injected = {
