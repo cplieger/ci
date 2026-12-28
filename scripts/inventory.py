@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 import workflow_commands
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
 
 class InventoryError(Exception):
@@ -1480,9 +1480,9 @@ def dominance(
     target: str,
     owned: list[re.Pattern],
     canonical: Path,
-    replaced: Collection[tuple[str, str]] = (),
+    replaced: Mapping[str, Sequence[str]] | None = None,
 ) -> dict:
-    """`replaced` holds the path and blob of each canonical copy replaced lately."""
+    """`replaced` holds, for a path, the canonical copies replaced lately, newest first."""
     changed = repo.changed(base, main)
     pins = moved_pins(repo, base, main, changed)
     results = []
@@ -1667,17 +1667,25 @@ def uncarried_surface(repo: Repo, base: str, head: str, path: str, dev: str) -> 
     )
 
 
-def _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced=()) -> dict:
+def _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced=None) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
         at_t = repo.entry(target, path)
+        at_m = repo.entry(main, path)
         regular = at_t is not None and at_t[0] in ('100644', '100755')
-        if at_t == repo.entry(main, path):
+        older = (replaced or {}).get(path, ())
+        if at_t == at_m:
             entry['reason'] = 'sync-owned, target equals main'
         elif regular and repo.blob(target, path) == canonical_copy(canonical, path):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
-        elif regular and (path, at_t[1]) in replaced:
+        elif (
+            regular
+            and at_t[1] in older
+            and repo.blob(main, path) != canonical_copy(canonical, path)
+            and not (at_m and at_m[1] in older[: older.index(at_t[1])])
+        ):
             # dev takes a new copy each night and main once a week, so dev's can be neither.
+            # One that is older than main's would undo a repair main has.
             entry['reason'] = 'sync-owned, target equals a copy replaced here lately'
         else:
             entry.update(

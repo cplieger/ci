@@ -378,9 +378,9 @@ def load_classify():
     return module
 
 
-def replaced_copies(sources: dict[str, str]) -> frozenset[tuple[str, str]]:
-    """The destination and blob of every sync copy a commit of the last week took out of
-    this checkout's history: dev takes the newest each night. By content, so no author or
+def replaced_copies(sources: dict[str, str]) -> dict[str, list[str]]:
+    """For each destination the blobs of the sync copies that commits of the last week took
+    out of this checkout's history, newest first: dev takes the newest each night. By content, so no author or
     title on dev is trusted. A shallow checkout holds none, and dominance is only stricter."""
     args = [
         'log',
@@ -399,13 +399,10 @@ def replaced_copies(sources: dict[str, str]) -> frozenset[tuple[str, str]]:
     if proc.returncode != 0:
         raise GhError(f'the history of the sync copies: {proc.stderr.strip()}')
     rows = [line.split('\t', 1) for line in proc.stdout.splitlines() if line.startswith(':')]
-    taken = {(source, meta.split()[2]) for meta, source in rows}
-    return frozenset((d, blob) for d, s in sources.items() for source, blob in taken if source == s)
+    return {d: [m.split()[2] for m, source in rows if source == s] for d, s in sources.items()}
 
 
-def sync_inputs(
-    repo: str, work: Path, classify=None
-) -> tuple[Path, Path, frozenset[tuple[str, str]]]:
+def sync_inputs(repo: str, work: Path, classify=None) -> tuple[Path, Path, dict[str, list[str]]]:
     """The sync-owned set, the repo's canonical sync copies and replaced_copies(), from classify-repos.py's
     `sync_owned_patterns()` and `canonical_sources(repo)` ({dest: source path}): every
     literal pattern, plus each glob narrowed to the canonical destinations it matches here;
@@ -444,7 +441,7 @@ def sync_inputs(
 
 
 def check_dominance(
-    repo: inventory.Repo, main: str, target: str, owned: Path, canonical: Path, replaced=()
+    repo: inventory.Repo, main: str, target: str, owned: Path, canonical: Path, replaced=None
 ) -> list[str]:
     base = repo.git('merge-base', target, main).strip()
     try:

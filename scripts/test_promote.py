@@ -1107,10 +1107,12 @@ class Checks(unittest.TestCase):
 
     def test_dominance_accepts_only_a_copy_the_sync_wrote_lately(self):
         old, new = 'root = true\n# v2\n', 'root = true\n# v3\n'
-        for name, dev, days, want in (
-            ('replaced yesterday', old, 1, 0),
-            ('replaced two weeks ago', old, 14, 1),
-            ('never the sync', old + '# mine\n', 1, 1),
+        root = 'root = true\n'
+        for name, dev, main, days, want in (
+            ('replaced yesterday', old, root, 1, 0),
+            ('replaced two weeks ago', old, root, 14, 1),
+            ('older than what main has', old, new, 1, 1),
+            ('never the sync', old + '# mine\n', root, 1, 1),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 ci = Path(tmp) / 'ci'
@@ -1131,12 +1133,22 @@ class Checks(unittest.TestCase):
                 go_repo(fx)
                 t = fx.commit('chore(sync): files', {'.editorconfig': dev})
                 fx.g('checkout', '-q', 'main')
-                m = fx.commit('chore(sync): files', {'.editorconfig': 'root = true\n'})
+                m = fx.commit('chore(sync): files', {'.editorconfig': main})
                 fx.publish()
                 classify = fake_classify(sources={'.editorconfig': 'editorconfig'})
                 with unittest.mock.patch.object(promote, 'CI_ROOT', ci):
                     rc, _, summary = self.run_check(fx, m, t, classify=classify)
                 self.assertEqual(rc, want, summary)
+
+    def test_the_job_that_checks_has_the_whole_history(self):
+        doc = yaml.safe_load((ROOT / '.github' / 'workflows' / 'promote.yaml').read_text())
+        checking = [
+            job['steps']
+            for job in doc['jobs'].values()
+            if any('promote" check ' in str(step.get('run')) for step in job.get('steps', ()))
+        ]
+        self.assertEqual(len(checking), 1)
+        self.assertEqual(checking[0][0]['with']['fetch-depth'], 0)
 
     def test_a_dominance_refusal_is_one_literal_summary_item_and_annotation(self):
         with tempfile.TemporaryDirectory() as tmp:

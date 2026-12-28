@@ -132,7 +132,7 @@ class Fixture:
         return self.repo.records(self.sha[commit], lane)
 
     def dominance(
-        self, base, main, target, owned=('.editorconfig',), canonical=None, replaced=()
+        self, base, main, target, owned=('.editorconfig',), canonical=None, replaced=None
     ) -> dict:
         with tempfile.TemporaryDirectory() as cdir:
             for p, text in (canonical or {}).items():
@@ -1961,12 +1961,21 @@ class SyncOnlyChange(FixtureCase):
     def test_a_copy_replaced_lately_passes_as_a_regular_file_alone(self):
         stale, read = self.fx.sha['T_stale'], inventory.Repo.entry
         _, blob = self.fx.repo.entry(stale, '.editorconfig')
-        given = {'canonical': self.canonical, 'replaced': {('.editorconfig', blob)}}
+        given = {'canonical': self.canonical, 'replaced': {'.editorconfig': [blob]}}
         result = self.fx.dominance('B', 'M', 'T_stale', **given)
         self.assertEqual(
             (result['verdict'], result['paths'][0]['reason']),
             ('pass', 'sync-owned, target equals a copy replaced here lately'),
         )
+
+        _, mains = self.fx.repo.entry(self.fx.sha['M'], '.editorconfig')
+        for copies, verdict in (([blob, mains], 'pass'), ([mains, blob], 'fail')):
+            with self.subTest(newest_first=copies):
+                given['replaced'] = {'.editorconfig': copies}
+                got = self.fx.dominance('B', 'M', 'T_stale', **given)
+                self.assertEqual(got['verdict'], verdict)
+
+        given['replaced'] = {'.editorconfig': [blob]}
 
         def linked(repo, rev, path):
             entry = read(repo, rev, path)
