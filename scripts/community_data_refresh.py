@@ -58,9 +58,9 @@ REPOS = {
     'go': {
         'branch': 'dev',
         'paths': (
-            'secretscan/rules_gen.go',
-            'secretscan/internal/gen/pinned/gitleaks.toml.gz',
-            'secretscan/testdata/golden.json',
+            'core/secretscan/rules_gen.go',
+            'core/secretscan/internal/gen/pinned/gitleaks.toml.gz',
+            'core/secretscan/testdata/golden.json',
         ),
     },
     'langtag': {

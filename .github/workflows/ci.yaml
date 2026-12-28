@@ -838,7 +838,7 @@ jobs:
       # push to dev that changes code, prints a notice; the ci maintainer then
       # drops the module here, and cplieger/go takes that with its next pin of
       # cplieger/ci.
-      report-only: ${{ github.repository == 'cplieger/go' && '["envx","measure","scheduler"]' || '[]' }}
+      report-only: ${{ github.repository == 'cplieger/go' && '["measure","scheduler"]' || '[]' }}
       runner: ${{ inputs.runner }}
 
   # The tier 2 performance gate. perf-ci.yaml's plan job measures the `pr` set
