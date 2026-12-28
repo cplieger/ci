@@ -184,6 +184,7 @@ jobs:
         with:
           node-version: '26'
           cache: ${{ needs.plan.outputs.node && 'npm' }}
+          package-manager-cache: false
           cache-dependency-path: ${{ needs.plan.outputs.node }}/package-lock.json
 
       - name: Build
