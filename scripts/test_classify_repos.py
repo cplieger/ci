@@ -1258,11 +1258,11 @@ class Consumers(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp, gh.patched():
                 work = pathlib.Path(tmp)
-                owned, canonical = promote.sync_inputs('edgeapp', work)
+                owned, canonical, _ = promote.sync_inputs('edgeapp', work)
                 lines = owned.read_text().splitlines()
                 renovate = (canonical / 'renovate.json').read_text()
                 cliff = (canonical / 'cliff.toml').read_text()
-                owned, canonical = promote.sync_inputs('halves', work)
+                owned, canonical, _ = promote.sync_inputs('halves', work)
                 half_lines = owned.read_text().splitlines()
                 half_base = (canonical / 'alpha/web/eslint.config.base.mjs').read_text()
         finally:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import json
 import os
@@ -1104,25 +1105,37 @@ class Checks(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('sync-owned, target equals neither main nor a copy of the sync', summary)
 
-    def test_dominance_accepts_an_older_copy_only_from_the_sync(self):
-        bot = 'tribble-trouble[bot]'
-        sync = 'chore(sync): synced file(s) with cplieger/ci (#7)'
-        for author, subject, want in (
-            (bot, sync, 0),
-            ('someone', sync, 1),
-            (bot, 'chore(deps): update an action (#7)', 1),
+    def test_dominance_accepts_only_a_copy_the_sync_wrote_lately(self):
+        old, new = 'root = true\n# v2\n', 'root = true\n# v3\n'
+        for name, dev, days, want in (
+            ('replaced yesterday', old, 1, 0),
+            ('replaced three weeks ago', old, 21, 1),
+            ('never the sync', old + '# mine\n', 1, 1),
         ):
-            with self.subTest(author=author, subject=subject), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                ci = Path(tmp) / 'ci'
+                ci.mkdir()
+                at = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+                git = functools.partial(
+                    subprocess.run,
+                    cwd=ci,
+                    check=True,
+                    env={**os.environ, **GIT_ENV, 'GIT_COMMITTER_DATE': at},
+                )
+                git(['git', 'init', '-q'])
+                for text in (old, new):
+                    (ci / 'editorconfig').write_text(text)
+                    git(['git', 'add', 'editorconfig'])
+                    git(['git', 'commit', '-q', '-m', 'x'])
                 fx = Fixture(tmp)
                 go_repo(fx)
-                fx.commit('chore: older', {'.editorconfig': 'root = true\n# older\n'})
-                fx.g('commit', '-q', '--amend', f'--author={author} <a@b.c>', '-m', subject)
-                t = fx.g('rev-parse', 'HEAD').strip()
+                t = fx.commit('chore(sync): files', {'.editorconfig': dev})
                 fx.g('checkout', '-q', 'main')
-                m = fx.commit(sync, {'.editorconfig': 'root = true\n'})
+                m = fx.commit('chore(sync): files', {'.editorconfig': 'root = true\n'})
                 fx.publish()
-                classify = fake_classify(sources={'.editorconfig': '.editorconfig'})
-                rc, _, summary = self.run_check(fx, m, t, classify=classify)
+                classify = fake_classify(sources={'.editorconfig': 'editorconfig'})
+                with unittest.mock.patch.object(promote, 'CI_ROOT', ci):
+                    rc, _, summary = self.run_check(fx, m, t, classify=classify)
                 self.assertEqual(rc, want, summary)
 
     def test_a_dominance_refusal_is_one_literal_summary_item_and_annotation(self):

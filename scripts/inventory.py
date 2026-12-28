@@ -28,7 +28,6 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import release_channels
 import workflow_commands
 
 if TYPE_CHECKING:
@@ -1475,13 +1474,22 @@ def moved_pins(repo: Repo, a: str, b: str, paths: list[str]) -> set[str]:
 
 
 def dominance(
-    repo: Repo, base: str, main: str, target: str, owned: list[re.Pattern], canonical: Path
+    repo: Repo,
+    base: str,
+    main: str,
+    target: str,
+    owned: list[re.Pattern],
+    canonical: Path,
+    replaced: Collection[tuple[str, str]] = (),
 ) -> dict:
+    """`replaced` holds the path and blob of each copy the sync wrote until lately."""
     changed = repo.changed(base, main)
     pins = moved_pins(repo, base, main, changed)
     results = []
     for path in changed:
-        results.append(_judge_path(repo, base, main, target, path, owned, canonical, pins))
+        results.append(
+            _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced)
+        )
     for sha in repairs_on_main(repo, '--first-parent', f'{base}..{main}'):
         if problem := unheld_fix(repo, sha, target, 'the target'):
             results.append({'path': 'main', 'status': 'fail', 'reason': problem, 'records': []})
@@ -1659,20 +1667,7 @@ def uncarried_surface(repo: Repo, base: str, head: str, path: str, dev: str) -> 
     )
 
 
-def synced_last(repo: Repo, rev: str, path: str) -> bool:
-    """Whether the file sync made the last change to `path` on `rev`'s first-parent line.
-    dev takes only squash merges, whose author GitHub writes, so nobody else's change
-    reads as the sync's."""
-    last = repo.git(
-        *('log', '--max-count=1', '--first-parent', '--format=%an%n%s', rev),
-        *('--', f':(literal){path}'),
-    ).split('\n')
-    return last[0] == release_channels.SYNC_AUTHOR and last[1].startswith(
-        release_channels.SYNC_SUBJECT
-    )
-
-
-def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
+def _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced=()) -> dict:
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
         at_t = repo.entry(target, path)
@@ -1684,9 +1679,9 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins) -> dict:
             and repo.blob(target, path) == canonical_copy(canonical, path)
         ):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
-        elif at_t is not None and synced_last(repo, target, path):
-            # The sync writes main less often than dev, so the two can hold two of its copies.
-            entry['reason'] = 'sync-owned, the sync wrote the target copy'
+        elif at_t is not None and (path, at_t[1]) in replaced:
+            # dev takes a new copy each night and main once a week, so dev's can be neither.
+            entry['reason'] = 'sync-owned, target equals a copy the sync wrote lately'
         else:
             entry.update(
                 status='fail',

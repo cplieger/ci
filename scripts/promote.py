@@ -378,8 +378,28 @@ def load_classify():
     return module
 
 
-def sync_inputs(repo: str, work: Path, classify=None) -> tuple[Path, Path]:
-    """The sync-owned set and the repo's canonical sync copies, from classify-repos.py's
+def replaced_copies(sources: dict[str, str]) -> frozenset[tuple[str, str]]:
+    """The destination and blob of every sync copy a commit of the last two weeks took out
+    of this checkout's history. By content, so no author or title on dev is trusted. A
+    shallow checkout holds none, and dominance is then only stricter."""
+    args = ['log', '--since=14.days', '--first-parent', '--format=', '--raw', '--no-abbrev']
+    proc = subprocess.run(
+        ['git', '-C', str(CI_ROOT), *args, '--no-renames', 'HEAD', '--', *set(sources.values())],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise GhError(f'the history of the sync copies: {proc.stderr.strip()}')
+    rows = [line.split('\t', 1) for line in proc.stdout.splitlines() if line.startswith(':')]
+    taken = {(source, meta.split()[2]) for meta, source in rows}
+    return frozenset((d, blob) for d, s in sources.items() for source, blob in taken if source == s)
+
+
+def sync_inputs(
+    repo: str, work: Path, classify=None
+) -> tuple[Path, Path, frozenset[tuple[str, str]]]:
+    """The sync-owned set, the repo's canonical sync copies and replaced_copies(), from classify-repos.py's
     `sync_owned_patterns()` and `canonical_sources(repo)` ({dest: source path}): every
     literal pattern, plus each glob narrowed to the canonical destinations it matches here;
     GhError when either cannot be read."""
@@ -413,16 +433,16 @@ def sync_inputs(repo: str, work: Path, classify=None) -> tuple[Path, Path]:
         out = canonical / dest
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(CI_ROOT / source, out)
-    return owned, canonical
+    return owned, canonical, replaced_copies(mapping)
 
 
 def check_dominance(
-    repo: inventory.Repo, main: str, target: str, owned: Path, canonical: Path
+    repo: inventory.Repo, main: str, target: str, owned: Path, canonical: Path, replaced=()
 ) -> list[str]:
     base = repo.git('merge-base', target, main).strip()
     try:
         result = inventory.dominance(
-            repo, base, main, target, inventory.load_sync_owned(str(owned)), canonical
+            repo, base, main, target, inventory.load_sync_owned(str(owned)), canonical, replaced
         )
     except inventory.InventoryError as exc:
         return [f'dominance: uncomparable: {exc}']
@@ -1233,8 +1253,8 @@ def run_checks(
         digest, found = check_digest(clone, repo, target, layout, sig)
         refusals += found
     try:
-        owned, canonical = sync_inputs(repo, work, classify)
-        refusals += check_dominance(inv, main, target, owned, canonical)
+        owned, canonical, replaced = sync_inputs(repo, work, classify)
+        refusals += check_dominance(inv, main, target, owned, canonical, replaced)
     except GhError as err:
         refusals.append(f'dominance: {err}')
     refusals += check_moves(clone, main, target)
