@@ -1482,7 +1482,7 @@ def dominance(
     canonical: Path,
     replaced: Collection[tuple[str, str]] = (),
 ) -> dict:
-    """`replaced` holds the path and blob of each copy the sync wrote until lately."""
+    """`replaced` holds the path and blob of each canonical copy replaced lately."""
     changed = repo.changed(base, main)
     pins = moved_pins(repo, base, main, changed)
     results = []
@@ -1671,21 +1671,18 @@ def _judge_path(repo, base, main, target, path, owned, canonical, pins, replaced
     entry = {'path': path, 'status': 'ok', 'reason': '', 'records': []}
     if any(p.fullmatch(path) for p in owned):
         at_t = repo.entry(target, path)
+        regular = at_t is not None and at_t[0] in ('100644', '100755')
         if at_t == repo.entry(main, path):
             entry['reason'] = 'sync-owned, target equals main'
-        elif (
-            at_t is not None
-            and at_t[0] in ('100644', '100755')
-            and repo.blob(target, path) == canonical_copy(canonical, path)
-        ):
+        elif regular and repo.blob(target, path) == canonical_copy(canonical, path):
             entry['reason'] = 'sync-owned, target equals the canonical copy'
-        elif at_t is not None and (path, at_t[1]) in replaced:
+        elif regular and (path, at_t[1]) in replaced:
             # dev takes a new copy each night and main once a week, so dev's can be neither.
-            entry['reason'] = 'sync-owned, target equals a copy the sync wrote lately'
+            entry['reason'] = 'sync-owned, target equals a copy replaced here lately'
         else:
             entry.update(
                 status='fail',
-                reason='sync-owned, target equals neither main nor a copy of the sync',
+                reason='sync-owned, target equals neither main nor a recent canonical copy',
             )
         return entry
     deps = regenerated_by(path)

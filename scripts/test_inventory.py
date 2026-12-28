@@ -13,6 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import gh_stub
@@ -130,14 +131,17 @@ class Fixture:
     def records(self, commit: str, lane: str | None = None) -> list[inventory.Record]:
         return self.repo.records(self.sha[commit], lane)
 
-    def dominance(self, base, main, target, owned=('.editorconfig',), canonical=None) -> dict:
+    def dominance(
+        self, base, main, target, owned=('.editorconfig',), canonical=None, replaced=()
+    ) -> dict:
         with tempfile.TemporaryDirectory() as cdir:
             for p, text in (canonical or {}).items():
                 (Path(cdir) / p).parent.mkdir(parents=True, exist_ok=True)
                 (Path(cdir) / p).write_text(text)
             patterns = [inventory.glob_pattern(p) for p in owned]
             return inventory.dominance(
-                self.repo, self.sha[base], self.sha[main], self.sha[target], patterns, Path(cdir)
+                *(self.repo, self.sha[base], self.sha[main], self.sha[target]),
+                *(patterns, Path(cdir), replaced),
             )
 
     def diff(self, a, b, lane=None, security=()) -> dict:
@@ -1954,6 +1958,23 @@ class SyncOnlyChange(FixtureCase):
             result['paths'][0]['reason'], 'sync-owned, target equals the canonical copy'
         )
 
+    def test_a_copy_replaced_lately_passes_as_a_regular_file_alone(self):
+        stale, read = self.fx.sha['T_stale'], inventory.Repo.entry
+        _, blob = self.fx.repo.entry(stale, '.editorconfig')
+        given = {'canonical': self.canonical, 'replaced': {('.editorconfig', blob)}}
+        result = self.fx.dominance('B', 'M', 'T_stale', **given)
+        self.assertEqual(
+            (result['verdict'], result['paths'][0]['reason']),
+            ('pass', 'sync-owned, target equals a copy replaced here lately'),
+        )
+
+        def linked(repo, rev, path):
+            entry = read(repo, rev, path)
+            return ('120000', entry[1]) if rev == stale else entry
+
+        with unittest.mock.patch.object(inventory.Repo, 'entry', linked):
+            self.assertEqual(self.fx.dominance('B', 'M', 'T_stale', **given)['verdict'], 'fail')
+
     def test_target_equal_to_neither_fails(self):
         result = self.fx.dominance('B', 'M', 'T_stale', canonical=self.canonical)
         self.assertEqual(result['verdict'], 'fail')
@@ -2498,7 +2519,12 @@ class NonMachinePath(FixtureCase):
             self.fx.dominance('G', 'G_M', 'G_T', **owned)['paths'][0]['reason'],
             'sync-owned, target equals main',
         )
-        neither = [('deps/lib', 'sync-owned, target equals neither main nor a copy of the sync')]
+        neither = [
+            (
+                'deps/lib',
+                'sync-owned, target equals neither main nor a recent canonical copy',
+            )
+        ]
         self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_other', **owned)), neither)
         self.assertEqual(self.failing(self.fx.dominance('G', 'G_M', 'G_T_file', **owned)), neither)
         line = {'deps/lib': f'Subproject commit {moved}\n'}

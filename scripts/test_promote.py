@@ -1103,13 +1103,13 @@ class Checks(unittest.TestCase):
             rc, _, summary = self.run_check(fx, m, t2, classify=classify)
         self.assertNotEqual(t0, t2)
         self.assertEqual(rc, 1)
-        self.assertIn('sync-owned, target equals neither main nor a copy of the sync', summary)
+        self.assertIn('sync-owned, target equals neither main nor a recent canonical copy', summary)
 
     def test_dominance_accepts_only_a_copy_the_sync_wrote_lately(self):
         old, new = 'root = true\n# v2\n', 'root = true\n# v3\n'
         for name, dev, days, want in (
             ('replaced yesterday', old, 1, 0),
-            ('replaced three weeks ago', old, 21, 1),
+            ('replaced two weeks ago', old, 14, 1),
             ('never the sync', old + '# mine\n', 1, 1),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:

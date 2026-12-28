@@ -379,10 +379,17 @@ def load_classify():
 
 
 def replaced_copies(sources: dict[str, str]) -> frozenset[tuple[str, str]]:
-    """The destination and blob of every sync copy a commit of the last two weeks took out
-    of this checkout's history. By content, so no author or title on dev is trusted. A
-    shallow checkout holds none, and dominance is then only stricter."""
-    args = ['log', '--since=14.days', '--first-parent', '--format=', '--raw', '--no-abbrev']
+    """The destination and blob of every sync copy a commit of the last week took out of
+    this checkout's history: dev takes the newest each night. By content, so no author or
+    title on dev is trusted. A shallow checkout holds none, and dominance is only stricter."""
+    args = [
+        'log',
+        '--since-as-filter=7.days',
+        '--first-parent',
+        '--format=',
+        '--raw',
+        '--no-abbrev',
+    ]
     proc = subprocess.run(
         ['git', '-C', str(CI_ROOT), *args, '--no-renames', 'HEAD', '--', *set(sources.values())],
         capture_output=True,
