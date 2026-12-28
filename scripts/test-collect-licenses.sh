@@ -209,6 +209,9 @@ expect_refusal() { # expect_refusal <label> <rc> <text> <out dir>, after apk_run
 srcfile alpha-1.0/LICENSE 'alpha license'
 chmod 600 "$tree/alpha-1.0/LICENSE"
 srcfile alpha-1.0/lib/LICENSE 'alpha lib license'
+srcfile alpha-1.0/TLS_LICENSE 'alpha TLS license'
+srcfile alpha-1.0/docs/Apache-2.0-license.txt 'alpha Apache license'
+srcfile alpha-1.0/tools/check-license-headers 'not a license'
 srcfile alpha-1.0/LICENSES/MIT.txt 'alpha MIT text'
 srcfile alpha-1.0/COPYRIGHT 'alpha copyright'
 srcfile alpha-1.0/license.c 'int alpha;'
@@ -284,7 +287,7 @@ rc=$?
 if [ "$rc" -eq 0 ]; then pass 'apk: an image whose every package has a text exits 0'; else fail 'apk: an image whose every package has a text exits 0' "rc=$rc: $out"; fi
 if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'apk: success prints exactly one line'; else fail 'apk: success prints exactly one line' "$out"; fi
 case "$out" in
-  "collect-licenses: 9 packages, 8 origins, 24 files under $o") pass 'apk: the summary counts packages, origins and files' ;;
+  "collect-licenses: 9 packages, 8 origins, 26 files under $o") pass 'apk: the summary counts packages, origins and files' ;;
   *) fail 'apk: the summary counts packages, origins and files' "$out" ;;
 esac
 if grep -q '//example.org/' "$CURL_LOG" || ! grep -qF 'https://distfiles.test/distfiles/v3.25/alpha-1.0.tar.gz' "$CURL_LOG"; then
@@ -307,8 +310,11 @@ else
 fi
 source_text="$root/source-only/SOURCE-CODE.txt"
 if cmp -s "$source_text" "$o/SOURCE-CODE.txt"; then pass 'apk: the tree carries the source text'; else fail 'apk: the tree carries the source text' "missing or different: $o/SOURCE-CODE.txt"; fi
+expect_file 'apk: a license with a word before its name is collected' "$o/alpha/TLS_LICENSE"
+expect_file 'apk: so is one with several words before it' "$o/alpha/docs/Apache-2.0-license.txt"
+expect_absent 'apk: a file that only mentions licenses is not' "$o/alpha/tools"
 expect_absent 'apk: a license.c source file is not collected' "$o/alpha/license.c"
-expect_absent 'apk: a COPYING.in template is not collected' "$o/alpha/docs"
+expect_absent 'apk: a COPYING.in template is not collected' "$o/alpha/docs/COPYING.in"
 expect_absent 'apk: other source files are not collected' "$o/alpha/src"
 expect_absent 'apk: a subpackage shares its origin folder' "$o/alpha-libs"
 expect_file 'apk: an OR expression yields each id'\''s SPDX text' "$o/alpha/spdx/MIT.txt"
@@ -765,6 +771,7 @@ printf 'the licensed license\n' >"$root/licensed/LICENSE"
 printf 'the licensed notice\n' >"$root/licensed/NOTICE"
 # mholt/acmez names its notice of copied code THIRD-PARTY.
 printf 'the licensed copied code\n' >"$root/licensed/THIRD-PARTY"
+printf 'the licensed graph code\n' >"$root/licensed/D3_GRAPH_LICENCE.md"
 
 dep "$root/copying" example.com/copying copying
 printf 'the copying license\n' >"$root/copying/COPYING"
@@ -779,6 +786,7 @@ printf 'the lowercase license\n' >"$root/lower/license.md"
 dep "$root/bare" example.com/bare bare
 # A third-party notice is not the module's own license, so bare still has none.
 printf '# bare notices\n' >"$root/bare/THIRD_PARTY_NOTICES.md"
+printf 'the bare zlib code\n' >"$root/bare/ZLIB_LICENSE"
 
 # test-only and tool-only modules must NOT be collected: attribution covers what is
 # linked into the binary, not the module graph.
@@ -912,7 +920,7 @@ run "$root/out"
 if [ "$rc" -eq 0 ]; then pass 'with the override in place the run exits 0'; else fail 'with the override in place the run exits 0' "rc=$rc: $out"; fi
 if [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]; then pass 'success prints exactly one line'; else fail 'success prints exactly one line' "$out"; fi
 case "$out" in
-  'collect-licenses: 7 modules, 19 files under '*) pass 'the summary counts modules and files' ;;
+  'collect-licenses: 7 modules, 21 files under '*) pass 'the summary counts modules and files' ;;
   *) fail 'the summary counts modules and files' "$out" ;;
 esac
 
@@ -929,6 +937,7 @@ expect_absent 'the main module is not duplicated under its module path' "$o/exam
 expect_file 'a dependency LICENSE lands under the module path' "$o/example.com/licensed/LICENSE"
 expect_file 'a dependency NOTICE travels with its LICENSE' "$o/example.com/licensed/NOTICE"
 expect_file 'a THIRD-PARTY file is a third-party notice' "$o/example.com/licensed/THIRD-PARTY"
+expect_file 'a license with a word before its name is a third-party notice' "$o/example.com/licensed/D3_GRAPH_LICENCE.md"
 expect_file 'a COPYING file is a license file' "$o/example.com/copying/COPYING"
 expect_absent 'a LICENSES directory is not copied as a file' "$o/example.com/copying/LICENSES"
 expect_file 'a lowercase license.md is collected' "$o/example.com/lower/license.md"
