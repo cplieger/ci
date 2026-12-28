@@ -254,10 +254,7 @@ HUB_MARKER_END = '<!-- hub-overview END -->'
 
 # {repo: {warning-prefix: reason}}: matching warnings are counted, not listed.
 # Every entry needs a reason; remove it once the deviation is fixed.
-ACCEPTED: dict[str, dict[str, str]] = {
-    # Set by hand in GitHub's settings only, and the library is being retired.
-    'bolttable': {'used-by counter shows': 'the library is being retired'},
-}
+ACCEPTED: dict[str, dict[str, str]] = {}
 
 # Expected spdx_id per repo; a repo not listed is Apache-2.0.
 # Values are what GitHub's licensee reports: it cannot tell -only from
@@ -530,70 +527,6 @@ def canonical_text(path):
         if path not in _canonical_cache:
             _canonical_cache[path] = file_text(ci_api(), path)
         return _canonical_cache[path]
-
-
-def expected_used_by_package(go_module, package_json_text, *, image):
-    """The package a repo's "Used by" counter should represent, or None to
-    skip the check.
-
-    An image repo (root Dockerfile) is never imported, so its counter counts
-    nothing and is skipped. Otherwise the root go.mod module path (a library
-    major moves it, which is the drift being caught), else the npm package
-    name (catches renames); a malformed package.json names nothing.
-    """
-    if image:
-        return None
-    if go_module:
-        return go_module
-    if not package_json_text:
-        return None
-    try:
-        return (json.loads(package_json_text) or {}).get('name')
-    except json.JSONDecodeError:
-        return None
-
-
-def used_by_package_scrape(name):
-    """(current, selectable, definitive) for the repo's "Used by" counter, scraped from
-    the public dependents page because no API exposes that setting. `current` is the
-    package og:title names (None when it names none), `selectable` the package-switcher
-    anchors (empty for a single package; an unindexed Go /vN path is often absent, so
-    flag only drift the dropdown can fix). definitive=False: the page was unreadable,
-    so skip the check and never infer drift.
-    """
-    url = f'https://github.com/{OWNER}/{name}/network/dependents'
-    delay = 5
-    for attempt in range(3):
-        try:
-            resp = ghrest.request('GET', url, headers={'User-Agent': AUDIT_UA}, timeout=30)
-        except ghrest.ApiError:
-            resp = None
-        if resp is not None and resp.status == 404:
-            return None, [], True
-        if resp is not None and 200 <= resp.status < 300:
-            body = resp.body.decode(errors='replace')
-            m = re.search(
-                r'property="og:title" content="Network Dependents '
-                r'· [^"]+? · (.+?) repositories"',
-                body,
-            )
-            names = set()
-            for mm in re.finditer(
-                r'href="/[^"]+/network/dependents\?package_id='
-                r'[^"]+"[^>]*>(.*?)</a>',
-                body,
-                re.DOTALL,
-            ):
-                # anchor bodies may nest tags; reduce to text before judging
-                text = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', mm.group(1))).strip()
-                if text and not re.fullmatch(r'[\d,]+ Repositor(?:y|ies)', text):
-                    names.add(text)
-            return (m.group(1) if m else None), sorted(names), True
-        if attempt == 2 or (resp is not None and resp.status not in (429, 502, 503)):
-            break
-        time.sleep(delay)
-        delay *= 3
-    return None, [], False
 
 
 # How many of the newest tags of each shape are graded for provenance.
@@ -1540,23 +1473,8 @@ def collect(meta):
     s['has_dockerfile'] = None if dockerfile is None else bool(dockerfile)
     s['root_manifests'] = {p: probe_texts[p] for p in ('go.mod', 'package.json')}
 
-    # Used-by counter: the selection is scraped (no API), on public repos only;
-    # expected_used_by_package owns which package that should be.
     m = re.search(r'^module\s+(\S+)', probe_texts.get('go.mod') or '', re.MULTILINE)
     s['go_module'] = m.group(1) if m else None
-    s['expected_package'] = expected_used_by_package(
-        s['go_module'], probe_texts.get('package.json'), image=bool(s['has_dockerfile'])
-    )
-    s['used_by_package'] = None
-    s['used_by_selectable'] = []
-    s['used_by_attempted'] = False
-    s['used_by_readable'] = False
-    if s['expected_package'] and s['visibility'] == 'public':
-        s['used_by_attempted'] = True
-        pkg, selectable, definitive = used_by_package_scrape(name)
-        s['used_by_readable'] = definitive
-        s['used_by_package'] = pkg
-        s['used_by_selectable'] = selectable
 
     # A committed dependabot.yml enables Dependabot VERSION update PRs, which
     # compete with Renovate (the settings twin of the security-updates check).
@@ -2193,22 +2111,6 @@ def compliance(s):
             warn.append(f'description {s["desc_len"]} chars (>100; Docker Hub short-desc limit)')
         if not 5 <= len(s['topics']) <= 10:
             warn.append(f'{len(s["topics"])} topics (want 5-10)')
-        # The counter never follows a /vN bump or a rename. Judged only when the
-        # page named a package and the expected one is selectable (a new /vN path
-        # is often never indexed); an unreadable page is skipped.
-        exp = (s.get('expected_package') or '').lstrip('@')
-        selectable = {p.lstrip('@') for p in s.get('used_by_selectable') or []}
-        if (
-            s.get('used_by_package')
-            and exp
-            and s['used_by_package'].lstrip('@') != exp
-            and exp in selectable
-        ):
-            warn.append(
-                f"used-by counter shows '{s['used_by_package']}' "
-                f"(want '{s['expected_package']}'; no API — fix by "
-                'hand: Settings -> Advanced Security -> Used by counter)'
-            )
         # Module path: github.com/<owner>/<repo>, plus /vN for a library (never for an
         # image app), else Go tooling cannot fetch it and it indexes a phantom
         # dependency-graph package.
@@ -2951,10 +2853,6 @@ WEBHOOKS_UNREADABLE = (
     'readable; the deploy-trigger webhook check was skipped. The audit '
     "token needs the classic 'repo' scope (or admin:repo_hook)."
 )
-USED_BY_UNREADABLE = (
-    'Note: used-by counter check skipped (github.com dependents '
-    'pages unreadable from this network).'
-)
 UNDER_SCOPED = (
     'ERROR: no repo returned the merge-model fields (allow_merge_commit '
     'etc.). The audit token is under-scoped.\n'
@@ -3058,10 +2956,6 @@ def fleet_notices(rows):
     # needs the classic 'repo' scope or admin:repo_hook).
     if WEBHOOK_HOST and graded and not any(s['webhook_readable'] for s in graded):
         lines += [WEBHOOKS_UNREADABLE, '']
-    # Every dependents page unreadable means github.com HTML is unreachable here.
-    attempted = [s for s in rows if s.get('used_by_attempted')]
-    if attempted and not any(s['used_by_readable'] for s in attempted):
-        lines += [USED_BY_UNREADABLE, '']
     return lines
 
 

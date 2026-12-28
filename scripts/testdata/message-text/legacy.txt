@@ -2,7 +2,6 @@
 # the semicolon or dash). Rewriting a message deletes its line here, and a line is added only for
 # a message whose text is at HEAD that a wider reader first sees.
 '{rname}' unreadable (API); rulesets not graded
-'{s['used_by_package']}' (want '{s['expected_package']}'; no API —
 (TLS verification disabled; want \'0\')
 (count=0, gates nothing; standard is off)
 (id {aid}) — likely a stale/decommissioned
@@ -31,7 +30,6 @@ listed no files; cannot verify the
 listing truncated ({err}); version tags not
 locked (read-only — nothing can merge;
 no .ts targets; nothing to close
-no API — fix by hand:
 no commit sha; not graded
 no deploy hook; remove it)
 no vulnerability statements; refusing to pass

@@ -178,12 +178,7 @@
         "visibility": "public",
         "private": false
       },
-      "name": "clean public library on main",
-      "used_by": [
-        null,
-        [],
-        true
-      ]
+      "name": "clean public library on main"
     },
     {
       "answers": {
@@ -367,12 +362,7 @@
         "visibility": "public",
         "private": false
       },
-      "name": "rebase off, merge commits on, PR_TITLE squash title: graded as today",
-      "used_by": [
-        null,
-        [],
-        true
-      ]
+      "name": "rebase off, merge commits on, PR_TITLE squash title: graded as today"
     },
     {
       "answers": {
@@ -621,12 +611,7 @@
         "visibility": "public",
         "private": false
       },
-      "name": "custom rulesets with bypass actors on a main-default repo",
-      "used_by": [
-        null,
-        [],
-        true
-      ]
+      "name": "custom rulesets with bypass actors on a main-default repo"
     },
     {
       "answers": {
@@ -845,11 +830,6 @@
         "private": false
       },
       "name": "image repo: secrets, markers, synced drift and a registry hook",
-      "used_by": [
-        null,
-        [],
-        true
-      ],
       "statuses": {
         "repos/cplieger/knell/actions/organization-secrets?per_page=100&page=1": 422
       }
@@ -1027,12 +1007,7 @@
         "visibility": "public",
         "private": false
       },
-      "name": "single-main repo on main (tool-catalog)",
-      "used_by": [
-        null,
-        [],
-        true
-      ]
+      "name": "single-main repo on main (tool-catalog)"
     },
     {
       "answers": {
@@ -1150,12 +1125,7 @@
         "visibility": "private",
         "private": true
       },
-      "name": "private repo without protection",
-      "used_by": [
-        null,
-        [],
-        true
-      ]
+      "name": "private repo without protection"
     },
     {
       "answers": {
@@ -1326,9 +1296,7 @@
           "repos/cplieger/animap/actions/permissions",
           "repos/cplieger/animap/hooks?per_page=100&page=1"
         ],
-        "warn": [
-          "used-by counter shows 'github.com/cplieger/animap' (want 'github.com/cplieger/animap/v5'; no API — fix by hand: Settings -> Advanced Security -> Used by counter)"
-        ]
+        "warn": []
       },
       "meta": {
         "id": 2125102928,
@@ -1336,15 +1304,7 @@
         "visibility": "public",
         "private": false
       },
-      "name": "a stale used-by selection and a rebase-off single-main repo",
-      "used_by": [
-        "github.com/cplieger/animap",
-        [
-          "github.com/cplieger/animap",
-          "github.com/cplieger/animap/v5"
-        ],
-        true
-      ]
+      "name": "a stale used-by selection and a rebase-off single-main repo"
     }
   ]
 }

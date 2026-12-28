@@ -184,11 +184,6 @@ def base_settings(name: str, default_branch: str) -> dict:
         'perf_trend': False,
         'has_dockerfile': False,
         'go_module': None,
-        'expected_package': None,
-        'used_by_package': None,
-        'used_by_selectable': [],
-        'used_by_attempted': False,
-        'used_by_readable': False,
         'has_dependabot_yml': False,
         'dockerhub_secrets': None,
         'synced_drift': [],
@@ -652,13 +647,12 @@ def audit_over_answers(module, scenario: dict) -> dict:
             return gh_http(404)
         return gh_paged(answers[path], scenario.get('links', {}).get(path))
 
-    saved = (module.gh, module.used_by_package_scrape, module.WEBHOOK_HOST)
+    saved = (module.gh, module.WEBHOOK_HOST)
     module.gh = fake_gh
     rest = getattr(module, 'REST', None)
     if rest is not None:
         saved_sleep = rest.sleep
         rest.sleep = lambda _seconds: None
-    module.used_by_package_scrape = lambda name: tuple(scenario['used_by'])
     module.WEBHOOK_HOST = HOST
     module._canonical_cache.clear()  # noqa: SLF001 (a cached canonical would leak across scenarios)
     getattr(module, '_callee_inputs', {}).clear()  # the baseline module has none
@@ -666,7 +660,7 @@ def audit_over_answers(module, scenario: dict) -> dict:
         s = module.collect(scenario['meta'])
         hard, warn, accepted = module.compliance(s)
     finally:
-        module.gh, module.used_by_package_scrape, module.WEBHOOK_HOST = saved
+        module.gh, module.WEBHOOK_HOST = saved
         if rest is not None:
             rest.sleep = saved_sleep
     return {'hard': hard, 'warn': warn, 'accepted': accepted, 'errors': s['errors'], 'reads': reads}
@@ -2037,24 +2031,6 @@ class ModulePath(unittest.TestCase):
     def test_a_library_naming_another_repo_warns(self):
         s = self.public('toolbelt', 'github.com/cplieger/tools/v3', image=False)
         self.assertEqual(len(self.module_warnings(s)), 1)
-
-    def test_an_image_repo_has_no_used_by_package_to_expect(self):
-        self.assertIsNone(
-            audit.expected_used_by_package(
-                'github.com/cplieger/docker-age', '{"name": "web"}', image=True
-            )
-        )
-
-    def test_a_library_expects_its_module_path_then_its_npm_name(self):
-        self.assertEqual(
-            audit.expected_used_by_package('github.com/cplieger/toolbelt/v3', None, image=False),
-            'github.com/cplieger/toolbelt/v3',
-        )
-        self.assertEqual(
-            audit.expected_used_by_package(None, '{"name": "@cplieger/fetch"}', image=False),
-            '@cplieger/fetch',
-        )
-        self.assertIsNone(audit.expected_used_by_package(None, '{not json', image=False))
 
 
 class RulesetBodies(unittest.TestCase):
@@ -4165,7 +4141,6 @@ class FindingsOut(unittest.TestCase):
         for field, public, private, notice in (
             ('webhook_readable', False, True, audit.WEBHOOKS_UNREADABLE),
             ('admin_visible', False, True, audit.UNDER_SCOPED.splitlines()[0]),
-            ('used_by_readable', False, True, audit.USED_BY_UNREADABLE),
         ):
             for shown, hidden in ((public, private), (private, public)):
                 with self.subTest(field=field, public=shown):
@@ -4178,7 +4153,6 @@ class FindingsOut(unittest.TestCase):
                         (settings['canary-private'], hidden),
                     ):
                         s[field] = value
-                        s['used_by_attempted'] = field == 'used_by_readable'
                     with unittest.mock.patch.object(audit, 'WEBHOOK_HOST', 'hooks.example'):
                         _, out, _ = self.run_main(listing, settings)
                     self.assertEqual(notice in out, not shown, out)
