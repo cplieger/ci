@@ -1,6 +1,7 @@
 // Command envx-keycheck is a go vet tool (go vet -vettool) that reports every
-// use of K or KeyOf from github.com/cplieger/go/envx, at any major version,
-// other than a direct call with a constant first argument.
+// use of K or KeyOf from envx, the package github.com/cplieger/go/core/envx or
+// the module github.com/cplieger/go/envx, each at any major version, other than
+// a direct call with a constant first argument.
 package main
 
 import (
@@ -13,7 +14,7 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 )
 
-var envxPath = regexp.MustCompile(`^github\.com/cplieger/go/envx(/v[1-9]\d*)?$`)
+var envxPath = regexp.MustCompile(`^github\.com/cplieger/go/(core(/v[1-9]\d*)?/envx|envx(/v[1-9]\d*)?)$`)
 
 var analyzer = &analysis.Analyzer{
 	Name: "envxkey",
