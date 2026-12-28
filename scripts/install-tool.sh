@@ -39,11 +39,11 @@ SHFMT_SHA256_LINUX_ARM64=80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0
 
 # The repository also tags lychee-lib-*, so the pin is the whole binary tag.
 # renovate: datasource=github-releases depName=lycheeverse/lychee
-LYCHEE_VERSION=lychee-v0.24.2
+LYCHEE_VERSION=lychee-v0.25.0
 # renovate: datasource=github-release-attachments depName=lycheeverse/lychee
-LYCHEE_SHA256_LINUX_AMD64=1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a # lychee-v0.24.2
+LYCHEE_SHA256_LINUX_AMD64=740b9737c542a8fb3f78e1c56542b72963b510c7183c2af15730d6f050d6481f # lychee-v0.25.0
 # renovate: datasource=github-release-attachments depName=lycheeverse/lychee
-LYCHEE_SHA256_LINUX_ARM64=91a7bd65685da41b90ccb9bc867a3d649a7818042dae04ff405e55a25bddee4c # lychee-v0.24.2
+LYCHEE_SHA256_LINUX_ARM64=1efac07014185d7e4b14e7f06348648694ecad6b52dcd0fe2478201773d70d8b # lychee-v0.25.0
 
 # renovate: datasource=github-releases depName=golangci/golangci-lint
 GOLANGCI_LINT_VERSION=v2.16.0
