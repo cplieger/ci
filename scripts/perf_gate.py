@@ -489,9 +489,14 @@ def plan(
         if missing:
             raise ValueError(f'set {set_name} has no scenario {", ".join(missing)}')
         units = [u for u in units if u['scenario'] in only]
+    # No node is a plan that measures without a browser.
     node = doc.get('node')
-    if not isinstance(node, str) or not node:
-        raise ValueError('plan.json needs `node`, the npm package directory that pins Playwright')
+    if node is None:
+        node = ''
+    elif not isinstance(node, str) or not node:
+        raise ValueError(
+            'plan.json: node is the npm package directory that pins Playwright, or left out'
+        )
     if has_line_break(node):
         raise ValueError(f'plan.json: node {node!r} holds a line break')
     if remeasure is not None:

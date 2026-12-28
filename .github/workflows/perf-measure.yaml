@@ -24,9 +24,11 @@ on:
         type: string
         required: true
       node:
-        description: The npm package directory that pins Playwright (plan.json `node`).
+        description: >-
+          The npm package directory that pins Playwright (plan.json `node`); empty
+          measures without a browser.
         type: string
-        required: true
+        default: ''
       build-artifact:
         description: The artifact holding perf-build.tar, the build job's output.
         type: string
@@ -89,11 +91,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/perf-build"
           tar -xf "$RUNNER_TEMP/perf-artifact/perf-build.tar" -C "$RUNNER_TEMP/perf-build"
 
+      # Without a browser, what run.sh measures may itself call the go command.
+      - name: Setup Go
+        if: ${{ inputs.node == '' && hashFiles('go.mod') != '' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-          cache: npm
+          cache: ${{ inputs.node && 'npm' }}
+          package-manager-cache: false
           cache-dependency-path: ${{ inputs.node }}/package-lock.json
 
       - name: Setup Python
@@ -102,13 +113,14 @@ jobs:
           python-version: "3.15"
 
       - name: Install deps
+        if: ${{ inputs.node != '' }}
         working-directory: ${{ inputs.node }}
         run: npm ci
 
       # Keyed as ts-ci.yaml's: the restored prefix, then playwright-deps.sh's .deb set hash.
       - name: Restore the browser libraries
         id: debs
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ inputs.node != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/playwright-debs
@@ -117,6 +129,7 @@ jobs:
 
       - name: Install browsers
         id: browsers
+        if: ${{ inputs.node != '' }}
         timeout-minutes: 15
         working-directory: ${{ inputs.node }}
         env:
