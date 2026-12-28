@@ -977,6 +977,25 @@ class TwoBranch(unittest.TestCase):
         self.assertEqual(len([c for c in got['git'] if 'clone' in c[1]]), 2)
         self.assertIn('2 target(s)', got['stdout'])
 
+    def test_a_run_without_main_leaves_out_the_stable_branches_alone(self):
+        context = {'GITHUB_REPOSITORY_OWNER': 'cplieger', 'GITHUB_REPOSITORY': 'cplieger/ci'}
+        for value, bases in (
+            ('true', ['default', 'dev', 'dev']),
+            ('false', ['default', 'dev', 'main', 'dev']),
+            ('', ['default', 'dev', 'main', 'dev']),
+        ):
+            with self.subTest(value=value):
+                got = run_sync(
+                    SCRIPTS / 'sync-files.py',
+                    TWO_BRANCH_MANIFEST,
+                    TWO_BRANCH_FIXTURE,
+                    '--dry-run',
+                    context={**context, 'SYNC_WITHOUT_MAIN': value},
+                )
+                self.assertEqual(got['rc'], 0, got['stderr'])
+                checkouts = [c[1][-1] for c in got['git'] if 'checkout' in c[1]]
+                self.assertEqual(checkouts, [f'repo-sync/ci/{b}' for b in bases])
+
     def test_sync_only_in_the_environment_limits_the_run_as_only_does(self):
         context = {
             'GITHUB_REPOSITORY_OWNER': 'cplieger',
@@ -2468,7 +2487,7 @@ class Workflow(unittest.TestCase):
     def test_the_sync_runs_on_a_schedule_and_by_hand_never_per_push(self):
         on = yaml.safe_load((ROOT / '.github' / 'workflows' / 'sync.yaml').read_text())[True]
         self.assertEqual(set(on), {'schedule', 'workflow_dispatch'})
-        self.assertEqual(on['schedule'], [{'cron': '17 3 * * *'}])
+        self.assertEqual(on['schedule'], [{'cron': '17 3 * * 1-6'}, {'cron': '17 3 * * 0'}])
         self.assertEqual(set(on['workflow_dispatch']['inputs']), {'only'})
         self.assertEqual(on['workflow_dispatch']['inputs']['only']['type'], 'string')
 
@@ -2478,7 +2497,11 @@ class Workflow(unittest.TestCase):
         sync = steps['Sync files to consumer repos']
         self.assertEqual(sync['env']['SYNC_ONLY'], '${{ inputs.only }}')
         self.assertNotIn('${{', sync['run'])
-        self.assertNotIn('SYNC_ONLY', steps['Enable auto-merge on sync PRs'].get('env', {}))
+        # The weekday line of the schedule, word for word: a Sunday and a dispatch take `main` too.
+        weekdays = "${{ github.event.schedule == '17 3 * * 1-6' }}"
+        self.assertEqual(sync['env']['SYNC_WITHOUT_MAIN'], weekdays)
+        # The sweep still arms what a Sunday or a dispatch opened.
+        self.assertEqual(set(steps['Enable auto-merge on sync PRs']['env']), {'GH_TOKEN'})
         # A scoped run did not sync what it left out, so it never closes the tracker.
         self.assertEqual(doc['jobs']['notify']['with']['scope'], '${{ inputs.only }}')
 
