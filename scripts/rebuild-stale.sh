@@ -319,7 +319,7 @@ fanout() {
   listing=$(python3 -c 'import json, sys
 sys.path.insert(0, sys.argv[1])
 import release_channels as rc
-sys.stdout.writelines(r for r in sys.stdin if json.loads(r)["name"] not in rc.HOTFIX_ONLY_REPOS)' "$TOOLS" <<<"$listing")
+sys.stdout.writelines(r for r in sys.stdin if r.strip() and json.loads(r)["name"] not in rc.HOTFIX_ONLY_REPOS)' "$TOOLS" <<<"$listing")
   two_branch=$(python3 "$TOOLS/release_channels.py" two-branch <<<"$listing")
   main_channel=$(python3 "$TOOLS/release_channels.py" main-channel <<<"$listing")
 
