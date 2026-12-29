@@ -65,7 +65,7 @@ GitHub lets any public repository call a reusable workflow stored in a public re
 
 - Versioning reads a `cliff.toml`, and the lint jobs read the synced configs. Copy them from `configs/` and the repository root.
 - The sync job, the daily settings audit and the scheduled mutation and fuzz runs cover cplieger repositories only.
-- The performance gate's baselines are the ones the repository's own performance trend writes to its `perf-trend` branch, so another repository calls `perf-trend.yaml` on a schedule as the synced `perf-trend.yml` does, and until its first point the gate fails for want of a baseline.
+- The performance gate's baselines are the ones the repository's own performance trend writes to its `perf-trend` branch, so another repository calls `perf-trend.yaml` on a schedule as the synced `perf-trend.yml` does, and until its first point the gate fails, for want of a baseline, every pull request after the one that adds `tests/perf/plan.json`.
 - The release workflow sets the image license label for the cplieger repositories it names. Any other repository gets the defaults, which are both registries, `amd64` and `arm64` images, and its own license in the label.
 
 Copying a workflow and adapting it is the other way to reuse one. To build your own, GitHub's [reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) are the built-in way. If you only need to keep files in step across your repositories, [repo-file-sync-action](https://github.com/BetaHuhn/repo-file-sync-action) opens a pull request in each target repository from a `sync.yml` list.
