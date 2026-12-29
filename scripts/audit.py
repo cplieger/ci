@@ -1959,9 +1959,7 @@ def compliance(s):
         elif s['license'] != want:
             warn.append(f'license {s["license"]} (want {want})')
 
-    # The sync sends a replaced repository nothing, so its copies stay old.
-    synced = s['name'] not in release_channels.HOTFIX_ONLY_REPOS
-    for dest in (s.get('synced_drift') or []) if synced else []:
+    for dest in s.get('synced_drift') or []:
         warn.append(
             f'{dest} differs from its canonical in {CI} '
             '(synced file, edit the canonical — the next sync overwrites this copy)'
