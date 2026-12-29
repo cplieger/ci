@@ -98,7 +98,7 @@ class LinuxOnly(unittest.TestCase):
     def test_no_gh_is_started_on_windows(self):
         """Its real gh would answer in place of a test's stub."""
         with (
-            unittest.mock.patch.object(ghrest, 'WINDOWS', True),
+            unittest.mock.patch.object(ghrest, 'WINDOWS', new=True),
             unittest.mock.patch.object(ghrest.subprocess, 'run') as run,
             self.assertRaisesRegex(RuntimeError, 'Linux only'),
         ):
