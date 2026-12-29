@@ -117,6 +117,41 @@ class PerfCi(unittest.TestCase):
         self.assertEqual(plan['env']['MODE'], '${{ inputs.mode }}')
         self.assertIn('--only "$ONLY" --mode "$MODE"', plan['run'])
 
+    def test_only_the_request_that_brings_the_plan_in_is_not_compared(self):
+        plan = json.dumps({'sets': {'pr': {'shards': 1, 'cells': []}}})
+        body = step(self.jobs['plan'], 'Plan')['run']
+        cases = (
+            ('pull_request', '', False, True),
+            ('merge_group', '', False, True),
+            ('pull_request', '', True, False),
+            ('merge_group', '', True, False),
+            ('pull_request', 'full', False, False),
+        )
+        for event, chosen, in_base, first in cases:
+            with (
+                self.subTest(event=event, set=chosen, in_base=in_base),
+                tempfile.TemporaryDirectory(prefix='perf-first-') as tmp,
+            ):
+                repo = Path(tmp)
+                git = ['git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@example.com']
+                subprocess.run(['git', 'init', '-q', tmp], check=True)
+                for n, holds_plan in enumerate((in_base, True)):
+                    (repo / 'n').write_text(str(n))
+                    if holds_plan:
+                        (repo / 'tests' / 'perf').mkdir(parents=True, exist_ok=True)
+                        (repo / 'tests' / 'perf' / 'plan.json').write_text(plan)
+                    subprocess.run([*git, 'add', '-A'], check=True)
+                    subprocess.run([*git, 'commit', '-qm', str(n)], check=True)
+                env = {'EVENT': event, 'SET': chosen, 'ONLY': '', 'MODE': 'gate', 'REPO': 'o/r'}
+                proc, out = run_body(self, body, env, {'python3': '#!/bin/sh\n'}, repo)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(outputs(out).get('first') == 'true', first)
+                self.assertEqual('nothing to compare with' in proc.stdout, first)
+        self.assertIn("needs.plan.outputs.first != 'true'", self.jobs['compare']['if'])
+        self.assertEqual(self.jobs['plan']['outputs']['first'], '${{ steps.plan.outputs.first }}')
+        checkout = step(self.jobs['plan'], 'Checkout')
+        self.assertEqual(checkout['with']['fetch-depth'], 2)
+
     def test_a_unit_s_own_runs_is_the_only_repeat_count(self):
         on = load('perf-ci.yaml')[True]['workflow_call']['inputs']
         self.assertNotIn('runs', on)
