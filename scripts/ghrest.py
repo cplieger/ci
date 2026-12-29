@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 STATUS_LINE = re.compile(rb'HTTP/\d(?:\.\d)? (\d{3})')
+WINDOWS = os.name == 'nt'
 IDEMPOTENT = frozenset({'GET', 'PUT', 'PATCH', 'DELETE'})
 # A call's attempts, and the first wait after a server failure, doubling after each;
 # gh-api.sh's GH_TRIES and GH_BACKOFF are these (test_gh_api.py keeps them equal).
@@ -292,8 +293,16 @@ class Response(NamedTuple):
     body: bytes
 
 
+def linux_only() -> None:
+    """Refuse to call gh on Windows. It starts no script without an extension, so a
+    test's stub on PATH is passed over and the real gh answers, signed in."""
+    if WINDOWS:
+        raise RuntimeError("ci's scripts call gh on Linux only")
+
+
 def run_process(args, stdin=None, timeout=None) -> subprocess.CompletedProcess:
     """`gh <args>` with bytes in and out; never raises on a non-zero exit."""
+    linux_only()
     return subprocess.run(
         ['gh', *args], input=stdin, capture_output=True, timeout=timeout, check=False
     )

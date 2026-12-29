@@ -313,6 +313,7 @@ GOV_SOFT = {
 
 
 def gh(*args):
+    ghrest.linux_only()
     return subprocess.run(['gh', *args], capture_output=True, text=True)
 
 

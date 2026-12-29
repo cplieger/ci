@@ -94,6 +94,18 @@ def served(replies, **kw):
     return ghrest.Client(run=run, sleep=lambda _s: None, now=lambda: NOW, **kw), run
 
 
+class LinuxOnly(unittest.TestCase):
+    def test_no_gh_is_started_on_windows(self):
+        """Its real gh would answer in place of a test's stub."""
+        with (
+            unittest.mock.patch.object(ghrest, 'WINDOWS', True),
+            unittest.mock.patch.object(ghrest.subprocess, 'run') as run,
+            self.assertRaisesRegex(RuntimeError, 'Linux only'),
+        ):
+            ghrest.run_process(['api', 'user'])
+        run.assert_not_called()
+
+
 class Parse(unittest.TestCase):
     def test_the_status_headers_and_body_are_read(self):
         resp = ghrest.parse(reply(200, {'a': 1}, {'X-RateLimit-Remaining': '7'}).stdout)
