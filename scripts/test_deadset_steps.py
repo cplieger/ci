@@ -29,14 +29,10 @@ STEP = 'Dead code (deadset)'
 KNIP_STEP = 'Import cycles and undeclared dependencies (knip)'
 MARKER = '/tmp/_ci_failures'
 SHA = re.compile(r'^[0-9a-f]{40}$')
-DEPS = (
-    'github.com/cplieger/deadset/v2',
-    'github.com/cplieger/deadset-go/v2',
-    '@cplieger/deadset-ts',
-)
+DEADSET = 'github.com/cplieger/deadset/v2'
 
 # The generic workflow pin manager of the shared Renovate preset
-# (cplieger/.github default.json), which is what bumps these pins.
+# (cplieger/.github default.json), which is what bumps the deadset pin.
 RENOVATE_PIN = re.compile(
     r'#\s*renovate:\s*datasource=(?P<datasource>[a-z-]+)\s+depName=(?P<dep>[^\s]+)'
     r'(\s+versioning=[a-z-]+)?\s*\n\s*(?P<var>[A-Z_]*VERSION)[=:]\s*[\'"]?(?P<ver>[^\'"\s]+)'
@@ -53,8 +49,7 @@ if [ "$1" = print-languages ]; then
   fi
   for a in "$@"; do case "$a" in --central=*) central="${a#--central=}" ;; esac; done
   if langs=$(jq -ce '.analysis.languages // empty' "${central:-/dev/null}" 2> /dev/null); then
-    out=$(printf '%s' "$out" | jq --argjson l "$langs" \\
-      '.languages |= map(select(.language as $x | $l | index($x))) | .analyzers |= map(select(.languages[0] as $x | $l | index($x)))')
+    out=$(printf '%s' "$out" | jq --argjson l "$langs" '.languages |= map(select(.language as $x | $l | index($x)))')
   fi
   printf '%s' "$out"
   exit "${CENSUS_RC:-0}"
@@ -71,23 +66,15 @@ if [ -n "${ANALYZE_ERR:-}" ]; then printf '%s\\n' "$ANALYZE_ERR" >&2; fi
 for a in "$@"; do
   case "$a" in
     --central=*) cp "${a#--central=}" "$STUB_LOG/central.json" ;;
-    --run-dir=*)
-      d="${a#--run-dir=}"
-      if [ -e "$d" ]; then echo exists > "$STUB_LOG/rundir"; fi
-      if [ -d "$(dirname "$d")" ]; then echo parent > "$STUB_LOG/rundir-parent"; fi
-      ;;
+    --sarif=*) sarif="${a#--sarif=}" ;;
   esac
 done
 rc_name="DEADSET_RC_$(basename "$PWD" | tr -c 'A-Za-z0-9\\n' _)"
 rc="${!rc_name:-${DEADSET_RC:-0}}"
 if [ "${DEADSET_SARIF:-1}" = always ] || { [ "${DEADSET_SARIF:-1}" = 1 ] && [ "$rc" -le 1 ]; }; then
-  mkdir -p "$d"
-  if [ "${DEADSET_RESULTS:-0}" = 1 ]; then
-    echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"deadset-go"}},"results":[{"ruleId":"DS1"}]}]}' \\
-      > "$d/report.json.sarif"
-  else
-    echo '{"version":"2.1.0","runs":[]}' > "$d/report.json.sarif"
-  fi
+  results='[]'
+  if [ "${DEADSET_RESULTS:-0}" = 1 ]; then results='[{"ruleId":"DS1"}]'; fi
+  printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"deadset"}},"results":%s}]}\\n' "$results" > "$sarif"
 fi
 exit "$rc"
 """
@@ -103,9 +90,28 @@ if [ -n "${GO_FAIL:-}" ] && [[ "$*" == "$GO_FAIL"* ]]; then exit 1; fi
 exit 0
 """
 
+# NPM_FAIL_ONCE and NPM_FAIL hold the first words of the call that fails; pack leaves a tarball, as npm's does.
 NPM_STUB = """#!/usr/bin/env bash
 printf '%s %s\\n' "$(basename "$PWD")" "$*" >> "$STUB_LOG/npm"
-exit "${NPM_RC:-0}"
+if [ -n "${NPM_FAIL_ONCE:-}" ] && [[ "$*" == "$NPM_FAIL_ONCE"* ]] && [ ! -e "$STUB_LOG/npm-failed" ]; then
+  : > "$STUB_LOG/npm-failed"
+  exit 1
+fi
+if [ -n "${NPM_FAIL:-}" ] && [[ "$*" == "$NPM_FAIL"* ]]; then exit 1; fi
+if [ "$1" = pack ]; then : > "$3/worker.tgz"; fi
+"""
+
+# A clone writes its folder before it fails, and refuses one that exists.
+GIT_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$STUB_LOG/git"
+for dest in "$@"; do :; done
+if [ -e "$dest" ]; then exit 128; fi
+mkdir -p "$dest/internal/frontends/js/npm"
+if [ -n "${GIT_FAIL_ONCE:-}" ] && [ ! -e "$STUB_LOG/git-failed" ]; then
+  : > "$STUB_LOG/git-failed"
+  exit 1
+fi
+exit "${GIT_RC:-0}"
 """
 
 
@@ -234,7 +240,7 @@ class Harness(unittest.TestCase):
             old.unlink(missing_ok=True)
         script = self.tmp / 'step.sh'
         script.write_text(body.replace(MARKER, str(self.tmp / 'ci_failures')))
-        # The real node and python3, which a detect or analyze body runs; every
+        # The real node and python3, which a detect body runs; every
         # other command on PATH is a stub above.
         for name, tool in (('node', shutil.which('node')), ('python3', sys.executable)):
             if tool and not (self.bin / name).exists():
@@ -311,25 +317,16 @@ TS_ONLY = {
 }
 IMAGE_ONLY = {'Dockerfile': 'FROM scratch\n', 'run.sh': '#!/bin/sh\n'}
 CENSUS_STEP = 'Languages in scope (deadset)'
-INSTALL_STEP = 'Install analyzers and dependencies'
-SKEW_STEP = 'Spec skew (deadset)'
-# The pin-set checks run only where a caller passes repository, which only
-# cplieger/ci's own deadset-canary does.
-CANARY_ONLY = "${{ steps.census.outputs.analyze == 'true' && inputs.repository != '' }}"
-# The class lines deadset v2.0.0-dev.28 prints for a tree with no program and
-# for a tree holding only Protocol Buffers.
+INSTALL_STEP = 'Install worker and dependencies'
+# The class line deadset v2.0.0-dev.81 prints for a tree with no program, one
+# holding only Protocol Buffers included.
 NO_PROGRAM = (
     'setup failure: no-program: no file under /w puts a language in scope, so it holds no '
     'program; run from the directory that holds a program (go reads one from go.mod or a .go '
     'file; ts reads one from tsconfig*.json or jsconfig*.json or a .js or .jsx or .mjs or .cjs '
     'file), or name the languages to analyze in analysis.languages'
 )
-UNSUPPORTED = (
-    'setup failure: unsupported-language: the census of /w puts only "proto" in scope, and '
-    'this build holds no reader of it; run a release of deadset that holds its reader'
-)
-# What deadset v2.0.0-dev.28 prints when analysis.languages names ts and
-# deadset-ts finds no inputs in a lone tsconfig.json.
+# What it prints when analysis.languages names ts and a lone tsconfig.json has no inputs.
 TS_NO_PROGRAM = (
     'setup failure: no-program: no configuration discovery derived could be built; '
     "tsconfig.json: TS18003: No inputs were found in config file 'tsconfig.json'. "
@@ -337,18 +334,10 @@ TS_NO_PROGRAM = (
 )
 
 
-def census(
-    *languages: str, provenance: str = 'detected', analyzers: list[str] | None = None
-) -> str:
-    """A census document, contract/census.schema.json, naming the default analyzer of each language."""
-    names = [f'deadset-{lang}' for lang in languages] if analyzers is None else analyzers
+def census(*languages: str, provenance: str = 'detected') -> str:
+    """A census document, deadset's contract/census.schema.json."""
     return json.dumps(
-        {
-            'languages': [{'language': lang, 'provenance': provenance} for lang in languages],
-            'analyzers': [{'name': n, 'languages': [n.removeprefix('deadset-')]} for n in names],
-            'left_out': [],
-        },
-        indent=2,
+        {'languages': [{'language': lang, 'provenance': provenance} for lang in languages]}, indent=2
     )
 
 
@@ -660,18 +649,6 @@ class ResolveTarget(Harness):
         files = {'go.mod': 'module x\n', 'deadset.json': '{"analysis":{"languages":["ts"]}}'}
         self.assertEqual(self.central(self.resolve(files)), {'target': {'kind': 'library'}})
 
-    def test_unread_fields_only_warn_where_the_api_library_writes_them(self):
-        api = 'github.com/cplieger/go/api'
-        warns = {'target': {'kind': 'library'}, 'severity': {'DS1301': 'warn'}}
-        for go_mod, want in (
-            (f'module x\n\nrequire {api} v1.0.0-dev.3\n', warns),
-            (f'module x\n\nrequire (\n\t{api}/v2 v2.0.0\n)\n', warns),
-            (f'module x\n\nrequire {api}\tv1.0.0\n', warns),
-            (f'module {api}\n', {'target': {'kind': 'library'}}),
-        ):
-            with self.subTest(go_mod=go_mod):
-                self.assertEqual(self.central(self.resolve({'go.mod': go_mod})), want)
-
     def test_a_nested_target_hands_deadset_go_alone(self):
         files = {
             'go.mod': 'module x\n',
@@ -744,7 +721,7 @@ class Census(Harness):
         )
         self.assertEqual(run.logged('argv'), '')
 
-    def test_the_analyzers_deadset_names_decide_what_is_installed(self):
+    def test_the_languages_deadset_names_decide_what_is_installed(self):
         cases = (
             (census('go'), ('true', 'true', 'false')),
             (census('ts'), ('true', 'false', 'true')),
@@ -757,10 +734,7 @@ class Census(Harness):
 
     def test_the_census_is_printed(self):
         run = self.ask({**GO_ONLY, 'package-lock.json': '{}'}, census('go', 'ts'))
-        self.assertIn(
-            'analysis.languages go (detected), ts (detected); analyzers deadset-go,deadset-ts',
-            run.out,
-        )
+        self.assertIn('.: analysis.languages go (detected), ts (detected)\n', run.out)
         run = self.ask(GO_ONLY, census('go', provenance='repository: deadset.json'))
         self.assertIn('analysis.languages go (repository: deadset.json)', run.out)
 
@@ -779,9 +753,8 @@ class Census(Harness):
 
     def test_every_other_census_failure_fails_the_job(self):
         cases = (
-            ('3', UNSUPPORTED),
             ('3', 'run failure: product-fault: gomod: go.mod: the file holds no module directive'),
-            ('3', f'deadset-go: {NO_PROGRAM}'),
+            ('3', f'deadset: {NO_PROGRAM}'),
             ('3', ''),
             ('2', 'deadset: deadset.json: the document is not one strict JSON value'),
             ('1', NO_PROGRAM),
@@ -797,36 +770,10 @@ class Census(Harness):
         self.assert_unknown(run, '::error::deadset print-languages exited 127')
 
     def test_a_census_that_names_no_language_fails(self):
-        proto = census('proto', analyzers=[])
-        for document in (
-            '',
-            'not json',
-            '{}',
-            '{"analyzers": []}',
-            '{"languages": [], "analyzers": []}',
-            '{"languages": "go", "analyzers": []}',
-            proto.replace('"analyzers": []', '"analyzers": null'),
-            json.dumps({k: v for k, v in json.loads(proto).items() if k != 'analyzers'}),
-        ):
+        for document in ('', 'not json', '{}', '{"languages": []}', '{"languages": "go"}'):
             with self.subTest(census=document):
                 run = self.ask(GO_ONLY, document)
-                self.assert_unknown(
-                    run, 'wrote no census naming the languages in scope and their analyzers'
-                )
-
-    def test_a_proto_only_census_is_analyzed_with_no_analyzer(self):
-        files = {'api/v1/service.proto': 'syntax = "proto3";\n'}
-        run = self.ask(files, census('proto', analyzers=[]))
-        self.assertEqual(self.installs(run), ('true', 'false', 'false'))
-        self.assertIn(
-            'analysis.languages proto (detected); no analyzer: deadset reads these languages itself',
-            run.out,
-        )
-        self.assertNotIn('analyzers ', run.out)
-
-    def test_an_analyzer_the_check_cannot_install_fails(self):
-        run = self.ask(GO_ONLY, census('go', analyzers=['deadset-go', 'golint-dead']))
-        self.assert_unknown(run, '::error::deadset would run the analyzer golint-dead at .')
+                self.assert_unknown(run, 'wrote no census naming the languages in scope')
 
     def test_a_language_whose_setup_cannot_be_derived_fails(self):
         run = self.ask(
@@ -841,7 +788,7 @@ class Census(Harness):
         )
         self.assert_unknown(run, 'TypeScript is in scope at . (repository: deadset.json)')
 
-    def test_go_is_set_up_in_every_module_deadset_go_loads(self):
+    def test_go_is_set_up_in_every_module_deadset_loads(self):
         run = self.ask(NESTED, census('go'))
         self.assertEqual(run.outputs['go_dirs'], '.\nweb\nyamlenv')
         rootless = {
@@ -916,7 +863,7 @@ class Census(Harness):
         self.assertEqual(run.outputs['npm_dirs'], '.')
         self.assertNotIn('lockfiles', run.outputs)
 
-    def test_no_npm_project_is_installed_when_deadset_ts_does_not_run(self):
+    def test_no_npm_project_is_installed_with_typescript_out_of_scope(self):
         files = {'go.mod': 'module x\n', 'web/tsconfig.json': '{}', 'web/package-lock.json': '{}'}
         run = self.ask(files, census('go', provenance='repository: deadset.json'))
         self.assertEqual(self.installs(run), ('true', 'true', 'false'))
@@ -948,7 +895,7 @@ class Census(Harness):
             {'target': {'kind': 'library'}, 'analysis': {'languages': ['ts']}},
         )
         self.assertEqual(len(run.logged('print-languages.all').splitlines()), 2)
-        self.assertIn('.: analysis.languages ts (detected); analyzers deadset-ts', run.out)
+        self.assertIn('.: analysis.languages ts (detected)\n', run.out)
         self.assertEqual(
             (run.outputs['go'], run.outputs['ts'], run.outputs['go_dirs'], run.outputs['npm_dirs']),
             ('false', 'true', '', 'web'),
@@ -1012,8 +959,6 @@ class Census(Harness):
         gated = {
             'Setup Node.js': "${{ steps.census.outputs.ts == 'true' }}",
             INSTALL_STEP: "${{ steps.census.outputs.analyze == 'true' }}",
-            'Setup Python': CANARY_ONLY,
-            SKEW_STEP: CANARY_ONLY,
             STEP: "${{ steps.census.outputs.analyze == 'true' }}",
         }
         for name in names[names.index(CENSUS_STEP) + 1 :]:
@@ -1030,7 +975,7 @@ class Analyze(Harness):
         super().setUp()
         self.repo = committed_repo(self.tmp / 'repo', {'go.mod': 'module x\n'})
         self.work = self.make_work(['.'])
-        self.run_dir = self.work / '0' / 'run'
+        self.sarif = self.work / '0' / 'report.sarif'
 
     def analyze(self, deadset: bool = True, **env: str) -> StepRun:
         """The step over the work folder's one target, TARGET, reading the npm projects NPM_DIRS."""
@@ -1049,7 +994,7 @@ class Analyze(Harness):
         self.assertNotIn('continue-on-error', step)
         self.assertNotIn(MARKER, step['run'])
         names = step_names(DEADSET_CI, 'analyze')
-        after_setup = names[names.index(SKEW_STEP) + 1 :]
+        after_setup = names[names.index(INSTALL_STEP) + 1 :]
         hard = [n for n in after_setup if analyze_step(n).get('continue-on-error') is not True]
         self.assertEqual(hard, [STEP])
 
@@ -1067,13 +1012,11 @@ class Analyze(Harness):
                 'analyze',
                 '--target=.',
                 f'--central={self.work}/0/central.json',
-                f'--run-dir={self.run_dir}',
                 '--formats=text,sarif',
+                f'--sarif={self.sarif}',
                 '--exit-code=on',
             ],
         )
-        self.assertEqual(run.logged('rundir'), '')
-        self.assertEqual(run.logged('rundir-parent'), 'parent\n')
 
     def test_the_exit_code_input_reaches_deadset(self):
         run = self.analyze(EXIT_CODE='off')
@@ -1092,9 +1035,7 @@ class Analyze(Harness):
             '1': 'reported dead code at .',
             '2': 'refused the run at . (exit 2)',
             '3': 'produced no answer at . (exit 3)',
-            '4': 'left a cross-language finding pending at . (exit 4)',
-            '5': 'published no verdict at . (exit 5, partial)',
-            '6': 'exited 6 at ., which is no verdict',
+            '4': 'exited 4 at ., which is no verdict',
         }
         for rc, message in cases.items():
             with self.subTest(rc=rc):
@@ -1102,12 +1043,12 @@ class Analyze(Harness):
 
     def test_only_a_run_that_reached_a_verdict_is_recorded_for_the_upload(self):
         verdict = self.work / '0' / 'verdict'
-        for rc, recorded in (('0', True), ('1', True), ('2', False), ('3', False), ('4', False), ('5', False)):
+        for rc, recorded in (('0', True), ('1', True), ('2', False), ('3', False), ('4', False)):
             with self.subTest(rc=rc):
                 verdict.unlink(missing_ok=True)
-                shutil.rmtree(self.run_dir, ignore_errors=True)
+                self.sarif.unlink(missing_ok=True)
                 self.analyze(DEADSET_RC=rc, DEADSET_SARIF='always')
-                self.assertTrue((self.run_dir / 'report.json.sarif').is_file())
+                self.assertTrue(self.sarif.is_file())
                 self.assertEqual(verdict.is_file() and verdict.read_text() == 'true\n', recorded)
 
     def test_an_analysis_that_finds_no_program_fails(self):
@@ -1119,13 +1060,10 @@ class Analyze(Harness):
     def test_a_complete_run_without_its_sarif_report_fails(self):
         for rc in ('0', '1'):
             with self.subTest(rc=rc):
-                shutil.rmtree(self.run_dir, ignore_errors=True)
                 run = self.analyze(DEADSET_RC=rc, DEADSET_SARIF='0')
                 self.assert_failed(run, f'exited {rc} at . but wrote no SARIF report')
                 self.assertIn('cannot reach code scanning', run.out)
-        shutil.rmtree(self.run_dir, ignore_errors=True)
-        self.run_dir.mkdir()
-        (self.run_dir / 'report.json.sarif').write_text('')
+        self.sarif.write_text('')
         self.assert_failed(self.analyze(DEADSET_SARIF='0'), 'exited 0 at . but wrote no SARIF report')
 
     def test_a_missing_deadset_fails_and_names_the_install_step(self):
@@ -1199,23 +1137,10 @@ class Analyze(Harness):
         self.assertIn('::error::deadset reported dead code at alpha', run.out)
 
     def test_a_report_only_target_still_fails_without_an_answer(self):
-        for rc in ('2', '3', '4', '5'):
+        for rc in ('2', '3', '4'):
             with self.subTest(rc=rc):
                 run = self.targets('beta', DEADSET_RC_beta=rc, REPORT_ONLY='["beta"]')
                 self.assertEqual(run.rc, 1, run.out)
-                self.assertNotIn('::warning::', run.out)
-
-    def test_a_partial_run_fails_a_report_only_target_and_keeps_the_stop_line(self):
-        stop = 'deadset: stop: the TypeScript checker failed a question at beta'
-        for exit_code in ('on', 'off'):
-            with self.subTest(exit_code=exit_code):
-                run = self.targets(
-                    'beta', DEADSET_RC='5', REPORT_ONLY='["beta"]', ANALYZE_ERR=stop, EXIT_CODE=exit_code
-                )
-                self.assertEqual(run.rc, 1, run.out)
-                self.assertIn('::error::deadset published no verdict at beta (exit 5, partial)', run.out)
-                self.assertIn(f'{self.work}/0/run/report.json lists it under checker_failures', run.out)
-                self.assertEqual(run.out.count(stop), 1, run.out)
                 self.assertNotIn('::warning::', run.out)
 
     def test_the_upload_takes_only_the_targets_whose_run_reached_a_verdict(self):
@@ -1223,9 +1148,9 @@ class Analyze(Harness):
         self.work = self.make_work(['alpha', 'beta', 'gamma'])
         (self.work / '2' / 'analyze').write_text('false\n')
         env = {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'}
-        analyzed = self.run_step(STEP, self.repo, {**env, 'DEADSET_RC_beta': '4', 'DEADSET_SARIF': 'always'})
+        analyzed = self.run_step(STEP, self.repo, {**env, 'DEADSET_RC_beta': '3', 'DEADSET_SARIF': 'always'})
         self.assertEqual(analyzed.rc, 1, analyzed.out)
-        self.assertTrue((self.work / '1' / 'run' / 'report.json.sarif').is_file())
+        self.assertTrue((self.work / '1' / 'report.sarif').is_file())
         run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(self.work)})
         self.assertEqual(run.rc, 0, run.out)
         self.assertEqual(sorted(p.name for p in Path(run.outputs['batch-1']).iterdir()), ['0.sarif'])
@@ -1294,16 +1219,23 @@ def pinned_install(package: str, version: str, toolchain: str) -> list[str]:
 
 
 class InstallSteps(Harness):
-    def pins(self) -> dict[str, str]:
-        return {m['dep']: m['ver'] for m in RENOVATE_PIN.finditer(DEADSET_CI.read_text())}
+    version = WORKFLOW_ENV['DEADSET_VERSION']
+
+    def stub(self, deadset: bool = True) -> None:
+        super().stub(deadset)
+        write_exec(self.bin / 'git', GIT_STUB)
+
+    def install(self, **env: str) -> StepRun:
+        """The install step with nothing in scope but what env names."""
+        defaults = {'GO': 'false', 'TS': 'false', 'GO_DIRS': '', 'NPM_DIRS': '', 'RETRY_SLEEP': '0'}
+        return self.run_step(INSTALL_STEP, self.tmp, {**defaults, **env})
 
     def test_deadset_installs_alone_at_its_pin_before_the_census(self):
-        pins = self.pins()
         run = self.run_step('Install deadset', self.tmp, {'GO': 'true', 'TS': 'true'})
         self.assertEqual(run.rc, 0, run.out)
         self.assertEqual(
             run.logged('go').splitlines(),
-            pinned_install(f'{DEPS[0]}/cmd/deadset', pins[DEPS[0]], 'auto'),
+            pinned_install(f'{DEADSET}/cmd/deadset', self.version, 'auto'),
         )
         self.assertEqual(run.logged('npm'), '')
         self.assertIn('GOTOOLCHAIN=auto', run.github_env.splitlines())
@@ -1315,60 +1247,44 @@ class InstallSteps(Harness):
         self.assertIn(f'GOBIN={gobin}', run.github_env.splitlines())
         self.assertEqual(run.github_path.splitlines(), [gobin])
 
-    def test_each_analyzer_installs_at_its_pin_only_where_deadset_names_it(self):
-        pins = self.pins()
-        go_install = pinned_install(f'{DEPS[1]}/cmd/deadset-go', pins[DEPS[1]], '')
-        npm_install = (
-            f'install --global --ignore-scripts --no-audit --no-fund {DEPS[2]}@{pins[DEPS[2]]}'
-        )
-        for name in ('web', 'ui'):
-            (self.tmp / name).mkdir()
-        env = {'GO': 'true', 'TS': 'true', 'GO_DIRS': '.', 'NPM_DIRS': 'web\nui'}
-        run = self.run_step(INSTALL_STEP, self.tmp, env)
+    def test_the_worker_is_packed_from_deadset_s_own_tag_outside_the_workspace(self):
+        run = self.install(TS='true')
         self.assertEqual(run.rc, 0, run.out)
+        (work,) = self.runner_temp.iterdir()
         self.assertEqual(
-            run.logged('go').splitlines(),
-            [*go_install, 'mod download GOTOOLCHAIN='],
-        )
-        dirs = [line.split(' ')[0] for line in run.logged('go-dir').splitlines()]
-        self.assertRegex(dirs[0], r'^install\.\w{6}$')
-        self.assertEqual(dirs, [dirs[0]] * 3 + [self.tmp.name])
-        self.assertEqual([p.name for p in self.runner_temp.iterdir()], [dirs[0]])
-        self.assertEqual(
-            [line.split(' ', 1)[1] for line in run.logged('npm').splitlines()],
+            run.logged('git').splitlines(),
             [
-                npm_install,
-                'ci --ignore-scripts --no-audit --no-fund',
-                'ci --ignore-scripts --no-audit --no-fund',
+                f'clone --quiet --depth 1 --branch {self.version} https://github.com/cplieger/deadset.git {work}/deadset'
             ],
         )
         self.assertEqual(
-            [line.split(' ', 1)[0] for line in run.logged('npm').splitlines()[1:]], ['web', 'ui']
+            run.logged('npm').splitlines(),
+            [
+                'npm ci --ignore-scripts --no-audit --no-fund',
+                f'npm version --no-git-tag-version {self.version.removeprefix("v")}',
+                f'npm pack --pack-destination {work}',
+                f'npm install --global --ignore-scripts --no-audit --no-fund {work}/worker.tgz',
+            ],
         )
-        run = self.run_step(INSTALL_STEP, self.tmp, {'GO': 'true', 'TS': 'false', 'NPM_DIRS': ''})
-        self.assertEqual(run.logged('npm'), '')
-        run = self.run_step(INSTALL_STEP, self.tmp, {'GO': 'false', 'TS': 'true', 'NPM_DIRS': ''})
-        self.assertEqual(
-            (run.logged('go'), run.logged('npm').split(' ', 1)[1]), ('', f'{npm_install}\n')
-        )
-        run = self.run_step(INSTALL_STEP, self.tmp, {'GO': 'false', 'TS': 'false', 'NPM_DIRS': ''})
-        self.assertEqual((run.rc, run.logged('go'), run.logged('npm')), (0, '', ''))
+        self.assertEqual(run.logged('go'), '')
 
-    def test_modules_are_downloaded_in_each_directory_deadset_names(self):
-        for name in ('alpha', 'beta'):
+    def test_only_what_is_in_scope_is_installed(self):
+        for name in ('alpha', 'beta', 'web', 'ui'):
             (self.tmp / name).mkdir()
-        env = {'GO': 'true', 'TS': 'false', 'GO_DIRS': 'alpha\nbeta', 'NPM_DIRS': ''}
-        run = self.run_step(INSTALL_STEP, self.tmp, env)
+        run = self.install(GO='true', GO_DIRS='alpha\nbeta')
         self.assertEqual(run.rc, 0, run.out)
-        self.assertEqual(run.logged('go-dir').splitlines()[3:], ['alpha mod', 'beta mod'])
+        self.assertEqual(run.logged('go-dir').splitlines(), ['alpha mod', 'beta mod'])
+        self.assertEqual((run.logged('npm'), run.logged('git')), ('', ''))
+        run = self.install(TS='true', NPM_DIRS='web\nui')
+        self.assertEqual(run.rc, 0, run.out)
+        self.assertEqual(
+            run.logged('npm').splitlines()[4:],
+            [f'{d} ci --ignore-scripts --no-audit --no-fund' for d in ('web', 'ui')],
+        )
 
     def test_a_transient_go_failure_is_retried(self):
         env = {'GO': 'true', 'TS': 'false', 'GO_DIRS': '.', 'NPM_DIRS': '', 'RETRY_SLEEP': '0'}
-        for step, call in (
-            ('Install deadset', 'get '),
-            (INSTALL_STEP, 'get '),
-            (INSTALL_STEP, 'mod download'),
-        ):
+        for step, call in (('Install deadset', 'get '), (INSTALL_STEP, 'mod download')):
             with self.subTest(step=step, call=call):
                 run = self.run_step(step, self.tmp, {**env, 'GO_FAIL_ONCE': call})
                 self.assertEqual(run.rc, 0, run.out)
@@ -1382,25 +1298,45 @@ class InstallSteps(Harness):
                 self.assertEqual(len(calls), 4, calls)
                 self.assertIn('failed after 4 attempts', run.out)
 
-    def test_a_failed_pinned_build_stops_the_job_without_a_retry(self):
-        env = {'GO': 'true', 'TS': 'false', 'GO_DIRS': '.', 'NPM_DIRS': '', 'RETRY_SLEEP': '0'}
-        for step in ('Install deadset', INSTALL_STEP):
-            for call, calls in (('mod init', 1), ('install ', 3)):
-                with self.subTest(step=step, call=call):
-                    run = self.run_step(step, self.tmp, {**env, 'GO_FAIL': call})
-                    self.assertNotEqual(run.rc, 0)
-                    self.assertEqual(len(run.logged('go').splitlines()), calls, run.logged('go'))
-                    self.assertNotIn('attempt', run.out)
+    def test_a_transient_failure_of_a_worker_download_is_retried(self):
+        for env, log, call in (
+            ({'GIT_FAIL_ONCE': '1'}, 'git', 'clone'),
+            ({'NPM_FAIL_ONCE': 'ci '}, 'npm', 'npm ci '),
+            ({'NPM_FAIL_ONCE': 'install '}, 'npm', 'npm install '),
+        ):
+            with self.subTest(call=call):
+                run = self.install(TS='true', **env)
+                self.assertEqual(run.rc, 0, run.out)
+                self.assertIn('attempt 1/4 failed', run.out)
+                calls = [c for c in run.logged(log).splitlines() if c.startswith(call)]
+                self.assertEqual(len(calls), 2, calls)
+
+    def test_a_failed_build_stops_the_job_without_a_retry(self):
+        for call, calls in (('mod init', 1), ('install ', 3)):
+            with self.subTest(step='Install deadset', call=call):
+                run = self.run_step('Install deadset', self.tmp, {'GO_FAIL': call, 'RETRY_SLEEP': '0'})
+                self.assertNotEqual(run.rc, 0)
+                self.assertEqual(len(run.logged('go').splitlines()), calls, run.logged('go'))
+                self.assertNotIn('attempt', run.out)
+        for call, calls in (('version ', 2), ('pack ', 3)):
+            with self.subTest(step=INSTALL_STEP, call=call):
+                run = self.install(TS='true', NPM_FAIL=call)
+                self.assertNotEqual(run.rc, 0)
+                self.assertEqual(len(run.logged('npm').splitlines()), calls, run.logged('npm'))
+                self.assertNotIn('attempt', run.out)
 
     def test_a_failed_install_stops_the_job(self):
+        (self.tmp / 'web').mkdir()
         for env in (
-            {'GO': 'false', 'TS': 'false', 'NPM_DIRS': 'x', 'NPM_RC': '1'},
-            {'GO': 'false', 'TS': 'true', 'NPM_DIRS': '', 'NPM_RC': '1'},
+            {'NPM_DIRS': 'web', 'NPM_FAIL': 'ci '},
+            {'TS': 'true', 'GIT_RC': '1'},
+            {'TS': 'true', 'NPM_FAIL': 'ci '},
+            {'TS': 'true', 'NPM_FAIL': 'install '},
         ):
             with self.subTest(env=env):
-                self.assertNotEqual(self.run_step(INSTALL_STEP, self.tmp, env).rc, 0)
+                self.assertNotEqual(self.install(**env).rc, 0)
 
-    def test_deadset_is_installed_before_it_is_asked_and_the_analyzers_after(self):
+    def test_deadset_is_installed_before_it_is_asked_and_its_worker_after(self):
         names = step_names(DEADSET_CI, 'analyze')
         order = [
             'Resolve targets',
@@ -1427,20 +1363,13 @@ class InstallSteps(Harness):
         # The analysis reads each target's npm projects from its work folder.
         self.assertFalse({'GO_DIRS', 'NPM_DIRS'} & set(analyze_step(STEP)['env']))
 
-    def test_both_steps_share_one_retry_and_one_install_pinned(self):
-        steps = ('Install deadset', INSTALL_STEP)
-        bodies = [analyze_step(s)['run'] for s in steps]
-        for name in ('retry', 'install_pinned'):
-            with self.subTest(function=name):
-                found = [
-                    re.search(rf'^ *{name}\(\) \{{\n.*?^ *\}}$', b, re.MULTILINE | re.DOTALL)
-                    for b in bodies
-                ]
-                self.assertTrue(all(found), name)
-                self.assertEqual(found[0].group(0), found[1].group(0))
-        for step, body in zip(steps, bodies, strict=True):
-            with self.subTest(step=step):
-                self.assertNotRegex(body, r'go install \S+@')
+    def test_both_steps_share_one_retry(self):
+        found = [
+            re.search(r'^ *retry\(\) \{\n.*?^ *\}$', analyze_step(s)['run'], re.MULTILINE | re.DOTALL)
+            for s in ('Install deadset', INSTALL_STEP)
+        ]
+        self.assertTrue(all(found))
+        self.assertEqual(found[0].group(0), found[1].group(0))
 
 
 NEWER = 'v2.999.0'
@@ -1459,27 +1388,26 @@ func main() {
 
 
 class StaleProxy(ThreadingHTTPServer):
-    """A GOPROXY that names NEWER as every module's latest and serves no go.mod for it.
+    """A GOPROXY that names NEWER as the module's latest and serves no go.mod for it.
 
     The go command fails reading that go.mod as it fails when sum.golang.org
     has no record of a fresh tag yet: either way NEWER's go.mod is unverifiable.
     """
 
-    def __init__(self, root: Path, pins: dict[str, str]):
-        self.root, self.pins, self.requests = root.resolve(), pins, []
-        for module, version in pins.items():
-            base = root / module / '@v'
-            base.mkdir(parents=True)
-            gomod = f'module {module}\n\ngo 1.21\n'
-            (base / f'{version}.info').write_text(json.dumps({'Version': version}))
-            (base / f'{version}.mod').write_text(gomod)
-            with zipfile.ZipFile(base / f'{version}.zip', 'w') as z:
-                prefix = f'{module}@{version}/'
-                z.writestr(prefix + 'go.mod', gomod)
-                z.writestr(f'{prefix}cmd/{module.split("/")[-2]}/main.go', PINNED_MAIN)
-            (base / 'list').write_text(f'{version}\n{NEWER}\n')
-            (base / f'{NEWER}.info').write_text(json.dumps({'Version': NEWER}))
-            (root / module / '@latest').write_text(json.dumps({'Version': NEWER}))
+    def __init__(self, root: Path, module: str, version: str):
+        self.root, self.requests = root.resolve(), []
+        base = root / module / '@v'
+        base.mkdir(parents=True)
+        gomod = f'module {module}\n\ngo 1.21\n'
+        (base / f'{version}.info').write_text(json.dumps({'Version': version}))
+        (base / f'{version}.mod').write_text(gomod)
+        with zipfile.ZipFile(base / f'{version}.zip', 'w') as z:
+            prefix = f'{module}@{version}/'
+            z.writestr(prefix + 'go.mod', gomod)
+            z.writestr(f'{prefix}cmd/deadset/main.go', PINNED_MAIN)
+        (base / 'list').write_text(f'{version}\n{NEWER}\n')
+        (base / f'{NEWER}.info').write_text(json.dumps({'Version': NEWER}))
+        (root / module / '@latest').write_text(json.dumps({'Version': NEWER}))
         super().__init__(('127.0.0.1', 0), StaleProxyHandler)
 
     @property
@@ -1512,16 +1440,13 @@ GO = shutil.which('go')
 # CI must run these, so a runner without Go fails them instead of skipping.
 @unittest.skipUnless(GO or os.environ.get('CI'), 'go is not installed')
 class PinnedInstallWhileANewerTagIsUnserved(Harness):
-    """Each install step against a proxy that lists a newer version it cannot serve."""
+    """Install deadset against a proxy that lists a newer version it cannot serve."""
 
     def setUp(self):
         self.assertTrue(GO, 'go is not on PATH')
         super().setUp()
-        self.pins = {
-            DEPS[0]: WORKFLOW_ENV['DEADSET_VERSION'],
-            DEPS[1]: WORKFLOW_ENV['DEADSET_GO_VERSION'],
-        }
-        self.proxy = StaleProxy(self.tmp / 'proxy', self.pins)
+        self.version = WORKFLOW_ENV['DEADSET_VERSION']
+        self.proxy = StaleProxy(self.tmp / 'proxy', DEADSET, self.version)
         threading.Thread(target=self.proxy.serve_forever, daemon=True).start()
         self.addCleanup(self.proxy.server_close)
         self.addCleanup(self.proxy.shutdown)
@@ -1540,68 +1465,55 @@ class PinnedInstallWhileANewerTagIsUnserved(Harness):
             'RETRY_SLEEP': '0',
         }
 
-    def assert_installed(self, run: StepRun, module: str, command: str) -> None:
-        self.assertEqual(run.rc, 0, run.out)
-        stamped = subprocess.run([self.gobin / command], capture_output=True, text=True)
-        self.assertEqual(stamped.stdout.split(), [module, self.pins[module]])
-        newer = [p for p in self.proxy.requests if NEWER in p]
-        self.assertTrue(newer, 'the step never asked for the newer version')
-
     def test_the_old_go_install_at_the_pin_fails_on_this_proxy(self):
-        package = f'{DEPS[1]}/cmd/deadset-go@{self.pins[DEPS[1]]}'
-        run = self.run_body(f'go install {package}\n', self.tmp, self.go_env)
+        run = self.run_body(f'go install {DEADSET}/cmd/deadset@{self.version}\n', self.tmp, self.go_env)
         self.assertNotEqual(run.rc, 0, run.out)
         self.assertIn('loading deprecation', run.out)
 
     def test_deadset_installs_at_its_pin(self):
         env = {**self.go_env, 'GOBIN': str(self.tmp / 'gobin')}
         run = self.run_step('Install deadset', self.tmp, env)
-        self.assert_installed(run, DEPS[0], 'deadset')
-
-    def test_deadset_go_installs_at_its_pin(self):
-        env = {**self.go_env, 'GO': 'true', 'TS': 'false', 'GO_DIRS': '', 'NPM_DIRS': ''}
-        run = self.run_step(INSTALL_STEP, self.tmp, env)
-        self.assert_installed(run, DEPS[1], 'deadset-go')
+        self.assertEqual(run.rc, 0, run.out)
+        stamped = subprocess.run([self.gobin / 'deadset'], capture_output=True, text=True)
+        self.assertEqual(stamped.stdout.split(), [DEADSET, self.version])
+        newer = [p for p in self.proxy.requests if NEWER in p]
+        self.assertTrue(newer, 'the step never asked for the newer version')
 
 
 class Pins(unittest.TestCase):
-    def test_the_three_pins_have_one_home_renovate_reads(self):
-        found = {
-            m['dep']: (m['datasource'], m['var'], m['ver'])
-            for m in RENOVATE_PIN.finditer(DEADSET_CI.read_text())
-        }
-        self.assertEqual(found[DEPS[0]][:2], ('go', 'DEADSET_VERSION'))
-        self.assertEqual(found[DEPS[1]][:2], ('go', 'DEADSET_GO_VERSION'))
-        self.assertEqual(found[DEPS[2]][:2], ('npm', 'DEADSET_TS_VERSION'))
+    def test_the_one_pin_has_one_home_renovate_reads(self):
+        found = [m.groupdict() for m in RENOVATE_PIN.finditer(DEADSET_CI.read_text())]
         env = load(DEADSET_CI)['env']
-        for datasource, var, ver in found.values():
-            self.assertEqual(env[var], ver)
+        self.assertEqual(list(env), ['DEADSET_VERSION'])
+        self.assertEqual(
+            found,
+            [{'datasource': 'go', 'dep': DEADSET, 'var': 'DEADSET_VERSION', 'ver': env['DEADSET_VERSION']}],
+        )
         for path in WORKFLOWS.glob('*.y*ml'):
             if path == DEADSET_CI:
                 continue
             with self.subTest(workflow=path.name):
-                text = path.read_text()
-                for dep in DEPS:
-                    self.assertNotIn(f'depName={dep}\n', text)
+                self.assertNotIn('cplieger/deadset', path.read_text())
 
 
-def sarif_run(driver: str, lang: str, uri: str) -> dict:
-    location = {'physicalLocation': {'artifactLocation': {'uri': uri, 'uriBaseId': '%SRCROOT%'}}}
-    related = {
-        'physicalLocation': {'artifactLocation': {'uri': f'sub/{uri}', 'uriBaseId': '%SRCROOT%'}}
-    }
+def sarif_run(*uris: str) -> dict:
+    """A run as deadset writes one: every language's results together, under an id that names the languages."""
+
+    def location(uri: str) -> dict:
+        return {'physicalLocation': {'artifactLocation': {'uri': uri, 'uriBaseId': '%SRCROOT%'}}}
+
     return {
-        'tool': {'driver': {'name': driver, 'version': '1.0.0', 'semanticVersion': '1.0.0'}},
-        'automationDetails': {'id': f'deadset/{lang}/'},
+        'tool': {'driver': {'name': 'deadset', 'version': '1.0.0', 'semanticVersion': '1.0.0'}},
+        'automationDetails': {'id': 'deadset/go+ts/'},
         'originalUriBaseIds': {'%SRCROOT%': {'description': {'text': 'The target root.'}}},
-        'results': [{'ruleId': 'DS1002', 'locations': [location], 'relatedLocations': [related]}],
+        'results': [
+            {'ruleId': 'DS1002', 'locations': [location(u)], 'relatedLocations': [location(f'sub/{u}')]}
+            for u in uris
+        ],
     }
 
 
-SARIF = {
-    'version': '2.1.0',
-    'runs': [sarif_run('deadset-go', 'go', 'x.go'), sarif_run('deadset-ts', 'ts', 'web/a.ts')],
-}
+SARIF = {'version': '2.1.0', 'runs': [sarif_run('x.go', 'web/a.ts')]}
 
 
 def run_key(sarif_run: dict) -> str:
@@ -1612,120 +1524,12 @@ def run_key(sarif_run: dict) -> str:
     return json.dumps([*(driver.get(k) for k in keys), automation])
 
 
-def uris(sarif_run: dict) -> tuple[str, str]:
-    result = sarif_run['results'][0]
-    uri = result['locations'][0]['physicalLocation']['artifactLocation']['uri']
-    related = result['relatedLocations'][0]['physicalLocation']['artifactLocation']['uri']
-    return uri, related
-
-
-# go version -m for a product built on deadset-spec $SPEC_<NAME>; REPLACED_<NAME>
-# adds the => line a replace directive writes after the dependency.
-BUILD_INFO_GO_STUB = """#!/usr/bin/env bash
-[ "$1 $2" = "version -m" ] || exit 0
-name="$(basename "$3" | tr a-z- A-Z_)"
-spec="SPEC_$name" replaced="REPLACED_$name"
-printf '%s: go1.27.4\\n\\tpath\\tgithub.com/cplieger/x\\n' "$3"
-printf '\\tdep\\tgithub.com/cplieger/deadset-spec/v8\\t%s\\th1:x=\\n' "${!spec}"
-if [ -n "${!replaced:-}" ]; then printf '\\t=>\\t../spec\\t(devel)\\n'; fi
-"""
-
-# curl -o <file> <url>: deadset-ts's corpus.lock.json, whose tag is $SPEC_DEADSET_TS.
-LOCK_CURL_STUB = """#!/usr/bin/env bash
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = -o ]; then out="$2"; shift; fi
-  shift
-done
-printf '{"tag":"%s"}\\n' "${SPEC_DEADSET_TS:-}" > "$out"
-"""
-
-
-class SpecSkew(Harness):
-    def stub(self, deadset: bool = True) -> None:
-        super().stub(deadset)
-        write_exec(self.bin / 'go', BUILD_INFO_GO_STUB)
-        write_exec(self.bin / 'deadset-go', '#!/bin/sh\n')
-        write_exec(self.bin / 'curl', LOCK_CURL_STUB)
-        for tool in ('python3', 'jq'):
-            found = shutil.which(tool)
-            if found and not (self.bin / tool).exists():
-                (self.bin / tool).symlink_to(found)
-
-    def skew(self, go: bool = True, ts: bool = True, **env: str) -> StepRun:
-        return self.run_step(
-            SKEW_STEP, self.tmp, {'GO': str(go).lower(), 'TS': str(ts).lower(), **env}
-        )
-
-    def errors(self, run: StepRun) -> list[str]:
-        return [line for line in run.out.splitlines() if line.startswith('::error::')]
-
-    def test_a_host_on_every_analyzers_spec_or_newer_passes(self):
-        run = self.skew(
-            SPEC_DEADSET='v8.0.0-dev.63',
-            SPEC_DEADSET_GO='v8.0.0-dev.62',
-            SPEC_DEADSET_TS='v8.0.0-dev.63',
-        )
-        self.assertEqual(run.rc, 0, run.out)
-        self.assertEqual(self.errors(run), [])
-        self.assertIn(
-            f'deadset-go {WORKFLOW_ENV["DEADSET_GO_VERSION"]} on deadset-spec v8.0.0-dev.62',
-            run.out,
-        )
-        self.assertIn('on deadset-spec v8.0.0-dev.63; deadset ', run.out)
-
-    def test_a_host_on_an_older_spec_than_an_analyzer_fails_naming_both(self):
-        cases = (
-            ({'go': True, 'ts': False}, ['deadset-go']),
-            ({'go': False, 'ts': True}, ['deadset-ts']),
-            ({'go': True, 'ts': True}, ['deadset-go', 'deadset-ts']),
-        )
-        for langs, skewed in cases:
-            with self.subTest(**langs):
-                run = self.skew(
-                    **langs,
-                    SPEC_DEADSET='v8.0.0-dev.53',
-                    SPEC_DEADSET_GO='v8.0.0-dev.62',
-                    SPEC_DEADSET_TS='v8.0.0-dev.63',
-                )
-                self.assertEqual(run.rc, 1, run.out)
-                errors = self.errors(run)
-                self.assertEqual([e.split(' older than ')[1].split(' ')[0] for e in errors], skewed)
-                for error in errors:
-                    self.assertIn('is on deadset-spec v8.0.0-dev.53', error)
-
-    def test_precedence_is_semver_not_text(self):
-        run = self.skew(ts=False, SPEC_DEADSET='v8.0.0-dev.10', SPEC_DEADSET_GO='v8.0.0-dev.9')
-        self.assertEqual(run.rc, 0, run.out)
-        run = self.skew(ts=False, SPEC_DEADSET='v8.0.0-dev.63', SPEC_DEADSET_GO='v8.0.0')
-        self.assertEqual(run.rc, 1, run.out)
-
-    def test_an_unreadable_spec_fails(self):
-        cases = (
-            (
-                {'REPLACED_DEADSET': '1', 'SPEC_DEADSET_GO': 'v8.0.0-dev.62'},
-                'records no deadset-spec version',
-            ),
-            (
-                {'SPEC_DEADSET': 'v8.0.0-dev.63', 'REPLACED_DEADSET_GO': '1'},
-                f'deadset-go {WORKFLOW_ENV["DEADSET_GO_VERSION"]} names no',
-            ),
-            (
-                {
-                    'SPEC_DEADSET': 'v8.0.0-dev.63',
-                    'SPEC_DEADSET_GO': 'v8.0.0-dev.62',
-                    'SPEC_DEADSET_TS': '',
-                },
-                'names no',
-            ),
-            ({'SPEC_DEADSET': 'garbage', 'SPEC_DEADSET_GO': 'v8.0.0-dev.62'}, 'cannot be ordered'),
-        )
-        for env, want in cases:
-            with self.subTest(**env):
-                run = self.skew(
-                    ts='SPEC_DEADSET_TS' in env, **{'SPEC_DEADSET': 'v8.0.0-dev.63', **env}
-                )
-                self.assertEqual(run.rc, 1, run.out)
-                self.assertTrue(any(want in e for e in self.errors(run)), run.out)
+def uris(sarif_run: dict) -> list[str]:
+    return [
+        place['physicalLocation']['artifactLocation']['uri']
+        for result in sarif_run['results']
+        for place in (*result['locations'], *result['relatedLocations'])
+    ]
 
 
 class Sarif(Harness):
@@ -1735,8 +1539,7 @@ class Sarif(Harness):
         work = self.make_work(list(reports))
         for i, (target, sarif) in enumerate(reports.items()):
             if sarif is not None:
-                (work / str(i) / 'run').mkdir()
-                (work / str(i) / 'run' / 'report.json.sarif').write_text(json.dumps(sarif))
+                (work / str(i) / 'report.sarif').write_text(json.dumps(sarif))
                 if target not in no_verdict:
                     (work / str(i) / 'verdict').write_text('true\n')
         run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(work)})
@@ -1753,19 +1556,16 @@ class Sarif(Harness):
 
     def test_a_root_report_is_uploaded_under_one_category(self):
         (doc,) = self.uploaded(self.prepare('.'))
-        self.assertEqual(len(doc['runs']), 2)
-        for got, want in zip(doc['runs'], SARIF['runs'], strict=True):
-            self.assertEqual(got['automationDetails'], {'id': 'deadset/'})
-            self.assertEqual(uris(got), uris(want))
-            self.assertEqual(got['originalUriBaseIds'], want['originalUriBaseIds'])
-        self.assertEqual(len({run_key(r) for r in doc['runs']}), 2)
+        (got,) = doc['runs']
+        self.assertEqual(got, {**SARIF['runs'][0], 'automationDetails': {'id': 'deadset/'}})
 
     def test_a_nested_report_gets_its_own_category_and_repository_paths(self):
         (doc,) = self.uploaded(self.prepare('yamlenv'))
-        go, ts = doc['runs']
-        self.assertEqual(go['automationDetails'], {'id': 'deadset/yamlenv/'})
-        self.assertEqual(uris(go), ('yamlenv/x.go', 'yamlenv/sub/x.go'))
-        self.assertEqual(uris(ts), ('yamlenv/web/a.ts', 'yamlenv/sub/web/a.ts'))
+        (got,) = doc['runs']
+        self.assertEqual(got['automationDetails'], {'id': 'deadset/yamlenv/'})
+        self.assertEqual(
+            uris(got), ['yamlenv/x.go', 'yamlenv/sub/x.go', 'yamlenv/web/a.ts', 'yamlenv/sub/web/a.ts']
+        )
 
     def test_every_target_report_goes_in_one_upload_with_no_run_key_twice(self):
         run = self.prepare_all({'.': SARIF, 'alpha': None, 'beta': SARIF, 'beta/web': SARIF})
@@ -1776,53 +1576,28 @@ class Sarif(Harness):
         keys = [run_key(r) for d in docs for r in d['runs']]
         self.assertEqual(len(set(keys)), len(keys))
 
-    def split(self, first: str, first_sarif: dict, second: str, second_sarif: dict) -> StepRun:
-        """first, 18 one-run reports, then second: first's runs and the 18 fill batch 1, so second is batch 2."""
-        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
-        fill = 20 - len(first_sarif['runs'])
-        run = self.prepare_all({first: first_sarif, **{f'm{i:02}': one for i in range(fill)}, second: second_sarif})
-        self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2'])
-        return run
-
-    def second_batch(self, run: StepRun) -> list[tuple[str, str]]:
-        """The category and tool of every run in batch 2."""
-        docs = [json.loads(p.read_text()) for p in Path(run.outputs['batch-2']).iterdir()]
-        return sorted((r['automationDetails']['id'], r['tool']['driver']['name']) for d in docs for r in d['runs'])
-
     def test_categories_the_uploader_reads_as_one_in_two_uploads_are_named(self):
-        run = self.split('a-b', SARIF, 'a_b', SARIF)
-        self.assertEqual(self.second_batch(run), [('deadset/a_b/', 'deadset-go'), ('deadset/a_b/', 'deadset-ts')])
-        self.assertIn('::error::the upload action refuses the batch that holds a_b, since a-b, in an earlier upload', run.out)
-
-    def test_folders_apart_only_in_case_are_named_across_uploads(self):
-        run = self.split('Foo', SARIF, 'foo', SARIF)
-        self.assertEqual(self.second_batch(run), [('deadset/foo/', 'deadset-go'), ('deadset/foo/', 'deadset-ts')])
-        self.assertIn('::error::the upload action refuses the batch that holds foo, since Foo, in an earlier upload', run.out)
+        for first, second in (('a-b', 'a_b'), ('Foo', 'foo')):
+            with self.subTest(first=first, second=second):
+                fill = {f'm{i:02}': SARIF for i in range(19)}
+                run = self.prepare_all({first: SARIF, **fill, second: SARIF})
+                self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2'])
+                self.assertEqual([p.name for p in Path(run.outputs['batch-2']).iterdir()], ['20.sarif'])
+                self.assertIn(
+                    f'::error::the upload action refuses the batch that holds {second}, since {first}, in an earlier upload',
+                    run.out,
+                )
 
     def test_alike_categories_in_one_upload_are_not_named(self):
         run = self.prepare_all({'a-b': SARIF, 'Foo': SARIF, 'a_b': SARIF, 'foo': SARIF})
         self.assertEqual(len(self.uploaded(run)), 4)
         self.assertNotIn('::error::', run.out)
 
-    def test_alike_categories_of_different_analyzers_do_not_clash(self):
-        go = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
-        ts = {'version': '2.1.0', 'runs': [sarif_run('deadset-ts', 'ts', 'a.ts')]}
-        run = self.split('a-b', go, 'a_b', ts)
-        self.assertEqual(self.second_batch(run), [('deadset/a_b/', 'deadset-ts')])
-        self.assertNotIn('::error::', run.out)
-
-    def test_a_tool_name_that_is_not_a_string_is_left_to_the_uploader(self):
-        odd = sarif_run('deadset-go', 'go', 'x.go')
-        odd['tool']['driver']['name'] = 42
-        (doc,) = self.uploaded(self.prepare('.', {'version': '2.1.0', 'runs': [odd]}))
-        self.assertEqual(doc['runs'][0]['tool']['driver']['name'], 42)
-
     def test_a_run_that_ended_without_a_report_uploads_nothing(self):
         self.assertNotIn('batch-1', self.prepare('.', sarif=None).outputs)
 
     def test_a_report_from_a_run_with_no_verdict_stays_out_of_the_upload(self):
-        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
-        run = self.prepare_all({'.': SARIF, 'm1': one}, no_verdict=('m1',))
+        run = self.prepare_all({'.': SARIF, 'm1': SARIF}, no_verdict=('m1',))
         (doc,) = self.uploaded(run)
         self.assertEqual({r['automationDetails']['id'] for r in doc['runs']}, {'deadset/'})
         self.assertIn(
@@ -1833,12 +1608,8 @@ class Sarif(Harness):
         self.assertNotIn('batch-1', run.outputs)
         self.assertIn('No run that reached a verdict wrote a SARIF report, so there is nothing to upload.', run.out)
 
-    def batches(self, modules: int) -> StepRun:
-        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
-        return self.prepare_all({'.': SARIF, **{f'm{i:02}': one for i in range(modules)}})
-
     def test_the_reports_go_up_in_batches_of_at_most_twenty_runs(self):
-        run = self.batches(43)
+        run = self.prepare_all({'.': SARIF, **{f'm{i:02}': SARIF for i in range(44)}})
         self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2', 'batch-3'])
         sizes = [
             sum(len(json.loads(f.read_text())['runs']) for f in Path(run.outputs[b]).iterdir())
@@ -1848,10 +1619,8 @@ class Sarif(Harness):
 
     def test_more_batches_than_upload_steps_fail_the_step_naming_them(self):
         work = self.make_work([f'm{i:02}' for i in range(81)])
-        one = {'version': '2.1.0', 'runs': [sarif_run('deadset-go', 'go', 'x.go')]}
         for i in range(81):
-            (work / str(i) / 'run').mkdir()
-            (work / str(i) / 'run' / 'report.json.sarif').write_text(json.dumps(one))
+            (work / str(i) / 'report.sarif').write_text(json.dumps(SARIF))
             (work / str(i) / 'verdict').write_text('true\n')
         run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(work)})
         self.assertEqual(run.rc, 1, run.out)

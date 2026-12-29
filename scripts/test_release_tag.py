@@ -255,7 +255,7 @@ class NoCopy(unittest.TestCase):
                 self.assertTrue(is_copy(line))
         for line in (
             '"$base"/v[0-9]*)',
-            'deadset-spec(\\/v[0-9]+)?$',
+            "grep -lZE 'cplieger/(go/)?wiregen(/v[0-9]+)?([^/[:alnum:]]|$)'",
             "'@(?P<ver>v\\d+\\.\\d+\\.\\d+)'",
             '[[ ! ${gover} =~ ^[0-9]+\\.[0-9]+(\\.[0-9]+)?$ ]]',
             "  # a dev tag's '-dev.' suffix, *-dev.* in a glob",
