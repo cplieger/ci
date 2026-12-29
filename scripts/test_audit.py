@@ -2430,6 +2430,9 @@ class PrivateOnDev(unittest.TestCase):
             ),
         )
         self.assertEqual((on_dev['warn'], on_dev['errors']), (on_main['warn'], on_main['errors']))
+        with unittest.mock.patch.object(audit, 'PRIVATE_ON_DEV', frozenset({'notes'})):
+            listed = audit_over_answers(audit, self.scenario('dev'))
+        self.assertEqual(sorted(listed['hard']), sorted(on_main['hard']))
 
 
 def on_branch(path: str, branch: str) -> str:
