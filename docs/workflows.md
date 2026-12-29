@@ -154,7 +154,7 @@ In a repository with no `go.mod` at the root and Go modules below it, the root r
 
 On a pull request in such a repository, the module runs are those of the modules `go-nested` tests: the changed modules and those that reach them, or every module when a change lies outside every module or the scope cannot follow it.
 
-`ci.yaml` names a few `cplieger/go` modules as report-only: deadset's findings there are printed and uploaded with the other reports, but do not fail the check. A refusal or a run with no answer still fails it. A run that analyzes a report-only module and gets exit 0 with no finding there, such as a push to `dev` that changes code, prints a notice; the `cplieger/ci` maintainer then takes the module off the list, and `cplieger/go` gets that with its next pin of `cplieger/ci`.
+`ci.yaml` names one `cplieger/go` module, `measure`, as report-only: deadset's findings there are printed and uploaded with the other reports, but do not fail the check. A refusal or a run with no answer still fails it. A run that analyzes a report-only module and gets exit 0 with no finding there, such as a push to `dev` that changes code, prints a notice; the `cplieger/ci` maintainer then takes the module off the list, and `cplieger/go` gets that with its next pin of `cplieger/ci`.
 
 A run reads its settings from `deadset.json` at its root. Every key that file sets wins, except `reporters.formats`: the workflow always asks for text and SARIF. When the file leaves `target.kind` out, it is `application` if the folder has a `Dockerfile` and `library` otherwise. Unless a scope document names a library's consumers, deadset then reports no unused export from its published API, because callers outside the repository may use it; the workflow passes no such document.
 

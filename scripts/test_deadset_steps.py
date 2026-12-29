@@ -98,7 +98,7 @@ if [ -n "${NPM_FAIL_ONCE:-}" ] && [[ "$*" == "$NPM_FAIL_ONCE"* ]] && [ ! -e "$ST
   exit 1
 fi
 if [ -n "${NPM_FAIL:-}" ] && [[ "$*" == "$NPM_FAIL"* ]]; then exit 1; fi
-if [ "$1" = pack ]; then : > "$3/worker.tgz"; fi
+if [ "$1" = pack ]; then : > "${!#}/worker.tgz"; fi
 """
 
 # A clone writes its folder before it fails, and refuses one that exists.
@@ -383,7 +383,7 @@ class MetaJobs(unittest.TestCase):
         self.assertEqual(job['with']['runner'], '${{ inputs.runner }}')
         self.assertEqual(
             job['with']['report-only'],
-            "${{ github.repository == 'cplieger/go' && '[\"measure\",\"scheduler\"]' || '[]' }}",
+            "${{ github.repository == 'cplieger/go' && '[\"measure\"]' || '[]' }}",
         )
 
     def test_no_language_workflow_runs_deadset(self):
@@ -1262,7 +1262,7 @@ class InstallSteps(Harness):
             [
                 'npm ci --ignore-scripts --no-audit --no-fund',
                 f'npm version --no-git-tag-version {self.version.removeprefix("v")}',
-                f'npm pack --pack-destination {work}',
+                f'npm pack --loglevel=warn --pack-destination {work}',
                 f'npm install --global --ignore-scripts --no-audit --no-fund {work}/worker.tgz',
             ],
         )

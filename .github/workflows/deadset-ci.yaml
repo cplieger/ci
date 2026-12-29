@@ -416,7 +416,7 @@ jobs:
               cd "$work/deadset/internal/frontends/js/npm"
               retry npm ci --ignore-scripts --no-audit --no-fund
               npm version --no-git-tag-version "${DEADSET_VERSION#v}"
-              npm pack --pack-destination "$work"
+              npm pack --loglevel=warn --pack-destination "$work"
               retry npm install --global --ignore-scripts --no-audit --no-fund "$work"/*.tgz
             )
           fi
