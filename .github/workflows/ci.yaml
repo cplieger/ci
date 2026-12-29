@@ -1294,7 +1294,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.51.3
+          VERSION=45.53.0
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -1431,6 +1431,7 @@ jobs:
         run: |
           (
             # errexit is off inside a `||` list, so each command gates the next.
+            [ -f .gitleaks.toml ] || export GITLEAKS_CONFIG="$CI_TOOLS/../configs/gitleaks.toml"
             gitleaks=$(bash "$CI_TOOLS/install-tool.sh" "$RUNNER_TEMP/bin" gitleaks) \
               && "$gitleaks" dir . --no-banner --redact --exit-code 1
           ) || { echo "Scan for secrets (gitleaks)" >> /tmp/_ci_failures; exit 1; }
@@ -1448,7 +1449,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@cc7303044706e6b14e5d46e818b4e8b660a89aca # v3
+        uses: cplieger/ci/actions/comment-audit@5cb8d7da82962bfb0f17c4377f6a975112b1bbfe # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1463,7 +1464,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@cc7303044706e6b14e5d46e818b4e8b660a89aca # v3
+        uses: cplieger/ci/actions/notice-audit@5cb8d7da82962bfb0f17c4377f6a975112b1bbfe # v3
 
       # The migrating-tags and dashboard checks come from this workflow's own
       # commit, so they need no pin of their own.

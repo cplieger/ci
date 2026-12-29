@@ -55,6 +55,11 @@ if [ "$rc" -eq 0 ]; then pass 'a Go module tool directory is accepted'; else fai
 case " $scripts " in *" gomod/ "*) pass 'the module directory is listed as gomod/' ;; *) fail 'the module directory is listed as gomod/' "scripts=$scripts" ;; esac
 case " $scripts " in *" lib.sh "*) pass 'a sourced script is followed' ;; *) fail 'a sourced script is followed' "scripts=$scripts" ;; esac
 
+d=$(fixture config)
+printf '      - run: cat "$CI_TOOLS/../configs/a.toml"\n' >>"$d/.github/workflows/w.yaml"
+run_tools "$d"
+if [ "$rc" -eq 0 ]; then pass 'a file read from configs/ is no script'; else fail 'a file read from configs/ is no script' "rc=$rc: $out"; fi
+
 d=$(fixture missing)
 printf '      - run: bash "$CI_TOOLS/gone.sh"\n' >>"$d/.github/workflows/w.yaml"
 run_tools "$d"
@@ -119,6 +124,16 @@ gate 'a forced run on the released commit itself still cuts one' main true 'cut=
 rgit tag -d v1.1.0 >/dev/null
 printf '#!/bin/sh\necho v1.0.1\n' >"$WORK/bin/git-cliff"
 gate 'a commit no release contains cuts its tag' main~1 false 'cut=true version=v1.0.1'
+mkdir -p "$r/configs"
+printf 'a\n' >"$r/configs/gitleaks.toml"
+printf 'a\n' >"$r/configs/other.toml"
+rgit checkout -q main~2
+rgit add configs/other.toml
+rgit commit -q -m other
+gate 'a synced file alone cuts no tag' HEAD false 'cut=false'
+rgit add configs/gitleaks.toml
+rgit commit -q -m rule
+gate 'the rules of the secret scans cut one' HEAD false 'cut=true version=v1.0.1'
 
 if [ "$failures" -ne 0 ]; then
   printf 'FAILED: %d check(s)\n' "$failures" >&2

@@ -104,7 +104,7 @@ jobs:
             done
           }
           seeds=$(
-            { grep -ohE '[$]CI_TOOLS/[A-Za-z0-9_.-]+' .github/workflows/*.y*ml || true; } | sed 's#^[$]CI_TOOLS/##'
+            { grep -ohE '[$]CI_TOOLS/[A-Za-z0-9_][A-Za-z0-9_.-]*' .github/workflows/*.y*ml || true; } | sed 's#^[$]CI_TOOLS/##'
             { grep -rohE '\.\./\.\./scripts/[A-Za-z0-9_.-]+' actions --include='*.yml' --include='*.sh' || true; } \
               | sed 's#^\.\./\.\./scripts/##'
           )
@@ -249,7 +249,8 @@ jobs:
             while IFS= read -r f; do
               [ -z "$f" ] && continue
               case "$f" in
-                actions/*)
+                # The secret scans read this one through the pinned version.
+                actions/* | configs/gitleaks.toml)
                   if has_real_change "$f"; then
                     PROPAGATABLE=true; MATCHED="$f"; break
                   fi
