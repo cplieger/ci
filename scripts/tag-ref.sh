@@ -160,6 +160,18 @@ later_dev_tag() {
     return 0
   fi
   revs=$(git rev-list --ancestry-path "$3..refs/remotes/origin/$1") || return 1
+  # A run started again has its origin/<branch> set back to its own commit by
+  # actions/checkout, so an empty range asks the lane's tags themselves.
+  if [ -z "$revs" ]; then
+    refs=$(git for-each-ref --contains "$c" --sort=-v:refname refs/tags --format='%(refname:strip=2) %(objectname) %(*objectname)') || return 1
+    while read -r name obj peeled; do
+      if [[ $name =~ $re ]] && [ "${peeled:-$obj}" != "$c" ]; then
+        printf '%s %s\n' "$name" "${peeled:-$obj}"
+        return 0
+      fi
+    done <<<"$refs"
+    return 0
+  fi
   while read -r c; do
     if [ -n "$c" ] && [ -n "${at[$c]:-}" ]; then
       printf '%s %s\n' "${at[$c]}" "$c"
