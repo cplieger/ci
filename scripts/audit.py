@@ -500,9 +500,6 @@ def decoded_file(raw, strict=False):
         return None if strict else ''
 
 
-AUDIT_UA = 'Mozilla/5.0 (compatible; ci-governance-audit)'
-
-
 # Synced files with no per-repo content, keyed on a root Dockerfile as in
 # classify-repos.py. Opt-in synced files are absent: no copy is not drift.
 SYNCED_BYTE_IDENTICAL = {
@@ -1878,7 +1875,9 @@ def compliance(s):
         elif s['license'] != want:
             warn.append(f'license {s["license"]} (want {want})')
 
-    for dest in s.get('synced_drift') or []:
+    # The sync sends a replaced repository nothing, so its copies stay old.
+    synced = s['name'] not in release_channels.HOTFIX_ONLY_REPOS
+    for dest in (s.get('synced_drift') or []) if synced else []:
         warn.append(
             f'{dest} differs from its canonical in {CI} '
             '(synced file, edit the canonical — the next sync overwrites this copy)'
@@ -1922,7 +1921,9 @@ def compliance(s):
             hard.append(
                 f'dev tag {tag} carries no release/tag receipt or release/handoff record on '
                 'its commit: rerun all jobs of the release run that claimed it, which '
-                'publishes it or records the later version that ships its changes. Delete '
+                'publishes it or records the later version that ships its changes. A run '
+                'from before 29 December 2026 publishes it even when a later version is '
+                'out: then post that record by hand (tag-ref.sh handoff_record). Delete '
                 'it only when no release run created it, since a hand-made tag skews the '
                 '-dev.N counter and, for a Go lane, the change anchor'
             )

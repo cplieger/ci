@@ -14,7 +14,7 @@ Across the merged sync pull requests measured when this window was set, created 
 
 A synced file is overwritten on the next sync, so change it here, never in the repository that received it. The workflow callers carry a `DO NOT EDIT` header that says so, and the `synced-paths` job of `ci.yaml` fails a pull request whose head branch is not the sync's own and that changes a file the sync writes into that repository, naming the file and where the change belongs. A Renovate rule for one repository goes in the Renovate preset in cplieger/.github, not in its synced `renovate.json`.
 
-A repository listed in `HOTFIX_ONLY_REPOS` in `scripts/release_channels.py` receives nothing. Something else replaces it, and it is kept writable for hotfixes until it is archived. Its files stay as the last sync left them, the auto-merge sweep skips it, and the hourly release maintenance merges only its security pull requests. The Renovate preset opens no routine update there; Renovate still opens a vulnerability fix.
+A repository listed in `HOTFIX_ONLY_REPOS` in `scripts/release_channels.py` receives nothing. Something else replaces it, and it is kept writable for hotfixes until it is archived. Its files stay as the last sync left them, the auto-merge sweep skips it, its images are not rebuilt for their age, and the hourly release maintenance merges only its security pull requests. The Renovate preset opens no routine update there; Renovate still opens a vulnerability fix.
 
 ## What goes where
 

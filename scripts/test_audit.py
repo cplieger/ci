@@ -2033,6 +2033,16 @@ class ModulePath(unittest.TestCase):
         self.assertEqual(len(self.module_warnings(s)), 1)
 
 
+class SyncedCopies(unittest.TestCase):
+    def test_an_old_copy_warns_unless_the_sync_leaves_the_repo_alone(self):
+        self.assertIn('docker-renovate-scheduler', audit.release_channels.HOTFIX_ONLY_REPOS)
+        for name, warned in (('docker-age', 1), ('docker-renovate-scheduler', 0)):
+            with self.subTest(name):
+                s = {**two_channel(name), 'synced_drift': ['scripts/collect-licenses.sh']}
+                _, warn, _ = audit.compliance(s)
+                self.assertEqual(sum('differs from its canonical' in w for w in warn), warned)
+
+
 class RulesetBodies(unittest.TestCase):
     def test_committed_bodies_match_the_documented_tables(self):
         dev_rules = {r['type'] for r in DEV_RULESET['rules']}

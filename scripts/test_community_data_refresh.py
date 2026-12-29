@@ -1675,7 +1675,7 @@ class Notices(unittest.TestCase):
 RENDERS_FILE = Path(__file__).resolve().parent / 'testdata/community-data/renders.json'
 # GitHub's answers to POST markdown with mode gfm, keyed by the text sent. The
 # answers that hold an issue reference were captured with the context
-# cplieger/releasename; the others do not depend on the context.
+# cplieger/arrapi; the others do not depend on the context.
 RENDERS = json.loads(RENDERS_FILE.read_text())
 RATE_LIMITED = 'x-ratelimit-remaining: 0\nx-ratelimit-reset: 1\n'
 
