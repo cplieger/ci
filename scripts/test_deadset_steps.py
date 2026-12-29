@@ -1279,7 +1279,10 @@ class InstallSteps(Harness):
         self.assertEqual(run.rc, 0, run.out)
         self.assertEqual(
             run.logged('npm').splitlines()[4:],
-            [f'{d} ci --ignore-scripts --no-audit --no-fund' for d in ('web', 'ui')],
+            [
+                f'{d} ci --ignore-scripts --allow-git=none --no-audit --no-fund'
+                for d in ('web', 'ui')
+            ],
         )
 
     def test_a_transient_go_failure_is_retried(self):

@@ -370,9 +370,10 @@ jobs:
           node-version: '26'
 
       # deadset loads Go packages with GOPROXY=off, and its worker resolves
-      # imports through each project's node_modules. No registry holds the worker
-      # of a deadset release, so it is packed from that release's tag, and the
-      # version set here is the build deadset asks it for.
+      # imports through each project's node_modules. A project's .npmrc may name
+      # the program npm runs for a git dependency, so none is taken. No registry
+      # holds the worker of a deadset release, so it is packed from that
+      # release's tag, and the version set here is the build deadset asks it for.
       - name: Install worker and dependencies
         if: ${{ steps.census.outputs.analyze == 'true' }}
         env:
@@ -423,7 +424,7 @@ jobs:
           while IFS= read -r dir; do
             if [ -z "$dir" ]; then continue; fi
             gha_say 'npm ci in %s' "$dir"
-            (cd "$dir" && npm ci --ignore-scripts --no-audit --no-fund)
+            (cd "$dir" && npm ci --ignore-scripts --allow-git=none --no-audit --no-fund)
           done < <(printf '%s\n' "$NPM_DIRS")
 
       # deadset reads deadset.json, deadset-ignore.json, deadset-baseline.json
