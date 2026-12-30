@@ -236,6 +236,15 @@ class Script(unittest.TestCase):
         self.assertIn('attempt 1/3 failed (exit 124)', run.out)
         self.assertEqual(run.logged('dpkg'), ['--configure -a'])
 
+    def test_an_attempt_ends_with_the_right_to_end_its_apt(self):
+        run = self.run_script('firefox', 'webkit', PLAYWRIGHT_DEPS_ATTEMPT_SECONDS='9')
+        self.assertEqual(run.rc, 0, run.out)
+        path = os.pathsep.join([str(self.tmp / 'bin'), '/usr/bin', '/bin'])
+        self.assertIn(
+            f'env PATH={path} timeout -k 30 9 npx --no-install playwright install-deps firefox webkit',
+            run.logged('sudo'),
+        )
+
     def test_retries_stop_at_the_first_success(self):
         run = self.run_script('webkit', npx='1 stall 0')
         self.assertEqual(run.rc, 0, run.out)
