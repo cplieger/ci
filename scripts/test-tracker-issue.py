@@ -926,6 +926,8 @@ if '/jobs' in url:
     sys.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + json.dumps({'jobs': scenario['jobs']}))
 elif jq == '.run_started_at' and not os.environ.get('GH_GATE_NO_RUN'):
     sys.stdout.write(scenario['run_started_at'] + '\n')
+elif jq == '.created_at[8:10]' and scenario['created_day']:
+    sys.stdout.write(scenario['created_day'] + '\n')
 else:
     sys.stderr.write('gate stub gh: unhandled url %s\n' % url)
     sys.exit(2)
@@ -981,10 +983,17 @@ class GatePolicyTest(unittest.TestCase):
         default_branch: str = 'main',
         scope: str = '',
         watched_minutes: int = 30,
+        created_day: str = '08',
     ) -> subprocess.CompletedProcess:
         started = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=minutes_ago)
         self.scenario.write_text(
-            json.dumps({'jobs': jobs, 'run_started_at': started.strftime('%Y-%m-%dT%H:%M:%SZ')})
+            json.dumps(
+                {
+                    'jobs': jobs,
+                    'run_started_at': started.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    'created_day': created_day,
+                }
+            )
         )
         self.tracker_log.write_text('')
         # A schedule event carries no repository object, so DEFAULT_BRANCH is
@@ -1037,6 +1046,26 @@ class GatePolicyTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIsNone(self.tracker_mode(), 'a scoped run never covered everything, so no close')
+
+    def test_a_day_of_the_month_has_an_issue_of_its_own(self) -> None:
+        title = 'Weekly gremlins run is failing on day 8 of the month'
+        for jobs, mode in ((FAILED_JOBS, 'recur'), (SUCCESS_JOBS, 'close-when-clean')):
+            with self.subTest(mode):
+                proc = self.run_gate(event='schedule', scope='["x"]', jobs=jobs, minutes_ago=5)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual((self.tracker_mode(), self.tracker_flag('--title')), (mode, title))
+
+    def test_a_day_github_does_not_give_touches_no_days_issue(self) -> None:
+        for jobs, mode, title in (
+            (FAILED_JOBS, 'recur', 'Weekly gremlins run is failing'),
+            (SUCCESS_JOBS, None, None),
+        ):
+            with self.subTest(mode=mode):
+                proc = self.run_gate(
+                    event='schedule', scope='["x"]', jobs=jobs, minutes_ago=5, created_day=''
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual((self.tracker_mode(), self.tracker_flag('--title')), (mode, title))
 
     def test_failed_scoped_dispatch_opens(self) -> None:
         proc = self.run_gate(
