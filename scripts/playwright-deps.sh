@@ -30,8 +30,7 @@ FIRST_DELAY=15
 CACHE=${PLAYWRIGHT_DEPS_CACHE:-}
 KEY=${PLAYWRIGHT_DEPS_CACHE_KEY:-}
 ARCHIVES=${PLAYWRIGHT_DEPS_ARCHIVES:-/var/cache/apt/archives}
-# playwright runs apt-get through `sudo sh -c`, which drops the environment, so the
-# options reach apt only as a drop-in; the lock wait outlasts a killed attempt's apt.
+# sudo drops the environment, so the options reach apt only as a drop-in.
 # apt reads apt.conf.d in C-locale order and the last value wins, so the name sorts
 # after the image's zz-retries and the check below fails if a file still overrides it:
 # https://github.com/actions/runner-images/blob/main/images/ubuntu/scripts/build/configure-apt.sh
@@ -68,8 +67,10 @@ fi
 attempt=1 delay=$FIRST_DELAY
 while :; do
   rc=0
+  # As root: a timeout of the runner's user may not signal the apt-get that playwright
+  # starts through sudo, so apt would live on and keep the lock from every later attempt.
   # -k: a process that ignores TERM would otherwise hold the step to its timeout.
-  timeout -k "$KILL_SECONDS" "$ATTEMPT_SECONDS" npx --no-install playwright install-deps "$@" || rc=$?
+  sudo env "PATH=$PATH" timeout -k "$KILL_SECONDS" "$ATTEMPT_SECONDS" npx --no-install playwright install-deps "$@" || rc=$?
   [ "$rc" -ne 0 ] || break
   if [ "$attempt" -ge "$ATTEMPTS" ]; then
     gha_annotate error 'playwright install-deps %s failed %s times, the last with exit %s (124 or 137 means it ran past %ss). An Ubuntu mirror or DNS outage is the usual cause: rerun the job once it clears.' "$*" "${ATTEMPTS}" "${rc}" "${ATTEMPT_SECONDS}"
