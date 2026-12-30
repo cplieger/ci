@@ -21,7 +21,7 @@ on:
       set:
         description: >-
           The plan.json set to measure; empty measures `pr` on a pull request or a
-          merge queue and nothing on any other event.
+          merge queue when the plan has that set, and nothing on any other event.
         type: string
         default: ''
       only:
@@ -132,6 +132,12 @@ jobs:
               && ! git cat-file -e HEAD^1:tests/perf/plan.json 2> /dev/null; then
               gha_annotate notice 'first request with tests/perf/plan.json: nothing to compare with, the trend begins after the merge'
               echo "first=true" >> "$GITHUB_OUTPUT"
+            fi
+            # A plan with other sets but no `pr` asks for the trend alone.
+            if [ -f tests/perf/plan.json ] \
+              && jq -e '.sets | type == "object" and length > 0 and (has("pr") | not)' tests/perf/plan.json > /dev/null 2>&1; then
+              gha_annotate notice 'tests/perf/plan.json has no pr set, so no request is measured, only the trend'
+              SET=''
             fi
           fi
           if [ -z "$SET" ] || [ ! -f tests/perf/plan.json ]; then
