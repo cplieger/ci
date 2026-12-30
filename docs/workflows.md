@@ -85,7 +85,8 @@ These jobs stay on GitHub's runners whatever the input says:
 - `docker`, which builds the image, and `docker-arm64`, which builds it on `arm64`;
 - `shell`, when the repository has a `Dockerfile`, because hadolint runs in Docker;
 - `go-os`, on Windows and macOS;
-- the `trivy` job of `security-scan.yaml`, when it builds the repository's `Dockerfile` into an image.
+- the `trivy` job of `security-scan.yaml`, when it builds the repository's `Dockerfile` into an image;
+- the `report` job of `fuzz-repo.yaml`, whose script calls `gh`.
 
 `codeql.yaml` takes no `runner` input. It runs only in public repositories, and its Go build uses the Go that GitHub's image carries.
 

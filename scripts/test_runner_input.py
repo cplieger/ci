@@ -35,6 +35,7 @@ FORWARD = '${{ inputs.runner }}'
 HOSTED = {
     ('ci.yaml', 'docker'): 'ubuntu-26.04',
     ('ci.yaml', 'docker-arm64'): 'ubuntu-26.04-arm',
+    ('fuzz-repo.yaml', 'report'): 'ubuntu-26.04',
 }
 CONDITIONAL = {
     (
