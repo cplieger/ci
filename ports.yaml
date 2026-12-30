@@ -105,7 +105,7 @@ apps:
   - n: 11
     name: subflux
     repository: cplieger/subflux
-    ports: [8374/tcp, 8375/tcp]
+    ports: [8373/tcp, 8374/tcp, 8375/tcp]
   - n: 12
     name: tautulli-remap
     repository: cplieger/tautulli-remap
