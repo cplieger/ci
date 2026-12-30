@@ -2554,7 +2554,7 @@ class Preview(unittest.TestCase):
                 rc, text, _, _ = self.run_preview(fx, m, t)
         self.assertEqual(rc, 0, text)
         self.assertIn(
-            'dev version (` sub/go.mod: github.com/cplieger/x v1.0.0-dev.1\\tx `), so', text
+            'has ended (` sub/go.mod: github.com/cplieger/x v1.0.0-dev.1\\tx `), so', text
         )
 
     def test_a_root_nobody_can_number_plans_its_unnumberable_code(self):

@@ -256,10 +256,9 @@ def held_lanes(repo: inventory.Repo, target: str) -> dict[str, list[str]]:
 
 def held_lines(held: dict[str, list[str]]) -> list[str]:
     return [
-        f'Held back: lane `{lane}` pins a first-party dependency at a dev version '
-        f'({"; ".join(map(md_literal, found))}). It publishes from the first '
-        'stable run whose tree pins it only at stable versions; the other lanes publish as '
-        'planned.'
+        f'Held back: lane `{lane}` pins a first-party dependency at a dev version, or its module '
+        f'has ended ({"; ".join(map(md_literal, found))}). It publishes from the first '
+        'stable run whose tree has neither; the other lanes publish as planned.'
         for lane, found in sorted(held.items())
     ]
 
@@ -1061,7 +1060,7 @@ def release_plan(clone: Path, main: str, r: str, layout: Layout) -> dict[str, di
     ):
         raise GhError(f'{sig_tool} printed malformed go_modules_to_release')
     # release.yaml's hold step: a lane whose own manifests pin a first-party dev
-    # version publishes nothing at R.
+    # version, or whose module has ended, publishes nothing at R.
     held = held_lanes(inventory.Repo(str(clone)), r)
     plan = {}
     for key, row in rows.items():
@@ -1175,10 +1174,9 @@ def cmd_preview(args) -> int:
                     f'### {name}: held back',
                     '',
                     (
-                        'It pins a first-party dependency at a dev version '
-                        f'({md_literal(lane["held"])}), so '
-                        'it publishes from the first stable run whose tree pins it only at stable '
-                        'versions.'
+                        'It pins a first-party dependency at a dev version, or its module has '
+                        f'ended ({md_literal(lane["held"])}), so '
+                        'it publishes from the first stable run whose tree has neither.'
                     ),
                     '',
                 ]

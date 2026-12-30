@@ -152,6 +152,40 @@ class PerfCi(unittest.TestCase):
         checkout = step(self.jobs['plan'], 'Checkout')
         self.assertEqual(checkout['with']['fetch-depth'], 2)
 
+    def test_a_plan_without_a_pr_set_measures_no_request(self):
+        body = step(self.jobs['plan'], 'Plan')['run']
+        cell = {'shards': 1, 'cells': []}
+        cases = (
+            ('pull_request', '', {'sets': {'full': cell}}, False),
+            ('merge_group', '', {'sets': {'full': cell}}, False),
+            ('pull_request', '', {'sets': {'full': cell, 'pr': cell}}, True),
+            ('pull_request', '', {'sets': {}}, True),
+            ('pull_request', '', {}, True),
+            ('workflow_call', 'full', {'sets': {'full': cell}}, True),
+        )
+        for event, chosen, plan, planned in cases:
+            with (
+                self.subTest(event=event, set=chosen, plan=plan),
+                tempfile.TemporaryDirectory(prefix='perf-trend-only-') as tmp,
+            ):
+                repo = Path(tmp)
+                (repo / 'tests' / 'perf').mkdir(parents=True)
+                (repo / 'tests' / 'perf' / 'plan.json').write_text(json.dumps(plan))
+                git = ['git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@example.com']
+                subprocess.run(['git', 'init', '-q', tmp], check=True)
+                subprocess.run([*git, 'add', '-A'], check=True)
+                subprocess.run([*git, 'commit', '-qm', 'plan'], check=True)
+                env = {'EVENT': event, 'SET': chosen, 'ONLY': '', 'MODE': 'gate', 'REPO': 'o/r'}
+                stub = {'python3': '#!/bin/sh\necho "planned $*"\n'}
+                proc, out = run_body(self, body, env, stub, repo)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(f'--set {chosen or ("pr" if planned else "full")} ', proc.stdout)
+                self.assertEqual(bool(outputs(out).get('set')), planned)
+                self.assertEqual('has no pr set' in proc.stdout, not planned)
+                if not planned:
+                    stub = {'python3': '#!/bin/sh\nexit 1\n'}
+                    self.assertNotEqual(run_body(self, body, env, stub, repo)[0].returncode, 0)
+
     def test_a_unit_s_own_runs_is_the_only_repeat_count(self):
         on = load('perf-ci.yaml')[True]['workflow_call']['inputs']
         self.assertNotIn('runs', on)

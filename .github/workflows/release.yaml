@@ -396,10 +396,10 @@ jobs:
 
       # A stable run publishes no nested lane whose own manifests pin a
       # first-party dependency at a dev version (scripts/purity.py, the rule
-      # promote.py applies): a promotion holds such a lane back and publishes
-      # the rest. The lane publishes from the first stable run whose tree pins
-      # it only at stable versions.
-      - name: Hold back lanes that pin a dev version
+      # promote.py applies), nor one whose module gets no more stable versions
+      # (ENDED_MODULES in scripts/release_channels.py): a promotion holds such a
+      # lane back and publishes the rest.
+      - name: Hold back lanes that publish no stable version
         id: hold
         if: ${{ steps.channel.outputs.channel == 'stable' && steps.gomodules.outputs.go_modules != '[]' }}
         env:

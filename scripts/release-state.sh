@@ -189,9 +189,9 @@ affects() { # <R> <key>; dies when path-significance.sh fails or answers no lane
   fi
 }
 # A nested lane is held back at a commit whose tree pins one of its own
-# manifests' first-party dependencies at a dev version (purity.py, the rule
-# promote.py applies): no stable run publishes it there. The root is never held;
-# promote.py refuses such a root.
+# manifests' first-party dependencies at a dev version, or whose module gets no
+# more stable versions (purity.py, the rule promote.py applies): no stable run
+# publishes it there. The root is never held; promote.py refuses such a root.
 held_lanes_at() { # <commit> -> JSON object {lane: [violation, ...]} of the lanes held there, once per job; fails when purity.py does
   local c
   c=$(git rev-parse --verify "$1") || return 1
@@ -351,8 +351,8 @@ cmd_publish() {
 
 # A stable run publishes no nested lane HEAD holds back, whatever put it on the
 # list (a changed path or a pending promotion): it would hand its consumers a
-# pre-release they never chose. The lane publishes from the first stable run
-# whose tree pins it only at stable versions.
+# pre-release they never chose, or a version of a module that has ended. The lane
+# publishes from the first stable run whose tree no longer holds it back.
 cmd_hold() {
   local mods="${GO_MODULES_TO_RELEASE:-[]}" held kept l why
   [ "${CHANNEL:-}" = stable ] || die "hold narrows a stable run, but this run is on the '${CHANNEL:-}' channel"
@@ -361,7 +361,7 @@ cmd_hold() {
     || die "GO_MODULES_TO_RELEASE '${mods}' is not a JSON array of lane dirs"
   while IFS=$'\t' read -r l why; do
     [ -n "$l" ] || continue
-    note "lane ${l}: held back, because it pins a first-party dependency at a dev version (${why}). It publishes from the first stable run whose tree pins it only at stable versions."
+    note "lane ${l}: held back, because it pins a first-party dependency at a dev version, or its module has ended (${why}). It publishes from the first stable run whose tree has neither."
   done < <(jq -r --argjson mods "$mods" 'to_entries[] | select(.key as $k | $mods | index($k)) | [.key, (.value | join("; "))] | @tsv' <<<"$held")
   out "go_modules_to_release=${kept}"
 }
