@@ -63,6 +63,11 @@ SINGLE_MAIN_REPOS = frozenset(
 # `main` publishes a stable release, so no ci job or promotion targets it.
 DEV_ONLY_REPOS = frozenset({'access', 'jellyapi', 'manade', 'releasename', 'subflux'})
 
+# Go modules that get no more stable versions, by module path: a stable run and a
+# promotion hold such a lane back (purity.py). The next major has a path of its own,
+# so it is not held; the entry goes once `main` holds that one.
+ENDED_MODULES = frozenset({'github.com/cplieger/go/sse/v2'})
+
 # Repos another repo replaced, kept writable for hotfixes until they are archived: the
 # sync gives them nothing, and cplieger/.github's Renovate preset lists the same names.
 HOTFIX_ONLY_REPOS = frozenset({'deadset-go', 'deadset-spec', 'deadset-ts'})
