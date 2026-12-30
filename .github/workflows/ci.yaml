@@ -55,6 +55,7 @@ jobs:
       run_python: ${{ steps.detect.outputs.run_python }}
       run_scripts: ${{ steps.detect.outputs.run_scripts }}
       run_alerts: ${{ steps.detect.outputs.run_alerts }}
+      run_dashboards: ${{ steps.detect.outputs.run_dashboards }}
       run_copy_of: ${{ steps.detect.outputs.run_copy_of }}
       run_perf: ${{ steps.detect.outputs.run_perf }}
       run_renovate: ${{ steps.detect.outputs.run_renovate }}
@@ -133,6 +134,7 @@ jobs:
           run_python=false
           run_scripts=false
           run_alerts=false
+          run_dashboards=true
           run_copy_of=false
           run_perf=false
           run_renovate=false
@@ -517,10 +519,10 @@ jobs:
             fi
           fi
 
-          # A stable main takes only repairs, and its code is older than the rules, so it
-          # gets what a repair can break: the build, the tests, known vulnerabilities and
-          # secrets. The language jobs read `stable` as their lint input, and repo runs
-          # its secret scan alone. Every other check belongs to dev.
+          # A stable main takes only repairs, and its updates merge by themselves. So it
+          # gets every check whose failure a user would meet, and none of form: its code
+          # is older than those rules, and they held security updates up for days. The
+          # language jobs read `stable` as their lint input.
           run_deadset=$code_changed
           stable=false
           if [ "$STABLE" = true ]; then
@@ -530,7 +532,11 @@ jobs:
             # A repository of scripts keeps its shell tests, which the shell job runs too.
             if [ "$run_scripts" = true ] && [ -f tests/shell/run.sh ]; then run_shell=true; fi
             run_scripts=false
-            run_alerts=false
+            # No update changes these files, and dev has checked what a promotion brings. So
+            # they are read only where a repair edits them: a check that has grown stricter
+            # than main's files must hold no update up.
+            grep -qE '^(alerts/|docs/monitoring\.md$)' <<< "$changed" || run_alerts=false
+            grep -qE '^grafana-dashboard(-[^/]+)?\.json$' <<< "$changed" || run_dashboards=false
             run_copy_of=false
             run_perf=false
             run_renovate=false
@@ -555,6 +561,7 @@ jobs:
             echo "run_python=$run_python"
             echo "run_scripts=$run_scripts"
             echo "run_alerts=$run_alerts"
+            echo "run_dashboards=$run_dashboards"
             echo "run_copy_of=$run_copy_of"
             echo "run_perf=$run_perf"
             echo "run_renovate=$run_renovate"
@@ -776,6 +783,7 @@ jobs:
       working-directory: ${{ matrix.dir }}
       go-version-file: ${{ matrix.dir }}/go.mod
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   ts:
     needs: detect
@@ -1294,7 +1302,7 @@ jobs:
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.56.1
+          VERSION=45.56.2
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -1492,7 +1500,7 @@ jobs:
 
       - name: List the dashboards
         id: dashboards
-        if: ${{ needs.detect.outputs.stable != 'true' && hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}
+        if: ${{ needs.detect.outputs.run_dashboards == 'true' && hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts

@@ -1,14 +1,14 @@
-"""On main beside a dev branch CI runs only what a repair can break: the build, the
-tests, known vulnerabilities and secrets. Every linter and check of form is dev's."""
+"""On main beside a dev branch CI runs only the checks whose failure a user would meet.
+Every linter and check of form is dev's."""
 
 from __future__ import annotations
 
 import unittest
 
 import workflow_replay as wr
-import workflow_yaml
 import yaml
 from test_deadset_steps import META, WORKFLOWS, Harness, run_detect, workflow_step
+from test_meta_detect import pr_detect, pull_request
 
 # One repository with every surface the meta workflow has a job for.
 FILES = {
@@ -79,8 +79,27 @@ class StableMain(Harness):
     def detect(self, stable: str) -> dict[str, str]:
         return run_detect(self, FILES, 'pull_request', stable)
 
-    def test_only_builds_tests_and_the_intake_run(self):
+    def test_only_what_a_user_would_meet_and_the_intake_run(self):
         self.assertEqual(jobs_run(self.detect('true')), BUILD_AND_TEST | {'pr-policy'})
+
+    def test_alert_rules_and_dashboards_are_read_only_where_a_repair_edits_them(self):
+        files = {**FILES, 'grafana-dashboard.json': '{}', 'docs/monitoring.md': 'x\n'}
+        for n, (path, stable, want) in enumerate(
+            (
+                ('go.mod', 'true', ('false', 'false')),
+                ('alerts/promql.yaml', 'true', ('true', 'false')),
+                ('docs/monitoring.md', 'true', ('true', 'false')),
+                ('grafana-dashboard.json', 'true', ('false', 'true')),
+                ('grafana-dashboard-errors.json', 'true', ('false', 'true')),
+                ('testdata/grafana-dashboard.json', 'true', ('false', 'false')),
+                ('go.mod', 'false', ('true', 'true')),
+            )
+        ):
+            with self.subTest(path=path, stable=stable):
+                repo = self.tmp / f'edits-{n}'
+                opened = pull_request(repo, files, {path: 'changed\n'})
+                out = pr_detect(self, repo, opened, {'STABLE': stable})
+                self.assertEqual((out['run_alerts'], out['run_dashboards']), want)
 
     def test_a_repository_of_scripts_keeps_its_shell_tests(self):
         files = {'README.md': 'x\n', 'run.sh': '#!/bin/sh\n', 'tests/shell/run.sh': '#!/bin/sh\n'}
@@ -119,13 +138,14 @@ class StableMain(Harness):
                 }
                 self.assertEqual(wr.Scope({'github': github}, {}, []).render(expr), want)
 
-    def test_repo_runs_the_secret_scan_alone(self):
+    def test_repo_runs_the_secret_scan_and_the_dashboard_check(self):
         steps = yaml.safe_load(META.read_text())['jobs']['repo']['steps']
-        needs = {'detect': {'outputs': {'stable': 'true', 'pr_base': 'x'}}}
+        outputs = {'stable': 'true', 'pr_base': 'x', 'run_dashboards': 'true'}
+        needs = {'detect': {'outputs': outputs}}
         contexts = {
             'needs': needs,
             'github': GITHUB,
-            'steps': {'dashboards': {'outputs': {'files': ''}}},
+            'steps': {'dashboards': {'outputs': {'files': 'grafana-dashboard.json'}}},
         }
         self.assertEqual(
             steps_run(steps, contexts),
@@ -133,13 +153,15 @@ class StableMain(Harness):
                 'Check out the ci source',
                 'Move the ci source out of the workspace',
                 'Scan for secrets (gitleaks)',
+                'List the dashboards',
+                'Dashboard check',
                 'Check results',
             },
         )
 
     def test_the_language_jobs_get_no_lint(self):
         jobs = yaml.safe_load(META.read_text())['jobs']
-        for name in ('go', 'go-nested', 'ts', 'web', 'ts-nested', 'shell'):
+        for name in ('go', 'go-nested', 'go-os', 'ts', 'web', 'ts-nested', 'shell'):
             for stable, want in (('true', 'false'), ('false', 'true')):
                 with self.subTest(job=name, stable=stable):
                     scope = wr.Scope({'needs': {'detect': {'outputs': {'stable': stable}}}}, {}, [])
@@ -154,15 +176,13 @@ FORM = {
         'Client dependencies',
         'Envx keys',
         'Lint (golangci-lint)',
-        'Wiregen drift',
     },
+    'go-os-ci.yaml': {'Install golangci-lint', 'Lint (golangci-lint)'},
     'ts-ci.yaml': {
         'Lint (eslint)',
         'Import cycles and undeclared dependencies (knip)',
         'Format (prettier)',
         'Version parity (package.json == jsr.json)',
-        'Publish surface (registries ship exactly the public API)',
-        'Import map coverage',
         'Lint web (CSS/HTML)',
     },
     'shell-ci.yaml': {
@@ -181,7 +201,8 @@ class NoLint(unittest.TestCase):
     def test_lint_false_drops_the_checks_of_form_and_nothing_else(self):
         for name, form in FORM.items():
             with self.subTest(workflow=name):
-                steps = yaml.safe_load((WORKFLOWS / name).read_text())['jobs']['validate']['steps']
+                jobs = yaml.safe_load((WORKFLOWS / name).read_text())['jobs']
+                steps = jobs['first-run' if name == 'go-os-ci.yaml' else 'validate']['steps']
 
                 def ran(lint: bool, steps=steps) -> set[str]:
                     inputs = {'lint': lint, 'web-lint': True, 'dockerfile': './Dockerfile'}
@@ -206,7 +227,8 @@ class NoLint(unittest.TestCase):
     def test_a_direct_caller_gets_every_check(self):
         for name in FORM:
             with self.subTest(workflow=name):
-                call = workflow_yaml.load((WORKFLOWS / name).read_text())['on']['workflow_call']
+                # YAML 1.1 reads the key `on` as true; go-os-ci.yaml's anchors rule out workflow_yaml.
+                call = yaml.safe_load((WORKFLOWS / name).read_text())[True]['workflow_call']
                 self.assertTrue(call['inputs']['lint']['default'])
 
 
