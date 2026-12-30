@@ -17,7 +17,7 @@
         ]
       },
       "decision": {
-        "about": "transfer: moves on its own, one repository at a time. transfer archived: archived first, then transferred so its URLs redirect. copy: never transferred; escarcelle/<repo> is seeded from it as a git copy and then diverges, while this repository keeps serving the cplieger repositories. stay: never moves. canary: the throwaway first move. diverge-org: a repository created in escarcelle from the history of a personal repository that stays; the two then diverge, and each serves only its own owner's repositories.",
+        "about": "transfer: moves on its own, one repository at a time. transfer archived: archived first, then transferred so its URLs redirect. copy: never transferred; escarcelle/<repo> is seeded from it as a git copy and then diverges, while this repository keeps serving the cplieger repositories. stay: never moves. canary: the throwaway first move. diverge-org: a repository created in escarcelle beside a personal one of the same name that stays, anew or from its history; the two then diverge, and each serves only its own owner's repositories.",
         "values": [
           "transfer",
           "transfer archived",
@@ -756,7 +756,7 @@
     },
     {
       "repo": "escarcelle/ci",
-      "repo_id": 1497588401,
+      "repo_id": 1510827021,
       "decision": "diverge-org",
       "expected_owner": "org",
       "state": "created",
