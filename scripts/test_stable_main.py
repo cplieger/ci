@@ -9,6 +9,7 @@ import workflow_replay as wr
 import workflow_yaml
 import yaml
 from test_deadset_steps import META, WORKFLOWS, Harness, run_detect, workflow_step
+from test_meta_detect import pr_detect, pull_request
 
 # One repository with every surface the meta workflow has a job for.
 FILES = {
@@ -40,7 +41,6 @@ BUILD_AND_TEST = {
     'shell',
     'docker',
     'docker-arm64',
-    'alerts',
 }
 GITHUB = {
     'event_name': 'pull_request',
@@ -83,6 +83,25 @@ class StableMain(Harness):
     def test_only_what_a_user_would_meet_and_the_intake_run(self):
         self.assertEqual(jobs_run(self.detect('true')), BUILD_AND_TEST | {'pr-policy'})
 
+    def test_alert_rules_and_dashboards_are_read_only_where_a_repair_edits_them(self):
+        files = {**FILES, 'grafana-dashboard.json': '{}', 'docs/monitoring.md': 'x\n'}
+        for n, (path, stable, want) in enumerate(
+            (
+                ('go.mod', 'true', ('false', 'false')),
+                ('alerts/promql.yaml', 'true', ('true', 'false')),
+                ('docs/monitoring.md', 'true', ('true', 'false')),
+                ('grafana-dashboard.json', 'true', ('false', 'true')),
+                ('grafana-dashboard-errors.json', 'true', ('false', 'true')),
+                ('testdata/grafana-dashboard.json', 'true', ('false', 'false')),
+                ('go.mod', 'false', ('true', 'true')),
+            )
+        ):
+            with self.subTest(path=path, stable=stable):
+                repo = self.tmp / f'edits-{n}'
+                opened = pull_request(repo, files, {path: 'changed\n'})
+                out = pr_detect(self, repo, opened, {'STABLE': stable})
+                self.assertEqual((out['run_alerts'], out['run_dashboards']), want)
+
     def test_a_repository_of_scripts_keeps_its_shell_tests(self):
         files = {'README.md': 'x\n', 'run.sh': '#!/bin/sh\n', 'tests/shell/run.sh': '#!/bin/sh\n'}
         ran = {s: jobs_run(run_detect(self, files, 'pull_request', s)) for s in ('true', 'false')}
@@ -90,7 +109,7 @@ class StableMain(Harness):
         self.assertEqual({j for j in ran['false'] if j in ('shell', 'scripts')}, {'scripts'})
 
     def test_dev_runs_every_job(self):
-        more = {'deadset', 'python', 'copy-of', 'perf', 'renovate', 'markdown'}
+        more = {'deadset', 'python', 'alerts', 'copy-of', 'perf', 'renovate', 'markdown'}
         self.assertEqual(
             jobs_run(self.detect('false')), BUILD_AND_TEST | {'pr-policy', 'synced-paths'} | more
         )
@@ -122,7 +141,8 @@ class StableMain(Harness):
 
     def test_repo_runs_the_secret_scan_and_the_dashboard_check(self):
         steps = yaml.safe_load(META.read_text())['jobs']['repo']['steps']
-        needs = {'detect': {'outputs': {'stable': 'true', 'pr_base': 'x'}}}
+        outputs = {'stable': 'true', 'pr_base': 'x', 'run_dashboards': 'true'}
+        needs = {'detect': {'outputs': outputs}}
         contexts = {
             'needs': needs,
             'github': GITHUB,
