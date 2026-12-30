@@ -172,8 +172,21 @@ def committed_repo(root: Path, files: dict[str, str]) -> Path:
     git_repo(root, files)
     env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
     subprocess.run(
-        ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x', '--allow-empty'],
-        cwd=root, check=True, env=env, capture_output=True,
+        [
+            'git',
+            '-c',
+            'user.name=t',
+            '-c',
+            'user.email=t@example.com',
+            'commit',
+            '-qm',
+            'x',
+            '--allow-empty',
+        ],
+        cwd=root,
+        check=True,
+        env=env,
+        capture_output=True,
     )
     return root
 
@@ -337,7 +350,8 @@ TS_NO_PROGRAM = (
 def census(*languages: str, provenance: str = 'detected') -> str:
     """A census document, deadset's contract/census.schema.json."""
     return json.dumps(
-        {'languages': [{'language': lang, 'provenance': provenance} for lang in languages]}, indent=2
+        {'languages': [{'language': lang, 'provenance': provenance} for lang in languages]},
+        indent=2,
     )
 
 
@@ -376,15 +390,9 @@ class MetaJobs(unittest.TestCase):
         self.assertEqual(job['needs'], 'detect')
         self.assertEqual(job['if'], "${{ needs.detect.outputs.run_deadset == 'true' }}")
         self.assertNotIn('strategy', job)
-        self.assertEqual(
-            set(job['with']), {'targets', 'report-only', 'runner'}
-        )
+        self.assertEqual(set(job['with']), {'targets', 'runner'})
         self.assertEqual(job['with']['targets'], '${{ needs.detect.outputs.deadset_targets }}')
         self.assertEqual(job['with']['runner'], '${{ inputs.runner }}')
-        self.assertEqual(
-            job['with']['report-only'],
-            "${{ github.repository == 'cplieger/go' && '[\"measure\"]' || '[]' }}",
-        )
 
     def test_no_language_workflow_runs_deadset(self):
         for path in (GO_CI, TS_CI):
@@ -588,9 +596,7 @@ class Validate(Harness):
 
 
 class ResolveTarget(Harness):
-    def resolve_all(
-        self, files: dict[str, str], targets: str, report_only: str = '[]'
-    ) -> StepRun:
+    def resolve_all(self, files: dict[str, str], targets: str, report_only: str = '[]') -> StepRun:
         shutil.rmtree(self.tmp / 'repo', ignore_errors=True)
         repo = git_repo(self.tmp / 'repo', files)
         return self.run_step(
@@ -612,7 +618,11 @@ class ResolveTarget(Harness):
         self.assertEqual((Path(run.outputs['work']) / 'count').read_text(), '1\n')
 
     def test_each_target_gets_a_numbered_folder_in_list_order(self):
-        files = {'go.mod': 'module x\n', 'yamlenv/go.mod': 'module x/yamlenv\n', 'yamlenv/Dockerfile': ''}
+        files = {
+            'go.mod': 'module x\n',
+            'yamlenv/go.mod': 'module x/yamlenv\n',
+            'yamlenv/Dockerfile': '',
+        }
         run = self.resolve_all(files, '[".", "yamlenv"]')
         self.assertEqual(run.rc, 0, run.out)
         work = Path(run.outputs['work'])
@@ -628,8 +638,18 @@ class ResolveTarget(Harness):
 
     def test_a_list_of_anything_but_distinct_relative_folders_fails(self):
         files = {'go.mod': 'module x\n', 'a/b/go.mod': 'module x/a/b\n'}
-        for targets in ('[]', '"."', '[1]', '[""]', '["/a"]', '["a/../a"]', '[".", "."]',
-                        '["a\\nb"]', '["missing"]', 'not json'):
+        for targets in (
+            '[]',
+            '"."',
+            '[1]',
+            '[""]',
+            '["/a"]',
+            '["a/../a"]',
+            '[".", "."]',
+            '["a\\nb"]',
+            '["missing"]',
+            'not json',
+        ):
             with self.subTest(targets=targets):
                 run = self.resolve_all(files, targets)
                 self.assertEqual(run.rc, 1, run.out)
@@ -907,13 +927,16 @@ class Census(Harness):
         self.assertEqual(run.rc, 0, run.out)
         self.assertEqual(run.outputs['analyze'], 'false')
         self.assertIn(
-            '::notice::deadset finds only the Go modules below ., which are their own targets', run.out
+            '::notice::deadset finds only the Go modules below ., which are their own targets',
+            run.out,
         )
 
     def test_go_named_at_a_root_with_no_go_mod_fails(self):
         files = {'alpha/go.mod': 'module x/alpha\n', 'deadset.json': '{}'}
         run = self.ask(files, census('go', 'ts', provenance='repository: deadset.json'))
-        self.assert_unknown(run, "::error::. has no go.mod, so each Go module below it is its own target")
+        self.assert_unknown(
+            run, '::error::. has no go.mod, so each Go module below it is its own target'
+        )
         self.assertIn('(repository: deadset.json)', run.out)
 
     def test_go_with_no_module_below_stays_at_the_target(self):
@@ -1064,7 +1087,9 @@ class Analyze(Harness):
                 self.assert_failed(run, f'exited {rc} at . but wrote no SARIF report')
                 self.assertIn('cannot reach code scanning', run.out)
         self.sarif.write_text('')
-        self.assert_failed(self.analyze(DEADSET_SARIF='0'), 'exited 0 at . but wrote no SARIF report')
+        self.assert_failed(
+            self.analyze(DEADSET_SARIF='0'), 'exited 0 at . but wrote no SARIF report'
+        )
 
     def test_a_missing_deadset_fails_and_names_the_install_step(self):
         run = self.analyze(deadset=False)
@@ -1103,7 +1128,9 @@ class Analyze(Harness):
 
     def targets(self, *targets: str, **env: str) -> StepRun:
         """The step over the given targets, each a folder of the repository."""
-        self.repo = committed_repo(self.tmp / 'many', {f'{t}/go.mod': 'module x\n' for t in targets})
+        self.repo = committed_repo(
+            self.tmp / 'many', {f'{t}/go.mod': 'module x\n' for t in targets}
+        )
         self.work = self.make_work(list(targets))
         merged = {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]', **env}
         return self.run_step(STEP, self.repo, merged)
@@ -1124,14 +1151,21 @@ class Analyze(Harness):
         self.repo = committed_repo(self.tmp / 'skip', {'alpha/go.mod': '', 'beta/go.mod': ''})
         self.work = self.make_work(['alpha', 'beta'])
         (self.work / '0' / 'analyze').write_text('false\n')
-        run = self.run_step(STEP, self.repo, {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'})
+        run = self.run_step(
+            STEP, self.repo, {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'}
+        )
         self.assertEqual(run.rc, 0, run.out)
-        self.assertEqual([line.split()[0] for line in run.logged('argv.all').splitlines()], ['beta'])
+        self.assertEqual(
+            [line.split()[0] for line in run.logged('argv.all').splitlines()], ['beta']
+        )
 
     def test_a_report_only_target_reports_its_findings_without_failing(self):
         run = self.targets('alpha', 'beta', DEADSET_RC_beta='1', REPORT_ONLY='["beta", "delta"]')
         self.assertEqual(run.rc, 0, run.out)
-        self.assertIn('::warning::deadset reported dead code at beta, listed above. The target is report-only', run.out)
+        self.assertIn(
+            '::warning::deadset reported dead code at beta, listed above. The target is report-only',
+            run.out,
+        )
         run = self.targets('alpha', 'beta', DEADSET_RC_alpha='1', REPORT_ONLY='["beta"]')
         self.assertEqual(run.rc, 1, run.out)
         self.assertIn('::error::deadset reported dead code at alpha', run.out)
@@ -1144,23 +1178,32 @@ class Analyze(Harness):
                 self.assertNotIn('::warning::', run.out)
 
     def test_the_upload_takes_only_the_targets_whose_run_reached_a_verdict(self):
-        self.repo = committed_repo(self.tmp / 'shared', {f'{t}/go.mod': 'module x\n' for t in ('alpha', 'beta', 'gamma')})
+        self.repo = committed_repo(
+            self.tmp / 'shared', {f'{t}/go.mod': 'module x\n' for t in ('alpha', 'beta', 'gamma')}
+        )
         self.work = self.make_work(['alpha', 'beta', 'gamma'])
         (self.work / '2' / 'analyze').write_text('false\n')
         env = {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'}
-        analyzed = self.run_step(STEP, self.repo, {**env, 'DEADSET_RC_beta': '3', 'DEADSET_SARIF': 'always'})
+        analyzed = self.run_step(
+            STEP, self.repo, {**env, 'DEADSET_RC_beta': '3', 'DEADSET_SARIF': 'always'}
+        )
         self.assertEqual(analyzed.rc, 1, analyzed.out)
         self.assertTrue((self.work / '1' / 'report.sarif').is_file())
         run = self.run_step('Prepare SARIF', self.tmp, {'WORK': str(self.work)})
         self.assertEqual(run.rc, 0, run.out)
-        self.assertEqual(sorted(p.name for p in Path(run.outputs['batch-1']).iterdir()), ['0.sarif'])
+        self.assertEqual(
+            sorted(p.name for p in Path(run.outputs['batch-1']).iterdir()), ['0.sarif']
+        )
         self.assertIn('::notice::No verdict was recorded for deadset at beta', run.out)
         self.assertNotIn('gamma', run.out)
 
     def test_a_report_only_target_with_nothing_to_report_is_named(self):
         run = self.targets('beta', REPORT_ONLY='["beta"]')
         self.assertEqual(run.rc, 0, run.out)
-        self.assertIn('::notice::deadset reports nothing at beta, so it can leave the report-only list.', run.out)
+        self.assertIn(
+            '::notice::deadset reports nothing at beta, so it can leave the report-only list.',
+            run.out,
+        )
         # A finding below the failing severity exits 0 too, and keeps the target on the list.
         run = self.targets('beta', REPORT_ONLY='["beta"]', DEADSET_RESULTS='1')
         self.assertEqual(run.rc, 0, run.out)
@@ -1204,7 +1247,9 @@ class Analyze(Harness):
         self.assertNotEqual(self.analyze().rc, 0)
         self.work = self.make_work(['.'])
         (self.work / '0' / 'npm_dirs').unlink()
-        run = self.run_step(STEP, self.repo, {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'})
+        run = self.run_step(
+            STEP, self.repo, {'EXIT_CODE': 'on', 'WORK': str(self.work), 'REPORT_ONLY': '[]'}
+        )
         self.assertEqual(run.rc, 1, run.out)
         self.assertIn('::error::the npm projects at . are unknown', run.out)
 
@@ -1317,7 +1362,9 @@ class InstallSteps(Harness):
     def test_a_failed_build_stops_the_job_without_a_retry(self):
         for call, calls in (('mod init', 1), ('install ', 3)):
             with self.subTest(step='Install deadset', call=call):
-                run = self.run_step('Install deadset', self.tmp, {'GO_FAIL': call, 'RETRY_SLEEP': '0'})
+                run = self.run_step(
+                    'Install deadset', self.tmp, {'GO_FAIL': call, 'RETRY_SLEEP': '0'}
+                )
                 self.assertNotEqual(run.rc, 0)
                 self.assertEqual(len(run.logged('go').splitlines()), calls, run.logged('go'))
                 self.assertNotIn('attempt', run.out)
@@ -1368,7 +1415,9 @@ class InstallSteps(Harness):
 
     def test_both_steps_share_one_retry(self):
         found = [
-            re.search(r'^ *retry\(\) \{\n.*?^ *\}$', analyze_step(s)['run'], re.MULTILINE | re.DOTALL)
+            re.search(
+                r'^ *retry\(\) \{\n.*?^ *\}$', analyze_step(s)['run'], re.MULTILINE | re.DOTALL
+            )
             for s in ('Install deadset', INSTALL_STEP)
         ]
         self.assertTrue(all(found))
@@ -1469,7 +1518,9 @@ class PinnedInstallWhileANewerTagIsUnserved(Harness):
         }
 
     def test_the_old_go_install_at_the_pin_fails_on_this_proxy(self):
-        run = self.run_body(f'go install {DEADSET}/cmd/deadset@{self.version}\n', self.tmp, self.go_env)
+        run = self.run_body(
+            f'go install {DEADSET}/cmd/deadset@{self.version}\n', self.tmp, self.go_env
+        )
         self.assertNotEqual(run.rc, 0, run.out)
         self.assertIn('loading deprecation', run.out)
 
@@ -1490,7 +1541,14 @@ class Pins(unittest.TestCase):
         self.assertEqual(list(env), ['DEADSET_VERSION'])
         self.assertEqual(
             found,
-            [{'datasource': 'go', 'dep': DEADSET, 'var': 'DEADSET_VERSION', 'ver': env['DEADSET_VERSION']}],
+            [
+                {
+                    'datasource': 'go',
+                    'dep': DEADSET,
+                    'var': 'DEADSET_VERSION',
+                    'ver': env['DEADSET_VERSION'],
+                }
+            ],
         )
         for path in WORKFLOWS.glob('*.y*ml'):
             if path == DEADSET_CI:
@@ -1510,7 +1568,11 @@ def sarif_run(*uris: str) -> dict:
         'automationDetails': {'id': 'deadset/go+ts/'},
         'originalUriBaseIds': {'%SRCROOT%': {'description': {'text': 'The target root.'}}},
         'results': [
-            {'ruleId': 'DS1002', 'locations': [location(u)], 'relatedLocations': [location(f'sub/{u}')]}
+            {
+                'ruleId': 'DS1002',
+                'locations': [location(u)],
+                'relatedLocations': [location(f'sub/{u}')],
+            }
             for u in uris
         ],
     }
@@ -1536,7 +1598,9 @@ def uris(sarif_run: dict) -> list[str]:
 
 
 class Sarif(Harness):
-    def prepare_all(self, reports: dict[str, dict | None], no_verdict: tuple[str, ...] = ()) -> StepRun:
+    def prepare_all(
+        self, reports: dict[str, dict | None], no_verdict: tuple[str, ...] = ()
+    ) -> StepRun:
         """Prepare SARIF over one target per entry, with that SARIF report or none; each report is
         from a run that reached a verdict, except those of the targets in no_verdict."""
         work = self.make_work(list(reports))
@@ -1567,7 +1631,8 @@ class Sarif(Harness):
         (got,) = doc['runs']
         self.assertEqual(got['automationDetails'], {'id': 'deadset/yamlenv/'})
         self.assertEqual(
-            uris(got), ['yamlenv/x.go', 'yamlenv/sub/x.go', 'yamlenv/web/a.ts', 'yamlenv/sub/web/a.ts']
+            uris(got),
+            ['yamlenv/x.go', 'yamlenv/sub/x.go', 'yamlenv/web/a.ts', 'yamlenv/sub/web/a.ts'],
         )
 
     def test_every_target_report_goes_in_one_upload_with_no_run_key_twice(self):
@@ -1585,7 +1650,9 @@ class Sarif(Harness):
                 fill = {f'm{i:02}': SARIF for i in range(19)}
                 run = self.prepare_all({first: SARIF, **fill, second: SARIF})
                 self.assertEqual(sorted(run.outputs), ['batch-1', 'batch-2'])
-                self.assertEqual([p.name for p in Path(run.outputs['batch-2']).iterdir()], ['20.sarif'])
+                self.assertEqual(
+                    [p.name for p in Path(run.outputs['batch-2']).iterdir()], ['20.sarif']
+                )
                 self.assertIn(
                     f'::error::the upload action refuses the batch that holds {second}, since {first}, in an earlier upload',
                     run.out,
@@ -1609,7 +1676,10 @@ class Sarif(Harness):
         )
         run = self.prepare_all({'.': SARIF}, no_verdict=('.',))
         self.assertNotIn('batch-1', run.outputs)
-        self.assertIn('No run that reached a verdict wrote a SARIF report, so there is nothing to upload.', run.out)
+        self.assertIn(
+            'No run that reached a verdict wrote a SARIF report, so there is nothing to upload.',
+            run.out,
+        )
 
     def test_the_reports_go_up_in_batches_of_at_most_twenty_runs(self):
         run = self.prepare_all({'.': SARIF, **{f'm{i:02}': SARIF for i in range(44)}})
@@ -1642,7 +1712,9 @@ class Sarif(Harness):
         for n, name in enumerate(uploads, start=1):
             upload = analyze_step(name)
             self.assertIn(f"steps.sarif.outputs.batch-{n} != ''", upload['if'])
-            self.assertEqual(upload['with'], {'sarif_file': f'${{{{ steps.sarif.outputs.batch-{n} }}}}'})
+            self.assertEqual(
+                upload['with'], {'sarif_file': f'${{{{ steps.sarif.outputs.batch-{n} }}}}'}
+            )
 
     def test_the_upload_never_gates_and_skips_where_it_cannot_land(self):
         prepare = analyze_step('Prepare SARIF')

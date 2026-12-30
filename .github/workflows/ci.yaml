@@ -830,12 +830,6 @@ jobs:
     uses: ./.github/workflows/deadset-ci.yaml
     with:
       targets: ${{ needs.detect.outputs.deadset_targets }}
-      # The run of cplieger/go's measure reports a method of a test type that slog
-      # calls, which deadset is to stop reporting. A run that analyzes the module
-      # and gets exit 0 with no finding there, such as a push to dev that changes
-      # code, prints a notice; the ci maintainer then drops the module here, and
-      # cplieger/go takes that with its next pin of cplieger/ci.
-      report-only: ${{ github.repository == 'cplieger/go' && '["measure"]' || '[]' }}
       runner: ${{ inputs.runner }}
 
   # The tier 2 performance gate. perf-ci.yaml's plan job measures the `pr` set
