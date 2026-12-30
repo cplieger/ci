@@ -394,7 +394,7 @@ class MetaJobs(unittest.TestCase):
         self.assertEqual(job['with']['runner'], '${{ inputs.runner }}')
         self.assertEqual(
             job['with']['report-only'],
-            "${{ github.repository == 'cplieger/go' && '[\"envx\",\"measure\",\"scheduler\"]' || '[]' }}",
+            "${{ github.repository == 'cplieger/go' && '[\"measure\",\"scheduler\"]' || '[]' }}",
         )
 
     def test_no_language_workflow_runs_deadset(self):

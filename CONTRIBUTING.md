@@ -37,4 +37,4 @@ The [shared contributing rules](https://github.com/cplieger/.github/blob/main/CO
 ## Releases
 
 - A merge to `main` cuts a tag when it changes a file under `actions/` or a workflow outside `INTERNAL_WORKFLOWS`, whatever its commit type. A failed test in `self-tests.yaml` or any other CI job fails `ci / validate`, which blocks the merge. The release waits for that check, so a test that fails on `main` holds back every release until it is fixed. A `ci:` or `chore:` commit there releases a patch.
-- A change to `configs/` or `.github/workflow-templates/` cuts no tag, because it reaches other repositories through sync.
+- A change to `configs/` or `.github/workflow-templates/` cuts no tag, because it reaches other repositories through sync. The one exception is `configs/gitleaks.toml`, which the secret scans read through the pinned version.

@@ -65,29 +65,29 @@ class Plan(unittest.TestCase):
         api = owner_api()
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            r'\Anope not refreshed\. The repositories are access, arrapi, go, langtag, seadex-scout\Z',
+            r'\Anope not refreshed\. The repositories are access, go, langtag, releasename\Z',
         ):
             cdr.plan(api, 'nope')
         self.assertEqual(api.paths, [])
 
-    def test_subflux_is_not_refreshed_since_arrapi_ships_its_patterns(self):
-        listing = [owner_fixture.repo_row('cplieger', n) for n in ('arrapi', 'subflux')]
+    def test_subflux_is_not_refreshed_since_releasename_ships_its_patterns(self):
+        listing = [owner_fixture.repo_row('cplieger', n) for n in ('releasename', 'subflux')]
         rows, _ = self.plan('', owner_fixture.FakeApi(listing=listing))
-        self.assertEqual(rows, rows_of('cplieger', ['arrapi']))
+        self.assertEqual(rows, rows_of('cplieger', ['releasename']))
         api = owner_fixture.FakeApi(listing=listing)
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            r'\Asubflux not refreshed\. The repositories are access, arrapi, go, langtag, seadex-scout\Z',
+            r'\Asubflux not refreshed\. The repositories are access, go, langtag, releasename\Z',
         ):
-            cdr.plan(api, 'arrapi, subflux')
+            cdr.plan(api, 'releasename, subflux')
         self.assertEqual(api.paths, [])
 
     def test_two_owners_each_plan_only_their_own_repository(self):
         listing = [
             owner_fixture.repo_row('cplieger', 'langtag'),
-            owner_fixture.repo_row('escarcelle', 'arrapi'),
+            owner_fixture.repo_row('escarcelle', 'releasename'),
         ]
-        for name, own in (('cplieger', 'langtag'), ('escarcelle', 'arrapi')):
+        for name, own in (('cplieger', 'langtag'), ('escarcelle', 'releasename')):
             with self.subTest(name), unittest.mock.patch.object(cdr, 'OWNER', name):
                 api = owner_fixture.FakeApi(listing=listing)
                 rows, out = self.plan('', api)
@@ -103,9 +103,9 @@ class Plan(unittest.TestCase):
     def test_a_named_repository_the_owner_does_not_hold_is_refused_naming_the_owner(self):
         api = owner_api(names=('langtag',))
         with self.assertRaisesRegex(
-            cdr.RefusedError, r'\Acplieger has no live, non-fork repository arrapi\Z'
+            cdr.RefusedError, r'\Acplieger has no live, non-fork repository releasename\Z'
         ):
-            cdr.plan(api, 'langtag arrapi')
+            cdr.plan(api, 'langtag releasename')
 
     def test_an_archived_or_forked_repository_is_not_refreshed(self):
         for field in ('archived', 'fork'):
@@ -114,7 +114,7 @@ class Plan(unittest.TestCase):
                 api.listing += [owner_fixture.repo_row('cplieger', 'go', **{field: True})]
                 rows, out = self.plan('', api)
                 self.assertEqual(rows, rows_of('cplieger', ['langtag']))
-                self.assertIn('repository access, arrapi, go,', out)
+                self.assertIn('repository access, go,', out)
                 with self.assertRaisesRegex(cdr.RefusedError, 'non-fork repository go'):
                     self.plan('go', api)
 
@@ -1502,8 +1502,8 @@ class Locate(unittest.TestCase):
             self.assertEqual(out.read_text(), f'run-id=41\nbase={BASE}\n')
 
 
-ARRAPI = cdr.REPOS['arrapi']
-SAPI = 'repos/cplieger/arrapi'
+RELEASENAME = cdr.REPOS['releasename']
+SAPI = 'repos/cplieger/releasename'
 FROM, TO = 'a' * 40, 'c' * 40
 SONARR_COMPARE = f'https://github.com/Sonarr/Sonarr/compare/{FROM}...{TO}'
 
@@ -1521,7 +1521,7 @@ def a_notice(nid='sonarr-parser', **kw):
 def notices_of(entries, row=None):
     with tempfile.TemporaryDirectory() as tmp:
         write_proposal(Path(tmp), [], notices=entries)
-        return cdr.Proposal(Path(tmp), row or ARRAPI).notices
+        return cdr.Proposal(Path(tmp), row or RELEASENAME).notices
 
 
 def marker_line(nid):
@@ -1533,7 +1533,7 @@ class Notices(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             write_proposal(Path(tmp), [], notices=entries)
             with self.assertRaisesRegex(cdr.RefusedError, want):
-                cdr.Proposal(Path(tmp), row or ARRAPI)
+                cdr.Proposal(Path(tmp), row or RELEASENAME)
 
     def test_a_notice_reads_with_the_link_and_marker_the_job_writes(self):
         got = notices_of(
@@ -1644,7 +1644,7 @@ class Notices(unittest.TestCase):
             with self.assertRaisesRegex(
                 cdr.RefusedError, 'notices.json is missing, and this row declares labels'
             ):
-                cdr.Proposal(Path(tmp), ARRAPI)
+                cdr.Proposal(Path(tmp), RELEASENAME)
             self.assertIsNone(cdr.Proposal(Path(tmp), ROW).notices)
         self.assertEqual(notices_of([]), [])
         self.refused([], 'notices.json is present, but this row declares no labels', row=ROW)
@@ -1665,17 +1665,17 @@ class Notices(unittest.TestCase):
                 unittest.mock.patch.object(cdr, 'FILES_MAX', 10),
                 self.assertRaisesRegex(cdr.RefusedError, r'notices.json is \d+ bytes, over 10'),
             ):
-                cdr.Proposal(Path(tmp), ARRAPI)
+                cdr.Proposal(Path(tmp), RELEASENAME)
             (Path(tmp) / cdr.NOTICES).unlink()
             (Path(tmp) / cdr.NOTICES).symlink_to('/etc/passwd')
             with self.assertRaisesRegex(cdr.RefusedError, 'notices.json is not a regular file'):
-                cdr.Proposal(Path(tmp), ARRAPI)
+                cdr.Proposal(Path(tmp), RELEASENAME)
 
 
 RENDERS_FILE = Path(__file__).resolve().parent / 'testdata/community-data/renders.json'
 # GitHub's answers to POST markdown with mode gfm, keyed by the text sent. The
 # answers that hold an issue reference were captured with the context
-# cplieger/arrapi; the others do not depend on the context.
+# cplieger/releasename; the others do not depend on the context.
 RENDERS = json.loads(RENDERS_FILE.read_text())
 RATE_LIMITED = 'x-ratelimit-remaining: 0\nx-ratelimit-reset: 1\n'
 
@@ -1694,7 +1694,7 @@ class RenderingGitHub(FakeGitHub):
             return super().__call__(args, stdin, timeout)
         sent = json.loads(stdin)
         self.rendered.append(sent['text'])
-        if sent != {'text': sent['text'], 'mode': 'gfm', 'context': 'cplieger/arrapi'}:
+        if sent != {'text': sent['text'], 'mode': 'gfm', 'context': 'cplieger/releasename'}:
             raise AssertionError(f'POST markdown sent {sent!r}')
         if self.fail:
             status, headers = self.fail
@@ -1703,7 +1703,7 @@ class RenderingGitHub(FakeGitHub):
         if sent['text'] not in RENDERS:
             raise AssertionError(
                 f'{RENDERS_FILE.name} holds no rendering of {sent["text"]!r}: add the HTML'
-                ' GitHub answers to POST markdown with mode gfm and context cplieger/arrapi'
+                ' GitHub answers to POST markdown with mode gfm and context cplieger/releasename'
             )
         out = f'HTTP/2.0 200 R\n\r\n{RENDERS[sent["text"]]}'
         return subprocess.CompletedProcess(['gh'], 0, out.encode(), b'')
@@ -1723,7 +1723,7 @@ class Rendered(unittest.TestCase):
         fake = RenderingGitHub(fail=fail)
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         notices = notices_of(entries)
-        cdr.check_renders(gh, 'cplieger/arrapi', notices, list(actions))
+        cdr.check_renders(gh, 'cplieger/releasename', notices, list(actions))
         return notices, fake
 
     def refused(self, entries, want, actions=()):
@@ -1848,12 +1848,12 @@ class Rendered(unittest.TestCase):
             with self.subTest(title):
                 entries = [a_notice(f'n{i:02}') for i in range(10)]
                 notices = notices_of([*entries, a_notice('n10', title=title)])
-                actions = cdr.issue_plan(notices, [], ARRAPI['labels']).actions
+                actions = cdr.issue_plan(notices, [], RELEASENAME['labels']).actions
                 bulk = actions[-1]['body']
                 self.assertIn(f'- `` {title} ``\n' if '`' in title else f'- ` {title} `\n', bulk)
                 fake = RenderingGitHub()
                 gh = ghrest.Client(run=fake, sleep=lambda _: None)
-                cdr.check_renders(gh, 'cplieger/arrapi', notices, actions)
+                cdr.check_renders(gh, 'cplieger/releasename', notices, actions)
                 self.assertEqual(fake.rendered, [*(n.body for n in notices), bulk])
 
     def test_a_failed_render_refuses(self):
@@ -1867,12 +1867,12 @@ class Rendered(unittest.TestCase):
                 self.check([a_notice()], fail=fail)
 
 
-ARRAPI_URL = f'https://api.github.com/{SAPI}'
+RELEASENAME_URL = f'https://api.github.com/{SAPI}'
 
 
 def an_issue(number, notice, state='open', **kw):
     issue = {
-        'repository_url': ARRAPI_URL,
+        'repository_url': RELEASENAME_URL,
         'number': number,
         'state': state,
         'title': notice.title,
@@ -1895,7 +1895,7 @@ BULK_MARKER = '<!-- community-data bulk -->'
 def a_bulk(number, state='open', body=f'Old.\n\n{BULK_MARKER}\n'):
     labels = [{'name': cdr.ISSUE_LABEL}]
     issue = {'number': number, 'state': state, 'title': 'x', 'body': body, 'labels': labels}
-    return {'repository_url': ARRAPI_URL, **issue}
+    return {'repository_url': RELEASENAME_URL, **issue}
 
 
 class IssuePlan(unittest.TestCase):
@@ -1903,10 +1903,10 @@ class IssuePlan(unittest.TestCase):
         self.a, self.b = notices_of([a_notice('a'), a_notice('b', labels=['out-of-model'])])
 
     def plan(self, notices, issues, closed_complete=True):
-        return cdr.issue_plan(notices, issues, ARRAPI['labels'], closed_complete).actions
+        return cdr.issue_plan(notices, issues, RELEASENAME['labels'], closed_complete).actions
 
     def whole(self, notices, issues, closed_complete=True):
-        return cdr.issue_plan(notices, issues, ARRAPI['labels'], closed_complete)
+        return cdr.issue_plan(notices, issues, RELEASENAME['labels'], closed_complete)
 
     def test_a_create_on_an_incomplete_closed_history_is_held(self):
         """A notice with no issue among the ones read cannot be told from one
@@ -2062,7 +2062,7 @@ ISSUES = f'{SAPI}/issues?labels=community-data&state={{}}&sort=updated&direction
 OPEN, CLOSED = ISSUES.format('open'), ISSUES.format('closed')
 
 
-def issue_page(start, count=100, state='open', repo_url=ARRAPI_URL):
+def issue_page(start, count=100, state='open', repo_url=RELEASENAME_URL):
     return [
         {
             'repository_url': repo_url,
@@ -2079,7 +2079,9 @@ def issue_page(start, count=100, state='open', repo_url=ARRAPI_URL):
 class ReadIssues(unittest.TestCase):
     def read(self, routes, links=None):
         fake = FakeGitHub(routes, links)
-        return cdr.read_issues(ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/arrapi')
+        return cdr.read_issues(
+            ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/releasename'
+        )
 
     def numbers(self, routes, links=None):
         return [i['number'] for i in self.read(routes, links)[0]]
@@ -2116,9 +2118,9 @@ class ReadIssues(unittest.TestCase):
         )
         gh = ghrest.Client(run=fake, sleep=lambda _: None)
         with self.assertRaisesRegex(ghrest.LinkError, 'changes the listing filters'):
-            cdr.issue_pages(gh, OPEN.removesuffix('&per_page=100'), 'cplieger/arrapi', 2)
+            cdr.issue_pages(gh, OPEN.removesuffix('&per_page=100'), 'cplieger/releasename', 2)
         with self.assertRaisesRegex(ghrest.LinkError, 'changes the listing filters'):
-            cdr.read_issues(gh, 'cplieger/arrapi')
+            cdr.read_issues(gh, 'cplieger/releasename')
         self.assertNotIn(later, fake.asked)
         self.assertFalse([p for p in fake.asked if 'state=closed' in p])
 
@@ -2153,7 +2155,7 @@ class ReadIssues(unittest.TestCase):
         }
         with self.assertRaisesRegex(
             cdr.RefusedError,
-            'the open community-data listing of cplieger/arrapi did not end within the 2'
+            'the open community-data listing of cplieger/releasename did not end within the 2'
             ' requests this job makes: 2 requests listed 200 issues and pull requests',
         ):
             self.read(routes, links)
@@ -2171,7 +2173,7 @@ class ReadIssues(unittest.TestCase):
             self.read(routes, links)
         self.assertEqual(
             str(caught.exception),
-            'the open community-data listing of cplieger/arrapi did not end within the 2'
+            'the open community-data listing of cplieger/releasename did not end within the 2'
             ' requests this job makes: 2 requests listed 10 issues and pull requests',
         )
 
@@ -2183,12 +2185,12 @@ class ReadIssues(unittest.TestCase):
         links = {f'{OPEN}&page=1': f'https://api.github.com/{OPEN}&after=t2'}
         fake = FakeGitHub(routes, links)
         issues, gap = cdr.read_issues(
-            ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/arrapi'
+            ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/releasename'
         )
         self.assertEqual([i['number'] for i in issues], list(range(1, 11)))
         self.assertEqual(
             gap,
-            'no request was left for the closed community-data listing of cplieger/arrapi:'
+            'no request was left for the closed community-data listing of cplieger/releasename:'
             ' the open listing spent all 2 this job makes',
         )
         self.assertNotIn(f'{CLOSED}&page=1', fake.asked)
@@ -2203,7 +2205,7 @@ class ReadIssues(unittest.TestCase):
         self.assertEqual(len(issues), 8)
         self.assertEqual(
             gap,
-            'the closed community-data listing of cplieger/arrapi did not end within the 1 of'
+            'the closed community-data listing of cplieger/releasename did not end within the 1 of'
             ' 2 requests left to it, which listed 3 issues and pull requests',
         )
 
@@ -2236,7 +2238,7 @@ class ReadIssues(unittest.TestCase):
                 self.read(routes)
 
     def test_a_repository_url_in_another_case_is_this_repository(self):
-        (issue,) = issue_page(17, 1, repo_url='https://API.github.com/repos/CPlieger/ArrAPI')
+        (issue,) = issue_page(17, 1, repo_url='https://API.github.com/repos/CPlieger/ReleaseName')
         routes = {('GET', f'{OPEN}&page=1'): [issue], ('GET', f'{CLOSED}&page=1'): []}
         self.assertEqual([i['number'] for i in self.read(routes)[0]], [17])
 
@@ -2247,7 +2249,7 @@ class ReadIssues(unittest.TestCase):
         fake = FakeGitHub(routes, prefix=ghes)
         with unittest.mock.patch.dict(os.environ, {'GITHUB_API_URL': ghes.rstrip('/')}):
             issues, _ = cdr.read_issues(
-                ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/arrapi'
+                ghrest.Client(run=fake, sleep=lambda _: None), 'cplieger/releasename'
             )
         self.assertEqual([i['number'] for i in issues], [17])
 
@@ -2291,11 +2293,11 @@ class ReadIssues(unittest.TestCase):
                 self.assertRaisesRegex(cdr.RefusedError, 'answered no list of issues'),
             ):
                 issues, complete = self.read(routes)
-                cdr.issue_plan([notice], issues, ARRAPI['labels'], complete)
+                cdr.issue_plan([notice], issues, RELEASENAME['labels'], complete)
 
 
 def issue_url(n):
-    return f'https://github.com/cplieger/arrapi/issues/{n}'
+    return f'https://github.com/cplieger/releasename/issues/{n}'
 
 
 class ApplyIssues(unittest.TestCase):
@@ -2326,7 +2328,7 @@ class ApplyIssues(unittest.TestCase):
                 self.fake.routes[route] = body
                 self.fake.writes.clear()
                 with self.assertRaisesRegex(cdr.RefusedError, 'answered no label name'):
-                    cdr.apply_issues(self.gh, 'cplieger/arrapi', [wants('create', self.a)])
+                    cdr.apply_issues(self.gh, 'cplieger/releasename', [wants('create', self.a)])
                 self.assertEqual(self.fake.writes, [])
 
     def test_each_kind_is_written_and_missing_labels_are_created_first(self):
@@ -2336,7 +2338,7 @@ class ApplyIssues(unittest.TestCase):
             wants('reopen', self.a, 4),
             {'kind': 'close', 'number': 5},
         ]
-        said = cdr.apply_issues(self.gh, 'cplieger/arrapi', actions)
+        said = cdr.apply_issues(self.gh, 'cplieger/releasename', actions)
 
         def text(n):
             return {'title': n.title, 'body': n.body, 'labels': [cdr.ISSUE_LABEL, *n.labels]}
@@ -2374,7 +2376,7 @@ class ApplyIssues(unittest.TestCase):
                     cdr.RefusedError, f'POST {SAPI}/issues answered no issue url'
                 ),
             ):
-                cdr.apply_issues(self.gh, 'cplieger/arrapi', [wants('create', self.a)])
+                cdr.apply_issues(self.gh, 'cplieger/releasename', [wants('create', self.a)])
 
 
 class CheckNotices(unittest.TestCase):
@@ -2391,7 +2393,7 @@ class CheckNotices(unittest.TestCase):
             redirect_stdout(self.out),
             redirect_stderr(self.err),
         ):
-            argv = ['check', '--repo', 'cplieger/arrapi', '--proposal', str(root / 'p')]
+            argv = ['check', '--repo', 'cplieger/releasename', '--proposal', str(root / 'p')]
             rc = cdr.main([*argv, '--plan', str(plan)])
         written = json.loads(plan.read_text()) if plan.exists() else None
         return rc, out.read_text() if out.exists() else '', written, read
@@ -2427,7 +2429,7 @@ class CheckNotices(unittest.TestCase):
                 self.assertEqual(out, f'changed=false\nnotices_changed={want}\n')
                 self.assertEqual(written, plan)
                 read.assert_called_once()
-                self.assertEqual(read.call_args.args[1:], ('cplieger/arrapi',))
+                self.assertEqual(read.call_args.args[1:], ('cplieger/releasename',))
 
     def test_a_failed_render_writes_no_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2476,7 +2478,7 @@ class CheckNotices(unittest.TestCase):
                 redirect_stdout(io.StringIO()),
                 redirect_stderr(err),
             ):
-                argv = ['check', '--repo', 'cplieger/arrapi', '--proposal', str(root / 'p')]
+                argv = ['check', '--repo', 'cplieger/releasename', '--proposal', str(root / 'p')]
                 self.assertEqual(cdr.main([*argv, '--plan', str(plan)]), 1)
             self.assertFalse(plan.exists())
         self.assertIn('::error::', err.getvalue())
@@ -2501,10 +2503,10 @@ class IssuesCommand(unittest.TestCase):
                 redirect_stdout(out),
             ):
                 self.assertEqual(
-                    cdr.main(['issues', '--repo', 'cplieger/arrapi', '--plan', str(plan)]), 0
+                    cdr.main(['issues', '--repo', 'cplieger/releasename', '--plan', str(plan)]), 0
                 )
         self.assertEqual(
-            ap.call_args.args[1:], ('cplieger/arrapi', [{'kind': 'close', 'number': 5}])
+            ap.call_args.args[1:], ('cplieger/releasename', [{'kind': 'close', 'number': 5}])
         )
         self.assertEqual(out.getvalue(), '- closed u\n')
 
@@ -2519,7 +2521,7 @@ class IssuesCommand(unittest.TestCase):
                     unittest.mock.patch.object(cdr, 'apply_issues', side_effect=AssertionError),
                     redirect_stderr(err),
                 ):
-                    argv = ['issues', '--repo', 'cplieger/arrapi', '--plan', str(plan)]
+                    argv = ['issues', '--repo', 'cplieger/releasename', '--plan', str(plan)]
                     self.assertEqual(cdr.main(argv), 1)
                 self.assertIn('the issue plan', err.getvalue())
 
@@ -2656,9 +2658,9 @@ class WorkflowRun(unittest.TestCase):
                     calls.append(tuple(json.loads(line)))
         return rc, result, calls, mints
 
-    def arrapi_routes(self, issues=(), runs=None):
+    def releasename_routes(self, issues=(), runs=None):
         runs_path = RUNS.replace(API, SAPI)
-        run = a_run(41, head_repository={'full_name': 'cplieger/arrapi'})
+        run = a_run(41, head_repository={'full_name': 'cplieger/releasename'})
         routes = {
             f'GET {runs_path}': runs_page(runs or [run]),
             f'GET {artifacts_of(41, SAPI)}': {'total_count': 1, 'artifacts': [an_artifact()]},
@@ -2667,7 +2669,7 @@ class WorkflowRun(unittest.TestCase):
             f'POST {SAPI}/issues': {'html_url': issue_url(20)},
             f'POST {SAPI}/labels': {},
         }
-        for label in (cdr.ISSUE_LABEL, *ARRAPI['labels']):
+        for label in (cdr.ISSUE_LABEL, *RELEASENAME['labels']):
             routes[f'GET {SAPI}/labels/{label}'] = {'name': label}
         for n in range(1, 60):
             routes[f'PATCH {SAPI}/issues/{n}'] = {'html_url': issue_url(n)}
@@ -2681,7 +2683,7 @@ class WorkflowRun(unittest.TestCase):
     def writes(calls):
         return [c for c in calls if c[0] != 'GET' and c[1] != 'markdown']
 
-    def mint(self, permissions, repo='arrapi', owner='cplieger'):
+    def mint(self, permissions, repo='releasename', owner='cplieger'):
         return {'owner': owner, 'repositories': repo, **permissions}
 
     def test_notices_only_mints_issue_token(self):
@@ -2689,7 +2691,7 @@ class WorkflowRun(unittest.TestCase):
         entries = [a_notice('a'), a_notice('b')]
         a, b = notices_of(entries)
         rc, result, calls, mints = self.replay(
-            'arrapi', self.arrapi_routes([gone]), self.notices_proposal(entries)
+            'releasename', self.releasename_routes([gone]), self.notices_proposal(entries)
         )
         self.assertEqual(rc, 0, result.get('failed'))
         self.assertEqual(mints, [self.mint(READ_MINT), self.mint(APP_MINT)])
@@ -2711,7 +2713,9 @@ class WorkflowRun(unittest.TestCase):
     def test_no_change_mints_no_token(self):
         (a,) = notices_of([a_notice('a')])
         rc, result, calls, mints = self.replay(
-            'arrapi', self.arrapi_routes([an_issue(3, a)]), self.notices_proposal([a_notice('a')])
+            'releasename',
+            self.releasename_routes([an_issue(3, a)]),
+            self.notices_proposal([a_notice('a')]),
         )
         self.assertEqual(rc, 0, result.get('failed'))
         self.assertEqual(mints, [self.mint(READ_MINT)])
@@ -2722,9 +2726,11 @@ class WorkflowRun(unittest.TestCase):
     def test_failed_refresh_closes_nothing(self):
         (a,) = notices_of([a_notice('a')])
         open_issues = [an_issue(3, a), an_issue(4, notices_of([a_notice('b')])[0])]
-        failed = a_run(42, conclusion='failure', head_repository={'full_name': 'cplieger/arrapi'})
-        older = a_run(41, head_repository={'full_name': 'cplieger/arrapi'})
-        expired = self.arrapi_routes(open_issues)
+        failed = a_run(
+            42, conclusion='failure', head_repository={'full_name': 'cplieger/releasename'}
+        )
+        older = a_run(41, head_repository={'full_name': 'cplieger/releasename'})
+        expired = self.releasename_routes(open_issues)
         expired[f'GET {artifacts_of(41, SAPI)}'] = {
             'total_count': 1,
             'artifacts': [an_artifact(expired=True)],
@@ -2738,19 +2744,19 @@ class WorkflowRun(unittest.TestCase):
             ),
             (
                 'a failed newest run',
-                self.arrapi_routes(open_issues, runs=[failed, older]),
+                self.releasename_routes(open_issues, runs=[failed, older]),
                 self.notices_proposal([]),
                 'Find the refresh run',
             ),
             (
                 'a proposal without notices.json',
-                self.arrapi_routes(open_issues),
+                self.releasename_routes(open_issues),
                 lambda root: write_proposal(root, []),
                 'Check the proposal',
             ),
         ):
             with self.subTest(name):
-                rc, result, calls, mints = self.replay('arrapi', routes, proposal)
+                rc, result, calls, mints = self.replay('releasename', routes, proposal)
                 self.assertEqual(rc, 1)
                 self.assertIn(f"step '{step}' exited 1", result['failed'])
                 self.assertEqual(mints, [self.mint(READ_MINT)])
@@ -2767,7 +2773,7 @@ class WorkflowRun(unittest.TestCase):
             an_issue(3, notices_of([a_notice('gone')])[0]),
         ]
         rc, result, calls, _ = self.replay(
-            'arrapi', self.arrapi_routes(issues), self.notices_proposal(entries)
+            'releasename', self.releasename_routes(issues), self.notices_proposal(entries)
         )
         self.assertEqual(rc, 0, result.get('failed'))
         writes = self.writes(calls)
@@ -2795,8 +2801,8 @@ class WorkflowRun(unittest.TestCase):
         self.assertEqual(writes[12][2], {'state': 'closed', 'state_reason': 'completed'})
 
     def test_a_failed_issue_write_still_opens_the_pull_request(self):
-        path = 'releasename/upstream/patterns_gen.go'
-        routes = self.arrapi_routes()
+        path = 'upstream/patterns_gen.go'
+        routes = self.releasename_routes()
         del routes[f'POST {SAPI}/issues']
         for (m, p), v in base_routes().items():
             routes[f'{m} {p.replace(API, SAPI)}'] = v
@@ -2806,7 +2812,7 @@ class WorkflowRun(unittest.TestCase):
         def proposal(root):
             write_proposal(root, [path], {path: b'new\n'}, notices=[a_notice('a')])
 
-        rc, result, calls, mints = self.replay('arrapi', routes, proposal)
+        rc, result, calls, mints = self.replay('releasename', routes, proposal)
         self.assertEqual(rc, 1)
         self.assertIn('step "Write the notices\' issues" exited 1', result['failed'])
         self.assertEqual(mints, [self.mint(READ_MINT), self.mint(APP_MINT)])
@@ -2873,11 +2879,11 @@ LISTING_PAGES = {
 class Workflow(unittest.TestCase):
     def replay_plan(self, owner, only=''):
         """(exit code, replay result, gh calls) of the plan job run as `owner`'s
-        ci over a listing holding langtag under cplieger and arrapi under
+        ci over a listing holding langtag under cplieger and releasename under
         escarcelle."""
         listing = [
             owner_fixture.repo_row('cplieger', 'langtag'),
-            owner_fixture.repo_row('escarcelle', 'arrapi'),
+            owner_fixture.repo_row('escarcelle', 'releasename'),
         ]
         routes = {
             f'GET users/{o}': {'login': o, 'type': t}
@@ -2915,7 +2921,7 @@ class Workflow(unittest.TestCase):
         return rc, result, calls
 
     def test_two_owners_each_plan_only_their_own_repository(self):
-        for owner, own in (('cplieger', 'langtag'), ('escarcelle', 'arrapi')):
+        for owner, own in (('cplieger', 'langtag'), ('escarcelle', 'releasename')):
             with self.subTest(owner):
                 rc, result, calls = self.replay_plan(owner)
                 self.assertEqual(rc, 0, result.get('failed'))
@@ -3128,12 +3134,12 @@ class Owner(unittest.TestCase):
         self.assertTrue(all(path.startswith(f'repos/{own}/') for path in fake.asked), fake.asked)
 
     def test_an_issue_the_listing_answers_for_the_other_owner_is_refused(self):
-        own = 'escarcelle/arrapi'
-        theirs = {'repository_url': ARRAPI_URL, 'number': 3, 'state': 'open', 'labels': []}
+        own = 'escarcelle/releasename'
+        theirs = {'repository_url': RELEASENAME_URL, 'number': 3, 'state': 'open', 'labels': []}
         mine = {**theirs, 'repository_url': f'https://api.github.com/repos/{own}'}
         self.assertEqual(cdr.issues_in([mine], 'GET x', own), [mine])
         with self.assertRaisesRegex(
-            cdr.RefusedError, rf"issue 3 of '{re.escape(ARRAPI_URL)}', not of {own}\Z"
+            cdr.RefusedError, rf"issue 3 of '{re.escape(RELEASENAME_URL)}', not of {own}\Z"
         ):
             cdr.issues_in([theirs], 'GET x', own)
 

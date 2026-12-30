@@ -160,6 +160,11 @@ later_dev_tag() {
     return 0
   fi
   revs=$(git rev-list --ancestry-path "$3..refs/remotes/origin/$1") || return 1
+  # A run started again has its origin/<branch> set back to its own commit by
+  # actions/checkout. Then the lane's tags themselves lead to the commits after it.
+  if [ -z "$revs" ] && [ "${#at[@]}" -gt 0 ]; then
+    revs=$(git rev-list --ancestry-path "^$c" "${!at[@]}") || return 1
+  fi
   while read -r c; do
     if [ -n "$c" ] && [ -n "${at[$c]:-}" ]; then
       printf '%s %s\n' "${at[$c]}" "$c"

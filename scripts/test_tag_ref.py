@@ -319,11 +319,13 @@ class ClaimUnderALaterDevTag(unittest.TestCase):
         self.assertEqual(res.returncode, 3 if claim_rc else 0, self.log)
         return (res.stdout.splitlines() or [''])[-1], a, b
 
-    def run_held(self, tags_at_b=(), version='v1.0.0-dev.2', unfetched=False):
+    def run_held(self, tags_at_b=(), version='v1.0.0-dev.2', unfetched=False, set_back=False):
         """claim_held at A with <version> tagged there, as a publishing job's rerun sees it."""
         tmp = pathlib.Path(tempfile.mkdtemp(prefix='held-'))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         repo, git, state, a, b = self.checkout(tmp, tags_at_b, [version])
+        if set_back:
+            subprocess.run([*git, 'update-ref', 'refs/remotes/origin/dev', a], check=True)
         if unfetched:
             subprocess.run([*git, 'update-ref', '-d', 'refs/remotes/origin/dev'], check=True)
         script = (
@@ -423,6 +425,20 @@ class ClaimUnderALaterDevTag(unittest.TestCase):
             [f"v1.0.0-dev.3 at {b} releases this commit's changes"],
         )
         self.assertEqual([p for p in self.posts if 'context=release/claim/v1.0.0-dev.2' in p], [])
+
+    def test_a_rerun_whose_checkout_set_the_branch_back_still_hands_off(self):
+        """actions/checkout sets origin/dev of a rerun to the commit the run is for."""
+        tags = ['v1.0.0-dev.3', 'v1.0.0-dev.10', 'web/v9.0.0-dev.1']
+        result, _, b = self.run_held(tags_at_b=tags, set_back=True)
+        self.assertEqual((result, self.output), ('rc=0', 'claimed=false\n'))
+        self.assertEqual(
+            self.handoff_descriptions('v1.0.0-dev.2'),
+            [f"v1.0.0-dev.10 at {b} releases this commit's changes"],
+        )
+
+    def test_a_set_back_branch_with_no_later_tag_of_the_lane_is_claimed(self):
+        result, _, _ = self.run_held(tags_at_b=['web/v9.0.0-dev.1'], set_back=True)
+        self.assertEqual((result, self.output), ('rc=0', 'claimed=true\n'))
 
     def test_a_held_claim_git_cannot_place_fails_closed(self):
         result, _, _ = self.run_held(unfetched=True)

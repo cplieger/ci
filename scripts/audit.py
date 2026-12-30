@@ -314,6 +314,7 @@ GOV_SOFT = {
 
 
 def gh(*args):
+    ghrest.linux_only()
     return subprocess.run(['gh', *args], capture_output=True, text=True)
 
 
@@ -2002,7 +2003,10 @@ def compliance(s):
             hard.append(
                 f'dev tag {tag} carries no release/tag receipt or release/handoff record on '
                 'its commit: rerun all jobs of the release run that claimed it, which '
-                'publishes it or records the later version that ships its changes. Delete '
+                'publishes it or records the later version that ships its changes. A run '
+                'whose release.yaml pin is older than the ci version of 29 December 2026 '
+                'publishes it even when a later version is out: then post that record by '
+                'hand (tag-ref.sh handoff_record). Delete '
                 'it only when no release run created it, since a hand-made tag skews the '
                 '-dev.N counter and, for a Go lane, the change anchor'
             )

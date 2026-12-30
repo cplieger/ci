@@ -67,6 +67,7 @@ jobs:
       node: ${{ steps.plan.outputs.node }}
       prefix: ${{ steps.plan.outputs.prefix }}
       sha: ${{ steps.plan.outputs.sha }}
+      first: ${{ steps.plan.outputs.first }}
     steps:
       - name: Check out the ci source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,6 +98,8 @@ jobs:
         with:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref }}
+          # With its parents, the first of which is the base branch.
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Setup Python
@@ -115,6 +118,7 @@ jobs:
           REPO: ${{ inputs.repository || github.repository }}
         run: |
           set -euo pipefail
+          . "$CI_TOOLS/gha-log.sh"
           {
             echo "sha=$(git rev-parse HEAD)"
             echo "prefix=${REPO//\//-}"
@@ -123,6 +127,12 @@ jobs:
           # repository's perf-trend workflow measures the default branch.
           if [ -z "$SET" ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; then
             SET='pr'
+            # The request that brings the check in is measured, and has no baseline yet.
+            if [ -f tests/perf/plan.json ] && git rev-parse --quiet --verify HEAD^1 > /dev/null \
+              && ! git cat-file -e HEAD^1:tests/perf/plan.json 2> /dev/null; then
+              gha_annotate notice 'first request with tests/perf/plan.json: nothing to compare with, the trend begins after the merge'
+              echo "first=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
           if [ -z "$SET" ] || [ ! -f tests/perf/plan.json ]; then
             echo "set=" >> "$GITHUB_OUTPUT"
@@ -221,7 +231,7 @@ jobs:
 
   compare:
     needs: [plan, measure]
-    if: ${{ !cancelled() && inputs.mode == 'gate' && needs.plan.outputs.set != '' }}
+    if: ${{ !cancelled() && inputs.mode == 'gate' && needs.plan.outputs.set != '' && needs.plan.outputs.first != 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
     outputs:
