@@ -23,11 +23,11 @@ echo "$CREATED"
 
 
 class DueToday(unittest.TestCase):
-    def due(self, names: list[str], today: int) -> list[str]:
+    def run_due(self, names: list[str], today: int) -> subprocess.CompletedProcess:
         tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         gh_stub.install(tmp, GH)
         body = '. scripts/gha-log.sh; . scripts/owner-repos.sh; due_today'
-        proc = subprocess.run(
+        return subprocess.run(
             ['bash', '-euo', 'pipefail', '-c', body],
             cwd=SCRIPTS.parent,
             env={
@@ -40,8 +40,12 @@ class DueToday(unittest.TestCase):
             input=''.join(f'{n}\n' for n in names),
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
         )
+
+    def due(self, names: list[str], today: int) -> list[str]:
+        proc = self.run_due(names, today)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout.split()
 
     def test_each_repository_has_one_day_from_1_to_28(self):
@@ -58,8 +62,11 @@ class DueToday(unittest.TestCase):
                 alone,
             )
 
-    def test_no_name_is_due_on_no_day(self):
-        self.assertEqual(self.due([], 1), [])
+    def test_an_empty_listing_fails(self):
+        for names in ([], ['']):
+            proc = self.run_due(names, 1)
+            self.assertEqual((proc.returncode, proc.stdout), (1, ''))
+            self.assertIn('::error::no repository was listed', proc.stderr)
 
     def test_only_a_scheduled_run_may_find_nothing_to_test(self):
         for name in ('weekly-gremlins.yaml', 'weekly-stryker.yaml'):
@@ -70,20 +77,21 @@ class DueToday(unittest.TestCase):
                 self.assertIn("needs.fanout.outputs.repos != '[]'", jobs['repo']['if'])
                 self.assertIn("needs.fanout.outputs.repos != '[]'", jobs['summary']['if'])
 
-    def test_a_green_day_leaves_another_days_failure_issue_open(self):
+    def test_a_scheduled_run_names_its_repositories_as_its_scope(self):
         for name in ('weekly-gremlins.yaml', 'weekly-stryker.yaml'):
             jobs = yaml.safe_load((WORKFLOWS / name).read_text())['jobs']
             scope = jobs['notify']['with']['scope']
-            for event, only, want in (
-                ('schedule', '', '["go"]'),
-                ('workflow_dispatch', 'access', 'access'),
-                ('workflow_dispatch', '', ''),
+            for event, only, repos, want in (
+                ('schedule', '', '["go"]', '["go"]'),
+                ('schedule', '', '', 'not known, the listing failed'),
+                ('workflow_dispatch', 'access', '["go"]', 'access'),
+                ('workflow_dispatch', '', '["go"]', ''),
             ):
-                with self.subTest(name, event=event, only=only):
+                with self.subTest(name, event=event, only=only, repos=repos):
                     contexts = {
                         'inputs': {'only': only},
                         'github': {'event_name': event},
-                        'needs': {'fanout': {'outputs': {'repos': '["go"]'}}},
+                        'needs': {'fanout': {'outputs': {'repos': repos}}},
                     }
                     self.assertEqual(wr.Scope(contexts, {}, []).render(scope), want)
 

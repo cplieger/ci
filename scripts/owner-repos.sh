@@ -51,14 +51,20 @@ owner_repos() {
 # due_today prints the full names on stdin whose day of the month is the one this run
 # was triggered on, in UTC. The runner's clock would skip a day, or take one twice, when
 # the run waits in its queue past midnight. A repository's day, 1 to 28, is its name's
-# checksum, so a new repository moves no other one's day.
+# checksum, so a new repository moves no other one's day. No name at all is a listing
+# that went wrong, never a day without work, so it fails.
 due_today() {
-  local full sum today
+  local full sum today names=0
   today=$(gh_api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at) || return 1
   today=$((10#${today:8:2}))
   while IFS= read -r full; do
     [ -n "$full" ] || continue
+    names=$((names + 1))
     sum=$(printf '%s' "$full" | cksum)
     if [ $((${sum%% *} % 28 + 1)) -eq "$today" ]; then printf '%s\n' "$full"; fi
   done
+  [ "$names" -gt 0 ] || {
+    gha_annotate error 'no repository was listed, so this run tests nothing' >&2
+    return 1
+  }
 }
