@@ -110,6 +110,7 @@ apps:
     name: tautulli-remap
     repository: cplieger/tautulli-remap
     ports: []
+    retired: true
   - n: 13
     name: tocsin
     # tocsin is knell's name after the org migration; until then its repository

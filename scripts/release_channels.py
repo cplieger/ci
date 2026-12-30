@@ -45,10 +45,8 @@ DEPLOYED_IMAGE_REPOS = frozenset(
         'pg-autodump',
         'plex-exporter',
         'plex-language-sync',
-        'registry-stats',
         'seadex-scout',
         'subflux',
-        'tautulli-remap',
         'web-terminal-kiro',
         'web-terminal-server',
     }

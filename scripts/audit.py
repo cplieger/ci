@@ -277,9 +277,7 @@ LICENSE_OVERRIDES = {
     'manade': 'GPL-3.0',
     'plex-exporter': 'GPL-3.0',
     'plex-language-sync': 'GPL-3.0',
-    'registry-stats': 'GPL-3.0',
     'seadex-scout': 'GPL-3.0',
-    'tautulli-remap': 'GPL-3.0',
     # Separate-process tools, so the application rule applies; deadset-spec stays
     # Apache-2.0 so anyone can write a conforming analyzer.
     'deadset-go': 'GPL-3.0',
