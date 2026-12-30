@@ -233,8 +233,8 @@ jobs:
     with:
       workflow: ${{ github.workflow }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      # A day's run covers its own repositories only, so a green one closes no failure
-      # issue another day's run opened.
-      scope: ${{ inputs.only || (github.event_name == 'schedule' && needs.fanout.outputs.repos) || '' }}
+      # A day's run covers its own repositories only, so each day of the month has a
+      # failure issue of its own, which its next green run closes.
+      scope: ${{ inputs.only || (github.event_name == 'schedule' && (needs.fanout.outputs.repos || 'not known, the listing failed')) || '' }}
       # Nobody watches the scheduled run.
       watched-minutes: ${{ inputs.only && 30 || 0 }}

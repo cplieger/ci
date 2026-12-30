@@ -11,10 +11,11 @@
 # its own merge, so it never reaches the job. A push to a branch other than
 # the default files under its own `... on <branch>` title, so a green default
 # branch never closes a red `main`. The issue closes only on a green run that
-# covered everything. Label `weekly-ci-failure`, the same one the private
-# repos' inline `notify` jobs use, so one triage query reads both. The issue
-# is assigned to the account holder: an issue the workflow token opens
-# notifies nobody otherwise.
+# covered everything. A scheduled run that covers one day of the month files
+# under that day's own title, which that day's next green run closes. Label
+# `weekly-ci-failure`, the same one the private repos' inline `notify` jobs
+# use, so one triage query reads both. The issue is assigned to the account
+# holder: an issue the workflow token opens notifies nobody otherwise.
 #
 # This tracks the RUNNER failing. The result trackers some callers maintain
 # (`broken-links`, `gremlins-tracker`, `stryker-tracker`)
@@ -51,7 +52,9 @@ on:
         description: >-
           The dispatch `only` value when the run was scoped to some repos, or
           empty when it covered everything. A scoped run never closes the
-          tracker, because it did not run what it left out.
+          tracker, because it did not run what it left out. On a schedule it
+          is the repositories of one day of the month, which have a tracker of
+          their own.
         type: string
         required: false
         default: ""
@@ -194,12 +197,24 @@ jobs:
             files_on_red=true
           fi
 
+          # A scheduled run with a scope takes the repositories of its day of the
+          # month, the same ones each month. The day is the one GitHub started
+          # the run on, as due_today in scripts/owner-repos.sh reads it. The
+          # clock may be a day further, so without GitHub's answer no day's
+          # issue is touched.
+          day=
+          if [ "$EVENT" = schedule ] && [ "$full_scope" != true ]; then
+            day=$(gh_api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq '.created_at[8:10]') || day=
+          fi
+
           # A green run closes only when it covered everything: an unscoped run
-          # on the default branch, a push (on its branch's own title), or a tag
-          # push (its workflow's only trigger). A scoped run leaves an open
-          # issue open.
+          # on the default branch, a push (on its branch's own title), a tag
+          # push (its workflow's only trigger), or a day of the month (on that
+          # day's own title). Another scoped run leaves an open issue open.
           closes_on_green=false
-          if [ "$full_scope" = true ] && { [ "$EVENT" = push ] || { [ "$on_default" = true ] \
+          if [ -n "$day" ]; then
+            closes_on_green=true
+          elif [ "$full_scope" = true ] && { [ "$EVENT" = push ] || { [ "$on_default" = true ] \
             && { [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; }; }; }; then
             closes_on_green=true
           fi
@@ -209,6 +224,8 @@ jobs:
           title="$TITLE"
           if [ "$branch_push" = true ] && [ "$on_default" != true ]; then
             title="${TITLE} on ${REF_NAME}"
+          elif [ -n "$day" ]; then
+            title="${TITLE} on day $((10#$day)) of the month"
           fi
 
           case "$EVENT" in
@@ -252,7 +269,7 @@ jobs:
           {
             printf 'The **%s** run failed and nobody was watching it to the end. ' "$WORKFLOW"
             printf 'Nothing else reports this result, so this issue tracks it until a '
-            printf 'green run covers everything again.\n\n'
+            printf 'green run covers the same again.\n\n'
             cat "$body"
           } >"${RUNNER_TEMP}/new-issue.md"
           python3 "$tracker" --repo "$GH_REPO" --label "$label" --title "$title" \

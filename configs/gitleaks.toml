@@ -3,9 +3,15 @@
 useDefault = true
 
 [[allowlists]]
-description = "A made-up key says so in its own text, or counts up or down"
+description = "In a test, a made-up key says so in its own text, or counts up or down"
+condition = "AND"
 regexTarget = "secret"
 regexes = [
   '''(?i)(sentinel|made-?up)''',
   '''^([a-z]+[-_])*(0123456789abcdef|fedcba9876543210)+$''',
+]
+paths = [
+  '''(^|/)(testdata|tests|__tests__|__test-helpers__|test-helpers)/''',
+  '''(_test\.go|\.(test|spec)\.[cm]?[jt]s)$''',
+  '''(^|/)test[-_][^/]*\.(sh|py)$''',
 ]
