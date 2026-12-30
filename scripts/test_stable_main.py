@@ -1,5 +1,5 @@
-"""On main beside a dev branch CI runs only what a repair can break: the build, the
-tests, known vulnerabilities and secrets. Every linter and check of form is dev's."""
+"""On main beside a dev branch CI runs only the checks whose failure a user would meet.
+Every linter and check of form is dev's."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ BUILD_AND_TEST = {
     'shell',
     'docker',
     'docker-arm64',
+    'alerts',
 }
 GITHUB = {
     'event_name': 'pull_request',
@@ -79,7 +80,7 @@ class StableMain(Harness):
     def detect(self, stable: str) -> dict[str, str]:
         return run_detect(self, FILES, 'pull_request', stable)
 
-    def test_only_builds_tests_and_the_intake_run(self):
+    def test_only_what_a_user_would_meet_and_the_intake_run(self):
         self.assertEqual(jobs_run(self.detect('true')), BUILD_AND_TEST | {'pr-policy'})
 
     def test_a_repository_of_scripts_keeps_its_shell_tests(self):
@@ -89,7 +90,7 @@ class StableMain(Harness):
         self.assertEqual({j for j in ran['false'] if j in ('shell', 'scripts')}, {'scripts'})
 
     def test_dev_runs_every_job(self):
-        more = {'deadset', 'python', 'alerts', 'copy-of', 'perf', 'renovate', 'markdown'}
+        more = {'deadset', 'python', 'copy-of', 'perf', 'renovate', 'markdown'}
         self.assertEqual(
             jobs_run(self.detect('false')), BUILD_AND_TEST | {'pr-policy', 'synced-paths'} | more
         )
@@ -119,13 +120,13 @@ class StableMain(Harness):
                 }
                 self.assertEqual(wr.Scope({'github': github}, {}, []).render(expr), want)
 
-    def test_repo_runs_the_secret_scan_alone(self):
+    def test_repo_runs_the_secret_scan_and_the_dashboard_check(self):
         steps = yaml.safe_load(META.read_text())['jobs']['repo']['steps']
         needs = {'detect': {'outputs': {'stable': 'true', 'pr_base': 'x'}}}
         contexts = {
             'needs': needs,
             'github': GITHUB,
-            'steps': {'dashboards': {'outputs': {'files': ''}}},
+            'steps': {'dashboards': {'outputs': {'files': 'grafana-dashboard.json'}}},
         }
         self.assertEqual(
             steps_run(steps, contexts),
@@ -133,6 +134,8 @@ class StableMain(Harness):
                 'Check out the ci source',
                 'Move the ci source out of the workspace',
                 'Scan for secrets (gitleaks)',
+                'List the dashboards',
+                'Dashboard check',
                 'Check results',
             },
         )
@@ -154,15 +157,12 @@ FORM = {
         'Client dependencies',
         'Envx keys',
         'Lint (golangci-lint)',
-        'Wiregen drift',
     },
     'ts-ci.yaml': {
         'Lint (eslint)',
         'Import cycles and undeclared dependencies (knip)',
         'Format (prettier)',
         'Version parity (package.json == jsr.json)',
-        'Publish surface (registries ship exactly the public API)',
-        'Import map coverage',
         'Lint web (CSS/HTML)',
     },
     'shell-ci.yaml': {

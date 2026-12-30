@@ -517,10 +517,10 @@ jobs:
             fi
           fi
 
-          # A stable main takes only repairs, and its code is older than the rules, so it
-          # gets what a repair can break: the build, the tests, known vulnerabilities and
-          # secrets. The language jobs read `stable` as their lint input, and repo runs
-          # its secret scan alone. Every other check belongs to dev.
+          # A stable main takes only repairs, and its updates merge by themselves. So it
+          # gets every check whose failure a user would meet, and none of form: its code
+          # is older than those rules, and they held security updates up for days. The
+          # language jobs read `stable` as their lint input.
           run_deadset=$code_changed
           stable=false
           if [ "$STABLE" = true ]; then
@@ -530,7 +530,6 @@ jobs:
             # A repository of scripts keeps its shell tests, which the shell job runs too.
             if [ "$run_scripts" = true ] && [ -f tests/shell/run.sh ]; then run_shell=true; fi
             run_scripts=false
-            run_alerts=false
             run_copy_of=false
             run_perf=false
             run_renovate=false
@@ -1492,7 +1491,7 @@ jobs:
 
       - name: List the dashboards
         id: dashboards
-        if: ${{ needs.detect.outputs.stable != 'true' && hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}
+        if: ${{ hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ github.workspace }}/.cplieger-ci/scripts

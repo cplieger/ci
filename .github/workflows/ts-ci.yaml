@@ -32,7 +32,8 @@ on:
       lint:
         description: >-
           Whether the linters and the other checks of form run. False leaves the build,
-          the tests and the search for known vulnerabilities, for a stable main.
+          the tests, the search for known vulnerabilities and the checks of what is
+          published and of the page's import map, for a stable main.
         type: boolean
         default: true
 
@@ -588,7 +589,7 @@ jobs:
       # action's jsr pin, so a package JSR would refuse fails here.
       - name: Publish surface (registries ship exactly the public API)
         id: publish_surface
-        if: ${{ inputs.lint && matrix.shard == 1 }}
+        if: ${{ matrix.shard == 1 }}
         continue-on-error: true
         uses: cplieger/ci/actions/publish-surface@9830d9934d073a0199ac3c7e3a2a0da3caab9d4f # v3
         with:
@@ -601,7 +602,7 @@ jobs:
       # importmap is a dev scaffold, not a shipped page contract.
       - name: Import map coverage
         id: import-map-coverage
-        if: ${{ inputs.lint && inputs.web-lint && matrix.shard == 1 }}
+        if: ${{ inputs.web-lint && matrix.shard == 1 }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts

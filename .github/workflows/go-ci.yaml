@@ -35,7 +35,8 @@ on:
       lint:
         description: >-
           Whether the linters and the other checks of form run. False leaves the build,
-          the tests and the search for known vulnerabilities, for a stable main.
+          the tests, the search for known vulnerabilities and the check of generated
+          files, for a stable main.
         type: boolean
         default: true
 
@@ -375,7 +376,6 @@ jobs:
       # scripts/test-wiregen-drift.sh runs this body.
       - name: Wiregen drift
         id: wiregen-drift
-        if: ${{ inputs.lint }}
         continue-on-error: true
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
