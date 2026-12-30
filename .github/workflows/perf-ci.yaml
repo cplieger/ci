@@ -127,17 +127,21 @@ jobs:
           # repository's perf-trend workflow measures the default branch.
           if [ -z "$SET" ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; then
             SET='pr'
+            # A plan with other sets but no `pr` asks for the trend alone, so its `full`
+            # set is read here and measured there.
+            if [ -f tests/perf/plan.json ] \
+              && jq -e '.sets | type == "object" and length > 0 and (has("pr") | not)' tests/perf/plan.json > /dev/null 2>&1; then
+              python3 "$CI_TOOLS/perf_gate.py" --plan tests/perf/plan.json --set full \
+                --mode measure --out "$RUNNER_TEMP/full.json"
+              gha_annotate notice 'tests/perf/plan.json has no pr set, so no request is measured, only the trend'
+              echo "set=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             # The request that brings the check in is measured, and has no baseline yet.
             if [ -f tests/perf/plan.json ] && git rev-parse --quiet --verify HEAD^1 > /dev/null \
               && ! git cat-file -e HEAD^1:tests/perf/plan.json 2> /dev/null; then
               gha_annotate notice 'first request with tests/perf/plan.json: nothing to compare with, the trend begins after the merge'
               echo "first=true" >> "$GITHUB_OUTPUT"
-            fi
-            # A plan with other sets but no `pr` asks for the trend alone.
-            if [ -f tests/perf/plan.json ] \
-              && jq -e '.sets | type == "object" and length > 0 and (has("pr") | not)' tests/perf/plan.json > /dev/null 2>&1; then
-              gha_annotate notice 'tests/perf/plan.json has no pr set, so no request is measured, only the trend'
-              SET=''
             fi
           fi
           if [ -z "$SET" ] || [ ! -f tests/perf/plan.json ]; then

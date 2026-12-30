@@ -851,12 +851,12 @@ def record(
     *,
     repo: str,
     issues: list[dict] | None,
-    pr_units: dict[tuple, set[str] | None],
+    pr_units: dict[tuple, set[str] | None] | None,
 ) -> tuple[list[dict], str]:
     """Judge point p against the checkout at root and write it there: the judged point,
     the series' state and, for dev, the guard's baseline.json and whether it holds p
-    for the pull requests' units (pr_units, as guard_behind reads them). Refuses a point older than
-    the series' newest, a series with no state while issues holds one marked with it, and
+    for the pull requests' units (pr_units, as guard_behind reads them; None when no
+    pull request is guarded). Refuses a point older than the series' newest, a series with no state while issues holds one marked with it, and
     a series other than dev on a checkout with no dev series. Returns the issue actions
     and the run summary."""
     series = p['series']
@@ -916,7 +916,7 @@ def record(
     target.write_text(dumps(judged.point))
     if series == DEV:
         base = guard_baseline([*history, judged.point])
-        behind = guard_behind(base, judged.point, pr_units)
+        behind = None if pr_units is None else guard_behind(base, judged.point, pr_units)
         state = {**state, 'last': {**state['last'], 'guard_behind': behind}}
         (d / 'baseline.json').write_text(dumps(base))
         if behind:
@@ -928,10 +928,13 @@ def record(
     return actions, summary
 
 
-def pr_units(plan_doc: dict) -> dict[tuple, set[str] | None]:
+def pr_units(plan_doc: dict) -> dict[tuple, set[str] | None] | None:
     """planned_windows of plan_doc's PR_SET cells, passing over an entry plan() would
-    refuse; empty when there is no such set."""
-    spec = (plan_doc.get('sets') or {}).get(PR_SET) if isinstance(plan_doc, dict) else None
+    refuse; None when its sets hold no PR_SET, so perf-ci.yaml measures no pull request."""
+    sets = plan_doc.get('sets') if isinstance(plan_doc, dict) else None
+    if isinstance(sets, dict) and sets and PR_SET not in sets:
+        return None
+    spec = (sets or {}).get(PR_SET)
     cells = spec.get('cells') if isinstance(spec, dict) else None
     return perf_gate.planned_windows(
         c

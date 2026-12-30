@@ -31,7 +31,7 @@ carve_outs:
   - repo: cplieger/docker-smtp-relay
     tag: v3.2.2
     reason: 'what to change in an old compose file (port 25 over IPv6), added by
-      hand on 2026-12-30: its commit touched only the example'
+      hand on 2026-12-30: its commit touched only the example, a page and a test'
   - repo: cplieger/httpx
     tag: v5.0.0
     reason: 'body repaired by hand on 2026-08-21 (migration text, rendering)'

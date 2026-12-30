@@ -176,12 +176,15 @@ class PerfCi(unittest.TestCase):
                 subprocess.run([*git, 'add', '-A'], check=True)
                 subprocess.run([*git, 'commit', '-qm', 'plan'], check=True)
                 env = {'EVENT': event, 'SET': chosen, 'ONLY': '', 'MODE': 'gate', 'REPO': 'o/r'}
-                stub = {'python3': '#!/bin/sh\necho planned\n'}
+                stub = {'python3': '#!/bin/sh\necho "planned $*"\n'}
                 proc, out = run_body(self, body, env, stub, repo)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual('planned' in proc.stdout, planned)
+                self.assertIn(f'--set {chosen or ("pr" if planned else "full")} ', proc.stdout)
                 self.assertEqual(bool(outputs(out).get('set')), planned)
                 self.assertEqual('has no pr set' in proc.stdout, not planned)
+                if not planned:
+                    stub = {'python3': '#!/bin/sh\nexit 1\n'}
+                    self.assertNotEqual(run_body(self, body, env, stub, repo)[0].returncode, 0)
 
     def test_a_unit_s_own_runs_is_the_only_repeat_count(self):
         on = load('perf-ci.yaml')[True]['workflow_call']['inputs']
