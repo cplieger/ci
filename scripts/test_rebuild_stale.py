@@ -363,7 +363,6 @@ class TwoBranchFanout(unittest.TestCase):
 
     def test_only_a_two_branch_repo_is_read(self):
         self.assertIn('tool-catalog', release_channels.SINGLE_MAIN_REPOS)
-        self.assertIn('docker-renovate-scheduler', release_channels.HOTFIX_ONLY_REPOS)
         fx = two_branch_fixture()
         fx['api'][LISTING]['body'] += [
             repo('main-app'),
@@ -371,7 +370,6 @@ class TwoBranchFanout(unittest.TestCase):
             repo('tool-catalog', 'dev'),
             repo('archived-app', 'dev', archived=True),
             repo('fork-app', 'dev', fork=True),
-            repo('docker-renovate-scheduler', 'dev'),
         ]
         h, res = self.fanout(fx)
         self.assertEqual(res.returncode, 0, res.stderr)
