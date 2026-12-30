@@ -6,7 +6,6 @@ from __future__ import annotations
 import unittest
 
 import workflow_replay as wr
-import workflow_yaml
 import yaml
 from test_deadset_steps import META, WORKFLOWS, Harness, run_detect, workflow_step
 from test_meta_detect import pr_detect, pull_request
@@ -162,7 +161,7 @@ class StableMain(Harness):
 
     def test_the_language_jobs_get_no_lint(self):
         jobs = yaml.safe_load(META.read_text())['jobs']
-        for name in ('go', 'go-nested', 'ts', 'web', 'ts-nested', 'shell'):
+        for name in ('go', 'go-nested', 'go-os', 'ts', 'web', 'ts-nested', 'shell'):
             for stable, want in (('true', 'false'), ('false', 'true')):
                 with self.subTest(job=name, stable=stable):
                     scope = wr.Scope({'needs': {'detect': {'outputs': {'stable': stable}}}}, {}, [])
@@ -178,6 +177,7 @@ FORM = {
         'Envx keys',
         'Lint (golangci-lint)',
     },
+    'go-os-ci.yaml': {'Install golangci-lint', 'Lint (golangci-lint)'},
     'ts-ci.yaml': {
         'Lint (eslint)',
         'Import cycles and undeclared dependencies (knip)',
@@ -201,7 +201,8 @@ class NoLint(unittest.TestCase):
     def test_lint_false_drops_the_checks_of_form_and_nothing_else(self):
         for name, form in FORM.items():
             with self.subTest(workflow=name):
-                steps = yaml.safe_load((WORKFLOWS / name).read_text())['jobs']['validate']['steps']
+                jobs = yaml.safe_load((WORKFLOWS / name).read_text())['jobs']
+                steps = jobs['first-run' if name == 'go-os-ci.yaml' else 'validate']['steps']
 
                 def ran(lint: bool, steps=steps) -> set[str]:
                     inputs = {'lint': lint, 'web-lint': True, 'dockerfile': './Dockerfile'}
@@ -226,7 +227,8 @@ class NoLint(unittest.TestCase):
     def test_a_direct_caller_gets_every_check(self):
         for name in FORM:
             with self.subTest(workflow=name):
-                call = workflow_yaml.load((WORKFLOWS / name).read_text())['on']['workflow_call']
+                # YAML 1.1 reads the key `on` as true; go-os-ci.yaml's anchors rule out workflow_yaml.
+                call = yaml.safe_load((WORKFLOWS / name).read_text())[True]['workflow_call']
                 self.assertTrue(call['inputs']['lint']['default'])
 
 

@@ -783,6 +783,7 @@ jobs:
       working-directory: ${{ matrix.dir }}
       go-version-file: ${{ matrix.dir }}/go.mod
       go-test-timeout: ${{ inputs.go-test-timeout }}
+      lint: ${{ needs.detect.outputs.stable != 'true' }}
 
   ts:
     needs: detect

@@ -45,6 +45,11 @@ on:
           that default of 10 minutes per test binary.
         type: string
         default: ''
+      lint:
+        description: >-
+          Whether golangci-lint runs. False leaves vet and the tests, for a stable main.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -138,6 +143,7 @@ jobs:
         run: go mod verify
 
       - name: Install golangci-lint
+        if: ${{ inputs.lint }}
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
         run: |
@@ -185,6 +191,7 @@ jobs:
         run: ( go vet ./... ) || { echo "vet" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
 
       - name: Lint (golangci-lint)
+        if: ${{ inputs.lint }}
         id: lint-golangci-lint
         continue-on-error: true
         run: ( golangci-lint run --allow-parallel-runners --timeout=5m ./... ) || { echo "golangci-lint" >> "$RUNNER_TEMP/_ci_failures"; exit 1; }
