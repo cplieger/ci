@@ -105,11 +105,12 @@ apps:
   - n: 11
     name: subflux
     repository: cplieger/subflux
-    ports: [8374/tcp, 8375/tcp]
+    ports: [8373/tcp, 8374/tcp, 8375/tcp]
   - n: 12
     name: tautulli-remap
     repository: cplieger/tautulli-remap
     ports: []
+    retired: true
   - n: 13
     name: tocsin
     # tocsin is knell's name after the org migration; until then its repository

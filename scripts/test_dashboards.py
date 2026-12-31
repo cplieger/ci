@@ -211,7 +211,7 @@ class CiListing(unittest.TestCase):
     def test_the_check_runs_on_the_listing_and_only_when_a_dashboard_exists(self):
         steps = self.steps()
         either = (
-            "${{ needs.detect.outputs.stable != 'true'"
+            "${{ needs.detect.outputs.run_dashboards == 'true'"
             " && hashFiles('grafana-dashboard.json', 'grafana-dashboard-*.json') != '' }}"
         )
         self.assertNotIn('if', steps['Check out the ci source'])

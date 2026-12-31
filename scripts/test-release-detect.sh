@@ -245,12 +245,12 @@ facts["cliff-scopes"] = sorted(
     for name, j in jobs.items() for s in j.get("steps", [])
     if s.get("uses") == "./.cplieger-ci/actions/git-cliff-version")
 facts["gomodules-order"] = facts["names"].index("Check out the ci source") < facts["names"].index("Detect nested Go modules")
-hd = d.get("Hold back lanes that pin a dev version", {})
+hd = d.get("Hold back lanes that publish no stable version", {})
 facts["hold-if"] = " ".join(hd.get("if", "").split())
 facts["hold-env"] = hd.get("env", {})
 facts["hold-run"] = " ".join(hd.get("run", "").split())
 facts["hold-order"] = bool(hd) and facts["names"].index("Add pending promotions to the publication") < facts["names"].index(
-    "Hold back lanes that pin a dev version") < facts["names"].index("Find the lane halves to publish")
+    "Hold back lanes that publish no stable version") < facts["names"].index("Find the lane halves to publish")
 facts["out:go_modules_to_release"] = jobs["detect"]["outputs"]["go_modules_to_release"]
 hv = d.get("Find the lane halves to publish", {})
 facts["halves-if"] = " ".join(hv.get("if", "").split())

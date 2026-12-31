@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import inventory
 import owner_fixture
@@ -80,6 +81,30 @@ class LaneHolds(unittest.TestCase):
             purity.lane_holds(files, owner(['wiregen'], ['wiregen/internal/gen'])),
             {'wiregen': ['wiregen/go.mod: github.com/cplieger/go/filesafe v1.0.0-dev.6']},
         )
+
+    def test_a_module_that_has_ended_is_held_by_its_path_and_its_next_major_is_not(self):
+        ended = 'github.com/cplieger/demo/sse/v2'
+        reason = {'sse': [f'sse/go.mod: {ended} gets no more stable versions']}
+        with unittest.mock.patch.object(purity, 'ENDED_MODULES', {ended}):
+            for line, held in (
+                (f'module {ended}', reason),
+                (f'module "{ended}" // the last line', reason),
+                ('module github.com/cplieger/demo/sse', {}),
+                ('module github.com/cplieger/demo/sse/v3', {}),
+                (f'// module {ended}\nmodule example.org/a', {}),
+            ):
+                with self.subTest(line=line):
+                    files = {'sse/go.mod': f'{line}\n\ngo 1.27\n'}
+                    self.assertEqual(purity.lane_holds(files, owner(['sse'])), held)
+
+    def test_a_module_that_only_requires_or_contains_an_ended_one_is_not_held(self):
+        ended = 'github.com/cplieger/demo/sse/v2'
+        files = {
+            'web/go.mod': GO_MOD.format(sub='/web') + f'require {ended} v2.2.1\n',
+            'web/internal/copy/go.mod': f'module {ended}\n',
+        }
+        with unittest.mock.patch.object(purity, 'ENDED_MODULES', {ended}):
+            self.assertEqual(purity.lane_holds(files, owner(['web'], ['web/internal/copy'])), {})
 
     def test_an_unreadable_manifest_raises(self):
         with self.assertRaises(purity.PurityInputError):

@@ -15,8 +15,8 @@ on:
     inputs:
       runner:
         description: >-
-          The runner label for every job, such as a self-hosted pool's; empty runs
-          them on ubuntu-26.04. The cap below bounds one call's own shards whichever
+          The runner label for every job but `report`, such as a self-hosted pool's;
+          empty runs them on ubuntu-26.04. The cap below bounds one call's own shards whichever
           pool they take.
         required: false
         type: string
@@ -163,7 +163,8 @@ jobs:
     cache-mode: none
     needs: [plan, fuzz]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.shard_matrix != '[]' }}
-    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
+    # Its script calls gh, which GitHub's runner container image lacks.
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read

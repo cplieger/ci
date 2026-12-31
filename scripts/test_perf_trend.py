@@ -1478,6 +1478,22 @@ class Record(unittest.TestCase):
                 behind = self.stored()[1]['last']['guard_behind']
                 self.assertEqual(behind and behind[:8], want)
 
+    def test_a_plan_without_a_pr_set_never_measures_an_unchanged_head_again(self):
+        cell = {'shards': 1, 'cells': []}
+        for sets, guarded in (
+            ({'full': cell}, False),
+            ({'full': cell, 'pr': cell}, True),
+            ({}, True),
+        ):
+            with self.subTest(sets=sets):
+                self.assertEqual(perf_trend.pr_units({'sets': sets}) is not None, guarded)
+        p = tp(GOOD, 1)
+        _, summary = perf_trend.record(self.root, p, repo=REPO, issues=None, pr_units=None)
+        _, state = self.stored()
+        self.assertIsNone(state['last']['guard_behind'])
+        self.assertNotIn('guard', summary)
+        self.assertTrue(perf_trend.skip(state, p['commit'], p['runner']))
+
     def test_a_head_on_a_new_runner_is_measured_again(self):
         for n in range(1, 6):
             self.record(GOOD, n)

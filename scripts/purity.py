@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The promotion purity rule: a first-party dependency pinned at a `-dev.` version.
+"""What holds a nested lane back from a stable release: a first-party dependency pinned
+at a `-dev.` version, or a module path that gets no more stable versions.
 
 A stable release that ships such a pin hands its consumers a pre-release
 they never chose. promote.py refuses a promotion whose root carries one and
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING
 
 import inventory
 import workflow_commands
+from release_channels import ENDED_MODULES
 from release_channels import RELEASE_DEV_MARK as DEV_MARK
 
 if TYPE_CHECKING:
@@ -180,10 +182,22 @@ def is_purity_file(path: str) -> bool:
     return base in ('go.mod', 'package.json', 'jsr.json') or base.startswith('Dockerfile')
 
 
+def ended_module(path: str, text: str) -> list[str]:
+    """The hold of a go.mod whose module gets no more stable versions, else none."""
+    for raw in text.splitlines():
+        words = raw.split('//', 1)[0].split()
+        if len(words) == 2 and words[0] == 'module':
+            name = words[1].strip('"`')
+            if name in ENDED_MODULES:
+                return [f'{path}: {name} gets no more stable versions']
+            break
+    return []
+
+
 def lane_holds(files: dict[str, str], owner: Callable[[str], str | None]) -> dict[str, list[str]]:
-    """{lane: [violation, ...]} of each nested lane whose own purity files, among
-    {path: text}, pin a first-party dependency at a dev version; `owner` is
-    inventory.Repo.owner's. A root violation is no hold: the root cannot be
+    """{lane: [reason, ...]} of each nested lane whose own purity files, among
+    {path: text}, pin a first-party dependency at a dev version or whose module is
+    in ENDED_MODULES; `owner` is inventory.Repo.owner's. A root violation is no hold: the root cannot be
     held back, so promote.py refuses it. A file no artifact ships holds
     nothing. Raises PurityInputError for a manifest it cannot read."""
     held: dict[str, list[str]] = {}
@@ -194,6 +208,8 @@ def lane_holds(files: dict[str, str], owner: Callable[[str], str | None]) -> dic
         if lane is None or lane == '.':
             continue
         found = purity_violations({path: files[path]})
+        if path == f'{lane}/go.mod':
+            found += ended_module(path, files[path])
         if found:
             held.setdefault(lane, []).extend(found)
     return held
