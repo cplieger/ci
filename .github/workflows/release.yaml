@@ -564,16 +564,12 @@ jobs:
               IMAGE_LICENSES="Apache-2.0 AND GPL-2.0-or-later AND GPL-3.0-or-later" ;;
             docker-nut-upsd)
               IMAGE_LICENSES="Apache-2.0 AND GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-3-Clause AND MIT-CMU AND MIT" ;;
-            docker-renovate-scheduler)
-              IMAGE_LICENSES="Apache-2.0 AND AGPL-3.0-only" ;;
             docker-smtp-relay)
               IMAGE_LICENSES="Apache-2.0 AND (EPL-2.0 OR IPL-1.0)" ;;
             docker-radvd)
               IMAGE_LICENSES="Apache-2.0 AND BSD-4-Clause" ;;
             docker-caddy)
               IMAGE_LICENSES="Apache-2.0" ;;
-            docker-age)
-              IMAGE_LICENSES="Apache-2.0 AND BSD-3-Clause" ;;
             docker-fclones-scheduler)
               IMAGE_LICENSES="Apache-2.0 AND MIT" ;;
             subflux)

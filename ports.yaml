@@ -73,7 +73,8 @@ apps:
   - n: 3
     name: docker-renovate-scheduler
     repository: cplieger/docker-renovate-scheduler
-    ports: [9470/tcp]
+    ports: []
+    retired: true
   - n: 4
     name: forge-scout
     repository: cplieger/forge-scout

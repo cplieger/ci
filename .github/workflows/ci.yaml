@@ -1294,10 +1294,9 @@ jobs:
           # This job installs one global tool and no project packages.
           package-manager-cache: false
 
-      # VERSION follows the renovate/renovate image tag cplieger/docker-renovate-scheduler
-      # runs on dev; Renovate bumps the two separately, this one after npm's release-age
-      # wait. re2's install script builds the native regex engine Renovate runs, and
-      # from npm 12 on a dependency's install script runs only when --allow-scripts names it.
+      # Renovate bumps VERSION after npm's release-age wait. re2's install script builds
+      # the native regex engine Renovate runs, and from npm 12 on a dependency's install
+      # script runs only when --allow-scripts names it.
       - name: Install Renovate
         run: |
           set -euo pipefail
