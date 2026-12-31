@@ -458,26 +458,8 @@
       "renames_to": null
     },
     {
-      "repo": "docker-age",
-      "repo_id": 1255571695,
-      "decision": "transfer",
-      "expected_owner": "personal",
-      "state": "waiting",
-      "position": "middle",
-      "renames_to": null
-    },
-    {
       "repo": "docker-fclones-scheduler",
       "repo_id": 1172565928,
-      "decision": "transfer",
-      "expected_owner": "personal",
-      "state": "waiting",
-      "position": "middle",
-      "renames_to": null
-    },
-    {
-      "repo": "docker-renovate-scheduler",
-      "repo_id": 1266561600,
       "decision": "transfer",
       "expected_owner": "personal",
       "state": "waiting",
