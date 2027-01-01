@@ -5907,7 +5907,7 @@ class FirstPartyMajors(unittest.TestCase):
             {**FindingsOut.meta('httpx', public=True), 'archived': True},
             FindingsOut.meta('slogx'),
             {**FindingsOut.meta('envx', public=True), 'visibility': None},
-            {**FindingsOut.meta('reactive', public=True), 'id': 0},
+            {**FindingsOut.meta('ui-primitives', public=True), 'id': 0},
             CI_ROW,
         ]
         self.answers['users/cplieger'] = {'login': 'cplieger', 'type': 'User'}
@@ -5928,7 +5928,9 @@ class FirstPartyMajors(unittest.TestCase):
                 'go.mod': go_mod(
                     'github.com/cplieger/httpx/v4 v4.0.0', *(f'{m} v1.0.0' for m in hidden)
                 ),
-                'web/package.json': package_json(dependencies={'@cplieger/reactive': '^1.0.0'}),
+                'web/package.json': package_json(
+                    dependencies={'@cplieger/ui-primitives': '^1.0.0'}
+                ),
             },
             {'httpx': ['v5.0.0']},
         )
@@ -5949,7 +5951,7 @@ class FirstPartyMajors(unittest.TestCase):
         none = 'which names no public cplieger repository'
         for shown in (
             *(f'go.mod: requires {m}' for m in hidden),
-            'web/package.json: requires @cplieger/reactive ^1.0.0',
+            'web/package.json: requires @cplieger/ui-primitives ^1.0.0',
         ):
             self.assertIn(f'[error] {shown}, {none}\n', published)
         [consumer] = json.loads(out_path.read_text())['repos']
@@ -5959,7 +5961,11 @@ class FirstPartyMajors(unittest.TestCase):
             self.tag_reads(), [f'repositories/{repo_id("httpx")}/tags?per_page=100&page=1']
         )
         self.assertEqual(
-            [p for p in self.asked if any(n in p for n in ('slogx', 'envx', 'reactive', 'gone'))],
+            [
+                p
+                for p in self.asked
+                if any(n in p for n in ('slogx', 'envx', 'ui-primitives', 'gone'))
+            ],
             [],
         )
         self.assertEqual(sorted(self.asked[-3:]), proofs, 'the proofs follow every other read')
