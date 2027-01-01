@@ -45,7 +45,7 @@ permissions:
 # fixed repositories to prove a version before it ships.
 env:
   # renovate: datasource=go depName=github.com/cplieger/deadset/v2
-  DEADSET_VERSION: v2.0.0-dev.107
+  DEADSET_VERSION: v2.0.0-dev.109
 
 jobs:
   analyze:
