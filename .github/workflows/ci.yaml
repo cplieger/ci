@@ -1285,15 +1285,14 @@ jobs:
           # This job installs one global tool and no project packages.
           package-manager-cache: false
 
-      # VERSION follows the renovate/renovate image tag cplieger/docker-renovate-scheduler
-      # runs on dev; Renovate bumps the two separately, this one after npm's release-age
-      # wait. re2's install script builds the native regex engine Renovate runs, and
-      # from npm 12 on a dependency's install script runs only when --allow-scripts names it.
+      # Renovate bumps VERSION after npm's release-age wait. re2's install script builds
+      # the native regex engine Renovate runs, and from npm 12 on a dependency's install
+      # script runs only when --allow-scripts names it.
       - name: Install Renovate
         run: |
           set -euo pipefail
           # renovate: datasource=npm depName=renovate
-          VERSION=45.56.4
+          VERSION=45.57.3
           npm install --global --prefix "$RUNNER_TEMP" --allow-scripts=re2 "renovate@${VERSION}"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -1448,7 +1447,7 @@ jobs:
         id: comment-ratio-2
         if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/comment-audit@c2fbf32ff795a0ef2924bc8447d879c7f7b504e1 # v3
+        uses: cplieger/ci/actions/comment-audit@b449b5d4179ad882a8ba7f58a5823988e8d08339 # v3
 
       # No denylist, unlike comment-audit: a NOTICE is owed by every repo.
       - name: NOTICE audit
@@ -1463,7 +1462,7 @@ jobs:
         id: notice-audit-2
         if: ${{ github.repository != 'cplieger/ci' && needs.detect.outputs.stable != 'true' }}
         continue-on-error: true
-        uses: cplieger/ci/actions/notice-audit@c2fbf32ff795a0ef2924bc8447d879c7f7b504e1 # v3
+        uses: cplieger/ci/actions/notice-audit@b449b5d4179ad882a8ba7f58a5823988e8d08339 # v3
 
       # The migrating-tags and dashboard checks come from this workflow's own
       # commit, so they need no pin of their own.

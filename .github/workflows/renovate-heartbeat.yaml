@@ -1,11 +1,8 @@
 # Daily check that the resident Renovate deployment still opens pull requests.
 # Whatever stops it, its GitHub App then opens none in any repository of this
 # ci's owner; scripts/renovate_heartbeat.py reads that from GitHub search. One
-# issue in that owner's docker-renovate-scheduler, the image the deployment
-# runs, stays open while the window is empty and closes on the first run that
-# finds a pull request.
-# It cannot see a fault that only another authentication mode meets: the
-# image smoke test owns that.
+# issue in that owner's ci stays open while the window is empty and closes on
+# the first run that finds a pull request.
 name: Renovate heartbeat
 
 on:
@@ -20,7 +17,7 @@ on:
 
 permissions:
   contents: read
-  # The issue write happens in docker-renovate-scheduler via the CI_SCHEDULE PAT.
+  # The issue is written with the CI_SCHEDULE PAT.
 
 concurrency:
   group: renovate-heartbeat
@@ -60,7 +57,7 @@ jobs:
           # The App the resident Renovate container authenticates as.
           AUTHOR: app/tribble-trouble
           OWNER: ${{ github.repository_owner }}
-          REPO: ${{ github.repository_owner }}/docker-renovate-scheduler
+          REPO: ${{ github.repository_owner }}/ci
           # owner.ACCOUNT_HOLDER: an organization owner cannot be an assignee.
           ASSIGNEE: cplieger
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

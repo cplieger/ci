@@ -279,9 +279,7 @@ class Workflow(unittest.TestCase):
                     q = parse_qs(urlsplit(path).query)['q'][0]
                     self.assertIn(f' {scope}:{login} ', q)
                 (argv,) = tracker
-                self.assertEqual(
-                    argv[argv.index('--repo') + 1], f'{login}/docker-renovate-scheduler'
-                )
+                self.assertEqual(argv[argv.index('--repo') + 1], f'{login}/ci')
                 self.assertEqual(argv[argv.index('--mode') + 1], 'upsert')
                 self.assertEqual(argv[argv.index('--assignee') + 1], 'cplieger')
 
@@ -293,7 +291,7 @@ class Workflow(unittest.TestCase):
     def test_the_check_reads_the_owner_from_the_context(self):
         env = yaml.safe_load(WORKFLOW.read_text())['jobs']['check']['steps'][-1]['env']
         self.assertEqual(env['OWNER'], '${{ github.repository_owner }}')
-        self.assertEqual(env['REPO'], '${{ github.repository_owner }}/docker-renovate-scheduler')
+        self.assertEqual(env['REPO'], '${{ github.repository_owner }}/ci')
 
 
 if __name__ == '__main__':

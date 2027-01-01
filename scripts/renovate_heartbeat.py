@@ -66,7 +66,7 @@ def stalled_body(author, account, hours, since, newest, run_url) -> str:
     return '\n\n'.join(
         [
             f'`{author}` has opened no pull request from a `renovate/` branch in any `{account}` repository in the last {hours} hours, since {since}. {seen}',
-            'This watches the resident Renovate deployment, which runs docker-renovate-scheduler with a GitHub App token, so it notices the deployment stopping whatever the cause. It cannot see a fault that only another authentication mode meets: the image smoke test covers clone URLs that carry a token.',
+            'This watches the resident Renovate deployment, which runs with the key of a GitHub App, so it notices the deployment stopping whatever the cause.',
             CHECKLIST,
             'This issue is checked daily and closes once the App opens a pull request again.',
             f'Run: {run_url}',
