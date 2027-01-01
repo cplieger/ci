@@ -114,9 +114,7 @@ apps:
     retired: true
   - n: 13
     name: tocsin
-    # tocsin is knell's name after the org migration; until then its repository
-    # is cplieger/knell.
-    repository: cplieger/knell
+    repository: escarcelle/tocsin
     ports: [9190/tcp, 9191/tcp]
   - name: docker-caddy
     repository: cplieger/docker-caddy
