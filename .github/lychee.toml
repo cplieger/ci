@@ -70,11 +70,11 @@ exclude = [
 
   # A timeout or 403 to a datacenter IP (checked 2027-01-01 from two networks: the
   # same page answers 200 from the other one), protection against crawlers. Scoped
-  # to the manuals, which is all that the repos link.
-  '^https://www\.gnu\.org/software/',
+  # to the pages of its programs, which is all that the repos link.
+  '^https://www\.gnu\.org/software/[^/]+/',
 
   # 403 to a program, opens in a browser (checked 2027-01-01).
-  '^https://stackoverflow\.com/',
+  '^https?://stackoverflow\.com/',
 
   # 403 when the runner's IP has used up GitHub's calls without a sign-in, 200
   # otherwise (checked 2027-01-01). forgeapi links the list of API versions.
