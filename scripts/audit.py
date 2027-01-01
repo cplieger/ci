@@ -261,8 +261,8 @@ ACCEPTED: dict[str, dict[str, str]] = {}
 PRIVATE_ON_DEV = frozenset({'manade-test'})
 
 # Libraries on their way to the organisation escarcelle. Once one is gone from here, a
-# requirement on its old name is no fault: GitHub forwards it, and Go's store and npm keep
-# every old version. It gets no newer one under that name, so there is no major to grade.
+# requirement on its old name is no fault: GitHub forwards it, and Go's store and npm serve
+# the versions in use. It gets no newer one under that name, so there is no major to grade.
 MOVING_LIBRARIES = frozenset({
     'access', 'animap', 'arrapi', 'deadset', 'forgeapi', 'go', 'jellyapi', 'langtag', 'plexapi',
     'reactive', 'releasename', 'toolbelt', 'ui', 'web-terminal-engine', 'web-terminal-ui',
@@ -1848,7 +1848,7 @@ def requirement_findings(s, proofs, majors):
     whose major is below its target's latest stable one warns. A target's tags
     are consulted only when the proof pass proved it public, and every other
     target gives the one line, so a public line never tells an absent repository
-    from a private one."""
+    from a private one. One of MOVING_LIBRARIES that is not listed gives none."""
     s['stale_majors'] = []
     for r in s.get('requirements') or []:
         at = f'{r["path"]}: requires {r["shown"]}'
