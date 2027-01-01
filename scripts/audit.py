@@ -256,6 +256,10 @@ HUB_MARKER_END = '<!-- hub-overview END -->'
 # Every entry needs a reason; remove it once the deviation is fixed.
 ACCEPTED: dict[str, dict[str, str]] = {}
 
+# Private repos whose one branch is `dev`, so that a merge there never needs the
+# approval a merge into `main` does: manade-test only runs manade's test jobs.
+PRIVATE_ON_DEV = frozenset({'manade-test'})
+
 # Expected spdx_id per repo; a repo not listed is Apache-2.0.
 # Values are what GitHub's licensee reports: it cannot tell -only from
 # -or-later, so a GPL-3.0-or-later repo reads GPL-3.0.
@@ -1922,7 +1926,11 @@ def compliance(s):
         hard.append(
             f'default_branch=dev on a single-main repo (want main; {s["name"]} publishes from main directly)'
         )
-    elif s['default_branch'] == 'dev' and s['visibility'] == 'private':
+    elif (
+        s['default_branch'] == 'dev'
+        and s['visibility'] == 'private'
+        and s['name'] not in PRIVATE_ON_DEV
+    ):
         hard.append(
             'default_branch=dev on a private repo (want main, because the two-branch model enrols public repos only)'
         )

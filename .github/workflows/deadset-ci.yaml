@@ -15,7 +15,7 @@ on:
       report-only:
         description: >-
           The targets, a JSON list, whose findings are reported without failing the job;
-          a refusal, a run with no answer or a partial run still fails it.
+          a refusal or a run with no answer still fails it.
         type: string
         default: '[]'
       repository:
@@ -40,16 +40,12 @@ on:
 permissions:
   contents: read
 
-# deadset refuses an analyzer whose report schema it does not accept (exit 3),
-# so these pins only work as a set: the meta ci.yaml's deadset-canary job runs
-# this workflow over fixed repositories to prove each set before it ships.
+# One version for deadset and its TypeScript worker, which deadset refuses at any
+# other (exit 3): the meta ci.yaml's deadset-canary job runs this workflow over
+# fixed repositories to prove a version before it ships.
 env:
   # renovate: datasource=go depName=github.com/cplieger/deadset/v2
-  DEADSET_VERSION: v2.0.0-dev.59
-  # renovate: datasource=go depName=github.com/cplieger/deadset-go/v2
-  DEADSET_GO_VERSION: v2.0.0-dev.80
-  # renovate: datasource=npm depName=@cplieger/deadset-ts
-  DEADSET_TS_VERSION: 8.0.0-dev.36
+  DEADSET_VERSION: v2.0.0-dev.109
 
 jobs:
   analyze:
@@ -100,8 +96,8 @@ jobs:
 
       # Each target gets a numbered folder of the work folder for its central
       # file, census and run. A nested target's central file names go alone,
-      # because deadset-ts at the root already reads every tsconfig under it;
-      # its deadset.json still outranks the central file.
+      # because the root's run already reads every tsconfig under it; its
+      # deadset.json still outranks the central file.
       - name: Resolve targets
         id: target
         env:
@@ -134,16 +130,8 @@ jobs:
             if [ -f "$target/Dockerfile" ]; then kind=application; fi
             central_languages='[]'
             if [ "$target" != . ]; then central_languages='["go"]'; fi
-            # cplieger/go/api writes what a call returns as JSON, and deadset does not
-            # follow a function's result into another module (cplieger/deadset#709), so
-            # it takes each field of an answer for one that nothing reads.
-            severity='{}'
-            if grep -qE '^(require)?[[:space:]]*github\.com/cplieger/go/api(/v[0-9]+)?[[:space:]]+v' "$target/go.mod" 2> /dev/null; then
-              severity='{"DS1301":"warn"}'
-            fi
-            jq -n --arg kind "$kind" --argjson languages "$central_languages" --argjson severity "$severity" \
-              '{target: {kind: $kind}} + if $languages == [] then {} else {analysis: {languages: $languages}} end
-                + if $severity == {} then {} else {severity: $severity} end' \
+            jq -n --arg kind "$kind" --argjson languages "$central_languages" \
+              '{target: {kind: $kind}} + if $languages == [] then {} else {analysis: {languages: $languages}} end' \
               > "$work/$i/central.json"
             i=$((i + 1))
           done < <(jq -r '.[]' <<< "$TARGETS")
@@ -174,8 +162,8 @@ jobs:
           go-version: stable
           cache: false
 
-      # setup-go exports GOTOOLCHAIN=local, and deadset and deadset-go may need
-      # a newer Go than the target's go.mod or the `stable` manifest names.
+      # setup-go exports GOTOOLCHAIN=local, and deadset may need a newer Go
+      # than the target's go.mod or the `stable` manifest names.
       # The go command never retries a module proxy fetch, and proxy.golang.org
       # intermittently resets a download stream (HTTP/2 INTERNAL_ERROR).
       # `go install pkg@version` fails when the module's newest go.mod cannot be
@@ -215,12 +203,11 @@ jobs:
           install_pinned github.com/cplieger/deadset/v2/cmd/deadset "$DEADSET_VERSION"
 
       # The census is the plan `deadset analyze` makes from the same flags, so
-      # the job installs exactly the analyzers that run invokes. Its
-      # no-program failure is deadset's answer that a target holds no
-      # program; any other failure fails the job, never reads as no languages.
-      # An empty analyzer list is valid: deadset reads proto in process
-      # (deadset-spec contract/census.schema.json). Each target's census, the
-      # folders it reads and whether it is analyzed stay in its work folder.
+      # the job installs exactly what that run needs. It names go, which deadset
+      # reads itself, and ts, which its worker reads. Its no-program failure is
+      # deadset's answer that a target holds no program; any other failure fails
+      # the job, never reads as no languages. Each target's census, the folders
+      # it reads and whether it is analyzed stay in its work folder.
       - name: Languages in scope (deadset)
         id: census
         env:
@@ -237,14 +224,17 @@ jobs:
             cat "$2/census.err" >&2
             return "$rc"
           }
-          # answered <work folder> <target>: fails unless the census names the languages in scope and their analyzers.
+          # answered <work folder> <target>: fails unless the census names the languages in scope.
           answered() {
-            if jq -e '(.languages | type == "array" and length > 0) and (.analyzers | type == "array")' \
-              "$1/census.json" > /dev/null 2>&1; then
+            if jq -e '.languages | type == "array" and length > 0' "$1/census.json" > /dev/null 2>&1; then
               return 0
             fi
-            gha_annotate error 'deadset print-languages wrote no census naming the languages in scope and their analyzers at %s, so nothing was checked.' "$2"
+            gha_annotate error 'deadset print-languages wrote no census naming the languages in scope at %s, so nothing was checked.' "$2"
             return 1
+          }
+          # in_scope <language> <work folder>: whether the census there names the language.
+          in_scope() {
+            jq -e --arg language "$1" '.languages | any(.language == $language)' "$2/census.json" > /dev/null
           }
           # under <target> <folder below it>: that folder from the repository root.
           under() {
@@ -283,12 +273,12 @@ jobs:
             fi
             if ! answered "$dir" "$target"; then exit 1; fi
             # The Go modules whose go.mod git tracks below the target, its own
-            # included, outside the folders deadset-go's module search skips:
-            # when the census names deadset-go, the install step downloads their
-            # requirements, so any of them the analysis loads is ready.
+            # included, outside the folders deadset's module search skips: with
+            # Go in scope, the install step downloads their requirements, so any
+            # of them the analysis loads is ready.
             mods=()
             if ! files=$(cd "$target" && git ls-files -- ':(glob)**/go.mod'); then
-              gha_annotate error 'git ls-files failed at %s, so the modules deadset-go loads there are unknown.' "$target"
+              gha_annotate error 'git ls-files failed at %s, so the Go modules deadset loads there are unknown.' "$target"
               exit 1
             fi
             while IFS= read -r file; do
@@ -298,11 +288,10 @@ jobs:
               esac
               mods+=("$(dirname -- "$file")")
             done <<< "$files"
-            # With no go.mod of its own, a target would have deadset-go load all
-            # the modules below it as one program, whose time and memory grow
-            # with each module, so it leaves Go to them: each is its own target.
-            if [ ! -f "$target/go.mod" ] && [ "${#mods[@]}" -gt 0 ] \
-              && jq -e '.languages | any(.language == "go")' "$dir/census.json" > /dev/null; then
+            # With no go.mod of its own, a target would have deadset load all the
+            # modules below it as one program, whose time and memory grow with
+            # each module, so it leaves Go to them: each is its own target.
+            if [ ! -f "$target/go.mod" ] && [ "${#mods[@]}" -gt 0 ] && in_scope go "$dir"; then
               provenance=$(jq -r '.languages[] | select(.language == "go") | .provenance' "$dir/census.json")
               if [ "$provenance" != detected ]; then
                 gha_annotate error '%s has no go.mod, so each Go module below it is its own target, but go is in scope there (%s). Leave go out of its analysis.languages.' "$target" "$provenance"
@@ -323,55 +312,39 @@ jobs:
               fi
               if ! answered "$dir" "$target"; then exit 1; fi
             fi
-            analyzers="$(jq -r '.analyzers | map(.name) | join(",")' "$dir/census.json")"
-            ran="analyzers $analyzers"
-            if [ -z "$analyzers" ]; then ran="no analyzer: deadset reads these languages itself"; fi
-            echo "$target: analysis.languages $(jq -r '[.languages[] | "\(.language) (\(.provenance))"] | join(", ")' "$dir/census.json"); $ran"
-            target_go=false
-            target_ts=false
-            IFS=, read -ra names <<< "$analyzers"
-            for name in "${names[@]}"; do
-              case "$name" in
-                deadset-go) target_go=true ;;
-                deadset-ts) target_ts=true ;;
-                *)
-                  gha_annotate error 'deadset would run the analyzer %s at %s, and this check installs only deadset-go and deadset-ts. Leave providers.analyzers out of deadset.json.' "$name" "$target"
-                  exit 1
-                  ;;
-              esac
-            done
-            if [ "$target_go" = true ]; then
+            echo "$target: analysis.languages $(jq -r '[.languages[] | "\(.language) (\(.provenance))"] | join(", ")' "$dir/census.json")"
+            if in_scope go "$dir"; then
               go=true
               for mod in "${mods[@]}"; do go_dirs+=("$(under "$target" "$mod")"); done
             fi
-            # JavaScript with no package.json, such as a node script, has nothing
-            # to install.
-            manifests=0
-            projects=0
-            if ! files=$(cd "$target" && git ls-files -- ':(glob)**/package-lock.json' ':(glob)**/package.json'); then
-              gha_annotate error 'git ls-files failed at %s, so its package.json and package-lock.json files are unknown.' "$target"
-              exit 1
-            fi
-            while IFS= read -r file; do
-              case "/$file" in
-                /) continue ;;
-                */node_modules/* | */testdata/* | */vendor/* | */.*/*) continue ;;
-                */package.json) manifests=$((manifests + 1)) ;;
-                *)
-                  if [ "$target_ts" = true ]; then
+            if in_scope ts "$dir"; then
+              ts=true
+              # JavaScript with no package.json, such as a node script, has
+              # nothing to install.
+              manifests=0
+              projects=0
+              if ! files=$(cd "$target" && git ls-files -- ':(glob)**/package-lock.json' ':(glob)**/package.json'); then
+                gha_annotate error 'git ls-files failed at %s, so its package.json and package-lock.json files are unknown.' "$target"
+                exit 1
+              fi
+              while IFS= read -r file; do
+                case "/$file" in
+                  /) continue ;;
+                  */node_modules/* | */testdata/* | */vendor/* | */.*/*) continue ;;
+                  */package.json) manifests=$((manifests + 1)) ;;
+                  *)
                     project=$(dirname -- "$file")
                     printf '%s\n' "$project" >> "$dir/npm_dirs"
                     npm_dirs+=("$(under "$target" "$project")")
                     projects=$((projects + 1))
-                  fi
-                  ;;
-              esac
-            done <<< "$files"
-            if [ "$target_ts" = true ] && [ "$manifests" -gt 0 ] && [ "$projects" -eq 0 ]; then
-              gha_annotate error 'TypeScript is in scope at %s (%s), but no package-lock.json is tracked under it, so its dependencies cannot be installed for deadset-ts. Commit the lockfile, or add a deadset.json there whose analysis.languages leaves ts out.' "$target" "$(jq -r '.languages[] | select(.language == "ts") | .provenance' "$dir/census.json")"
-              exit 1
+                    ;;
+                esac
+              done <<< "$files"
+              if [ "$manifests" -gt 0 ] && [ "$projects" -eq 0 ]; then
+                gha_annotate error 'TypeScript is in scope at %s (%s), but no package-lock.json is tracked under it, so its dependencies cannot be installed for deadset. Commit the lockfile, or add a deadset.json there whose analysis.languages leaves ts out.' "$target" "$(jq -r '.languages[] | select(.language == "ts") | .provenance' "$dir/census.json")"
+                exit 1
+              fi
             fi
-            if [ "$target_ts" = true ]; then ts=true; fi
             echo true > "$dir/analyze"
             analyze=true
           done
@@ -396,9 +369,12 @@ jobs:
           package-manager-cache: false
           node-version: '26'
 
-      # deadset-go loads packages with GOPROXY=off, and deadset-ts resolves
-      # imports through each project's node_modules.
-      - name: Install analyzers and dependencies
+      # deadset loads Go packages with GOPROXY=off, and its worker resolves
+      # imports through each project's node_modules. A project's .npmrc may name
+      # the program npm runs for a git dependency, so none is taken. No registry
+      # holds the worker of a deadset release, so it is packed from that
+      # release's tag, and the version set here is the build deadset asks it for.
+      - name: Install worker and dependencies
         if: ${{ steps.census.outputs.analyze == 'true' }}
         env:
           CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
@@ -409,7 +385,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$CI_TOOLS/gha-log.sh"
-          # Install deadset's retry and install_pinned, for the same proxy faults.
+          # Install deadset's retry, for the same kind of fault.
           retry() {
             local attempt=1 max=4 delay=5
             until "$@"; do
@@ -423,106 +399,33 @@ jobs:
               delay=$((delay * 2))
             done
           }
-          install_pinned() {
-            local scratch
-            scratch="$(mktemp -d "$RUNNER_TEMP/install.XXXXXX")"
-            (cd "$scratch" && go mod init install && retry go get "$1@$2" && go install "$1")
+          # git refuses to clone into what an interrupted attempt left.
+          clone_deadset() {
+            rm -rf "$1"
+            git clone --quiet --depth 1 --branch "$DEADSET_VERSION" https://github.com/cplieger/deadset.git "$1"
           }
           if [ "$GO" = true ]; then
-            install_pinned github.com/cplieger/deadset-go/v2/cmd/deadset-go "$DEADSET_GO_VERSION"
             while IFS= read -r dir; do
               if [ -z "$dir" ]; then continue; fi
               (cd "$dir" && retry go mod download)
             done < <(printf '%s\n' "$GO_DIRS")
           fi
           if [ "$TS" = true ]; then
-            npm install --global --ignore-scripts --no-audit --no-fund \
-              "@cplieger/deadset-ts@${DEADSET_TS_VERSION}"
+            work="$(mktemp -d "$RUNNER_TEMP/worker.XXXXXX")"
+            retry clone_deadset "$work/deadset"
+            (
+              cd "$work/deadset/internal/frontends/js/npm"
+              retry npm ci --ignore-scripts --no-audit --no-fund
+              npm version --no-git-tag-version "${DEADSET_VERSION#v}"
+              npm pack --loglevel=warn --pack-destination "$work"
+              retry npm install --global --ignore-scripts --no-audit --no-fund "$work"/*.tgz
+            )
           fi
           while IFS= read -r dir; do
             if [ -z "$dir" ]; then continue; fi
             gha_say 'npm ci in %s' "$dir"
-            (cd "$dir" && npm ci --ignore-scripts --no-audit --no-fund)
+            (cd "$dir" && npm ci --ignore-scripts --allow-git=none --no-audit --no-fund)
           done < <(printf '%s\n' "$NPM_DIRS")
-
-      - name: Setup Python
-        if: ${{ steps.census.outputs.analyze == 'true' && inputs.repository != '' }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-
-      # deadset refuses a report value its own deadset-spec lacks, and a spec dev
-      # tag may add one without moving schema_version, so a deadset pin on an
-      # older spec than an analyzer pin fails any run whose analyzer writes such
-      # a value (exit 3), which the canary's targets may never do. The pins move
-      # only in a pull request on ci itself, whose deadset-canary (the one caller
-      # that passes repository) checks each pin set here before it merges. A Go
-      # product's spec is its build info's deadset-spec dependency; deadset-ts's
-      # npm package names none, so its corpus.lock.json does.
-      - name: Spec skew (deadset)
-        if: ${{ steps.census.outputs.analyze == 'true' && inputs.repository != '' }}
-        env:
-          CI_TOOLS: ${{ runner.temp }}/cplieger-ci/scripts
-          GO: ${{ steps.census.outputs.go }}
-          TS: ${{ steps.census.outputs.ts }}
-        run: |
-          set -euo pipefail
-          . "$CI_TOOLS/gha-log.sh"
-          spec_go() {
-            go version -m "$(command -v "$1")" | awk '
-              held { if ($1 != "=>") print version; held = 0 }
-              $1 == "dep" && $2 ~ /^github\.com\/cplieger\/deadset-spec(\/v[0-9]+)?$/ && $3 != "(devel)" { version = $3; held = 1 }
-              END { if (held) print version }'
-          }
-          # SemVer 2.0.0 precedence (semver.org, item 11): exit 0 when $1 precedes $2.
-          precedes() {
-            python3 - "$1" "$2" <<'PY'
-          import re, sys
-          def key(v):
-              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", v)
-              if not m:
-                  sys.exit(2)
-              pre = m.group(4)
-              ids = [(0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre.split(".")] if pre else []
-              return [int(m.group(i)) for i in (1, 2, 3)], pre is None, ids
-          sys.exit(0 if key(sys.argv[1]) < key(sys.argv[2]) else 1)
-          PY
-          }
-          host="$(spec_go deadset)"
-          if [ -z "$host" ]; then
-            gha_annotate error "deadset %s records no deadset-spec version in its build info, so its spec cannot be checked against the analyzers'." "$DEADSET_VERSION"
-            exit 1
-          fi
-          analyzers=()
-          if [ "$GO" = true ]; then
-            analyzers+=("deadset-go $DEADSET_GO_VERSION $(spec_go deadset-go)")
-          fi
-          if [ "$TS" = true ]; then
-            lock="$RUNNER_TEMP/deadset-ts-corpus.lock.json"
-            curl -fsSL --connect-timeout 10 --max-time 60 --retry 7 --retry-max-time 150 --retry-all-errors -o "$lock" \
-              "https://raw.githubusercontent.com/cplieger/deadset-ts/v${DEADSET_TS_VERSION}/corpus.lock.json"
-            analyzers+=("deadset-ts $DEADSET_TS_VERSION $(jq -r '.tag // empty' "$lock")")
-          fi
-          skewed=0
-          for entry in "${analyzers[@]}"; do
-            read -r name version spec <<<"$entry"
-            if [ -z "${spec:-}" ]; then
-              gha_annotate error "%s %s names no deadset-spec version, so its spec cannot be checked against deadset's." "$name" "$version"
-              exit 1
-            fi
-            rc=0
-            precedes "$host" "$spec" || rc=$?
-            if [ "$rc" -eq 0 ]; then
-              gha_annotate error 'deadset %s is on deadset-spec %s, older than %s %s on deadset-spec %s, so deadset refuses report values that analyzer may write. Move the deadset pin to a release on deadset-spec %s or newer.' "$DEADSET_VERSION" "$host" "$name" "$version" "$spec" "$spec"
-              skewed=1
-              continue
-            elif [ "$rc" -ne 1 ]; then
-              gha_annotate error 'the deadset-spec versions %s and %s cannot be ordered.' "$host" "$spec"
-              exit 1
-            fi
-            echo "$name $version on deadset-spec $spec; deadset $DEADSET_VERSION on deadset-spec $host"
-          done
-          [ "$skewed" -eq 0 ] || exit 1
 
       # deadset reads deadset.json, deadset-ignore.json, deadset-baseline.json
       # and deadset-edges.json at the target root only.
@@ -573,10 +476,10 @@ jobs:
             (cd "$target" && deadset print-config --target=. --central="$dir/central.json") \
               | jq -r '"target.kind \(.target.kind) (\(.provenance["target.kind"]))"' \
               || true
-            (cd "$target" && deadset analyze --target=. --central="$dir/central.json" --run-dir="$dir/run" \
-              --formats=text,sarif --exit-code="$EXIT_CODE") || rc=$?
-            if { [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; } && [ ! -s "$dir/run/report.json.sarif" ]; then
-              gha_annotate error 'deadset exited %s at %s but wrote no SARIF report to %s/run/report.json.sarif, though --formats=text,sarif asked for one, so its findings cannot reach code scanning.' "$rc" "$target" "$dir"
+            (cd "$target" && deadset analyze --target=. --central="$dir/central.json" \
+              --formats=text,sarif --sarif="$dir/report.sarif" --exit-code="$EXIT_CODE") || rc=$?
+            if { [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; } && [ ! -s "$dir/report.sarif" ]; then
+              gha_annotate error 'deadset exited %s at %s but wrote no SARIF report to %s/report.sarif, so its findings cannot reach code scanning.' "$rc" "$target" "$dir"
               return 1
             fi
             # Prepare SARIF uploads a target's report only when this records a verdict.
@@ -586,7 +489,7 @@ jobs:
             case "$rc" in
               0)
                 if [ "$report_only" = true ] \
-                  && [ "$(jq '[.runs[].results[]?] | length' "$dir/run/report.json.sarif" 2> /dev/null)" = 0 ]; then
+                  && [ "$(jq '[.runs[].results[]?] | length' "$dir/report.sarif" 2> /dev/null)" = 0 ]; then
                   gha_annotate notice 'deadset reports nothing at %s, so it can leave the report-only list.' "$target"
                 fi
                 ;;
@@ -604,14 +507,6 @@ jobs:
                 ;;
               3)
                 gha_annotate error 'deadset produced no answer at %s (exit 3), so nothing was checked. The class line above names the cause: a setup failure is fixed in the repository, a run failure in the install or the tools.' "$target"
-                return 1
-                ;;
-              4)
-                gha_annotate error 'deadset left a cross-language finding pending at %s (exit 4): a deadset-edges.json edge names a side no analyzer in this run reported, so the finding was neither confirmed nor cleared. Check that analysis.languages holds every language the edge spans. At a root with no go.mod, Go belongs to its modules, and no run sees an edge from the root into a module.' "$target"
-                return 1
-                ;;
-              5)
-                gha_annotate error 'deadset published no verdict at %s (exit 5, partial): a checker failed a question, so deadset withholds every finding there, report-only or not. The stop line above names the failure, and %s/run/report.json lists it under checker_failures.' "$target" "$dir"
                 return 1
                 ;;
               127)
@@ -656,10 +551,10 @@ jobs:
 
       # upload-sarif applies `category:` only to a run with no automationDetails
       # (populateRunAutomationDetails in https://github.com/github/codeql-action/blob/v4.39.7/src/upload-lib.ts),
-      # so each run carries its target's category as that id, `deadset/` at the
-      # root and `deadset/<dir>/` for a nested target, which also drops
-      # deadset's per-language ids; an upload replaces, for each tool it
-      # carries, that tool's alerts in the category.
+      # and deadset gives its one run an id that names the languages, so each
+      # report carries its target's category there instead, `deadset/` at the
+      # root and `deadset/<dir>/` for a nested target; an upload replaces that
+      # category's alerts.
       # GitHub takes at most 20 runs in one upload, and the action combines a
       # folder's reports into one, so the reports go into batch folders of at
       # most 20 runs, one per upload step below. Only a report whose run the step
@@ -678,14 +573,12 @@ jobs:
           limit=20
           steps=4
           batch=0
-          runs=0
-          # An upload step registers each category and tool it sends, both with
-          # every character outside [A-Za-z0-9_] read as `_` and letters
-          # upper-cased (upload-lib.ts above, validateUniqueCategory), and the
-          # action refuses a later upload step that sends one registered by an
-          # earlier step; within one upload they may repeat. The keys here are
-          # the action's for ASCII folder and tool names, and a run whose tool
-          # name is not a string is left to the action.
+          reports=0
+          # An upload step registers each category it sends, with every character
+          # outside [A-Za-z0-9_] read as `_` and letters upper-cased (upload-lib.ts
+          # above, validateUniqueCategory), and the action refuses a later upload
+          # step that sends one registered by an earlier step; within one upload
+          # they may repeat. The keys here are the action's for ASCII folder names.
           declare -A keys=() key_batch=()
           count=$(cat "$WORK/count")
           if ! [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
@@ -694,7 +587,7 @@ jobs:
           fi
           for ((i = 0; i < count; i++)); do
             dir="$WORK/$i"
-            sarif="$dir/run/report.json.sarif"
+            sarif="$dir/report.sarif"
             if [ ! -f "$sarif" ]; then continue; fi
             target=$(cat "$dir/target")
             if [ ! -f "$dir/verdict" ] || [ "$(cat "$dir/verdict")" != true ]; then
@@ -707,29 +600,18 @@ jobs:
               category="deadset/$target/"
               prefix="$target/"
             fi
-            n=$(jq '.runs | length' "$sarif")
-            if [ "$runs" -gt 0 ] && [ $((runs + n)) -gt "$limit" ]; then
+            if [ "$reports" -eq "$limit" ]; then
               batch=$((batch + 1))
-              runs=0
+              reports=0
             fi
-            runs=$((runs + n))
-            run_keys=$(jq -r --arg id "$category" '
-              def key: if type == "string" then gsub("[^A-Za-z0-9_]"; "_") | ascii_upcase
-                elif . == null then "_" else empty end;
-              .runs[] | objects | "\($id | key)_\(.tool?.driver?.name? | key)"
-            ' "$sarif")
-            clash=""
-            while IFS= read -r key; do
-              if [ -z "$key" ]; then continue; fi
-              if [ -z "${keys[$key]:-}" ]; then
-                keys[$key]=$target
-                key_batch[$key]=$batch
-              elif [ "${key_batch[$key]}" -lt "$batch" ]; then
-                clash=${keys[$key]}
-              fi
-            done <<< "$run_keys"
-            if [ -n "$clash" ]; then
-              gha_annotate error 'the upload action refuses the batch that holds %s, since %s, in an earlier upload, has a code scanning category that reads the same for one analyzer. Rename one of the folders.' "$target" "$clash"
+            reports=$((reports + 1))
+            key=${category//[^A-Za-z0-9_]/_}
+            key=${key^^}
+            if [ -z "${keys[$key]:-}" ]; then
+              keys[$key]=$target
+              key_batch[$key]=$batch
+            elif [ "${key_batch[$key]}" -lt "$batch" ]; then
+              gha_annotate error 'the upload action refuses the batch that holds %s, since %s, in an earlier upload, has a code scanning category that reads the same. Rename one of the folders.' "$target" "${keys[$key]}"
             fi
             mkdir -p "$WORK/upload/$batch"
             jq --arg prefix "$prefix" --arg id "$category" '

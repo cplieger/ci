@@ -77,11 +77,6 @@ rules:
       # `# renovate:` comment, which is this repo's standard pinning pattern
       # (same class as the curl-installed binaries zizmor doesn't flag).
       - ci.yaml
-      # deadset-ci's deadset-ts install: one exact `# renovate:` npm pin,
-      # installed with --ignore-scripts. zizmor reads no ignore comment inside
-      # a run block, so this silences the rule for every step of
-      # deadset-ci.yaml: review any new ad-hoc install there by hand.
-      - deadset-ci.yaml
       # copy-of-check's TypeScript compiler: one exact `# renovate:` npm pin,
       # the version ci.yaml's copy-of job installs. As above, this silences the
       # rule for every step of self-tests.yaml: review a new ad-hoc install by hand.
