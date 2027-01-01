@@ -260,6 +260,14 @@ ACCEPTED: dict[str, dict[str, str]] = {}
 # approval a merge into `main` does: manade-test only runs manade's test jobs.
 PRIVATE_ON_DEV = frozenset({'manade-test'})
 
+# Libraries on their way to the organisation escarcelle. Once one is gone from here, a
+# requirement on its old name is no fault: GitHub forwards it, and Go's store and npm keep
+# every old version. It gets no newer one under that name, so there is no major to grade.
+MOVING_LIBRARIES = frozenset({
+    'access', 'animap', 'arrapi', 'deadset', 'forgeapi', 'go', 'jellyapi', 'langtag', 'plexapi',
+    'reactive', 'releasename', 'toolbelt', 'ui', 'web-terminal-engine', 'web-terminal-ui',
+})  # fmt: skip
+
 # Expected spdx_id per repo; a repo not listed is Apache-2.0.
 # Values are what GitHub's licensee reports: it cannot tell -only from
 # -or-later, so a GPL-3.0-or-later repo reads GPL-3.0.
@@ -1844,6 +1852,8 @@ def requirement_findings(s, proofs, majors):
     s['stale_majors'] = []
     for r in s.get('requirements') or []:
         at = f'{r["path"]}: requires {r["shown"]}'
+        if r['repo'] in MOVING_LIBRARIES and r['repo'] not in proofs:
+            continue
         if proofs.get(r['repo']) is not True:
             s['errors'].append(f'{at}, which names no public {OWNER} repository')
             continue

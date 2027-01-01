@@ -5804,6 +5804,24 @@ class FirstPartyMajors(unittest.TestCase):
                     if owned is not None:
                         self.assertEqual([p for p in self.asked if 'httpx' in p], [])
 
+    def test_a_library_that_has_moved_is_no_fault(self):
+        files = {
+            'go.mod': go_mod(
+                'github.com/cplieger/go/health v1.2.0',
+                'github.com/cplieger/plexapi/v4 v4.0.0',
+                'github.com/cplieger/gone v1.0.0',
+            ),
+            'web/package.json': package_json(dependencies={'@cplieger/reactive': '^1.0.0'}),
+        }
+        none = 'which names no public cplieger repository'
+        gone = f'go.mod: requires github.com/cplieger/gone, {none}'
+        moved = self.OWNED - {'go', 'reactive'}
+        self.assertEqual(self.grade(files, {}, owned=moved), ([], [gone]))
+        # Still listed here, and not public at its proof: that is no move.
+        got = self.grade(files, {}, owned=moved | {'plexapi'}, settings={'plexapi': 404})
+        plexapi = f'go.mod: requires github.com/cplieger/plexapi/v4, {none}'
+        self.assertEqual(got, ([], [plexapi, gone]))
+
     def test_a_tag_read_that_raises_is_that_requirement_s_error_alone(self):
         with unittest.mock.patch.object(
             audit.release_channels, 'tags_by_lane', side_effect=RuntimeError('x')
