@@ -68,6 +68,18 @@ exclude = [
   # name AniDB as a mapping source.
   '^https://anidb\.net/?$',
 
+  # A timeout or 403 to a datacenter IP (checked 2027-01-01 from two networks: the
+  # same page answers 200 from the other one), protection against crawlers. Scoped
+  # to the manuals, which is all that the repos link.
+  '^https://www\.gnu\.org/software/',
+
+  # 403 to a program, opens in a browser (checked 2027-01-01).
+  '^https://stackoverflow\.com/',
+
+  # 403 when the runner's IP has used up GitHub's calls without a sign-in, 200
+  # otherwise (checked 2027-01-01). forgeapi links the list of API versions.
+  '^https://api\.github\.com/versions$',
+
   # 404 by design: the placeholder repo in the release-maintenance dashboard
   # fixtures (scripts/testdata). The PR numbers are invented test data that
   # scripts/test_release_maintenance.py matches by text, so no real PR fits.
