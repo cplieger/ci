@@ -40,7 +40,6 @@ DEPLOYED_IMAGE_REPOS = frozenset(
         'forge-scout',
         'knell',
         'marotte',
-        'pg-autodump',
         'plex-exporter',
         'plex-language-sync',
         'seadex-scout',

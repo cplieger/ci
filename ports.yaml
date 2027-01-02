@@ -90,7 +90,8 @@ apps:
   - n: 7
     name: pg-autodump
     repository: cplieger/pg-autodump
-    ports: [9472/tcp]
+    ports: []
+    retired: true
   - n: 8
     name: plex-exporter
     repository: cplieger/plex-exporter
