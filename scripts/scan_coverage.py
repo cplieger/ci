@@ -66,7 +66,6 @@ FROM_SOURCE: dict[str, dict[str, tuple[str, ...]]] = {
     'docker-radvd': {f'{SBOM_DIR}/radvd.cdx.json': ('radvd',)},
     'docker-rsync-scheduler': {f'{SBOM_DIR}/rsync-scheduler.cdx.json': ('rsync',)},
     'docker-smtp-relay': {f'{SBOM_DIR}/postfix.cdx.json': ('postfix',)},
-    'pg-autodump': {f'{SBOM_DIR}/pg-autodump.cdx.json': ('tini',)},
     'subflux': {f'{SBOM_DIR}/subflux-ffmpeg.cdx.json': ('ffmpeg', 'libx264')},
 }
 COVERED: frozenset[str] = frozenset()

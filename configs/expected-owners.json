@@ -476,15 +476,6 @@
       "renames_to": null
     },
     {
-      "repo": "pg-autodump",
-      "repo_id": 1268721864,
-      "decision": "transfer",
-      "expected_owner": "personal",
-      "state": "waiting",
-      "position": "middle",
-      "renames_to": null
-    },
-    {
       "repo": "knell",
       "repo_id": 1309944700,
       "decision": "transfer",
