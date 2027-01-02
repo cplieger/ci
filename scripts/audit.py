@@ -283,7 +283,6 @@ LICENSE_OVERRIDES = {
     'web-terminal-server': 'MPL-2.0',
     # First-party applications. Nobody imports an app, so it never enters a
     # consumer's dependency tree and copyleft costs no adoption.
-    'cert-converter': 'GPL-3.0',
     'forge-scout': 'GPL-3.0',
     'knell': 'GPL-3.0',
     'manade': 'GPL-3.0',

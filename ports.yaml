@@ -66,7 +66,8 @@ apps:
   - n: 1
     name: cert-converter
     repository: cplieger/cert-converter
-    ports: [9468/tcp]
+    ports: []
+    retired: true
   - n: 2
     name: docker-fclones-scheduler
     repository: cplieger/docker-fclones-scheduler
