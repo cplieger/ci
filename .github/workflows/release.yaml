@@ -568,8 +568,6 @@ jobs:
               IMAGE_LICENSES="Apache-2.0 AND (EPL-2.0 OR IPL-1.0)" ;;
             docker-radvd)
               IMAGE_LICENSES="Apache-2.0 AND BSD-4-Clause" ;;
-            docker-caddy)
-              IMAGE_LICENSES="Apache-2.0" ;;
             docker-fclones-scheduler)
               IMAGE_LICENSES="Apache-2.0 AND MIT" ;;
             subflux)

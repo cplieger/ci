@@ -119,9 +119,6 @@ apps:
     name: tocsin
     repository: escarcelle/tocsin
     ports: [29330/tcp, 29331/tcp]
-  - name: docker-caddy
-    repository: cplieger/docker-caddy
-    ports: [80/tcp, 443/tcp, 443/udp, 2019/tcp, 2020/tcp]
   - name: docker-nut-upsd
     repository: cplieger/docker-nut-upsd
     ports: [3493/tcp, 9199/tcp]
