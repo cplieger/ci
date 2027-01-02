@@ -30,7 +30,6 @@ LANE_DEV_TAG_RE = re.compile(rf'(?:(?P<lane>{RELEASE_LANE})/)?v{RELEASE_VERSION}
 
 DEPLOYED_IMAGE_REPOS = frozenset(
     {
-        'docker-caddy',
         'docker-fclones-scheduler',
         'docker-keepalived',
         'docker-nut-upsd',

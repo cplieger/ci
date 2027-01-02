@@ -206,15 +206,6 @@
       "renames_to": null
     },
     {
-      "repo": "docker-caddy",
-      "repo_id": 1255571622,
-      "decision": "transfer",
-      "expected_owner": "personal",
-      "state": "waiting",
-      "position": "early",
-      "renames_to": null
-    },
-    {
       "repo": "docker-smtp-relay",
       "repo_id": 1172566898,
       "decision": "transfer",
