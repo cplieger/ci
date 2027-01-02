@@ -33,9 +33,10 @@
 # and review is what tells that rename from a reassignment.
 #
 # An entry with no n is an image with no block: a wrapper of an upstream
-# program, or an in-house image that has no N yet (marotte, web-terminal-kiro
-# and web-terminal-server). It lists at least one port, since it holds nothing
-# else. A wrapper that opens no port has no entry.
+# program, an in-house image that has no N yet (marotte, web-terminal-kiro and
+# web-terminal-server), or the image of an app from before its move, which people
+# still run while the app's own entry has its new ports. It lists at least one
+# port, since it holds nothing else. A wrapper that opens no port has no entry.
 #
 # ports lists every port the repository's images listen on today. Their
 # Dockerfiles' EXPOSE, their default listen addresses and their docs give
@@ -126,6 +127,10 @@ apps:
   - name: docker-smtp-relay
     repository: cplieger/docker-smtp-relay
     ports: [25/tcp, 9154/tcp]
+  # The stable image of tocsin from before its move, until tocsin's 1.0.
+  - name: knell
+    repository: cplieger/knell
+    ports: [9190/tcp, 9191/tcp]
   - name: marotte
     repository: cplieger/marotte
     ports: [9847/tcp]
